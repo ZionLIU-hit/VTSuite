@@ -1,11 +1,13 @@
 #include "HistoryService.h"
 #include "history/HistoryCurrentProtocol.h"
+#include "tm/history/HistoryCacheCoordinator.h"
 #include "tm/history/HistoryStore.h"
 #include "tm/history/simple/Observation.h"
 #include "tm/history/simple/ObservationRecorder.h"
 #include "tm/history/simple/SimpleHistory.h"
 
 #include <QDir>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <exception>
@@ -64,6 +66,9 @@ private slots:
     try {
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
+    // The process-wide ledger is independent of HistoryCallContext::cacheDirectory.
+    HistoryCacheCoordinator::configureForTests(temporary.filePath(QStringLiteral("ledger")));
+    const auto resetLedger = qScopeGuard([] { HistoryCacheCoordinator::configureForTests({}); });
     const QString records = QDir(temporary.path()).filePath(QStringLiteral("records"));
     QVERIFY(QDir().mkpath(records));
 
@@ -298,6 +303,15 @@ private slots:
     auto firstSeries = summary.value("series").toArray().first().toObject();
     QVERIFY(firstSeries.value("returnedPointCount").toInteger()>0);
     QVERIFY(!firstSeries.contains("points") && !firstSeries.contains("viewport"));
+    auto viewportArgs=plotArgs;
+    viewportArgs.remove("summaryOnly");
+    viewportArgs["representation"]="viewport";
+    viewportArgs["pixelWidth"]=800;
+    const auto viewport=service.call("tm.history.plot",viewportArgs,{},context);
+    QCOMPARE(viewport.value("representation").toString(),QStringLiteral("viewport"));
+    QCOMPARE(service.call("tm.history.plot",viewportArgs,{},context),viewport);
+    viewportArgs["pixelWidth"]=400;
+    QCOMPARE(service.call("tm.history.plot",viewportArgs,{},context).value("pixelWidth").toInt(),400);
     plotArgs["plotType"]="xyz";
     plotArgs["variableIds"]=QJsonArray{"voltage","u64","u64same"};
     plotArgs["trajectories"]=QJsonArray{QJsonObject{{"id","test"},{"xTelemetryId","voltage"},
@@ -336,12 +350,50 @@ private slots:
              QString::number(u64Mean120Start+1));
     QCOMPARE(service.call("tm.history.describe",windowPage,{},context).value("sampling").toString(),QStringLiteral("raw"));
 
+    phase = QStringLiteral("interactive pages match counted pages");
+    for (const QString& sampling : QStringList{"raw", "second"}) {
+      QJsonObject pageArgs{{"modelId",context.modelId},{"directory",records},{"queryId",queryId},
+        {"sampling",sampling},{"limit",sampling == "raw" ? 31 : 1},{"deferTotal",true}};
+      QJsonArray rows;
+      for (int page = 0; page < 125; ++page) {
+        const auto part = service.call("tm.history.page",pageArgs,{},context);
+        QCOMPARE(part.value("status").toString(),QStringLiteral("OK"));
+        QVERIFY(part.value("totalRows").isNull());
+        for (const auto& row : part.value("rows").toArray()) rows.append(row);
+        if (!part.value("hasMore").toBool()) break;
+        QVERIFY(!part.value("nextCursor").toString().isEmpty());
+        pageArgs.insert("afterCursor",part.value("nextCursor"));
+      }
+      pageArgs.remove("deferTotal");
+      pageArgs.remove("afterCursor");
+      pageArgs.insert("limit",1000);
+      const auto counted = service.call("tm.history.page",pageArgs,{},context);
+      QCOMPARE(counted.value("status").toString(),QStringLiteral("OK"));
+      QCOMPARE(rows,counted.value("rows").toArray());
+      QCOMPARE(QString::number(rows.size()),counted.value("totalRows").toString());
+    }
+
     phase = QStringLiteral("close");
     const auto close = service.call(QStringLiteral("tm.history.close"), {
       {QStringLiteral("modelId"), context.modelId}, {QStringLiteral("directory"), records},
       {QStringLiteral("queryId"), queryId},
     }, {}, context);
     QCOMPARE(close.value(QStringLiteral("status")).toString(), QStringLiteral("OK"));
+
+    phase = QStringLiteral("catalog order follows active protocol generation");
+    QJsonObject catalogArgs{{"modelId",context.modelId},{"directory",records},{"limit",1}};
+    const auto catalog = service.call("tm.history.variables",catalogArgs,{},context);
+    QCOMPARE(catalog.value("total").toInt(),6);
+    QCOMPARE(catalog.value("variables").toArray().first().toObject().value("id").toString(),QStringLiteral("mode"));
+    catalogArgs.insert("offset",1);
+    const auto next = service.call("tm.history.variables",catalogArgs,{},context);
+    QCOMPARE(next.value("variables").toArray().first().toObject().value("id").toString(),QStringLiteral("thirds"));
+    protocol->setCurrent({definitions.first()}, {});
+    context.protocolGeneration = protocol->generation();
+    catalogArgs.remove("offset");
+    const auto refreshed = service.call("tm.history.variables",catalogArgs,{},context);
+    QCOMPARE(refreshed.value("total").toInt(),1);
+    QCOMPARE(refreshed.value("variables").toArray().first().toObject().value("id").toString(),QStringLiteral("u64"));
     } catch (const std::exception& error) {
       QFAIL(qPrintable(phase + QStringLiteral(": ") + QString::fromUtf8(error.what())));
     }

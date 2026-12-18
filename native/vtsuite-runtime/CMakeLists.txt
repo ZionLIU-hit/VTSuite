@@ -34,7 +34,7 @@ add_library(vtsuite_tm_core STATIC
   tm/monitoring/MonitoringWorkspaceEventFeed.cpp tm/monitoring/MonitoringProfile.cpp tm/monitoring/MonitoringProfileCodec.cpp
   tm/monitoring/MonitoringProfileStore.cpp tm/monitoring/MonitoringRuntime.cpp
   tm/monitoring/MonitoringSessionManager.cpp tm/monitoring/MonitoringTemplateStore.cpp
-  tm/testverdict/VerdictEngine.cpp tm/testverdict/EvidenceStore.cpp
+  tm/testverdict/VerdictEngine.cpp tm/testverdict/TestingCriterion.cpp tm/testverdict/EvidenceStore.cpp
   tm/testverdict/TestAlarmManager.cpp tm/testverdict/TestSpecificationJsonCodec.cpp
   tm/core/TelemetryStore.cpp tm/formula/FormulaEngine.cpp
   tm/protocol/TelemetryProtocolModel.cpp tm/protocol/ProtocolJsonCodec.cpp
@@ -50,6 +50,7 @@ add_library(vtsuite_tm_core STATIC
   tm/history/simple/SimpleHistory.cpp
   tm/history/simple/CompactObservationCodec.cpp tm/history/simple/CompactObservationData.cpp
   tm/history/simple/CompactPairedInput.cpp
+  tm/history/simple/ObservationShards.cpp tm/history/simple/ShardArchive.cpp tm/history/simple/ShardRead.cpp
   tm/history/simple/RowObservationStore.cpp tm/history/simple/ObservationLodStore.cpp
   tm/history/simple/LodMaintenance.cpp tm/history/simple/ObservationReducer.cpp
   tm/history/HistoryCacheCoordinator.cpp tm/history/HistoryRecoveryPlan.cpp
@@ -67,10 +68,11 @@ target_include_directories(vtsuite_tm_core PUBLIC tm tm/core tm/protocol tm/form
 target_link_libraries(vtsuite_tm_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql)
 target_compile_definitions(vtsuite_tm_core PRIVATE VTSUITE_RUNTIME_VERSION="${PROJECT_VERSION}")
 add_library(vtsuite_runtime_core STATIC
-  src/MonitoringService.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcBins.cpp src/TcMemory.cpp src/TcSend.cpp
+  src/MonitoringService.cpp src/RecordingCleanup.cpp src/HistoryService.cpp src/TmService.cpp src/EventStore.cpp src/RpcServer.cpp src/RuntimeLog.cpp src/RequestGuard.cpp src/ResourceScope.cpp src/TcService.cpp src/TcCommands.cpp src/TcComposition.cpp src/TcBins.cpp src/TcBinEdits.cpp src/TcMemory.cpp src/TcSend.cpp
   history/HistoryPlotJson.cpp history/HistoryPairedPlotJson.cpp history/HistoryAlignedPairs.cpp
   history/HistoryPairedWire.cpp history/HistoryReplayService.cpp history/HistoryStatistics.cpp
   history/HistoryIntervals.cpp
+  src/TestService.cpp testing/TestSpecifications.cpp testing/TestingRunner.cpp testing/TestRecords.cpp
 )
 target_include_directories(vtsuite_runtime_core PUBLIC src . tm tm/core tm/protocol tm/formula)
 target_link_libraries(vtsuite_runtime_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql vtsuite_tc_core vtsuite_tm_core)
@@ -100,6 +102,9 @@ add_test(NAME event_export COMMAND test_event_export)
 add_executable(test_command_presentation tests/test_command_presentation.cpp)
 target_link_libraries(test_command_presentation PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME command_presentation COMMAND test_command_presentation)
+add_executable(test_bin_catalog_scope tests/test_bin_catalog_scope.cpp)
+target_link_libraries(test_bin_catalog_scope PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME bin_catalog_scope COMMAND test_bin_catalog_scope)
 add_executable(test_ccsds_workflow tests/test_ccsds_workflow.cpp)
 target_link_libraries(test_ccsds_workflow PRIVATE vtsuite_tc_core Qt6::Test)
 add_test(NAME ccsds_workflow COMMAND test_ccsds_workflow)
@@ -205,3 +210,11 @@ foreach(target IN ITEMS history_xy_acceptance history_xyz_acceptance
   target_link_libraries(${target} PRIVATE vtsuite_runtime_core)
   add_dependencies(${target} vtm_qsqlite)
 endforeach()
+
+add_executable(test_test_records tests/test_test_records.cpp)
+target_link_libraries(test_test_records PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME test_records COMMAND test_test_records)
+
+add_executable(test_testing_runner tests/test_testing_runner.cpp)
+target_link_libraries(test_testing_runner PRIVATE vtsuite_runtime_core Qt6::Test)
+add_test(NAME testing_runner COMMAND test_testing_runner)

@@ -2,6 +2,14 @@ import { build } from 'esbuild';
 import { mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+// ExcelJS uses a PassThrough to make legacy ZIP streams async iterable.
+// A flattened offline install may resolve the older version used by JSZip.
+const requireExcel = createRequire(import.meta.resolve('exceljs'));
+if (typeof requireExcel('readable-stream').PassThrough.prototype[Symbol.asyncIterator] !== 'function') {
+  throw new Error('ExcelJS needs an async iterable readable-stream. Restore the dependencies from pnpm-lock.yaml before building.');
+}
 
 if (process.argv.includes('--native')) {
   if (process.platform !== 'win32') throw new Error('Windows Runtime packaging requires Windows.');
@@ -66,10 +74,40 @@ uiManifest.dsh.client.external = ['react', 'react/jsx-runtime', '@deepseek-ai/ds
 await writeFile(uiDir + '/package.json', JSON.stringify(uiManifest, null, 2));
 await copyFile('packages/vtsuite-library-ui/dist/index.js', uiDir + '/index.js');
 await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js');
+// Explicit opt-in keeps regular JS and non-Windows builds independent of the native SDK.
+if (process.argv.includes('--panel') || process.env.VTSUITE_WEBVIEW2_SDK) {
+  if (process.platform !== 'win32') throw new Error('The VTSuite desktop panel requires Windows.');
+  const sdk = process.env.VTSUITE_WEBVIEW2_SDK || '.local/webview2-sdk';
+  const compiler = process.env.WINDIR + '/Microsoft.NET/Framework64/v4.0.30319/csc.exe';
+  const out = path.resolve('.local/panel-native');
+  await mkdir(out, { recursive: true });
+  for (const name of ['WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+    'Microsoft.Web.WebView2.WinForms.dll', 'LICENSE.txt', 'NOTICE.txt']) {
+    const subdir = name === 'WebView2Loader.dll' ? '/runtimes/win-x64/native/' : '/lib/net45/';
+    await copyFile(sdk + '/' + name, out + '/' + name).catch(async e => {
+      if (e.code !== 'ENOENT') throw e;
+      await copyFile(sdk + subdir + name, out + '/' + name);
+    });
+  }
+  execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+    '/out:' + path.join(out, 'VTSuite.Panel.exe'), '/win32manifest:' + path.resolve('native/vtsuite-panel/app.manifest'),
+    '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
+    '/reference:' + path.join(out, 'Microsoft.Web.WebView2.Core.dll'), '/reference:' + path.join(out, 'Microsoft.Web.WebView2.WinForms.dll'),
+    path.resolve('native/vtsuite-panel/VTSuite.Panel.cs')],
+    { stdio: 'inherit', windowsHide: true });
+  for (const dir of ['packages/vtsuite-library-ui/dist/panel', uiDir + '/panel']) {
+    await mkdir(dir, { recursive: true });
+    for (const name of ['VTSuite.Panel.exe', 'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+      'Microsoft.Web.WebView2.WinForms.dll', 'LICENSE.txt', 'NOTICE.txt']) {
+      await copyFile('.local/panel-native/' + name, dir + '/' + name);
+    }
+  }
+}
+
 console.log('Built VTSuite Client UI and Host Remote adapter.');
 
 // Professional Host modules remain independent of every client UI package.
-for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring']) {
+for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring', 'vtsuite-testing', 'vtsuite-testing-ui']) {
   await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
 }
 await build({ entryPoints: ['packages/vtsuite-events/src/client.tsx'], bundle: true, platform: 'browser', format: 'esm', target: 'es2022', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'text' }, outfile: 'packages/vtsuite-events/dist/client.js' });
@@ -87,3 +125,10 @@ const historyClient = await build({
   loader: { '.css': 'text' }, write: false,
 });
 await writeFile('packages/vtsuite-history/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/history',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${historyClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
+
+const testingClient = await build({
+  entryPoints: ['packages/vtsuite-testing-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs',
+  target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'],
+  loader: { '.css': 'text' }, write: false,
+});
+await writeFile('packages/vtsuite-testing-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/testing-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${testingClient.outputFiles[0].text}\nreturn module.exports;}});\n`);

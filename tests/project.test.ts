@@ -21,7 +21,7 @@ async function setup(t: { after(fn: () => Promise<void>): void }) {
   services.project.runtime = { createWorkspace: async () => ({ workspaceId: `workspace-${++count}` }), sessionWorkspace: async id => id === 'native-session' ? 'workspace-1' : undefined };
   return { root, services };
 }
-test('new Chinese/spaced model root creates four sources, preserves existing data, and survives reload', async t => {
+test('new Chinese/spaced model root creates six sources, preserves existing data, and survives reload', async t => {
   const { root, services } = await setup(t);
   const modelRoot = path.join(root, '天问二号 工程');
   await mkdir(path.join(modelRoot, '工程资料'), { recursive: true });
@@ -29,11 +29,11 @@ test('new Chinese/spaced model root creates four sources, preserves existing dat
   const result = await services.project.initialize({ name: '天问二号', rootPath: modelRoot }, signal());
   assert.equal(result.rootPath, await realpath(modelRoot));
   assert.equal(result.workspaceId, 'workspace-1');
-  for (const name of ['协议','工程资料','代码','数据']) assert.ok((await stat(path.join(modelRoot, name))).isDirectory());
+  for (const name of ['协议','工程资料','代码','数据','数据/database','指令','测试细则']) assert.ok((await stat(path.join(modelRoot, name))).isDirectory());
   assert.equal(await readFile(path.join(modelRoot, '工程资料', '已有资料.txt'), 'utf8'), '不可覆盖');
   const reloaded = await new CatalogService(services.catalog.filename).load(signal());
   assert.equal(reloaded.models[0].id, result.modelId);
-  assert.equal(reloaded.sources.length, 4);
+  assert.equal(reloaded.sources.length, 6);
   await assert.rejects(stat(path.join(modelRoot, '.git')), { code: 'ENOENT' });
   await assert.rejects(services.project.initialize({ name: '另一个型号', rootPath: path.join(modelRoot, '.') }, signal()), { status: 'ROOT_IN_USE' });
   if (process.platform === 'win32') {
@@ -51,7 +51,7 @@ test('legacy model root setup preserves ids, outside sources and all old session
   await services.project.initialize({ modelId: model.id, rootPath: path.join(root, '新主目录') }, signal());
   await services.catalog.bindSession(model.id, 'new-session', signal());
   const data = await services.catalog.load(signal());
-  assert.equal(data.sources.length, 5);
+  assert.equal(data.sources.length, 7);
   assert.equal(data.models[0].id, model.id);
   assert.deepEqual(data.models[0].agentSessionIds, ['old-session', 'new-session']);
   assert.equal((await services.project.modelForSession('old-session', signal()))?.id, model.id);
@@ -105,7 +105,7 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   assert.equal(concurrency('resource_locate'), true, 'metadata-only locate is read-only');
   assert.notEqual(concurrency('resource_locate', { ...argsByName.resource_locate, revealInExplorer: true }), true, 'opening Explorer has a UI side effect');
   const run = async (name: string, args: object, agent = true) => tools.find(t => t.name === `vtsuite_${name}`)!.execute(args, { signal: signal(), ...(agent ? { agent: { id: 'native-session' } } : {}) } as never) as Promise<Record<string, any>>;
-  const list = await run('source_list', {}); assert.equal(list.sources.length, 4); assert.ok(list.sources.every((s: any) => s.modelId === one.modelId));
+  const list = await run('source_list', {}); assert.equal(list.sources.length, 6); assert.ok(list.sources.every((s: any) => s.modelId === one.modelId));
   for (const name of ['source_list','resource_search']) assert.equal((await run(name, { query: '', modelId: two.modelId })).status, 'MODEL_SCOPE_DENIED');
   for (const name of ['resource_read','resource_open','resource_locate']) assert.equal((await run(name, { resourceId: resourceId(other.id, '秘密.txt'), revealInExplorer: true })).status, 'MODEL_SCOPE_DENIED');
   assert.equal((await run('resource_search', { query: '', sourceId: other.id })).status, 'MODEL_SCOPE_DENIED');
@@ -121,7 +121,7 @@ test('real Agent identity enforces scope for model/source/resource operations wh
   const multiple = await run('resource_search', { sourceId: ownDirectory.id, query: 'read-unique', readUnique: true });
   assert.equal(multiple.results.length, 2);
   assert.equal(multiple.preview, undefined);
-  assert.equal((await run('source_list', {}, false)).sources.length, 8);
+  assert.equal((await run('source_list', {}, false)).sources.length, 12);
   assert.equal((await run('model_list', {})).models.length, 1);
 });
 test('on-demand search pagination returns more than 50 files without duplicates', async t => {

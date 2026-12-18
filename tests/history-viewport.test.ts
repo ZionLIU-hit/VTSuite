@@ -41,6 +41,11 @@ test('delta viewport carries exact nanoseconds, integer text, stream identity an
   assert.equal(b.sampleIdentity,null);assert.equal(b.receiveNs,String(time));assert.equal(b.sequence,'11');
   assert.equal(b.raw,'3');assert.equal(b.display,'ON');assert.equal(b.breakBefore,true);
   assert.equal(b.stateTransitionCount,'8');assert.equal(b.stateActivityMaximum,'3');
+  const render = (points: NonNullable<typeof series>['points']) => renderToStaticMarkup(createElement(HistoryPlot, {
+    data:{fromNs:String(time),toNs:String(time+10000n),series:[{...series!,points}]},
+    mode:'time',width:950,height:400,showControls:false,
+  }));
+  assert.equal(render(series!.points),render(series!.points.slice()),'fast path renders exactly the legacy SVG');
 });
 
 test('disconnected observations retain every plotted coordinate and exact sample identity', async () => {
@@ -80,4 +85,11 @@ test('XYZ display draws paired axis values when Native supplies only the selecte
   const html = renderToStaticMarkup(createElement(HistoryPlot, {data:{series},mode:'xyz',valueMode:'engineering',
     width:640,height:320,axes:{xId:'X',yId:'Y',zId:'Z'}}));
   assert.match(html, /<path[^>]* d="M[^"]+L[^"]+"/);
+});
+
+test('a superseded viewport is cancelled before inflate', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(decodeHistoryViewport({series:[{variableId:'v',name:'demo',points:[]}]}, controller.signal),
+    { name: 'AbortError' });
 });

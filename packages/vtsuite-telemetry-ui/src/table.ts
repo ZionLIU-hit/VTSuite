@@ -1,4 +1,11 @@
 import { identity, refKey, type Definition } from './controller.js';
+import { sourceFormula } from './protocol-exchange.js';
+// Two-column display fills the left half first, then the right half.
+export function packetRowScrollTop(index: number, logicalCount: number, rowHeight: number, viewportHeight: number) {
+  if (index < 0 || logicalCount < 1) return 0;
+  const center = (index % logicalCount + 1.5) * rowHeight; // include the sticky header
+  return Math.max(0, Math.round(center - viewportHeight / 2));
+}
 export interface DisplayColumn { key: string; label: string; width: number; minimumWidth?: number }
 export function liveRowStripe(index: number) { return Math.max(0, Math.trunc(index)) % 2 === 1 ? 'vtm-row-alt' : 'vtm-row-even'; }
 export const displayColumns: DisplayColumn[] = [
@@ -18,6 +25,74 @@ export const displayColumns: DisplayColumn[] = [
   { key: 'sourceRawHex', label: '物理字节', width: 170, minimumWidth: 90 },
 ];
 export const defaultHiddenColumns = ['unit', 'time', 'formula', 'dataDescription', 'rawHex', 'sourceRawHex'];
+const readings = ['rawValue','engineeringValue','displayValue'];
+const codes = ['rawHex','sourceRawHex'];
+const readingColumn = {key:'reading',label:'读数 / 对查',width:210,minimumWidth:122};
+const codeColumn = {key:'codes',label:'原码 / 字节',width:218,minimumWidth:122};
+
+export function columnFields(key: string): string[] {
+  return key === 'reading' ? readings : key === 'codes' ? codes : [key];
+}
+// A legacy preference may hide only one member. Keep the combined column
+// visible if any member was visible, without restoring separate columns.
+const choices = displayColumns.flatMap(column => {
+  if (readings.includes(column.key)) return column.key === readings[0] ? [readingColumn] : [];
+  if (codes.includes(column.key)) return column.key === codes[0] ? [codeColumn] : [];
+  return ['time','quality'].includes(column.key) ? [] : [column];
+});
+export function liveTableColumns(hidden: string[], order: unknown = []) {
+  const available = new Map(choices.map(c => [c.key,c]));
+  const ordered: DisplayColumn[] = [];
+  if (Array.isArray(order)) for (const key of order) {
+    const column = available.get(key);
+    if (column) { ordered.push(column); available.delete(key); }
+  }
+  ordered.push(...available.values());
+  return { choices: ordered, visible: ordered.filter(c => columnFields(c.key).some(k => !hidden.includes(k))) };
+}
+
+// Move only the selected key. Keep hidden columns in the persisted order so
+// showing them later or switching between one and two panes is predictable.
+export function moveLiveColumn(all: DisplayColumn[], source: string, target: string, after: boolean) {
+  const order = all.map(c => c.key);
+  if (source === target || !order.includes(source) || !order.includes(target)) return;
+  const next = order.filter(key => key !== source);
+  next.splice(next.indexOf(target) + Number(after), 0, source);
+  if (next.some((key, i) => key !== order[i])) return next;
+}
+
+function readingText(definition: Definition, value: Definition | undefined) {
+  if (!value?.hasData || value.quality === 'NO_DATA') return '无数据';
+  if (value.quality === 'INVALID' || value.quality === 'PARSE_ERROR') return qualityLabels[value.quality];
+  const raw = value.rawValue;
+  const engineering = displayText(value.engineeringValue);
+  const number = engineering || (definition.conversion?.formula ? '' : displayText(raw));
+  // displayValue can also be a rounded engineering value or the first array
+  // element. Resolve numeric enum labels by exact raw key, including int64.
+  const status = displayText(value.displayValue).trim();
+  const mapped = raw != null && !Array.isArray(raw) && Object.hasOwn(definition.enumMapping ?? {}, String(raw))
+    ? displayText(definition.enumMapping[String(raw)]).trim() : '';
+  const label = mapped || (status && status !== number && !Array.isArray(raw) &&
+    !Array.isArray(value.engineeringValue) && Number.isNaN(Number(status)) ? status : '');
+  const suffix = '（' + number + '）';
+  const text = !label ? number : !number || label.endsWith(suffix) || label.endsWith('(' + number + ')')
+    ? label : label + suffix;
+  return value.quality === 'STALE' ? (text ? '过期 · ' + text : '过期') : text;
+}
+
+function codeText(value: Definition | undefined) {
+  if (!value?.hasData) return '';
+  return displayText(value.rawHex) || (value.sourceRawHex ? '字节 ' + displayText(value.sourceRawHex) : '');
+}
+
+export function combinedCell(definition: Definition, value: Definition | undefined, column: string, index: number) {
+  const text = displayCell(definition, value, column, index);
+  const fields = column === 'codes' ? codes : ['time','quality'];
+  const detail = fields.map(key => (displayColumns.find(c => c.key === key)?.label ?? key) + '  ' +
+    (displayCell(definition, value, key, index) || '—')).join('\n');
+  return { text, title: column === 'codes' ? detail : [text, detail].filter(Boolean).join('\n') };
+}
+const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour:'2-digit', minute:'2-digit', second:'2-digit' });
 const qualityLabels: Record<string, string> = {
   VALID: '有效',
   INVALID: '无效',
@@ -40,13 +115,15 @@ function descriptionIncludesMapping(description: string, value: string, label: s
   return expression.test(compact(description));
 }
 export function displayCell(definition: Definition, value: Definition | undefined, column: string, index: number): string {
+  if (column === 'reading') return readingText(definition, value);
+  if (column === 'codes') return codeText(value);
   const text = displayText;
   if (column === 'index') return String(index + 1);
   if (column === 'id') return identity(definition).telemetryId;
   if (column === 'name') return text(definition.name);
   if (column === 'variable') return text(definition.variableName ?? definition.sourceSymbol ?? definition.variable);
   if (column === 'unit') return text(value?.unit ?? definition.unit);
-  if (column === 'formula') { const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
+  if (column === 'formula') { const source = sourceFormula(definition); if (source) return source; const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
   if (column === 'dataDescription') {
     const description = text(definition.description);
     const mappings = Object.entries(definition.enumMapping ?? {})
@@ -62,7 +139,7 @@ export function displayCell(definition: Definition, value: Definition | undefine
   }
   if (column === 'engineeringValue' && typeof value.engineeringValue === 'number')
     return Number.isFinite(value.engineeringValue) ? String(value.engineeringValue) : text(value.engineeringValue);
-  if (column === 'time') { const ns = value.receiveTimeNs; if (ns == null || !/^\d+$/.test(String(ns))) return text(ns); const ms = Number(BigInt(String(ns)) / 1000000n); return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }); }
+  if (column === 'time') { const ns = value.receiveTimeNs; if (ns == null || !/^\d+$/.test(String(ns))) return text(ns); const ms = Number(BigInt(String(ns)) / 1000000n); return ms <= 8640000000000000 ? timeFormat.format(ms) : text(ns); }
   return text(value[column]);
 }
 /** Logical rows are passed after filtering/sorting; paired display never enters this format. */
@@ -72,7 +149,7 @@ export function tableClipboard(rows: Definition[], selected: string[], columns: 
   return [...(includeHeaders ? [columns.map(c => c.label).join('\t')] : []), ...chosen.map(row => columns.map(column => displayCell(row, values[refKey(identity(row))], column.key, rows.indexOf(row)).replaceAll('\t', ' ').replaceAll('\r', '').replaceAll('\n', ' ')).join('\t'))].join('\r\n');
 }
 export function definitionClipboard(rows: Definition[], kind: 'id' | 'variable' | 'formula' | 'id-name' | 'full'): string {
-  const field=(value:unknown)=>String(value??'').replace(/[\t\r\n]/g,' '),lines=rows.map(d=>{const id=field(identity(d).telemetryId),name=field(d.name),formula=field(d.conversion?.formula?.expression??d.formula?.expression??'');if(kind==='id')return id;if(kind==='variable')return name;if(kind==='formula')return formula;if(kind==='id-name')return id+'\t'+name;return [id,name,formula,field(d.unit),field(d.dataType??'Unknown')].join('\t');});
+  const field=(value:unknown)=>String(value??'').replace(/[\t\r\n]/g,' '),lines=rows.map(d=>{const id=field(identity(d).telemetryId),name=field(d.name),formula=field(sourceFormula(d) || (d.conversion?.formula?.expression??d.formula?.expression??''));if(kind==='id')return id;if(kind==='variable')return name;if(kind==='formula')return formula;if(kind==='id-name')return id+'\t'+name;return [id,name,formula,field(d.unit),field(d.dataType??'Unknown')].join('\t');});
   return [...(kind==='full'?['遥测ID\t变量名称\t公式\t单位\t数据类型']:[]),...lines].join('\n');
 }
 export interface CellCoordinate { row: number; column: number }
@@ -87,20 +164,11 @@ export function selectedCellMap(rowCount: number, columnCount: number, selection
   }
   return result;
 }
-export function resizeAdjacentWidths(
-  widths: Record<string, number>,
-  leftKey: string,
-  rightKey: string,
-  delta: number,
-  leftDefault: number,
-  rightDefault: number,
-  minimum = 50,
-): Record<string, number> {
-  const left = widths[leftKey] ?? leftDefault;
-  const right = widths[rightKey] ?? rightDefault;
-  const adjustedLeft = Math.max(minimum, Math.min(left + right - minimum, left + delta));
-  return { ...widths, [leftKey]: adjustedLeft, [rightKey]: left + right - adjustedLeft };
+export function resizeColumn(widths: Record<string, number>, column: DisplayColumn, delta: number) {
+  const next = (widths[column.key] ?? column.width) + delta;
+  return { ...widths, [column.key]: Math.max(36, Math.min(8192, next)) };
 }
+
 export function fitColumnWidths(
   columns: DisplayColumn[],
   preferred: Record<string, number>,
@@ -135,7 +203,7 @@ export function fitColumnWidths(
   }
   const spare = Math.max(0, target - sizes.reduce((sum, size) => sum + size, 0));
   const flexible = columns.map((column, index) =>
-    ['name', 'variable', 'engineeringValue', 'displayValue'].includes(column.key) ? index : -1
+    ['name', 'variable', 'engineeringValue', 'displayValue','reading','codes'].includes(column.key) ? index : -1
   ).filter(index => index >= 0);
   if (flexible.length && spare > 0) {
     const share = Math.floor(spare / flexible.length), remainder = spare % flexible.length;

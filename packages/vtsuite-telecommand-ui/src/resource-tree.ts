@@ -66,6 +66,18 @@ export function buildBinTree(rows: Record<string, any>[], sources: Record<string
   return [...roots.values()];
 }
 
+// Range selection and Ctrl+A must follow the visible tree, not the ungrouped
+// workset page. A collapsed folder must never contribute hidden pending rows.
+export function visibleBinIds(roots: Iterable<BinTreeNode>, collapsed: (key: string) => boolean): string[] {
+  const ids: string[] = [];
+  const visit = (node: BinTreeNode) => {
+    if (node.row) ids.push(String(node.row.resourceId));
+    else if (!collapsed(node.key)) node.children.forEach(visit);
+  };
+  for (const root of roots) visit(root);
+  return ids;
+}
+
 export function selectionFromTree(items: string[], selected: string[], id: string, modifiers: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }): string[] {
   if (modifiers.shiftKey && selected.length) {
     const first = items.indexOf(selected.at(-1)!), last = items.indexOf(id);
@@ -95,8 +107,8 @@ export async function dispatchBinMenuAction(context: string, action: string, res
   if (context !== 'bin-file' || !resourceId) return false;
   if (action === 'bin-locate') { await handlers.locate(resourceId); return true; }
   if (action === 'bin-remove') { handlers.remove([resourceId], name); return true; }
+  if (!['bin-verify', 'bin-decode', 'bin-settings', 'bin-export'].includes(action)) return false;
   if (!await handlers.selectFile(resourceId)) return true;
-  if (!['bin-verify', 'bin-decode', 'bin-settings', 'bin-send', 'bin-export'].includes(action)) return false;
   await handlers.runFileAction(action, resourceId, name);
   return true;
 }

@@ -1,0 +1,91 @@
+.vtc-compose {
+  container-type:inline-size;
+  display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; height:100%;
+  color:var(--tc-text); background:var(--tc-bg); overflow:hidden;
+}
+.vtc-compose .vtc-compose-main {
+  display:grid; grid-template-columns:minmax(0,1fr); flex:1; min-height:0; min-width:0;
+  gap:0; margin:0; padding:0; border:0; overflow:auto;
+}
+.vtc-compose .vtc-compose-main[data-combo=true] {grid-template-columns:minmax(0,1fr) clamp(284px,30%,336px)}
+.vtc-compose :is(.vtc-compose-editor,aside) {
+  display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; padding:0 16px 8px;
+}
+.vtc-compose aside {border-left:1px solid var(--tc-border);padding:0 10px 10px}
+.vtc-compose :is(.vtc-compose-bar,.vtc-compose-inputs,.vtc-compose-actions,footer),
+.vtc-compose-sheet header {display:flex;align-items:center;gap:8px;flex:none}
+.vtc-compose .vtc-compose-bar {min-height:54px}
+.vtc-compose .vtc-compose-bar strong {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:16px}
+.vtc-compose .vtc-compose-bar small {white-space:nowrap}
+.vtc-compose small {font-size:var(--vtsuite-font-detail,14px);color:var(--tc-muted)}
+.vtc-compose button.vtc-compose-link {padding:4px;border:0;color:var(--tc-accent);background:transparent}
+.vtc-compose aside .vtc-compose-link {margin-left:auto}
+.vtc-compose-switch {display:flex;flex:none;margin-left:auto;background:var(--tc-layer2);border-radius:6px;padding:3px}
+.vtc-compose .vtc-compose-switch button {background:transparent;border:0;min-height:26px;padding:3px 12px;color:var(--tc-muted)}
+.vtc-compose .vtc-compose-switch [aria-pressed=true] {background:var(--tc-bg);color:var(--tc-accent);font-weight:600;box-shadow:0 1px 3px #26364d24}
+.vtc-compose .vtc-compose-inputs {margin-bottom:10px}
+.vtc-compose :is(label,.vtc-compose-inputs input) {min-width:0;flex:1}
+.vtc-compose label {display:flex;gap:8px;align-items:center;white-space:nowrap}
+.vtc-compose .vtc-compose-inputs label {flex:1.25}
+.vtc-compose label input {flex:1;min-width:0}
+.vtc-compose-editor>small {margin-bottom:8px}
+.vtc-compose :is(.vtc-compose-scroll,.vtc-compose-list) {overflow:auto;min-height:0;flex:1;overscroll-behavior:contain}
+.vtc-compose table {width:100%;min-width:335px;border-collapse:separate;border-spacing:0;text-align:left;table-layout:fixed}
+.vtc-compose :is(th,td) {padding:5px 8px;border-bottom:1px solid var(--tc-border);vertical-align:middle;font-size:var(--vtsuite-font-detail,14px)}
+.vtc-compose th {background:var(--tc-layer2);color:var(--tc-muted);position:sticky;top:0;z-index:1;text-align:left;font-weight:500;line-height:24px}
+.vtc-compose th:first-child {width:52px}
+.vtc-compose th:nth-child(2) {width:36%}
+.vtc-compose th:last-child {width:80px}
+.vtc-compose td:nth-child(2) {overflow-wrap:anywhere}
+.vtc-compose td:first-child,.vtc-compose td:last-child {color:var(--tc-muted);font-variant-numeric:tabular-nums}
+.vtc-compose td :is(input,select) {width:100%;min-width:0;padding:4px 7px;font-size:var(--vtsuite-font-ui,15px)}
+.vtc-compose td input {font-family:Consolas,monospace}
+.vtc-compose [aria-invalid=true] {border-color:var(--dsw-alias-state-error-primary,#cf4523)}
+.vtc-compose .vtc-compose-list button {
+  width:100%;min-width:0;display:flex;align-items:center;gap:7px;padding:8px 6px;margin-bottom:2px;border:0;
+  border-left:3px solid transparent;border-radius:4px;cursor:grab;text-align:left;
+}
+.vtc-compose-list button>span:first-child {color:var(--tc-muted)}
+.vtc-compose-list button>span:last-of-type {overflow:hidden;text-overflow:ellipsis;flex:1}
+.vtc-compose .vtc-compose-list small {font-size:13px;font-variant-numeric:tabular-nums;max-width:44%;overflow:hidden;text-overflow:ellipsis}
+.vtc-compose .vtc-compose-list [aria-pressed=true],.vtc-compose .vtc-compose-choices [aria-pressed=true] {
+  background:color-mix(in srgb,var(--tc-accent) 11%,var(--tc-bg));color:var(--tc-accent);border-left-color:var(--tc-accent);
+}
+.vtc-compose .vtc-compose-list [data-over=true] {box-shadow:inset 0 0 0 2px var(--tc-accent)}
+.vtc-compose .vtc-compose-actions {flex-wrap:wrap;gap:5px;margin-top:8px}
+.vtc-compose .vtc-compose-actions button {flex:1;padding:4px 6px;font-size:var(--vtsuite-font-detail,14px)}
+.vtc-compose>footer {flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--tc-border)}
+.vtc-compose footer small {flex:1;min-width:0;overflow-wrap:anywhere;max-height:60px;overflow:auto}
+.vtc-compose [role=alert] {color:var(--dsw-alias-state-error-primary,#cf4523)}
+.vtc-compose dialog.vtc-compose-sheet {
+  position:fixed;inset:0;margin:auto;color:var(--tc-text);background:var(--tc-bg);border:1px solid var(--tc-border);
+  border-radius:10px;padding:18px;width:min(92vw,540px);max-height:85vh;box-shadow:var(--dsw-elevation-prominent);
+}
+.vtc-compose-sheet[open] {display:flex;flex-direction:column;gap:12px;overflow:auto}
+.vtc-compose-sheet::backdrop {background:#152c4854}
+.vtc-compose-sheet header {justify-content:space-between;font-size:16px}
+.vtc-compose-sheet footer {justify-content:flex-end;flex-wrap:wrap}
+.vtc-compose-sheet p {margin:0}
+.vtc-compose-sheet pre {margin:0;padding:10px;font:14px/1.55 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;min-height:70px;overflow:auto;background:var(--tc-layer)}
+.vtc-compose-choices {min-height:80px;max-height:48vh;overflow:auto}
+.vtc-compose .vtc-compose-choices button {display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:8px;border:0;border-left:3px solid transparent}
+.vtc-compose-choices button span {white-space:normal;overflow-wrap:anywhere;flex:1}
+@container (max-width:850px) {
+  .vtc-compose .vtc-compose-main[data-combo=true] {grid-template-columns:minmax(0,1fr) 260px}
+  .vtc-compose .vtc-compose-editor {padding-inline:10px}
+  .vtc-compose .vtc-compose-actions button {padding:4px;font-size:13px}
+  .vtc-compose .vtc-compose-bar small,.vtc-compose :is(th,td):nth-child(4) {display:none}
+  .vtc-compose .vtc-compose-inputs {flex-wrap:wrap}
+  .vtc-compose .vtc-compose-inputs>* {flex-basis:160px}
+  .vtc-compose :is(th,td) {padding-inline:5px}
+  .vtc-compose th:first-child {width:42px}
+}
+@container (max-width:630px) {
+  .vtc-compose .vtc-compose-main[data-combo=true] {display:flex;flex-direction:column}
+  .vtc-compose .vtc-compose-editor {flex:1;min-height:230px}
+  .vtc-compose aside {order:-1;height:clamp(185px,36%,250px);flex:none;border-left:0;border-bottom:1px solid var(--tc-border)}
+  .vtc-compose .vtc-compose-bar {min-height:40px}
+  .vtc-compose .vtc-compose-actions {margin-top:4px}
+  .vtc-compose>footer {padding:6px 10px}
+  .vtc-compose>footer small {order:2;flex-basis:100%;font-size:13px}
+}

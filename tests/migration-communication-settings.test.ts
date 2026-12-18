@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { pendingBin, pendingInput, pendingStep, validatePending } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,12 +21,12 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     const created = await library.project.initialize({ name, rootPath: root }, signal());
     return { id: created.modelId as string, root };
   }
-  const legacy = new Map<string, { interfaces: any[]; realSendingAllowed: boolean }>();
+  const legacy = new Map<string, { interfaces: any[]; realSendingAllowed?: boolean }>();
   const calls: any[] = [];
   const runtime = (modelId: string) => ({
     async invoke(method: string, args: Record<string, unknown>) {
       calls.push({ modelId, method, args });
-      const prior = legacy.get(modelId) ?? { interfaces: [], realSendingAllowed: false };
+      const prior = legacy.get(modelId) ?? { interfaces: [] };
       if (method === 'tc.interface.list') return { status: 'OK', ...prior };
       if (method === 'tc.interface.review') {
         assert.equal(args.externalStorage, true);
@@ -49,14 +51,14 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
 
 test('legacy interface state migrates once into each model root and drops retired byte caps', async t => {
   const f = await fixture(t), a = await f.model('型号甲'), b = await f.model('型号乙');
-  f.legacy.set(a.id, { realSendingAllowed: true, interfaces: [
+  f.legacy.set(a.id, { realSendingAllowed: false, interfaces: [
     { targetType: 'standard', configuration: { ...standard, host: '127.0.0.2', maxDatagramBytes: 1280 } },
     { targetType: 'dynamics', configuration: { ...standard, targetType: 'dynamics', port: 53007, maxDatagramBytes: 1400 } },
   ] });
-  f.legacy.set(b.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 50099 } }] });
+  f.legacy.set(b.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 50099 } }] });
   const migratedA = await f.service.get(a.id, signal()), migratedB = await f.service.get(b.id, signal());
-  assert.equal(migratedA.status, 'OK'); assert.equal(migratedA.migratedFromRuntime, true); assert.equal(migratedA.realSendingAllowed, true);
-  assert.equal(migratedB.status, 'OK'); assert.equal(migratedB.migratedFromRuntime, true); assert.equal(migratedB.realSendingAllowed, false);
+  assert.equal(migratedA.status, 'OK'); assert.equal(migratedA.migratedFromRuntime, true); assert.equal('realSendingAllowed' in migratedA, false);
+  assert.equal(migratedB.status, 'OK'); assert.equal(migratedB.migratedFromRuntime, true); assert.equal('realSendingAllowed' in migratedB, false);
   assert.equal(migratedA.settings!.standard.host, '127.0.0.2'); assert.equal(migratedA.settings!.standard.port, 50006); assert.equal(migratedA.settings!.dynamics.port, 53007); assert.equal(migratedB.settings!.standard.port, 50099);
   const fileA = path.join(a.root, '.vtsuite', 'communications.json'), fileB = path.join(b.root, '.vtsuite', 'communications.json');
   const storedA = JSON.parse(await readFile(fileA, 'utf8'));
@@ -69,9 +71,9 @@ test('existing model file wins over stale Runtime state; old maxDatagramBytes is
   const f = await fixture(t), model = await f.model('已有型号'), dir = path.join(model.root, '.vtsuite'), file = path.join(dir, 'communications.json');
   const existing = { schemaVersion: 1, revision: 'existing-r1', allowReal: true, standard: { ...standard, host: '127.0.0.9', maxDatagramBytes: 1024 }, dynamics: { ...standard, targetType: 'dynamics', port: 50008, maxDatagramBytes: 2048 } };
   await mkdir(dir, { recursive: true }); await writeFile(file, JSON.stringify(existing));
-  f.legacy.set(model.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, host: '127.0.0.7' } }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, host: '127.0.0.7' } }] });
   const loaded = await f.service.get(model.id, signal());
-  assert.equal(loaded.settings!.standard.host, '127.0.0.9'); assert.equal(loaded.realSendingAllowed, false); assert.equal(loaded.migratedFromRuntime, undefined);
+  assert.equal(loaded.settings!.standard.host, '127.0.0.9'); assert.equal('realSendingAllowed' in loaded, false); assert.equal(loaded.migratedFromRuntime, undefined);
   assert.equal(f.calls.filter(call => call.method === 'tc.interface.list').length, 1, 'a model file is read without migrating or overwriting it');
   const saved = await f.service.update(model.id, 'standard', { ...loaded.settings!.standard, host: '127.0.0.8' }, loaded.settings!.revision, undefined, signal());
   assert.equal(saved.status, 'OK');
@@ -80,7 +82,7 @@ test('existing model file wins over stale Runtime state; old maxDatagramBytes is
 
 test('revision compare-and-swap permits only one concurrent save and the stale Native binding cannot overwrite', async t => {
   const f = await fixture(t), model = await f.model('CAS型号');
-  f.legacy.set(model.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: standard }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: standard }] });
   const current = await f.service.get(model.id, signal()), revision = current.settings!.revision;
   const [first, second] = await Promise.all([
     f.service.update(model.id, 'standard', { ...current.settings!.standard, port: 51001 }, revision, undefined, signal()),
@@ -100,18 +102,18 @@ test('revision compare-and-swap permits only one concurrent save and the stale N
 
 test('copying the model root carries its interface file, while rootless models receive only nonpersistent simulation defaults', async t => {
   const f = await fixture(t), original = await f.model('源型号');
-  f.legacy.set(original.id, { realSendingAllowed: true, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52001 } }] });
+  f.legacy.set(original.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52001 } }] });
   await f.service.get(original.id, signal());
   const copyPath = path.join(f.parent, '复制型号'); await cp(original.root, copyPath, { recursive: true });
   const copied = await f.model('副本型号');
   // Point the newly registered model at the copied root, as the model copy workflow does.
   await f.library.catalog.change(signal(), data => { data.models.find(row => row.id === copied.id)!.rootPath = copyPath; });
-  f.legacy.set(copied.id, { realSendingAllowed: false, interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52002 } }] });
+  f.legacy.set(copied.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52002 } }] });
   const loaded = await f.service.get(copied.id, signal());
-  assert.equal(loaded.settings!.standard.port, 52001); assert.equal(loaded.realSendingAllowed, false);
+  assert.equal(loaded.settings!.standard.port, 52001); assert.equal('realSendingAllowed' in loaded, false);
   const rootless = await f.library.catalog.create({ name: '无根型号' }, signal());
   const defaults = await f.service.get(rootless.id, signal());
-  assert.equal(defaults.status, 'OK'); assert.equal(defaults.persisted, false); assert.equal(defaults.realSendingAllowed, false);
+  assert.equal(defaults.status, 'OK'); assert.equal(defaults.persisted, false); assert.equal('realSendingAllowed' in defaults, false);
   assert.equal(f.legacy.has(rootless.id), false); assert.equal((await stat(path.join(copyPath, '.vtsuite', 'communications.json'))).isFile(), true);
 });
 
@@ -123,4 +125,322 @@ test('failed legacy reads and invalid JSON never initialize or overwrite communi
   await assert.rejects(stat(dir), { code: 'ENOENT' });
   await mkdir(dir, { recursive: true }); const malformed = '{ definitely not json'; await writeFile(file, malformed);
   await assert.rejects(f.service.get(model.id, signal())); assert.equal(await readFile(file, 'utf8'), malformed);
+});
+
+test('standard envelope selection is model-owned, preserves legacy prefixes and is bound to the exact review', async t => {
+  const f = await fixture(t), model = await f.model('外层封装');
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: standard }] });
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  assert.equal(initial.standard.standardEnvelope, undefined);
+  const eb65 = { ...initial.standard, wrapStandard: true, standardPrefix: 'AA 77' };
+  const saved = await f.service.update(model.id, 'standard', eb65, initial.revision, undefined, signal());
+  assert.equal(saved.status, 'OK');
+  const revision = saved.settings!.revision;
+  await assert.rejects(f.service.check(model.id, 'standard', { ...eb65, standardPrefix: 'A' }, signal()), (e: any) => e.status === 'INVALID_PREFIX');
+  const zlq = { ...eb65, standardEnvelope: 'zlq_eb90', mode: 'real', standardPrefix: 'A' };
+  const dms = { ...zlq, standardEnvelope: 'dms_eb90' };
+  const review = await f.service.review(model.id, 'standard', zlq, revision, signal());
+  const mismatch = await f.service.update(model.id, 'standard', dms, revision, review.bindingMessage, signal());
+  assert.equal(mismatch.status, 'HUMAN_APPROVAL_REQUIRED');
+  assert.equal((await f.service.update(model.id, 'standard', zlq, revision, review.bindingMessage, signal())).status, 'OK');
+  const stored = (await f.service.snapshot(model.id, signal()))!;
+  assert.equal(stored.standard.standardEnvelope, 'zlq_eb90');
+  assert.equal(stored.standard.standardPrefix, 'AA 77');
+  assert.equal(stored.dynamics.standardEnvelope, undefined);
+  const oldClient = await f.service.update(model.id, 'standard', { ...eb65, port: 50012 }, stored.revision, undefined, signal());
+  assert.equal(oldClient.settings!.standard.standardEnvelope, 'zlq_eb90');
+  const invalid = { ...eb65, standardEnvelope: 'eb90' };
+  await assert.rejects(f.service.check(model.id, 'standard', invalid, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
+  await assert.rejects(f.service.check(model.id, 'dynamics', dms, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
+  const file = path.join(model.root, '.vtsuite', 'communications.json');
+  await writeFile(file, JSON.stringify({ ...stored, standard: invalid }));
+  await assert.rejects(f.service.snapshot(model.id, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
+});
+
+test('a fresh standard interface uses ZLQ, dynamics stays raw and port changes preserve both', async t => {
+  const f = await fixture(t), model = await f.model('新型号');
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  assert.equal(initial.standard.wrapStandard, true);
+  assert.equal(initial.standard.standardEnvelope, 'zlq_eb90');
+  assert.equal(initial.standard.mode, 'simulation');
+  assert.equal(initial.dynamics.wrapStandard, false);
+  assert.equal(initial.dynamics.standardEnvelope, undefined);
+  const changed = await f.service.update(model.id, 'standard', { port: 51234 }, initial.revision, undefined, signal());
+  assert.equal(changed.status, 'OK');
+  assert.deepEqual(changed.settings!.standard, { ...initial.standard, port: 51234 });
+  assert.deepEqual(changed.settings!.dynamics, initial.dynamics);
+});
+
+test('existing standard targets retain their previous layout until explicitly migrated and reviewed', async t => {
+  const f = await fixture(t), model = await f.model('原接口');
+  const existing = { ...standard, mode: 'real', wrapStandard: true, standardPrefix: 'CAFE' };
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: existing }] });
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  assert.deepEqual(initial.standard, existing);
+  const oldReview = await f.service.review(model.id, 'standard', existing, initial.revision, signal());
+  const migration = { ...existing, standardEnvelope: 'zlq_eb90' };
+  const rejected = await f.service.update(model.id, 'standard', migration, initial.revision, oldReview.bindingMessage, signal());
+  assert.equal(rejected.status, 'HUMAN_APPROVAL_REQUIRED');
+  assert.deepEqual((await f.service.snapshot(model.id, signal()))!.standard, existing);
+  const reviewed = await f.service.review(model.id, 'standard', migration, initial.revision, signal());
+  const saved = await f.service.update(model.id, 'standard', migration, initial.revision, reviewed.bindingMessage, signal());
+  assert.equal(saved.status, 'OK');
+  assert.deepEqual(saved.settings!.standard, migration);
+});
+
+test('named interfaces retain the two built-ins, validate the selected family and bind real approval to a specific name', async t => {
+  const f = await fixture(t), model = await f.model('接口路由');
+  f.legacy.set(model.id, { interfaces: [] });
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  const route = { ...initial.standard, interfaceId: randomUUID(), interfaceName: '主控 B', port: 51402,
+    standardEnvelope: 'dms_eb90' as const };
+  const create = await f.service.update(model.id, 'standard', route, initial.revision, undefined, signal());
+  assert.equal(create.status, 'OK');
+  const revision = create.settings!.revision;
+  assert.deepEqual((await f.service.snapshot(model.id, signal()))!.routes, [route]);
+  assert.deepEqual(create.settings!.standard, initial.standard);
+  assert.deepEqual(create.settings!.dynamics, initial.dynamics);
+  const check = (patch: object) => f.service.check(model.id, 'standard', { ...route, ...patch }, signal());
+  await assert.rejects(check({ interfaceId: randomUUID() }), (error: any) => error.status === 'INVALID_INTERFACE');
+  await assert.rejects(check({ host: '192.0.2.1' }), (error: any) => error.status === 'SIMULATION_TARGET_REQUIRED');
+  await assert.rejects(check({ targetType: 'dynamics' }), (error: any) => error.status === 'INVALID_INTERFACE');
+  await assert.rejects(check({ port: 65536 }), (error: any) => error.status === 'INVALID_INTERFACE');
+  const real = { ...route, mode: 'real' };
+  const review = await f.service.review(model.id, 'standard', real, revision, signal());
+  const changed = await f.service.update(model.id, 'standard', { ...real, interfaceName: '主控 A' }, revision, review.bindingMessage, signal());
+  assert.equal(changed.status, 'HUMAN_APPROVAL_REQUIRED');
+  const extra = { ...initial.dynamics, interfaceId: randomUUID(), interfaceName: '动力学 B', port: 51403 };
+  const updated = await f.service.update(model.id, 'dynamics', extra, revision, undefined, signal());
+  assert.deepEqual(updated.settings!.routes, [route, extra]);
+  await assert.rejects(f.service.removeRoute(model.id, route.interfaceId, revision, signal()), (err: any) => err.status === 'VERSION_CONFLICT');
+  await assert.rejects(f.service.removeRoute(model.id, 'missing', updated.settings!.revision, signal()), (err: any) => err.status === 'INVALID_INTERFACE');
+  const after = await f.service.removeRoute(model.id, route.interfaceId, updated.settings!.revision, signal());
+  assert.deepEqual(after.settings!.routes, [extra]);
+  assert.deepEqual(after.settings!.standard, initial.standard);
+  assert.deepEqual(after.settings!.dynamics, initial.dynamics);
+});
+
+test('pending actions retain a named interface and refuse stale, disabled or missing targets', async () => {
+  const bin = { status: 'OK', resourceId:'a', file:{name:'a',size:3}, payloadHash:'sha',
+    metadata:{targetType:'standard',payloadSemantics:'command_payload'} };
+  const original = pendingBin('m', 'a', bin);
+  assert.deepEqual(pendingInput(original), { resourceId:'a', expectedVersion:'sha' });
+  const row = { ...original, interfaceId:randomUUID(), interfaceRevision:'v1', interfaceName:'主控 B' };
+  assert.deepEqual(pendingInput(row), { resourceId:'a', expectedVersion:'sha', interfaceId:row.interfaceId, interfaceRevision:'v1' });
+  assert.equal(pendingStep(row).interface_id, row.interfaceId);
+  assert.equal(pendingStep(row).interface_name, row.interfaceName);
+  const check = (patch: object) => validatePending(row, 'm', async method =>
+    method === 'tc.interface.describe' ? {status:'OK', configuration:{ interfaceId:row.interfaceId, interfaceName:row.interfaceName,
+      targetType:'standard', revision:'v1', enabled:true, ...patch }} : bin);
+  await check({});
+  for (const patch of [{enabled:false},{interfaceId:undefined},{revision:'v2'},{targetType:'dynamics'}]) {
+    await assert.rejects(check(patch), /接口已变化/);
+  }
+});
+
+test('the communication form derives the legacy mode directly from the target', async () => {
+  const { modeForTarget } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  for (const address of ['127.0.0.1', '127.0.1.9', '::1', '0:0:0:0:0:0:0:1'])
+    assert.equal(modeForTarget(address), 'simulation');
+  for (const address of ['192.0.2.1', '10.0.0.1', '2001:db8::7', '127.0.0.1.example', '127.0.0.999'])
+    assert.equal(modeForTarget(address), 'real');
+});
+
+test('a deleted default stays disabled after reload until an explicit restore and cannot redirect to a named target', async t => {
+  const f = await fixture(t), model = await f.model('默认接口');
+  const base = (await f.service.get(model.id, signal())).settings!;
+  const custom = { ...base.standard, interfaceId: randomUUID(), interfaceName: '独立线路', port: 54701 };
+  const named = (await f.service.update(model.id, 'standard', custom, base.revision, undefined, signal())).settings!;
+  const edited = (await f.service.update(model.id, 'standard', { ...base.standard, port: 51421, interfaceName: '旧标准' },
+    named.revision, undefined, signal())).settings!;
+  assert.equal((await f.service.snapshot(model.id,signal()))!.standard.interfaceName, '旧标准');
+  await assert.rejects(f.service.check(model.id, 'dynamics', { ...edited.dynamics, interfaceName: '独立线路' }, signal()),
+    (e: any) => e.status === 'INVALID_INTERFACE');
+  const first = (await f.service.removeRoute(model.id,'standard',edited.revision,signal())).settings!;
+  const both = (await f.service.removeRoute(model.id,'dynamics',first.revision,signal())).settings!;
+  const read = (await f.service.get(model.id, signal())).settings!;
+  assert.deepEqual(read, both);
+  assert.deepEqual(read.routes, [custom]);
+  for (const endpoint of [read.standard,read.dynamics]) {
+    assert.equal(endpoint.deleted,true);
+    assert.equal(endpoint.enabled,false);
+  }
+  assert.equal(JSON.stringify(read).includes('51421'), false);
+  await assert.rejects(f.service.update(model.id, 'standard', base.standard, both.revision, undefined, signal()),
+    (e: any) => e.status === 'INVALID_INTERFACE');
+  const restored = await f.service.update(model.id,'standard',{...base.standard, restoreDefault:true},both.revision,undefined,signal());
+  assert.deepEqual(restored.settings!.standard,base.standard);
+  assert.equal(restored.settings!.dynamics.deleted,true);
+});
+
+test('single save preserves the endpoint state and node without a profile switch', async t => {
+  const { newInterface, saveInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('自定义接口');
+  let settings = (await f.service.get(model.id, signal())).settings!;
+  const testNodes = ['VXWORKBB','VXWORK','VXWORKB','VXWORKC'] as const;
+  for (const node of testNodes) {
+    const draft = newInterface(randomUUID());
+    assert.equal(draft.enabled, true);
+    assert.equal(draft.port, 0);
+    assert.equal(draft.host, '');
+    assert.equal(draft.interfaceName, '');
+    assert.equal(draft.controlNode, undefined);
+    const input = { ...draft, interfaceName:'测试 '+node, host:'192.0.2.1', port:54500, enabled:node!=='VXWORKB',
+      controlNode:node, standardEnvelope:'sunwise_control' as const, wrapStandard:true };
+    const calls:string[] = [];
+    const saved = await saveInterface(async (operation,args) => {
+      calls.push(operation);
+      assert.equal(args.modelId,model.id);
+      assert.equal(args.expectedRevision,settings.revision);
+      assert.equal(args.targetType,'standard');
+      assert.deepEqual(args.configuration,{...input,mode:'real'});
+      if (operation === 'communication.review') {
+        const reviewed = await f.service.review(model.id,'standard',args.configuration,settings.revision,signal());
+        assert.equal(reviewed.status,'REVIEW_REQUIRED');
+        assert.equal(reviewed.configuration?.controlNode,node);
+        const wrong = { ...input, mode:'real', controlNode:node === 'VXWORK' ? 'VXWORKC' : 'VXWORK' };
+        const stale = await f.service.update(model.id,'standard',wrong,settings.revision,reviewed.bindingMessage,signal());
+        assert.equal(stale.status,'HUMAN_APPROVAL_REQUIRED');
+        return reviewed;
+      }
+      return f.service.update(model.id,'standard',args.configuration,settings.revision,args.bindingMessage,signal());
+    }, model.id, input, settings.revision, false);
+    assert.deepEqual(calls,['communication.review','communication.update']);
+    assert.equal(saved.status,'OK');
+    assert.equal('realSendingAllowed' in saved, false);
+    settings = (await f.service.get(model.id,signal())).settings!;
+    assert.equal(settings.routes!.at(-1)!.enabled,input.enabled);
+  }
+  const snapshot = await f.service.snapshot(model.id,signal());
+  assert.deepEqual(snapshot!.routes!.map(r=>r.controlNode),testNodes);
+  for (const update of [{controlNode:'unknown'},{wrapStandard:false},{completeDatagramOnly:true}])
+    await assert.rejects(f.service.check(model.id,'standard',{...settings.routes![0],...update},signal()),
+      (e:any)=>e.status==='INVALID_ENVELOPE');
+});
+
+test('legacy complete-only routes accept an explicit VX node and envelope selection', async t => {
+  const f = await fixture(t), model = await f.model('旧版');
+  const base = (await f.service.get(model.id,signal())).settings!;
+  const old = {...standard, interfaceId:randomUUID(), interfaceName:'原前置站',completeDatagramOnly:true};
+  const prev = (await f.service.update(model.id,'standard',old,base.revision,undefined,signal())).settings!;
+  assert.equal(prev.routes![0].completeDatagramOnly,true);
+  const {completeDatagramOnly: _, ...fields} = old;
+  const changed = {...fields,standardEnvelope:'sunwise_control',wrapStandard:true};
+  await assert.rejects(f.service.check(model.id,'standard',changed,signal()),(e:any)=>e.status==='INVALID_ENVELOPE');
+  const next = (await f.service.update(model.id,'standard',{...changed,controlNode:'VXWORK'},prev.revision,undefined,signal())).settings!;
+  assert.equal(next.routes![0].completeDatagramOnly,undefined);
+  assert.equal(next.routes![0].controlNode,'VXWORK');
+  assert.equal(next.routes![0].interfaceId,old.interfaceId);
+});
+
+test('manual framing keeps unindexed BIN defaults on the selected VX interface only', async t => {
+  const f = await fixture(t), model = await f.model('手动封装');
+  const base = (await f.service.get(model.id,signal())).settings!;
+  const route = {...standard, interfaceId:randomUUID(), interfaceName:'通道 A', completeDatagramOnly:true};
+  const prev = (await f.service.update(model.id,'standard',route,base.revision,undefined,signal())).settings!;
+  const {completeDatagramOnly: _, ...fields} = route;
+  const raw = {...fields,standardEnvelope:'eb65'};
+  const direct = (await f.service.update(model.id,'standard',raw,prev.revision,undefined,signal())).settings!;
+  assert.equal(direct.routes![0].completeDatagramOnly,undefined);
+  const controlDefaults = { function_id:0, interface_id:65535, unit_id:255, split_994:false };
+  const vx = {...fields,standardEnvelope:'sunwise_control',controlNode:'VXWORK',wrapStandard:true};
+  for (const invalid of [{function_id:null},{interface_id:65536},{unit_id:-1},{unit_id:1.5},{split_994:1}])
+    await assert.rejects(f.service.check(model.id,'standard',{...vx,controlDefaults:{...controlDefaults,...invalid}},signal()),
+      (e:any)=>e.status==='INVALID_ENVELOPE');
+  const withDefaults = (await f.service.update(model.id,'standard',{...vx,controlDefaults},direct.revision,undefined,signal())).settings!;
+  assert.deepEqual((await f.service.snapshot(model.id,signal()))?.routes![0].controlDefaults,controlDefaults);
+  const cleared = (await f.service.update(model.id,'standard',vx,withDefaults.revision,undefined,signal())).settings!;
+  assert.equal(cleared.routes![0].controlDefaults,undefined);
+  const normal = (await f.service.update(model.id,'standard',raw,cleared.revision,undefined,signal())).settings!;
+  assert.equal(normal.routes![0].controlNode,undefined);
+  assert.equal(normal.routes![0].wrapStandard,false);
+});
+
+test('a failed settings validation cannot submit the configuration or change the active revision', async () => {
+  const { newInterface, saveInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const input = {...newInterface(randomUUID()), interfaceName:'通道', host:'192.0.2.3', port:31000};
+  for (const result of [{status:'VERSION_CONFLICT'}, {status:'REVIEW_REQUIRED',bindingMessage:''}]) {
+    const calls:string[] = [];
+    await assert.rejects(saveInterface(async operation => {
+      calls.push(operation);
+      return result;
+    },'m',input,'r1',false));
+    assert.deepEqual(calls,['communication.review']);
+  }
+});
+
+test('control endpoint import is additive, idempotent on re-selection, and publishes one revision or none', async t => {
+  const { planControlImport, importControlRoutes } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('换机导入');
+  const initial = (await f.service.get(model.id, signal())).settings!;
+  const nodes = ['VXWORK','VXWORKBB','VXWORKB','VXWORKC'];
+  const text = '\uFEFF' + JSON.stringify({
+    legacy_main_control_endpoints: Object.fromEntries(nodes.map((node, i) => [node, {
+      name: '标准接口', host: '192.0.2.' + (i + 1), port: 45000, enabled: false, interfaceId: 'ignore',
+    }])), realSendingAllowed: true,
+  });
+  for (const bad of ['{}','{','[]',text.replace('VXWORK','OTHER'),text.replace('45000','70000')])
+    assert.throws(() => planControlImport(bad, initial));
+  const plan = planControlImport(text, initial);
+  assert.equal(plan.length, 4);
+  assert.ok(plan.every(entry => entry.route.controlSplit994 === true));
+  assert.equal(planControlImport(text.replace('"port":45000', '"port":45000,"split_994":false'), initial)[0].route.controlSplit994, false);
+  assert.throws(() => planControlImport(text.replace('"port":45000', '"port":45000,"split_994":1'), initial));
+  assert.equal(new Set(plan.map(r => r.route.interfaceName)).size, 4);
+  const result = await importControlRoutes(async (operation, args) => {
+    assert.equal(args.expectedRevision, initial.revision);
+    if (operation === 'communication.review')
+      return f.service.review(model.id,'standard',args.configuration,initial.revision,signal());
+    assert.equal(operation, 'communication.importControlRoutes');
+    const changed = structuredClone(args.entries) as any[];
+    changed[3].configuration.port++;
+    const rejected = await f.service.importControlRoutes(model.id,changed,initial.revision,signal());
+    assert.equal(rejected.status, 'HUMAN_APPROVAL_REQUIRED');
+    assert.deepEqual(await f.service.snapshot(model.id,signal()), initial);
+    const saved = await f.service.importControlRoutes(model.id,args.entries,initial.revision,signal());
+    const stale = await f.service.importControlRoutes(model.id,args.entries,initial.revision,signal());
+    assert.equal(stale.status,'VERSION_CONFLICT');
+    await assert.rejects(f.service.importControlRoutes(model.id,args.entries,saved.settings!.revision,signal()),
+      (e: any) => e.status === 'INVALID_INTERFACE');
+    return saved;
+  },model.id,plan,initial.revision);
+  const after = (await f.service.snapshot(model.id,signal()))!;
+  assert.equal(result.status,'OK');
+  assert.equal('realSendingAllowed' in result, false);
+  assert.notEqual(after.revision,initial.revision);
+  assert.deepEqual(after.standard,initial.standard);
+  assert.deepEqual(after.dynamics,initial.dynamics);
+  assert.deepEqual(after.routes?.map(r => r.controlNode), nodes);
+  assert.ok(after.routes?.every(r => r.enabled && r.mode === 'real' && r.standardEnvelope === 'sunwise_control'));
+  assert.ok(planControlImport(text, after).every(r => !r.selected && r.status === '已存在'));
+  assert.equal(planControlImport(text.replace('45000','46000'),after)[0].status,'地址冲突');
+  after.routes![1].enabled = false;
+  assert.equal(planControlImport(text,after)[1].status,'已停用');
+});
+
+test('VX splitting belongs to the route independently of the three command defaults', async t => {
+  const f = await fixture(t), model = await f.model('主控分帧');
+  const base = (await f.service.get(model.id,signal())).settings!;
+  const vx = { ...standard, interfaceId: randomUUID(), interfaceName: 'VX',
+    standardEnvelope: 'sunwise_control', controlNode: 'VXWORK', wrapStandard: true };
+  const defaults = { function_id: 15, interface_id: 0, unit_id: 255 };
+  const update = async (raw: unknown, revision: string) =>
+    (await f.service.update(model.id,'standard',raw,revision,undefined,signal())).settings!;
+  const legacy = await update(vx, base.revision);
+  assert.equal(legacy.routes![0].controlSplit994, undefined);
+  for (const invalid of [0, 1, null, 'true'])
+    await assert.rejects(f.service.check(model.id,'standard',{ ...vx, controlSplit994: invalid },signal()),
+      (e:any) => e.status === 'INVALID_ENVELOPE');
+  const split = await update({ ...vx, controlSplit994: true }, legacy.revision);
+  assert.equal(split.routes![0].controlSplit994, true);
+  assert.equal(split.routes![0].controlDefaults, undefined);
+  const single = await update({ ...vx, controlSplit994: false, controlDefaults: defaults }, split.revision);
+  assert.deepEqual((await f.service.snapshot(model.id, signal()))?.routes![0].controlDefaults, defaults);
+  assert.equal(single.routes![0].controlSplit994, false);
+  const raw = { ...standard, interfaceId: vx.interfaceId, interfaceName: 'VX', standardEnvelope: 'eb65' };
+  await assert.rejects(f.service.check(model.id,'standard',{ ...raw, controlSplit994: false },signal()),
+    (e:any) => e.status === 'INVALID_ENVELOPE');
+  const direct = await update(raw, single.revision);
+  assert.equal(direct.routes![0].controlSplit994, undefined);
+  assert.equal(direct.routes![0].controlDefaults, undefined);
 });

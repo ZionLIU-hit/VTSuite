@@ -19,6 +19,7 @@
 #include <map>
 #include <queue>
 #include <tuple>
+#include <utility>
 
 namespace VtmHistory::CompactObservationData {
 namespace {
@@ -339,22 +340,27 @@ void create(QSqlDatabase& db)
         "CREATE INDEX compact_block_sequence ON compact_block(last_sequence,variable_key)"));
 }
 
-QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateVariables)
+QVector<Block> packSegments(std::span<const std::span<const Observation>> parts,const QSet<qint64>& stateVariables,qsizetype maxSamples,bool compress)
 {
-    std::map<std::tuple<qint64,qint64,qint64>,QVector<Observation>> groups;
-    for (const auto& row:rows) groups[{row.variable,row.domain,floorDiv(row.timeNs,cellWidth)}].append(row);
+    // The caller pins the input segments. Sort references and materialize
+    // only one codec-sized block at a time, never a second full write batch.
+    std::map<std::tuple<qint64,qint64,qint64>,QVector<const Observation*>> groups;
+    for (auto rows:parts) for (const auto& row:rows) groups[{row.variable,row.domain,floorDiv(row.timeNs,cellWidth)}].append(&row);
     QVector<Block> blocks;
+    blocks.reserve(qsizetype(groups.size()));
+    QVector<Observation> scratch;
+    scratch.reserve(maxSamples);
     for (auto& [key,group]:groups) {
-        std::sort(group.begin(),group.end(),[](const auto& a,const auto& b){return orderKey(a,false)<orderKey(b,false);});
+        std::sort(group.begin(),group.end(),[](const auto* a,const auto* b){return orderKey(*a,false)<orderKey(*b,false);});
         for (qsizetype pos=0;pos<group.size();) {
-            const auto& first=group[pos];
+            const auto& first=*group[pos];
             Block block;
             std::tie(block.variable,block.domain,block.cell)=key;
             block.firstTime=first.timeNs;
             block.firstSequence=block.lastSequence=first.sequence;
             qsizetype end=pos,payloadBytes=0;
-            while (end<group.size() && end-pos<CompactObservationCodec::maxSamples) {
-                const auto& row=group[end];
+            while (end<group.size() && end-pos<maxSamples) {
+                const auto& row=*group[end];
                 const auto bytes=64+row.raw.array.size()+row.engineering.array.size();
                 if (end>pos && payloadBytes+bytes>CompactObservationCodec::targetPayloadBytes) break;
                 payloadBytes+=bytes;
@@ -367,10 +373,15 @@ QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateV
                 }
                 ++end;
             }
-            const std::span selected(group.constData()+pos,size_t(end-pos));
+            std::span<const Observation> selected(&first,1);
+            if (end-pos>1) {
+                scratch.clear();
+                for (auto i=pos;i<end;++i) scratch.append(*group[i]);
+                selected={scratch.constData(),size_t(scratch.size())};
+            }
             block.samples=end-pos;
-            block.payload=CompactObservationCodec::encode(selected);
-            block.summary=makeSummary(selected,stateVariables.contains(first.variable));
+            block.payload=CompactObservationCodec::encode(selected,compress);
+            if (compress) block.summary=makeSummary(selected,stateVariables.contains(first.variable));
             blocks.append(std::move(block));
             pos=end;
         }
@@ -380,6 +391,16 @@ QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateV
                std::tie(b.cell,b.variable,b.firstTime,b.domain,b.firstSequence);
     });
     return blocks;
+}
+
+QVector<Block> packLimited(std::span<const Observation> rows,const QSet<qint64>& states,qsizetype maxSamples)
+{
+    return packSegments(std::span(&rows,1),states,maxSamples);
+}
+
+QVector<Block> pack(std::span<const Observation> rows,const QSet<qint64>& stateVariables)
+{
+    return packLimited(rows,stateVariables,CompactObservationCodec::maxSamples);
 }
 
 void write(QSqlDatabase& db, const QVector<Block>& blocks, qint64& inserted, qint64& bytes)
@@ -403,10 +424,85 @@ void write(QSqlDatabase& db, const QVector<Block>& blocks, qint64& inserted, qin
         query.bindValue(10,block.summary);
         query.bindValue(11,block.payload);
         HistorySql::exec(query);
+        if (query.numRowsAffected()!=1)
+            HistorySql::fail(QStringLiteral("Compact observation block was not written"));
         query.finish();
         inserted+=block.samples;
         bytes+=block.payload.size()+block.summary.size();
     }
+}
+
+// Keep the live commit cadence: this is a pointer to durable rows, never a
+// buffer of uncommitted data. Bound the repack work even on dense streams.
+bool RecentBlocks::due() const
+{
+    return batches>=32 || samples>=98304 || lastId-firstId>=32767 || bytes>=4*1024*1024;
+}
+
+void RecentBlocks::record(qint64 last,qint64 count,qint64 rows,qint64 storageBytes)
+{
+    const qint64 first=last-count+1;
+    if (first!=lastId+1) *this={};
+    if (!batches) firstId=first;
+    lastId=last;
+    ++batches;
+    samples+=rows;
+    bytes+=storageBytes;
+}
+
+QVector<Block> RecentBlocks::repack(QSqlDatabase& db,const QSet<qint64>& states) const
+{
+    if (batches<2 || bytes>8*1024*1024 || samples>160000) return {};
+    const qint64 count=lastId-firstId+1;
+    // Already dense enough. In particular, don't fragment long blocks from replay.
+    if (samples>=count*16) return {};
+    QVector<Observation> rows;
+    rows.reserve(samples);
+    QSqlQuery q(db);
+    q.setForwardOnly(true);
+    HistorySql::prepare(q,QStringLiteral(
+        "SELECT block_id,samples,payload FROM compact_block WHERE block_id BETWEEN ? AND ? ORDER BY block_id"));
+    q.addBindValue(firstId);
+    q.addBindValue(lastId);
+    HistorySql::exec(q);
+    qint64 expected=firstId;
+    qint64 arrayBytes=0;
+    while (q.next()) {
+        if (q.value(0).toLongLong()!=expected++) return {};
+        auto part=CompactObservationCodec::decode(q.value(2).toByteArray());
+        if (part.size()!=q.value(1).toLongLong() || part.size()>samples-rows.size()) return {};
+        // Highly compressible arrays can be much larger than the encoded run.
+        for (const auto& row:std::as_const(part))
+            arrayBytes+=row.raw.array.size()+row.engineering.array.size();
+        if (arrayBytes>8*1024*1024) return {};
+        rows.append(std::move(part));
+    }
+    checkQuery(q);
+    if (expected!=lastId+1 || rows.size()!=samples) return {};
+    // Keep a bounded amount of decoding for a narrowly clipped time range.
+    auto result=packLimited(rows,states,64);
+    if (result.size()*4>count*3) return {};
+    qint64 packed=0;
+    for (const auto& block:result) packed+=block.payload.size()+block.summary.size();
+    if (packed>=bytes) return {};
+    return result;
+}
+
+void RecentBlocks::replace(QSqlDatabase& db,const QVector<Block>& blocks) const
+{
+    // Called with the exclusive writer lease and inside one IMMEDIATE transaction.
+    // Only the physical representation changes. Never touch coverage or coverage gaps.
+    QSqlQuery q(db);
+    HistorySql::prepare(q,QStringLiteral("DELETE FROM compact_block WHERE block_id BETWEEN ? AND ?"));
+    q.addBindValue(firstId);
+    q.addBindValue(lastId);
+    HistorySql::exec(q);
+    if (q.numRowsAffected()!=lastId-firstId+1)
+        HistorySql::fail(QStringLiteral("Compact observation block range changed during repack"));
+    qint64 inserted=0,size=0;
+    write(db,blocks,inserted,size);
+    if (inserted!=samples)
+        HistorySql::fail(QStringLiteral("Observation count changed during repack"));
 }
 
 QVector<Observation> removeCommittedDuplicates(QSqlDatabase& db,std::span<const Observation> rows,qint64 durableSequence)
@@ -466,24 +562,54 @@ std::unique_ptr<ObservationCursor> cursor(QSqlDatabase& db,const ReadRequest& re
 
 bool visitPlot(QSqlDatabase& db,const ReadRequest& request,const SimplePlot::Window& window,
     const std::atomic_bool& cancel,PlotObservationScan& stats,
-    const std::function<bool(const Observation&,bool)>& visitor)
+    const std::function<bool(const Observation&,bool)>& visitor,
+    std::span<QSqlDatabase* const> overlappingFiles)
 {
     if (request.variables.size()!=1 || request.productionTime || !request.timeRanges.isEmpty() ||
         (window.preserveTransitions && !window.state) ||
         request.fromNs!=window.fromNs || request.toNs!=window.toNs) return false;
     if (!validRequest(request)) return true;
 
+    // A plot reads block IDs first, then the selected payloads. Keep this
+    // SQLite statement on its first row until the last payload has been read,
+    // even when the directory cursor has already reached SQLITE_DONE.
+    auto snapshot=HistorySql::sql(db,QStringLiteral("SELECT 1 FROM compact_block LIMIT 1"));
+    if (!snapshot.next()) {
+        checkQuery(snapshot);
+        if (overlappingFiles.empty()) return true;
+    }
+
     using TimeSequence = std::pair<qint64,qint64>;
     using Interval = std::pair<qint64,qint64>;
     using Intervals = QVector<Interval>;
     Intervals commonGaps;
-    QHash<qint64,Intervals> domainGaps;
+    QHash<qint64,Intervals> domainGaps,overlaps;
+    // Late arrivals can interleave a block's samples, changing state
+    // transitions or splitting a run. Keep the original pixel grid and
+    // require detail only for intersecting cells of the same domain.
+    for (auto* file:overlappingFiles) {
+        QSqlQuery bounds(*file);
+        selectBlocks(bounds,request,QStringLiteral(
+            "domain_key,min(first_time),max(last_time),count(*),sum(samples),sum(length(payload))"),
+            QStringLiteral(" GROUP BY time_cell,domain_key"));
+        while (bounds.next()) {
+            if (cancel.load(std::memory_order_relaxed)) return true;
+            overlaps[bounds.value(0).toLongLong()].append(
+                {bounds.value(1).toLongLong(),bounds.value(2).toLongLong()});
+            stats.blocks+=bounds.value(3).toLongLong();
+            stats.decodedTypedRows+=bounds.value(4).toLongLong();
+            stats.payloadBytes+=bounds.value(5).toLongLong();
+        }
+        checkQuery(bounds);
+    }
     if (window.preserveContinuity) {
         for (const auto& gap : window.gaps) {
             if (gap.fromNs>=gap.toNs) continue;
             auto& intervals=gap.domain ? domainGaps[*gap.domain] : commonGaps;
             intervals.append({gap.fromNs,gap.toNs});
         }
+    }
+    if (!commonGaps.isEmpty() || !domainGaps.isEmpty() || !overlaps.isEmpty()) {
         const auto merge=[](Intervals& intervals) {
             std::sort(intervals.begin(),intervals.end());
             qsizetype used=0;
@@ -497,6 +623,7 @@ bool visitPlot(QSqlDatabase& db,const ReadRequest& request,const SimplePlot::Win
         };
         merge(commonGaps);
         for (auto& intervals : domainGaps) merge(intervals);
+        for (auto& intervals : overlaps) merge(intervals);
     }
     const auto touchesGap=[](const Intervals& intervals,qint64 from,qint64 to) {
         const auto next=std::lower_bound(intervals.cbegin(),intervals.cend(),from,
@@ -546,6 +673,8 @@ bool visitPlot(QSqlDatabase& db,const ReadRequest& request,const SimplePlot::Win
         if (block.from<request.fromNs || block.to>request.toNs) return Detail::TimeBoundary;
         if (block.first<=request.lowerSequenceExclusive || block.last>request.upperSequence)
             return Detail::SequenceBoundary;
+        const auto other=overlaps.constFind(block.domain);
+        if (other!=overlaps.cend() && touchesGap(other.value(),block.from,block.to)) return Detail::Overlap;
         const auto domain=domainGaps.constFind(block.domain);
         if (touchesGap(commonGaps,block.from,block.to) ||
             (domain!=domainGaps.cend() && touchesGap(domain.value(),block.from,block.to))) return Detail::Gap;
@@ -779,6 +908,33 @@ bool visitPairedBlocks(QSqlDatabase& db,const HistorySqliteCancellation& driver,
     }
     checkQuery(blocks);
     return true;
+}
+
+// A tooltip has the complete packet identity. Avoid a sorted page cursor
+// and its heap, and skip blocks that cannot contain this sequence.
+std::optional<Observation> readExact(QSqlDatabase& db,const ReadRequest& request,const ObservationPageKey& key)
+{
+    if (request.variables.size()!=1 || key.sequence<=request.lowerSequenceExclusive ||
+        key.sequence>request.upperSequence || key.timeNs<request.fromNs || key.timeNs>request.toNs) return {};
+    auto scoped=request;
+    scoped.fromNs=scoped.toNs=key.timeNs;
+    scoped.lowerSequenceExclusive=key.sequence-1;
+    scoped.upperSequence=key.sequence;
+    QSqlQuery q(db);
+    selectBlocks(q,scoped,QStringLiteral("payload"));
+    std::optional<Observation> result;
+    while (q.next()) {
+        const auto rows=CompactObservationCodec::decode(q.value(0).toByteArray());
+        for (const auto& row:rows) {
+            if (row.sequence!=key.sequence || row.logical!=key.logical ||
+                orderTime(row,request.productionTime)!=key.timeNs || !included(row,request)) continue;
+            if (key.ordinal) {
+                if (row.ordinal==*key.ordinal) return row;
+            } else if (!result || row.ordinal<result->ordinal) result=row;
+        }
+    }
+    checkQuery(q);
+    return result;
 }
 
 bool hasSamples(QSqlDatabase& db,const ReadRequest& request,const std::atomic_bool& cancel)

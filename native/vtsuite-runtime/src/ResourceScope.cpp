@@ -9,6 +9,11 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSet>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <QTimeZone>
+#include <QScopeGuard>
+#endif
 namespace vtsuite {
 static void relativeCheck(const QString& relative) {
   require(!QDir::isAbsolutePath(relative) && !relative.contains('\\') && !relative.contains(':') && !relative.contains(QChar(0)), "OUTSIDE_REGISTERED_SCOPE", "资源相对路径无效。");
@@ -59,6 +64,201 @@ QString ResourceScope::resolveKind(const QString& rid, const QString& kind, bool
   require(registeredKind == kind, "RESOURCE_KIND_MISMATCH", kind == "tc_protocol" ? "该资料未登记为遥控协议，不能使用遥控协议 API。" : kind == "tm_protocol" ? "该资料未登记为遥测协议，请先在型号库设置资料用途。" : "该资料未登记为指令库，请先在型号库设置资料用途。");
   return actual;
 }
+static QJsonObject listedMetadata(const QString& actual, const QString& kind, QJsonObject metadata,
+                                 const QJsonObject& owner, const QString& root) {
+  const auto ownerKind = owner.value("resourceKind").toString("unspecified");
+  if (ownerKind == "conflict" || (!kind.isEmpty() && ownerKind != kind)) return {};
+  const auto ownerId = owner.value("id").toString(); if (ownerId.isEmpty()) return {};
+  const auto relative = owner.value("type") == "directory" ? QDir(root).relativeFilePath(actual) : QString();
+  if (metadata.isEmpty()) metadata = fileMetadata(actual);
+  metadata["resourceId"] = ResourceScope::id(ownerId, relative); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
+  return metadata;
+}
+
+QJsonObject ResourceScope::registeredMetadata(const QString& actual, const QString& kind, QJsonObject metadata) const {
+  const auto owner = effectiveSource(actual);
+  return listedMetadata(actual, kind, std::move(metadata), owner,
+                        owner.isEmpty() ? QString{} : checkedSourceRoot(owner));
+}
+
+// Resolve persisted references in the current scope, without recursively
+// traversing unrelated resources or returning any unrequested files.
+QJsonArray ResourceScope::registeredFiles(const QJsonArray& ids, const QStringList& extensions,
+    const QString& selectedSource, qint64 deadline, const QString& kind) const {
+  QJsonArray result;
+  QSet<QString> seen;
+  QString root;
+#ifdef Q_OS_WIN
+  // Batch dense sets of open BINs by their *resolved* parent. Query just
+  // this directory, cap scans on unrelated large folders, and retain only
+  // requested leaves. No cache survives a list request or feeds a read/send.
+  struct LeafStat {
+    DWORD attributes;
+    quint64 size;
+    qint64 millis;
+    explicit LeafStat(const WIN32_FIND_DATAW& data)
+        : attributes(data.dwFileAttributes),
+          size((quint64(data.nFileSizeHigh) << 32) | data.nFileSizeLow),
+          millis(((quint64(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime) / 10000) {}
+  };
+  struct Parent {
+    QString path;
+    QSet<QString> names;
+    QHash<QString, LeafStat> listed;
+  };
+  QHash<QString, Parent> parents;
+  struct Leaf { QString parentId, name; };
+  QList<Leaf> leaves(ids.size());
+  for (qsizetype i = 0; i < ids.size(); ++i) {
+    RequestGuard::checkpoint();
+    require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
+    try {
+      const auto [sid, relative] = decode(ids.at(i).toString());
+      const auto split = relative.lastIndexOf('/');
+      const auto name = relative.mid(split + 1);
+      if (name.contains('*') || name.contains('?') || !name.endsWith(".bin", Qt::CaseInsensitive)) continue;
+      const auto parentId = id(sid, split < 0 ? QString() : relative.left(split));
+      parents[parentId].names.insert(name);
+      leaves[i] = {parentId, name};
+    } catch (const RuntimeError& error) {
+      if (error.code == "REQUEST_CANCELLED" || error.code == "REQUEST_TIMEOUT") throw;
+    }
+  }
+  const auto scanParent = [&](Parent& parent) {
+    if (parent.names.size() < 8) return;
+    const auto pattern = QDir::toNativeSeparators(QDir(parent.path).filePath("*.bin"));
+    WIN32_FIND_DATAW data{};
+    const auto handle = FindFirstFileExW(reinterpret_cast<LPCWSTR>(pattern.utf16()), FindExInfoBasic,
+                                        &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (handle == INVALID_HANDLE_VALUE) return;
+    const auto cleanup = qScopeGuard([&] { FindClose(handle); });
+    auto remaining = parent.names.size() * 3;
+    do {
+      RequestGuard::checkpoint();
+      const auto name = QString::fromWCharArray(data.cFileName);
+      if (parent.names.contains(name)) parent.listed.insert(name, LeafStat(data));
+    } while (--remaining && parent.listed.size() < parent.names.size() && FindNextFileW(handle, &data));
+  };
+  // Validate shared ancestors once each. Only use this shortcut for real
+  // directory entries with matching long names. Alias and long-path cases
+  // retain the canonical resolver; every reparse point is rejected.
+  QHash<QString, QString> directories;
+  const auto checkedParent = [&](const QString& parentId) -> QString {
+    const auto [sid, relative] = decode(parentId);
+    const auto owner = source(sid);
+    require(owner.value("type") == "directory", "DIRECTORY_REQUIRED", "BIN 需要有效的登记目录。");
+    QString path = checkedSourceRoot(owner);
+    if (relative.isEmpty()) return path;
+    for (const auto& part : relative.split('/')) {
+      require(!part.contains('*') && !part.contains('?'), "OUTSIDE_REGISTERED_SCOPE", "资源相对路径无效。");
+      const auto next = QDir(path).filePath(part);
+      const auto checked = directories.constFind(next);
+      if (checked != directories.cend()) { path = *checked; continue; }
+      WIN32_FIND_DATAW data{};
+      const auto native = QDir::toNativeSeparators(next);
+      const auto handle = FindFirstFileW(reinterpret_cast<LPCWSTR>(native.utf16()), &data);
+      if (handle != INVALID_HANDLE_VALUE) FindClose(handle);
+      if (handle == INVALID_HANDLE_VALUE || part.compare(QString::fromWCharArray(data.cFileName), Qt::CaseInsensitive)) {
+        const auto resolved = resolve(parentId, true);
+        require(QFileInfo(resolved).isDir(), "DIRECTORY_REQUIRED", "BIN 需要有效的登记目录。");
+        return resolved;
+      }
+      require((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+              !(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT),
+              "OUTSIDE_REGISTERED_SCOPE", "BIN 需要真实的登记目录。");
+      path = QDir(path).filePath(QString::fromWCharArray(data.cFileName));
+      directories.insert(next, path);
+    }
+    return path;
+  };
+  const auto listedFile = [&](const QString& rid, const Leaf& leafKey, QJsonObject& info) -> QString {
+    RequestGuard::checkpoint();
+    const auto& [parentId, name] = leafKey;
+    if (parentId.isEmpty()) return resolve(rid);
+    auto& parent = parents[parentId];
+    if (parent.path.isEmpty()) {
+      parent.path = checkedParent(parentId);
+      scanParent(parent);
+    }
+    auto found = parent.listed.constFind(name);
+    const QDir dir(parent.path);
+    QString leaf = name;
+    if (found == parent.listed.cend()) {
+      WIN32_FIND_DATAW data{};
+      // Sparse sets, case/short-name aliases and truncated scans still get
+      // an exact lookup under the same authorization checks.
+      const auto path = QDir::toNativeSeparators(dir.filePath(name));
+      const HANDLE handle = FindFirstFileW(reinterpret_cast<LPCWSTR>(path.utf16()), &data);
+      if (handle == INVALID_HANDLE_VALUE) {
+        if (path.size() >= MAX_PATH) return resolve(rid);
+        return {};
+      }
+      FindClose(handle);
+      leaf = QString::fromWCharArray(data.cFileName);
+      if (leaf.compare(name, Qt::CaseInsensitive) != 0) return resolve(rid);
+      found = parent.listed.insert(leaf, LeafStat(data));
+    }
+    if (found->attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+    const auto actual = dir.filePath(leaf);
+    info = {{"name",leaf}, {"path",actual}, {"size",double(found->size)}, {"exists",true},
+            {"modifiedAt", QDateTime::fromMSecsSinceEpoch(found->millis - 11644473600000LL, QTimeZone::UTC).toString(Qt::ISODateWithMs)},
+            {"integrityState","NOT_VERIFIED"}};
+    return actual;
+  };
+#endif
+  // Siblings share a directory owner except for explicit file registrations.
+  // Keep the normal most-specific-source and conflicting-kind checks for those.
+  QSet<QString> fileRoots;
+  for (const auto& entry : sources) {
+    const auto candidate = entry.toObject();
+    if (candidate.value("type") != "file") continue;
+    try { fileRoots.insert(checkedSourceRoot(candidate).toCaseFolded()); }
+    catch (const RuntimeError&) { /* Offline source. */ }
+  }
+  QHash<QString, QJsonObject> directoryOwners;
+  bool directory = false;
+  if (!selectedSource.isEmpty()) {
+    const auto selected = source(selectedSource);
+    if (selected.value("resourceKind") != kind) return result;
+    root = checkedSourceRoot(selected);
+    directory = selected.value("type") == "directory";
+  }
+  for (qsizetype i = 0; i < ids.size(); ++i) {
+    const auto value = ids.at(i);
+    require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
+    try {
+      QJsonObject info;
+#ifdef Q_OS_WIN
+      const auto actual = listedFile(value.toString(), leaves.at(i), info);
+      if (actual.isEmpty()) continue;
+#else
+      const auto actual = resolve(value.toString());
+#endif
+      const auto key = actual.toCaseFolded();
+      if (seen.contains(key) || !extensions.contains(QFileInfo(actual).suffix().toLower())) continue;
+      if (!root.isEmpty() && root.compare(actual, Qt::CaseInsensitive) != 0) {
+        const auto relative = QDir(root).relativeFilePath(actual);
+        if (!directory || relative == ".." || relative.startsWith("../") || QDir::isAbsolutePath(relative)) continue;
+      }
+      const auto parent = QFileInfo(actual).path();
+      QJsonObject owner;
+      if (fileRoots.contains(key)) owner = effectiveSource(actual);
+      else {
+        if (!directoryOwners.contains(parent)) directoryOwners.insert(parent, effectiveSource(parent));
+        owner = directoryOwners.value(parent);
+      }
+      if (owner.isEmpty()) continue;
+      const auto metadata = listedMetadata(actual, kind, std::move(info), owner, checkedSourceRoot(owner));
+      if (metadata.isEmpty()) continue;
+      seen.insert(key);
+      result.append(metadata);
+    } catch (const RuntimeError& error) {
+      if (error.code == "REQUEST_CANCELLED" || error.code == "REQUEST_TIMEOUT") throw;
+      // Offline or unregistered files stay persisted but are not actionable.
+    }
+  }
+  return result;
+}
 QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory, const QString& kind) const {
   QJsonArray result; QSet<QString> seen; int visited = 0;
   for (const auto& value : sources) {
@@ -66,15 +266,18 @@ QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString
     if (!kind.isEmpty() && s.value("resourceKind").toString("unspecified") != kind) continue;
     QString root; try { root = checkedSourceRoot(s); } catch (const RuntimeError&) { continue; }
     QList<QPair<QString, int>> directories;
-    auto append = [&](const QString& file, const QString&) {
+    auto append = [&](const QString& file, const QFileInfo& listed) {
       if (!extensions.contains(QFileInfo(file).suffix().toLower())) return;
-      const auto actual = QFileInfo(file).canonicalFilePath(), key = actual.toCaseFolded();
+      // QDirIterator starts from a canonical directory, never follows
+      // symlinks, and supplies real leaf names for regular BIN entries.
+      const bool snapshot = kind == "command_library" && listed.isFile();
+      const auto actual = snapshot ? file : QFileInfo(file).canonicalFilePath(), key = actual.toCaseFolded();
       if (seen.contains(key)) return;
-      const auto owner = effectiveSource(actual); const auto ownerKind = owner.value("resourceKind").toString("unspecified");
-      if (ownerKind == "conflict" || (!kind.isEmpty() && ownerKind != kind)) return;
-      const auto ownerId = owner.value("id").toString(); if (ownerId.isEmpty()) return;
-      const auto relative = owner.value("type") == "directory" ? QDir(checkedSourceRoot(owner)).relativeFilePath(actual) : QString();
-      auto metadata = fileMetadata(actual); metadata["resourceId"] = id(ownerId, relative); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
+      QJsonObject info;
+      if (snapshot) info = {{"name",listed.fileName()}, {"path",actual}, {"size",double(listed.size())},
+          {"modifiedAt",listed.lastModified().toUTC().toString(Qt::ISODateWithMs)}, {"exists",true}, {"integrityState","NOT_VERIFIED"}};
+      const auto metadata = registeredMetadata(actual, kind, std::move(info));
+      if (metadata.isEmpty()) return;
       seen.insert(key); result.append(metadata);
     };
     if (s.value("type") == "file") { append(root, {}); continue; }
@@ -85,7 +288,7 @@ QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString
       while (entries.hasNext()) { entries.next(); const auto f = entries.fileInfo();
         require(++visited <= 10000, "RESOURCE_LIST_LIMIT", "资源超过 10000 项，请指定来源或子目录。"); require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
         if (f.isSymLink() || f.isJunction()) continue;
-        if (f.isDir()) { if (!kind.isEmpty() && effectiveSource(f.canonicalFilePath()).value("resourceKind").toString("unspecified") != kind) continue; directories.append({f.absoluteFilePath(), depth + 1}); } else append(f.absoluteFilePath(), QDir(root).relativeFilePath(f.absoluteFilePath()));
+        if (f.isDir()) { if (!kind.isEmpty() && effectiveSource(f.canonicalFilePath()).value("resourceKind").toString("unspecified") != kind) continue; directories.append({f.absoluteFilePath(), depth + 1}); } else append(f.absoluteFilePath(), f);
       }
     }
   }

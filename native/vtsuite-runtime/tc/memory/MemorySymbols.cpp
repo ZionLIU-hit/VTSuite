@@ -1,3 +1,4 @@
+#include "core/SearchMatcher.h"
 #include "memory/MemorySymbols.h"
 #include "memory/DwarfParser.h"
 #include "core/OperationControl.h"
@@ -1253,7 +1254,18 @@ void MemorySymbolService::adoptAddressOperations(QList<MemoryOperation> operatio
     for (auto &operation : operations_) { operation.firmwareSha256.clear(); operation.symbolId = 0; }
 }
 
-QList<SymbolDescriptor> MemorySymbolService::searchSymbols(const QString &query, bool fuzzy) const { const QString needle = query.trimmed().toCaseFolded(); QList<SymbolDescriptor> result; if (needle.isEmpty()) return result; for (const auto &symbol : symbols_) { const QString haystack = (symbol.name + " " + symbol.qualifiedName + " " + symbol.typeName + " " + symbol.sourceFile).toCaseFolded(); if (fuzzy ? haystack.contains(needle) : haystack == needle) result.append(symbol); } return result; }
+QList<SymbolDescriptor> MemorySymbolService::searchSymbols(const QString &query, bool fuzzy) const {
+    const vtsuite::SearchMatcher matches(query);
+    QList<SymbolDescriptor> result;
+    if (matches.empty()) return result;
+    const auto exact = fuzzy ? QString() : query.trimmed().toCaseFolded();
+    for (const auto &symbol : symbols_) {
+        if (fuzzy ? matches({symbol.name, symbol.qualifiedName, symbol.typeName, symbol.sourceFile})
+                  : (symbol.name + " " + symbol.qualifiedName + " " + symbol.typeName + " " + symbol.sourceFile).toCaseFolded() == exact)
+            result.append(symbol);
+    }
+    return result;
+}
 
 bool MemorySymbolService::addWriteOperation(qint64 symbolId, QString *error) {
     if (!hasFirmware()) { if (error) *error = "固件未加载"; return false; }
@@ -1407,6 +1419,23 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateCommandsForType(const
         }
         return {};
     }
+    if (writeCommand->usesZlqMemoryLayout()) {
+        QJsonArray blocks;
+        for (const auto &op : operations_) {
+            if (op.operationType != MemoryOperationType::Write) continue;
+            if (blocks.size() >= 255) {
+                if (error) *error = QStringLiteral("ZLQ 单包最多支持 255 个内存块，请分批选择");
+                return {};
+            }
+            // One scalar stays one block, even for 64-bit values. The firmware
+            // encoder has already converted the data into target byte order.
+            blocks.append(QJsonObject{{"address", QString::number(op.resolvedAddress, 16)},
+                                      {"data", QString::fromLatin1(op.encodedData.toHex())}});
+        }
+        auto params = commandParams(*writeCommand, {});
+        params["__vtc_memory_blocks"] = blocks;
+        return {{writeCommand->commandId, params, QStringLiteral("ZLQ 内存修改：%1 块").arg(blocks.size())}};
+    }
     QList<GeneratedMemoryCommand> result;
     {
         const FieldDefinition *countField = findRole(*writeCommand, "write_count");
@@ -1541,6 +1570,9 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateBatchDumpCommands(
             return fail(index, QStringLiteral("变量 %1 尚未准备完成").arg(operation.symbolName));
         if (operation.dumpLength == 0)
             return fail(index, QStringLiteral("变量 %1 的下卸长度必须大于 0").arg(operation.symbolName));
+        if (dumpCommand->usesZlqMemoryLayout()
+            && (operation.dumpLength > 32767 || (!explicitAddressMode_ && operation.dumpLength > operation.symbolSize)))
+            return fail(index, QStringLiteral("ZLQ 下卸长度不能超过变量大小或 32767 字节"));
         if (operation.resolvedAddress < minimumAddress
             || operation.resolvedAddress > maximumAddress)
             return fail(index, QStringLiteral("变量 %1 的下卸地址超出 TCKR17 协议字段范围")
@@ -1566,7 +1598,7 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateBatchDumpCommands(
     // adjacent selections whose address ranges overlap or touch are merged;
     // a later low-address selection therefore remains a later physical BIN.
     for (const auto &source : sourceRanges) {
-        if (mergedRanges.isEmpty()
+        if (dumpCommand->usesZlqMemoryLayout() || mergedRanges.isEmpty()
             || source.start > mergedRanges.last().end
             || source.end < mergedRanges.last().start) {
             mergedRanges.append({source.start, source.end, {source}});

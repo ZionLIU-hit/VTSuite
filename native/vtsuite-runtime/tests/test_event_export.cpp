@@ -7,6 +7,7 @@
 #include <QMap>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QSqlQuery>
 #include <atomic>
 #include <memory>
 using namespace vtsuite;
@@ -20,6 +21,72 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void cancelledBeforeAuthorizationIsNotASend() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.filePath("runtime"));
+    const QJsonObject requested{{"modelId","m"},{"requestId","first"},{"type","tc.send.requested"},{"status","PENDING_AUTH"}};
+    events.append(requested);
+    QCOMPARE(events.query("m", {}).value("events").toArray().size(), 1);
+    QSqlQuery q(events.database());
+    QVERIFY(q.exec("INSERT INTO send_requests VALUES('first','m','CANCELLED','{}')"));
+    events.invalidatePendingSend("m");
+    const auto empty = events.query("m", {});
+    QCOMPARE(empty.value("cancelRevision").toInt(), 1);
+    QCOMPARE(empty.value("events").toArray().size(), 0);
+    events.append({{"modelId","m"},{"requestId","first"},{"type","tc.send.cancelled"},{"status","CANCELLED"}});
+    events.append({{"modelId","m"},{"requestId","second"},{"type","tc.send.failed"},{"status","LOCAL_SEND_FAILED"}});
+    events.append({{"modelId","m"},{"requestId","third"},{"type","tc.send.authorization"},{"status","AUTH_REJECTED"}});
+    const auto page = events.query("m", {{"category","send"},{"limit",1}}).value("events").toArray();
+    QCOMPARE(page.size(), 1);
+    QCOMPARE(page.first().toObject().value("requestId").toString(), QString("second"));
+    const auto scope = makeScope("m", temp.path(), temp.path(), temp.path());
+    const auto result = events.exportEvents("m", {{"category","send"}, {"destination", QJsonObject{{"sourceId","data-source"}}},
+                                               {"fileName","commands.jsonl"}}, scope);
+    QCOMPARE(result.value("count").toInt(), 2);
+    QFile file(result.value("path").toString());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(!file.readAll().contains("first"));
+  }
+
+  void separateDisplayBoundariesDoNotEraseEvents() {
+    QTemporaryDir temp;
+    EventStore events(temp.filePath("runtime"));
+    const QJsonObject sends{{"category","send"},{"sendOnly",true}};
+    const QJsonObject all{{"category","business"}};
+    const auto count = [&](QJsonObject filter) { return events.query("m", filter).value("events").toArray().size(); };
+    const QJsonObject sent{{"modelId","m"},{"type","tc.send.udpWritten"},{"status","LOCAL_UDP_WRITTEN"}};
+    events.append(sent);
+    events.clearDisplay("m");
+    QCOMPARE(count(sends), 1);
+    QCOMPARE(count(all), 0);
+    events.append(sent);
+    events.clearDisplay("m", true);
+    QCOMPARE(count(sends), 0);
+    QCOMPARE(count(all), 1);
+    events.append(sent);
+    QCOMPARE(count(sends), 1);
+    QCOMPARE(count(all), 2);
+    QCOMPARE(count({{"category","send"},{"includeCleared",true}}), 3);
+  }
+
+  void sendListShowsBoundedCommandPreviewWithOriginalDetail() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.filePath("runtime"));
+    const auto code = QStringLiteral("AF ").repeated(32) + "01";
+    const QJsonObject details{{"commandId", "C1"}, {"commandName", "Test"}, {"hex", "11 " + code}, {"commandHex", code}};
+    const auto original = events.append({{"modelId", "model-a"}, {"type", "tc.send.udpWritten"},
+      {"status", "LOCAL_UDP_WRITTEN"}, {"details", details}});
+    const auto page = events.query("model-a", {{"category", "send"}});
+    const auto row = page.value("events").toArray().first().toObject();
+    const auto preview = row.value("details").toObject();
+    QVERIFY(row.value("detailsDeferred").toBool());
+    QCOMPARE(preview.value("commandHexPreview").toString(), code.left(95));
+    QVERIFY(preview.value("commandHexTruncated").toBool());
+    QVERIFY(!preview.contains("commandHex") && !preview.contains("hex"));
+    QCOMPARE(events.describe("model-a",original.value("eventId").toString()).value("details").toObject(), details);
+  }
   void classifiesLegacyRowsByEventTypeInPagesAndExport() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -39,13 +106,16 @@ private slots:
     add("runtime.stopped", "error");
     add("tm.recording.failed", "error");
     add("tc.protocol.loaded", "warning");
-    const QStringList business{"tc.send.requested","tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed"};
+    add("test.run.started", "info", "EXECUTE");
+    add("test.run.abnormal", "warning", "ALARM");
+    add("test.run.finished", "warning", "FAIL");
+    const QStringList business{"tc.send.requested","tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed","test.run.abnormal"};
     const QMap<QString, QStringList> expected = {
       {"all", business}, {"business", business},
       {"send", {"tc.send.requested","tc.send.uncertain"}},
       {"verdict", {"tm.verdict.alarm_started"}},
-      {"alert", {"tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed"}},
-      {"diagnostic", {"runtime.recovered","runtime.started","ipc.reconnected","plugin.loaded","runtime.stopped","tc.protocol.loaded"}}
+      {"alert", {"tc.send.uncertain","tm.verdict.alarm_started","tm.source.interrupted","tm.recording.failed","test.run.abnormal"}},
+      {"diagnostic", {"runtime.recovered","runtime.started","ipc.reconnected","plugin.loaded","runtime.stopped","tc.protocol.loaded","test.run.started","test.run.finished"}}
     };
     const auto types = [](const QJsonArray& rows) {
       QStringList result;

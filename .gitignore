@@ -9,3 +9,22 @@ artifacts/
 .env*
 catalog.json
 catalog.json.*
+
+# Local model workspaces, exported libraries and desktop deliveries
+/models/
+/型号库/
+/resources/
+/release/
+/LocalConversion/
+.vtsuite/
+.observations-v2/
+command_catalog.json
+bin-settings.json
+VTSuite-interfaces.json
+*.bin
+*.aout
+*.a.out
+*.xlsx
+*.sqlite
+*.sqlite-*
+*.sqlite.parts/

@@ -1,0 +1,56 @@
+/* Launch settings stay compact. The actual destinations belong to each command. */
+.vt-test-dialog.vt-launch { width: min(596px, calc(100vw - 24px)); }
+.vt-launch > header h2 { font-size: 1.1em; }
+.vt-launch .vt-test-dialog-body { padding-block: 0; }
+.vt-launch-heading {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  padding-block: 9px; font-variant-numeric: tabular-nums;
+}
+.vt-launch-heading > strong { overflow-wrap: anywhere; }
+.vt-launch-heading > span, .vt-launch-timing summary span { color: var(--vt-test-muted); font-size: .94em; }
+.vt-launch-selection { display: flex; gap: 5px; margin-left: auto; }
+.vt-launch .vt-test-step-checks { padding: 2px 0; max-height: min(38vh, 300px); border-block: 1px solid var(--vt-test-line); }
+.vt-launch .vt-test-step-checks .vt-test-check { padding: 5px 3px; cursor: pointer; overflow-wrap: anywhere; }
+.vt-launch .vt-test-step-checks .vt-test-check:hover { background: var(--vt-test-selection); }
+.vt-launch-issue { display: flex; align-items: center; justify-content: space-between; }
+.vt-launch-issue button { flex: none; }
+.vt-launch .vt-test-check:has(input[aria-invalid="true"]) {
+  color: var(--vt-test-bad); background: color-mix(in srgb, var(--vt-test-bad) 6%, transparent);
+}
+.vt-launch .vt-test-step-index { min-width: 1.2em; text-align: right; color: var(--vt-test-muted); }
+.vt-launch .vt-test-form-grid { align-items: center; padding-block: 3px 9px; }
+.vt-launch-timing { padding-block: 7px; }
+.vt-launch-timing summary { cursor: pointer; color: var(--vt-test-muted); width: fit-content; }
+.vt-launch-timing summary span { margin-left: 12px; }
+.vt-launch-timing .vt-test-form-grid { padding-block: 7px 0; }
+.vt-launch-timing .vt-test-field { display: grid; grid-template-columns: auto minmax(0, 114px); align-items: center; }
+.vt-launch-timing small { grid-column: 1 / -1; }
+.vt-launch-preview:not(:empty) { padding-bottom: 8px; }
+.vt-launch-preview .vt-test-inline-alert button { margin-left: 6px; }
+.vt-launch-commands { margin: 0; padding: 0; list-style: none; container: commands / inline-size; }
+.vt-launch-commands li {
+  display: grid; grid-template-columns: 1.8em minmax(0, 1fr) 19em 3.7em;
+  align-items: baseline; gap: 3px 7px; padding: 7px 0; border-top: 1px solid var(--vt-test-line); overflow-wrap: anywhere;
+}
+.vt-launch-ordinal { color: var(--vt-test-muted); text-align: center; }
+.vt-launch-endpoint { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; font-size: .92em; color: var(--vt-test-muted); }
+.vt-launch-endpoint > span:nth-child(2) { color: var(--vt-test-text); font-variant-numeric: tabular-nums; }
+.vt-launch-endpoint > b { font-weight: 500; }
+.vt-launch-endpoint > b[data-physical="true"] { color: var(--vt-test-warn); font-weight: 650; }
+.vt-launch-commands details { display: contents; }
+.vt-launch-commands summary { grid-column: 4; grid-row: 1; text-align: right; color: var(--vt-test-accent); cursor: pointer; font-size: .9em; }
+.vt-launch-commands details::details-content { grid-column: 2 / -1; min-width: 0; }
+.vt-launch-commands code, .vt-launch-commands small { display: block; grid-column: 2 / -1; }
+.vt-launch-commands code {
+  max-height: 9em; overflow: auto; word-break: break-all; white-space: pre-wrap;
+  background: var(--vt-test-panel); padding: 4px 7px;
+}
+@container commands (max-width: 485px) {
+  .vt-launch-commands li { grid-template-columns: 1.8em minmax(0, 1fr) 3.7em; }
+  .vt-launch-commands summary { grid-column: 3; }
+  .vt-launch-endpoint { grid-column: 2 / -1; }
+}
+@media (max-width: 555px) {
+  .vt-launch .vt-test-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .vt-launch .vt-test-field > input { min-width: 0; }
+}

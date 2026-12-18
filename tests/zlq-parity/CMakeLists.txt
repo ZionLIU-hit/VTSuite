@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.21)
+project(VTSuiteWireParity LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Network Sql)
+add_subdirectory(../../native/vtsuite-runtime runtime EXCLUDE_FROM_ALL)
+add_executable(vtsuite_wire_preview preview.cpp)
+target_link_libraries(vtsuite_wire_preview PRIVATE vtsuite_runtime_core)

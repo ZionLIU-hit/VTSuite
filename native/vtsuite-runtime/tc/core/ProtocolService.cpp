@@ -1,4 +1,5 @@
 #include "core/ProtocolService.h"
+#include "core/ProtocolTemplates.h"
 
 #include "io/LegacyProtocolXmlImporter.h"
 #include "io/BlockTemplateXmlImporter.h"
@@ -35,6 +36,13 @@ int fieldWidth(const FieldDefinition &field) {
 }
 
 QString commandLayout(const CommandDefinition &command) {
+    if (command.usesZlqMemoryLayout()) {
+        if (command.fixedLength) return QString::number(command.fixedLengthBytes);
+        if (command.generatorType == "memory_dump") return QStringLiteral("26");
+        return command.metadata.value("pad_payload_to_even").toBool()
+            ? QStringLiteral("16 + 1 + Σ(8 + 数据长度) + 补偶 + 2")
+            : QStringLiteral("16 + 1 + Σ(8 + 数据长度) + 2");
+    }
     int length = 0;
     if (command.generatorType == QStringLiteral("memory_write")) {
         int count = 0;
@@ -74,12 +82,15 @@ QString ProtocolService::normalizeId(const QString &value) {
 }
 
 QJsonObject ProtocolService::summary(const CommandDefinition &command) {
-    return {{"command_id", command.commandId}, {"name", command.name},
+    QJsonObject result{{"command_id", command.commandId}, {"name", command.name},
             {"description", command.description}, {"category", command.category},
             {"risk_level", command.riskLevel}, {"target_type", command.targetType},
             {"generator_type", command.generatorType}, {"enabled", command.enabled},
             {"packet_type", QString("0x%1").arg(command.packetType, 2, 16, QLatin1Char('0')).toUpper()},
             {"effective_length", commandLayout(command)}};
+    if (command.metadata.value("parameter_injection").toBool()) result["specialKind"] = "parameter_injection";
+    else if (command.metadata.value("telemetry_replacement").toBool()) result["specialKind"] = "telemetry_replacement";
+    return result;
 }
 
 bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *commands,
@@ -89,7 +100,10 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
     if (warnings) warnings->clear();
 
     QJsonArray definitions;
-    if (input.value(QStringLiteral("definition")).isObject()) definitions.append(input.value(QStringLiteral("definition")));
+    bool vtcCatalog = false;
+    if (input.value("schema_version") == "1.2" && input.contains("instances")) {
+        if (!protocol_templates::unpack(input, definitions, error)) return false;
+    } else if (input.value(QStringLiteral("definition")).isObject()) definitions.append(input.value(QStringLiteral("definition")));
     else if (input.value(QStringLiteral("commands")).isArray()) definitions = input.value(QStringLiteral("commands")).toArray();
     else if (input.value(QStringLiteral("command")).isObject()) definitions.append(input.value(QStringLiteral("command")));
     else if (input.value(QStringLiteral("path")).isString()) {
@@ -129,8 +143,16 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
             return false;
         }
         const auto root = document.object();
-        definitions = root.value(QStringLiteral("commands")).isArray()
-            ? root.value(QStringLiteral("commands")).toArray() : QJsonArray{root};
+        // VTC 2.1 catalogs emit E1 on all ZLQ dumps. The standalone
+        // VTSuite protocol schema is 1.1 and keeps the explicit layout flag.
+        vtcCatalog = root.value("schema_version") == "2.1" && root.value("logical_commands").isArray()
+            && root.value("resources").isArray();
+        if (root.value("schema_version") == "1.2" && (root.contains("instances") || root.contains("templates"))) {
+            if (!protocol_templates::unpack(root, definitions, error)) return false;
+        } else {
+            definitions = root.value(QStringLiteral("commands")).isArray()
+                ? root.value(QStringLiteral("commands")).toArray() : QJsonArray{root};
+        }
     } else {
         if (error) *error = QStringLiteral("需要 definition、commands 或 path");
         return false;
@@ -145,6 +167,9 @@ bool ProtocolService::parse(const QJsonObject &input, QList<CommandDefinition> *
             if (error) *error = QStringLiteral("协议[%1] 无效：%2").arg(i).arg(itemError);
             return false;
         }
+        if (vtcCatalog && command.packetFormat == QLatin1String(CcsdsPusPacketFormat)
+            && command.generatorType == "memory_dump" && !command.metadata.contains("zlq_memory_layout"))
+            command.metadata["zlq_memory_layout"] = true;
         commands->append(command);
     }
     return true;
@@ -441,12 +466,19 @@ bool ProtocolService::exportCatalog(const QList<CommandDefinition> &commands,
     } else if (normalized == QStringLiteral("xml")) {
         bytes = canonicalXml(commands);
     } else if (normalized == QStringLiteral("legacy_xml") || normalized == QStringLiteral("commandsets")) {
+        for (const auto &command : commands) {
+            if (command.packetFormat == QStringLiteral("custom")) {
+                if (error) *error = QStringLiteral("旧版 XML 不支持自定义协议，请导出为标准 XML 或 JSON。");
+                return false;
+            }
+        }
         bytes = legacyXml(commands);
     } else if (normalized == QStringLiteral("json")) {
         QJsonArray array;
         for (const auto &command : commands) array.append(CommandCatalog::toJson(command));
-        bytes = QJsonDocument(QJsonObject{{"schema_version", "1.1"}, {"commands", array}})
-                    .toJson(QJsonDocument::Indented);
+        QJsonObject root;
+        if (!protocol_templates::write(array, &root, error)) return false;
+        bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
     } else {
         if (error) *error = QStringLiteral("format 必须为 json、xml 或 docx");
         return false;
@@ -546,6 +578,12 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
         xml.writeTextElement(QStringLiteral("PacketType"), QString("0x%1").arg(command.packetType, 2, 16, QLatin1Char('0')).toUpper());
         xml.writeTextElement(QStringLiteral("IncludeHeader"), command.includeHeader ? QStringLiteral("true") : QStringLiteral("false"));
         xml.writeTextElement(QStringLiteral("AutoReserve"), command.autoReserve ? QStringLiteral("true") : QStringLiteral("false"));
+        const bool extended = command.packetFormat == QLatin1String(CcsdsPusPacketFormat)
+            || command.packetFormat == QStringLiteral("sunwise_control")
+            || command.packetFormat == QStringLiteral("custom");
+        if (extended) xml.writeTextElement(QStringLiteral("PacketFormat"), command.packetFormat);
+        if (!command.metadata.isEmpty())
+            xml.writeTextElement(QStringLiteral("Metadata"), QString::fromUtf8(QJsonDocument(command.metadata).toJson(QJsonDocument::Compact)));
         xml.writeTextElement(QStringLiteral("LengthMode"), command.generatorType == QStringLiteral("memory_write")
             ? (command.fixedLength ? QStringLiteral("fixed_count") : QStringLiteral("dynamic"))
             : (command.fixedLength ? QStringLiteral("fixed_bytes") : QStringLiteral("dynamic")));
@@ -563,6 +601,18 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
             xml.writeAttribute(QStringLiteral("input_mode"), field.inputMode);
             xml.writeAttribute(QStringLiteral("input_type"), resolvedInputDataType(field));
             xml.writeAttribute(QStringLiteral("output_type"), resolvedOutputDataType(field));
+            if (extended) {
+                xml.writeAttribute(QStringLiteral("required"), field.required ? QStringLiteral("true") : QStringLiteral("false"));
+                if (!field.packetRole.isEmpty()) {
+                    xml.writeAttribute(QStringLiteral("packet_role"), field.packetRole);
+                    xml.writeAttribute(QStringLiteral("packet_bit_offset"), QString::number(field.packetBitOffset));
+                    xml.writeAttribute(QStringLiteral("packet_bit_width"), QString::number(field.packetBitWidth));
+                    xml.writeAttribute(QStringLiteral("packet_field_automatic"), field.packetFieldAutomatic ? QStringLiteral("true") : QStringLiteral("false"));
+                    xml.writeAttribute(QStringLiteral("packet_fixed_value_configured"), field.packetFixedValueConfigured ? QStringLiteral("true") : QStringLiteral("false"));
+                    if (field.packetInitialValueConfigured)
+                        xml.writeAttribute(QStringLiteral("packet_initial_value_configured"), QStringLiteral("true"));
+                }
+            }
             if (!qFuzzyCompare(field.scale, 1.0)) xml.writeAttribute(QStringLiteral("scale"), QString::number(field.scale, 'g', 17));
             if (!qFuzzyIsNull(field.offset)) xml.writeAttribute(QStringLiteral("offset"), QString::number(field.offset, 'g', 17));
             xml.writeTextElement(QStringLiteral("Description"), resolvedRemark(field));
@@ -574,7 +624,8 @@ QByteArray ProtocolService::canonicalXml(const QList<CommandDefinition> &command
                 xml.writeTextElement(QStringLiteral("InputOptions"), QString::fromUtf8(QJsonDocument(inputOptions).toJson(QJsonDocument::Compact)));
             if (!field.bitItems.isEmpty())
                 xml.writeTextElement(QStringLiteral("BitItems"), QString::fromUtf8(QJsonDocument(field.bitItems).toJson(QJsonDocument::Compact)));
-            if (resolvedInputDataType(field) == QStringLiteral("校验和"))
+            if (resolvedInputDataType(field) == QStringLiteral("校验和")
+                || field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum))
                 xml.writeTextElement(QStringLiteral("Checksum"), QString::fromUtf8(QJsonDocument(QJsonObject{
                     {QStringLiteral("algorithm"), field.checksum.algorithm},
                     {QStringLiteral("start_field"), field.checksum.startField},
@@ -637,6 +688,15 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
             else if (tag == QStringLiteral("PacketType")) command.packetType = quint8(xml.readElementText().trimmed().toUInt(nullptr, 0));
             else if (tag == QStringLiteral("IncludeHeader")) command.includeHeader = xml.readElementText().trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
             else if (tag == QStringLiteral("AutoReserve")) command.autoReserve = xml.readElementText().trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
+            else if (tag == QStringLiteral("PacketFormat")) command.packetFormat = xml.readElementText().trimmed().toLower();
+            else if (tag == QStringLiteral("Metadata")) {
+                const auto document = QJsonDocument::fromJson(xml.readElementText().toUtf8());
+                if (!document.isObject()) {
+                    if (error) *error = QStringLiteral("协议 Metadata 必须为 JSON 对象");
+                    return false;
+                }
+                command.metadata = document.object();
+            }
             else if (tag == QStringLiteral("LengthMode")) {
                 const QString mode = xml.readElementText().trimmed().toLower();
                 command.fixedLength = mode == QStringLiteral("fixed_count") || mode == QStringLiteral("fixed") || mode == QStringLiteral("fixed_bytes");
@@ -668,6 +728,16 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
                     if (field.inputMode.isEmpty()) field.inputMode = QStringLiteral("parameter");
                     field.inputType = canonicalInputDataType(attributes.value(QStringLiteral("input_type")).toString());
                     field.outputType = canonicalOutputDataType(attributes.value(QStringLiteral("output_type")).toString());
+                    if (attributes.hasAttribute(QStringLiteral("required")))
+                        field.required = attributes.value(QStringLiteral("required")) == QStringLiteral("true");
+                    if (attributes.hasAttribute(QStringLiteral("packet_role"))) {
+                        field.packetRole = attributes.value(QStringLiteral("packet_role")).toString();
+                        field.packetBitOffset = attributes.value(QStringLiteral("packet_bit_offset")).toInt();
+                        field.packetBitWidth = attributes.value(QStringLiteral("packet_bit_width")).toInt();
+                        field.packetFieldAutomatic = attributes.value(QStringLiteral("packet_field_automatic")) == QStringLiteral("true");
+                        field.packetFixedValueConfigured = attributes.value(QStringLiteral("packet_fixed_value_configured")) == QStringLiteral("true");
+                        field.packetInitialValueConfigured = attributes.value(QStringLiteral("packet_initial_value_configured")) == QStringLiteral("true");
+                    }
                     if (attributes.hasAttribute(QStringLiteral("scale"))) field.scale = attributes.value(QStringLiteral("scale")).toDouble();
                     if (attributes.hasAttribute(QStringLiteral("offset"))) field.offset = attributes.value(QStringLiteral("offset")).toDouble();
                     while (xml.readNextStartElement()) {
@@ -709,6 +779,11 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
                         ? QStringLiteral("原码") : QStringLiteral("值");
                     if (field.outputType.isEmpty()) field.outputType = resolvedOutputDataType(field);
                     field.remark = field.description;
+                    if (!field.packetRole.isEmpty() && !field.packetInitialValueConfigured
+                        && (field.inputMode != QStringLiteral("fixed") || !field.packetFixedValueConfigured)) {
+                        field.inputValue = QJsonValue(QJsonValue::Undefined);
+                        field.outputValue = QJsonValue(QJsonValue::Undefined);
+                    }
                     if (field.inputMode == QStringLiteral("fixed"))
                         field.fixedValue = field.inputValue.isUndefined() ? field.outputValue : field.inputValue;
                     command.fields.append(field);
@@ -725,7 +800,7 @@ bool ProtocolService::parseCanonicalXml(const QString &path, QList<CommandDefini
         if (command.packetControl.size() != 2) command.packetControl = QByteArray::fromHex("C000");
         if (!command.targetType.isEmpty() && command.targetType != QStringLiteral("standard")
             && command.targetType != QStringLiteral("dynamics")) command.targetType = QStringLiteral("standard");
-        command.checksumBytes = command.includeHeader ? 1 : 4;
+        command.checksumBytes = command.packetFormat == QStringLiteral("custom") ? 0 : (command.includeHeader ? 1 : 4);
         if (command.generatorType.isEmpty()) command.generatorType = QStringLiteral("normal");
         commands->append(command);
     }

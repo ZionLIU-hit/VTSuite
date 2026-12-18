@@ -16,7 +16,7 @@ const identity = (telemetryId: string, sequence: number, timeNs: string) => ({
   observationOrdinal: 0, timeNs, segment: '0', clockDomain: 'clock-1',
 });
 
-test('XYZ default camera and tick/title font match the VTM plot defaults', async () => {
+test('XYZ preserves the VTM camera and history tick, title and legend fonts are enlarged', async () => {
   const settings = defaultPlotSettings('xyz', []);
   settings.view3d = { azimuth: 37, elevation: 28, zoom: 1.35 };
   assert.deepEqual(initialHistoryPlotCamera(settings), {
@@ -24,8 +24,36 @@ test('XYZ default camera and tick/title font match the VTM plot defaults', async
   });
   assert.deepEqual(initialHistoryPlotCamera(), { yaw: Math.PI / 4, pitch: 28 * Math.PI / 180, zoom: 1 });
   const styles = await readFile(new URL('../packages/vtsuite-history/src/history-plot.css', import.meta.url), 'utf8');
-  assert.match(styles, /font:\s*11pt\s+"Microsoft YaHei UI"/);
-  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*13px;/);
+  assert.match(styles, /\.vh-plot-svg\s*\{[^}]*font:\s*16px\s+"Microsoft YaHei UI"/);
+  assert.match(styles, /\.vh-plot-legend button\s*\{[^}]*font:\s*16px\//);
+  assert.match(styles, /\.vh-plot-legend small\s*\{[^}]*font-size:\s*14px;/);
+  assert.match(styles, /\.vh-xyz-axis-title,\s*\.vh-xyz-axis-tick-label\s*\{\s*font-size:\s*15px;/);
+});
+
+test('history time charts reserve room for axis titles and collapse the legend in narrow panels', () => {
+  const refs = Array.from({ length: 6 }, (_, i) => ({ sourceId: 'S', packetId: 'P', telemetryId: 'T' + i }));
+  const settings = defaultPlotSettings('time', refs);
+  settings.axes.x.label = '接收时间';
+  settings.axes.left.label = '温度';
+  settings.axes.right.label = '电压';
+  settings.series[1]!.axis = 'right';
+  const start = BigInt(new Date(2025, 11, 30, 12, 0).getTime()) * 1_000_000n;
+  const render = (width: number) => renderToStaticMarkup(createElement(HistoryPlot, {
+    data: { fromNs: String(start), toNs: String(start + 48n * 3_600_000_000_000n),
+      series: refs.map(({ telemetryId }, index) => ({ variableId: telemetryId,
+        name: '通道' + index, unit: '℃', points: [{ receiveNs: String(start), engineering: '25' }] })) },
+    width, height: 360, mode: 'time', showControls: false, plotSettings: settings,
+  }));
+  const wide = render(1100), compact = render(490);
+  assert.match(wide, /data-columns="2"/);
+  assert.match(compact, /data-columns="1"/);
+  const ticks = (html: string) => html.match(/class="vh-plot-tick-x"/g)?.length ?? 0;
+  assert.ok(ticks(wide) > ticks(compact) && ticks(compact) >= 2);
+  const tickY = Number(compact.match(/class="vh-plot-tick-x"[^>]* y="([^"]+)"/)?.[1]);
+  const titleY = Number(compact.match(/ y="([^"]+)" text-anchor="middle">接收时间/)?.[1]);
+  assert.ok(titleY - tickY >= 30);
+  const rightX = Number(compact.match(/class="vh-plot-tick-right" x="([^"]+)"/)?.[1]);
+  assert.ok(rightX < 490 - 40);
 });
 
 test('XYZ orthographic framing fits all eight corners at default and rotated cameras with Z upward', () => {
@@ -151,9 +179,36 @@ test('XYZ projection reproduces all six Qt screenshot axis edges with the natura
   }
 });
 
+test('XYZ axes and ticks stay on their screen side through orbit, pan, zoom and edge-on jitter', () => {
+  const ranges: [[number, number], [number, number], [number, number]] = [[0, 10], [-1, 1], [0, 100000]];
+  const cell = { width: 720, height: 460 };
+  const metrics = { lineHeight: 17, measureText: (text: string) => text.length * 7 };
+  for (const edgeOn of [false, true]) {
+    let previous: ReturnType<typeof layoutHistoryXYZAxes> | undefined;
+    for (let frame = 0; frame < 180; ++frame) {
+      const degrees = edgeOn ? 90 + .05 * Math.sin(frame) : 20 + frame * .25;
+      const projection = createHistoryXYZProjection(cell.width, cell.height,
+        { yaw: degrees * Math.PI / 180, pitch: 28 * Math.PI / 180, zoom: 1 + frame * .001 },
+        { x: frame * .0003, y: -frame * .0002 }, ranges);
+      const axes = layoutHistoryXYZAxes(projection, projection.project, ranges, ['X', 'Y', 'Z'], cell, metrics, previous);
+      if (previous) for (let i = 0; i < axes.length; ++i) {
+        const before = previous[i]!, after = axes[i]!;
+        const dx = (after.start.x + after.end.x - before.start.x - before.end.x) / 2;
+        const dy = (after.start.y + after.end.y - before.start.y - before.end.y) / 2;
+        assert.ok(Math.hypot(dx, dy) < 3, after.id + ' axis jumped at ' + degrees);
+        const tick = after.ticks[0]!.markStart, priorTick = before.ticks[0]!.markStart;
+        assert.ok(Math.hypot(tick.x - priorTick.x, tick.y - priorTick.y) < 3, after.id + ' ticks jumped at ' + degrees);
+      }
+      previous = axes;
+    }
+  }
+});
+
 test('XY axis titles have separate space from tick labels and time chart insets stay unchanged', () => {
   const width = 991, height = 568;
-  const insets = historyPlotInsets('xy', width);
+  const insets = historyPlotInsets('xy', width, height, { leftRange: [4e15, 4.01e15] });
+  const dualAxis = historyPlotInsets('xy', width, height,
+    { leftRange: [4e15, 4.01e15], rightRange: [-4.01e15, -4e15], rightTitle: true });
   assert.deepEqual(historyPlotInsets('time', width), { left: 58, top: 18, right: 18, bottom: 28 });
   const vtmXyzInsets = historyPlotInsets('xyz', 991, 588);
   assert.deepEqual(vtmXyzInsets, { left: 23.2371875, top: 23.2371875, right: 23.2371875, bottom: 23.2371875 });
@@ -176,9 +231,11 @@ test('XY axis titles have separate space from tick labels and time chart insets 
   const yTitleX = Number(html.match(/<text class="vh-plot-axis-title-y"[^>]*\bx="([^"]+)"/)?.[1]);
   const rightTickX = Number(html.match(/<text class="vh-plot-tick-right"[^>]*\bx="([^"]+)"/)?.[1]);
   assert.ok(Number.isFinite(yTickX) && Number.isFinite(yTitleX));
-  assert.ok(yTickX - 60 > yTitleX + 8, 'left tick labels have a reserved gap from the rotated Y title');
+  assert.ok(yTickX - 56 > yTitleX + 8, 'left tick labels have a reserved gap from the rotated Y title');
   if (Number.isFinite(rightTickX)) assert.ok(rightTickX + 60 < width - 20, 'right tick labels have a gap from its rotated title');
-  assert.ok(insets.left >= 96 && insets.right >= 96 && insets.bottom === 56);
+  assert.ok(insets.left < 96 && insets.right === 18 && insets.bottom === 56);
+  assert.ok(dualAxis.right >= 90 && dualAxis.right > insets.right,
+    'a right-side title and longer secondary axis labels reserve their measured width');
 });
 
 function pairedPoint(sequence: number, axes: {

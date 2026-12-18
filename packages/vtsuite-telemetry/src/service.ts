@@ -5,7 +5,8 @@ import { mkdir, readFile, rename, writeFile, stat, rm, realpath } from 'node:fs/
 import { isIP } from 'node:net';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
-import { isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
+import { isProtocolDirectory, RECORDING_SUBDIRECTORY, recordingSubdirectory } from '../../vtsuite-library/src/resource-kinds.js';
+import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
 import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-document-kind.js';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
@@ -360,6 +361,7 @@ export class TelemetryService {
           requireValue(display && typeof display === 'object' && !Array.isArray(display), 'INVALID_ARGUMENT', 'tableDisplay 必须为显示设置对象。');
           if (display.widths !== undefined) requireValue(display.widths && typeof display.widths === 'object' && Object.values(display.widths).every(v => typeof v === 'number' && Number.isFinite(v) && v > 0), 'INVALID_ARGUMENT', '列宽必须为正数。');
           if (display.hiddenColumns !== undefined) requireValue(Array.isArray(display.hiddenColumns) && display.hiddenColumns.every((v: unknown) => typeof v === 'string'), 'INVALID_ARGUMENT', '隐藏列必须为列名数组。');
+          if (display.columnOrder !== undefined) requireValue(Array.isArray(display.columnOrder) && display.columnOrder.every((v: unknown) => typeof v === 'string') && new Set(display.columnOrder).size === display.columnOrder.length, 'INVALID_ARGUMENT', '列顺序必须为无重复项的列名数组。');
           if (display.twoColumns !== undefined) requireValue(typeof display.twoColumns === 'boolean', 'INVALID_ARGUMENT', 'twoColumns 必须为布尔值。');
           for (const key of ['fontSize', 'rowHeight']) if (display[key] !== undefined) requireValue(typeof display[key] === 'number' && Number.isFinite(display[key]) && display[key] > 0, 'INVALID_ARGUMENT', key + ' 必须为正数。');
           next.preferences.tableDisplay = { ...(next.preferences.tableDisplay ?? {}), ...clone(display) };
@@ -614,10 +616,29 @@ export class TelemetryService {
         const remembered = model.preferences.saveLocations?.record;
         const directories = scope.sources.filter(source => source.type === 'directory');
         const configured = directories.find(source => source.id === remembered?.sourceId);
-        const destination = configured ?? directories.find(source => source.category === '试验数据' || source.displayName === '数据') ?? directories[0];
+        const data = experimentDataSource(directories, scope.rootPath);
+        const destination = configured ?? data ?? directories[0];
         requireValue(destination, 'RECORDING_DIRECTORY_REQUIRED', '请先在当前型号登记记录目录。');
-        const relativeDirectory = configured ? remembered?.relativeDirectory : undefined;
-        args = { ...args, automaticRecordingTo: { sourceId: destination.id, relativePath: relativeDirectory ? relativeDirectory + '/recording.sqlite' : 'recording.sqlite' } };
+        const previous = configured ? remembered?.relativeDirectory ?? '' : '';
+        const directory = recordingSubdirectory(previous, destination === data);
+        if (data && destination === data && directory === RECORDING_SUBDIRECTORY) await recordingDirectory(data, signal, true);
+        args = { ...args, automaticRecordingTo: {
+          sourceId: destination.id, relativePath: directory ? directory + '/recording.sqlite' : 'recording.sqlite',
+        } };
+      }
+    }
+    if (method === 'tm.recording.start' && typeof args.saveTo?.relativePath === 'string') {
+      const data = experimentDataSource(scope.sources, scope.rootPath);
+      if (data && args.saveTo.sourceId === data.id) {
+        // Older dialogs submit just the file name. Native creates all session files in its parent.
+        const target = args.saveTo.relativePath.replaceAll('\\', '/');
+        const directory = path.posix.dirname(target);
+        const name = path.posix.basename(target);
+        if (name && name !== '.' && name !== '..' && !target.endsWith('/')
+            && (directory === '.' || directory === RECORDING_SUBDIRECTORY)) {
+          await recordingDirectory(data, signal, true);
+          args = { ...args, saveTo: { ...args.saveTo, relativePath: RECORDING_SUBDIRECTORY + '/' + name } };
+        }
       }
     }
     const normalized = { ...args, ...(args.protocolResourceId && !args.resourceId ? { resourceId: args.protocolResourceId } : {}), ...(args.expectedVersion && !args.version ? { version: args.expectedVersion } : {}), ...(method.startsWith('tm.protocolSet.') && args.sourceId && !args.protocolSourceId ? { protocolSourceId: args.sourceId } : {}) };
@@ -893,6 +914,16 @@ export class TelemetryService {
     requireValue(!['tm.protocol.update', 'tm.protocol.patch'].includes(method), 'DRAFT_REQUIRED', 'Agent 修改协议必须经过草稿、差异、正式校验和应用。');
     if (method === 'tm.protocol.create' || method === 'tm.protocol.importConfirm' || method.startsWith('tm.protocolSet.') || method === 'tm.protocol.export') requireValue(args.overwrite !== true, 'DRAFT_REQUIRED', 'Agent 不能直接覆盖协议；现有协议修改必须经过草稿应用。');
     return decorate(await this.request(method, args, scope, signal));
+  }
+  // Internal UI lifecycle hook. Never accept a path, scope, or file name from the caller.
+  async recoverRecordings(modelId: unknown, signal: AbortSignal) {
+    await this.initialize();
+    signal.throwIfAborted();
+    requireValue(!this.disposed && this.runtime.status().state === 'READY', 'RUNTIME_UNAVAILABLE', '遥测 Runtime 不可用。');
+    const scope = await this.access.forModel(modelId, signal);
+    const sources = scope.sources.filter(source => source.type === 'directory' && source.category === '试验数据');
+    if (!sources.length) return { status: 'OK', removed: 0, unlocked: 0 };
+    return this.runtime.call('tm.recording.recover', this.access.nativeArguments({ ...scope, sources }, {}), signal, 60_000);
   }
   async synchronize(args: Json, signal: AbortSignal) {
     const scope = await this.access.forModel(args.modelId, signal); this.access.checkReferences(scope, args);

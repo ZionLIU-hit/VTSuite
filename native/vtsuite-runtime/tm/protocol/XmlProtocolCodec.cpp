@@ -1,6 +1,7 @@
 #include "XmlProtocolCodec.h"
 
 #include "LegacyXmlProtocolImporter.h"
+#include "LegacyConversion.h"
 #include "ProtocolImportDraft.h"
 #include "ProtocolJsonCodec.h"
 #include "TelemetryProtocolModel.h"
@@ -14,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTemporaryFile>
 #include <QXmlStreamReader>
@@ -89,6 +91,12 @@ QJsonObject baseDefinition(const QXmlStreamAttributes& attributes)
             ? QStringLiteral("Unspecified") : bitNumbering},
         {QStringLiteral("isDerivedBitField"), false}
     };
+    for (const char* key : {"normalRange", "displayType", "sourceFunction", "sourceCoefficient"}) {
+        const QString value = attribute(attributes, key);
+        if (!value.isEmpty()) definition.insert(QLatin1String(key), value);
+    }
+    const auto extras = QJsonDocument::fromJson(attribute(attributes, "satelliteAttributes").toUtf8());
+    if (extras.isObject()) definition.insert("satelliteAttributes", extras.object());
     for (const char* key : {"elementCount", "elementLength", "streamBit", "bitLsb", "bitWidth"}) {
         const QString text = attribute(attributes, key);
         bool ok = false;
@@ -194,6 +202,322 @@ QJsonObject formulaObject(const QXmlStreamAttributes& attributes)
     return formula;
 }
 
+// The visible Satellite tree is authoritative. A trailing standard XML
+// processing instruction retains VTSuite-only properties (route IDs, typed
+// formulas, precision, bindings, etc.) that a legacy reader can safely ignore.
+constexpr auto satelliteExtension = "<?vtsuite-protocol-v1 ";
+constexpr qsizetype maxSatelliteFile = 64 * 1024 * 1024;
+
+bool validTag(const QString& key)
+{
+    static const QRegularExpression pattern(QStringLiteral(R"(^[\p{L}_][\p{L}\p{N}_.-]*$)"));
+    return pattern.match(key).hasMatch();
+}
+
+void satelliteCondition(QXmlStreamWriter& xml, const QJsonObject& condition)
+{
+    const auto kind = condition.value("kind").toString();
+    if (kind == "criterion") {
+        xml.writeStartElement("Criterion");
+        xml.writeTextElement("Tmpara", condition.value("telemetryId").toString());
+        xml.writeTextElement("Operation", condition.value("operator").toString());
+        xml.writeTextElement("Value", condition.value("value").toVariant().toString());
+        xml.writeEndElement();
+    } else if (kind == "any" || kind == "all") {
+        xml.writeStartElement(kind == "all" ? "Anded" : "Ored");
+        for (const auto child : condition.value("children").toArray())
+            satelliteCondition(xml, child.toObject());
+        xml.writeEndElement();
+    }
+}
+
+int satelliteType(TelemetryDataType type)
+{
+    if (type == TelemetryDataType::Float32) return 3;
+    if (type == TelemetryDataType::Float64) return 4;
+    return ProtocolJsonCodec::dataTypeToString(type).startsWith("Int") ? 2 : 1;
+}
+
+void writeSatelliteFunction(QXmlStreamWriter& xml, const TelemetryDefinition& d, int type)
+{
+    auto function = d.sourceFunction;
+    const auto attrs = d.satelliteAttributes;
+    QJsonObject params = attrs.value("TmFuncParameters").toObject();
+    const auto number = [](double v) { return QString::number(v, 'g', 17); };
+    if (function.isEmpty()) {
+        if (d.formula && !d.formula->expression.isEmpty()) {
+            function = "FuncExpr";
+            params = {{"Expression", d.formula->expression}};
+        } else if (!d.signTelemetryId.isEmpty()) {
+            function = "Func0017";
+            params = {{"TMKxxx遥测", d.signTelemetryId}, {"角度当量系数k", number(d.scale.value_or(1))}};
+        } else if (d.scale.value_or(1) != 1 || d.bias != 0) {
+            function = "Func0010";
+            params = {{"比例系数k", number(d.scale.value_or(1))}, {"偏移量b", number(d.bias)}};
+        } else function = QStringLiteral("Func000%1").arg(type);
+    } else if (function.startsWith("Func", Qt::CaseInsensitive)) {
+        const int id = function.mid(4).toInt();
+        if (id >= 1 && id <= 17 && d.availability != "conversion_unresolved")
+            function = QStringLiteral("Func%1").arg(id, 4, 10, QLatin1Char('0'));
+        const auto c = d.sourceCoefficient;
+        const auto arguments = LegacyConversion::coefficientArguments(c);
+        if (id >= 5 && id <= 8) {
+            static const QStringList keys{"加数数组", "减数数组", "乘数数组", "除数数组"};
+            params = {{keys[id - 5], c}};
+        } else if ((id == 10 || id == 17) && arguments.size() == 2) {
+            params = QJsonObject{{id == 10 ? "比例系数k" : "TMKxxx遥测", arguments.at(0)},
+                                 {id == 10 ? "偏移量b" : "角度当量系数k", arguments.at(1)}};
+        } else if (function == "FuncExpr") params = {{"Expression", c}};
+        else if (d.availability == "conversion_unresolved") {
+            const auto order = attrs.value("TmFuncOrder").toArray();
+            if (!order.isEmpty() && order.size() == arguments.size()) {
+                for (int i = 0; i < order.size(); ++i) params.insert(order.at(i).toString(), arguments.at(i));
+            } else if (!c.isEmpty()) params = {{"Coeff", c}};
+        } else if (params.isEmpty() && !c.isEmpty()) params = {{"Coeff", c}};
+    }
+    xml.writeStartElement("TmFunc");
+    xml.writeAttribute("code", function);
+    xml.writeAttribute("name", attrs.value("TmFuncName").toString(function));
+    const auto order = attrs.value("TmFuncOrder").toArray();
+    for (const auto item : order) {
+        const auto key = item.toString();
+        if (validTag(key) && params.contains(key)) xml.writeTextElement(key, params.take(key).toString());
+    }
+    for (auto it = params.constBegin(); it != params.constEnd(); ++it)
+        if (validTag(it.key())) xml.writeTextElement(it.key(), it.value().toString());
+    xml.writeEndElement();
+}
+
+void writeSatelliteField(QXmlStreamWriter& xml, const TelemetryDefinition& d)
+{
+    const bool little = d.endianness == Endianness::LittleEndian;
+    xml.writeStartElement("Tmpara");
+    xml.writeTextElement("Code", d.id);
+    xml.writeTextElement("Name", d.name);
+    xml.writeTextElement("Direction", little ? "LToH" : "HToL");
+    xml.writeStartElement("Pos");
+    int bits = 0;
+    const auto pos = [&](qint64 byte, int bit = -1) {
+        bits += bit < 0 ? 8 : 1;
+        xml.writeTextElement("GetData", QString::number(byte) +
+            (bit < 0 ? QString{} : "." + QString::number(bit)));
+    };
+    if (!d.positions.isEmpty()) {
+        for (const auto& p : d.positions) pos(p.byteOffset, p.bit);
+    } else if (d.streamPosition >= 0 && d.declaredLength > 0 && d.declaredLength <= 8) {
+        if (d.bitWidth > 0 && d.bitWidth <= 64 && d.bitWidth != d.declaredLength * 8) {
+            const int low = d.isDerivedBitField ? d.bitLsb
+                : int(d.declaredLength * 8) - 7 + d.streamBit - d.bitWidth;
+            for (int n = d.bitWidth - 1; n >= 0; --n) {
+                const int index = low+n;
+                pos(d.streamPosition + (little ? index / 8 : d.declaredLength - 1 - index / 8), index % 8);
+            }
+        } else {
+            for (int n = 0; n < d.declaredLength; ++n)
+                pos(d.streamPosition + (little ? d.declaredLength - 1 - n : n));
+        }
+    }
+    xml.writeEndElement();
+    xml.writeStartElement("Condition");
+    satelliteCondition(xml, d.decodeCondition);
+    xml.writeEndElement();
+    const auto attrs = d.satelliteAttributes;
+    const int type = satelliteType(d.dataType);
+    static const QStringList inputs{"", "无符号整数", "补码整数", "单精度浮点数", "双精度浮点数"};
+    static const QStringList outputs{"", "无符号整型", "补码整型", "单精度浮点型", "双精度浮点型"};
+    xml.writeStartElement("InputType");
+    xml.writeAttribute("name", inputs[type]);
+    xml.writeAttribute("code", "format0" + QString::number(type));
+    if (type == 2 && bits > 0) xml.writeTextElement("Signbit", QString::number(bits-1));
+    xml.writeEndElement();
+    xml.writeStartElement("Calibration");
+    if (!attrs.value("CalibrationCode").toString().isEmpty()) {
+        xml.writeAttribute("name", attrs.value("CalibrationName").toString());
+        xml.writeAttribute("code", attrs.value("CalibrationCode").toString());
+        const auto parameters = attrs.value("CalibrationParameters").toObject();
+        for (auto it = parameters.constBegin(); it != parameters.constEnd(); ++it)
+            if (validTag(it.key())) xml.writeTextElement(it.key(), it.value().toString());
+    }
+    xml.writeEndElement();
+    xml.writeTextElement("OutputType", outputs[satelliteType(d.engineeringType.value_or(d.dataType))]);
+    xml.writeTextElement("TmFuncSpecial", attrs.value("TmFuncSpecial").toString("False"));
+    writeSatelliteFunction(xml, d, type);
+    xml.writeTextElement("Unit", d.unit);
+    xml.writeStartElement("Display");
+    const auto display = attrs.value("DisplayAttributes").toObject();
+    for (auto it = display.constBegin(); it != display.constEnd(); ++it)
+        if (validTag(it.key()) && it.key() != "xmlns") xml.writeAttribute(it.key(), it.value().toString());
+    xml.writeCharacters(d.displayType);
+    xml.writeEndElement();
+    xml.writeStartElement("PhysicsDetail");
+    for (auto it = d.enumMapping.cbegin(); it != d.enumMapping.cend(); ++it)
+        xml.writeTextElement("PhysicsDetailList", QString::number(it.key()) + ":" + it.value());
+    if (d.enumMapping.isEmpty() && !d.description.isEmpty())
+        xml.writeTextElement("PhysicsDetailList", d.description);
+    xml.writeEndElement();
+    xml.writeTextElement("Range", d.normalRange);
+    xml.writeEndElement();
+}
+
+QByteArray satelliteTree(const QVector<TelemetryDefinition>& defs, const QJsonObject& metadata)
+{
+    const auto model = metadata.value("telemetryModel").toObject();
+    const auto templates = model.value("templates").toArray();
+    const auto fields = templates.isEmpty() ? QJsonArray{} : templates.first().toObject().value("fields").toArray();
+    auto packets = model.value("packets").toArray();
+    QHash<QString, int> packetIds;
+    for (int i = 0; i < packets.size(); ++i) packetIds.insert(packets.at(i).toObject().value("id").toString(), i);
+    QHash<QString, int> groups;
+    QHash<int, QList<const TelemetryDefinition*>> byPacket;
+    for (const auto& d : defs) {
+        int index = d.packetBindings.isEmpty() ? -1 : packetIds.value(d.packetBindings.front().packetId, -1);
+        if (index < 0) {
+            if (!groups.contains(d.subsystem)) {
+                groups.insert(d.subsystem, packets.size());
+                packets.append(QJsonObject{{"name", d.subsystem.isEmpty() ? QStringLiteral("遥测") : d.subsystem}});
+            }
+            index = groups.value(d.subsystem);
+        }
+        byPacket[index].append(&d);
+    }
+
+    QByteArray bytes;
+    QXmlStreamWriter xml(&bytes);
+    xml.setAutoFormatting(true);
+    xml.writeStartDocument();
+    xml.writeStartElement("Satellite");
+    xml.writeAttribute("name", metadata.value("protocolName").toString());
+    xml.writeAttribute("name_code", metadata.value("protocolId").toString());
+    xml.writeAttribute("code", metadata.value("protocolId").toString());
+    if (fields.isEmpty()) xml.writeAttribute("vtsuiteLayout", "unbound");
+    xml.writeStartElement("Revision");
+    xml.writeTextElement("Version", metadata.value("protocolVersion").toString());
+    xml.writeTextElement("Date", metadata.value("createdAt").toString());
+    xml.writeEndElement();
+    xml.writeEmptyElement("Operators");
+    xml.writeEmptyElement("TmFrames");
+    xml.writeEmptyElement("FrameZones");
+    xml.writeStartElement("TmPktHeader");
+    QHash<QString, QString> names;
+    QHash<QString, int> widths;
+    QString lengthField;
+    for (const auto item : fields) {
+        const auto field = item.toObject();
+        const auto id = field.value("id").toString();
+        const auto label = field.value("name").toString();
+        const auto role = field.value("role").toString();
+        auto tag = validTag(label) ? label : QStringLiteral("Header_%1").arg(names.size()+1);
+        names.insert(id, tag);
+        widths.insert(id, field.value("width").toInt());
+        xml.writeEmptyElement("HeaderItem");
+        xml.writeAttribute("name", tag);
+        xml.writeAttribute("bitLen", QString::number(widths.value(id)));
+        xml.writeAttribute("startBitLocation", QString::number(field.value("startBit").toInteger()));
+        if (role == "packet_identifier") xml.writeAttribute("role", QStringLiteral("包识别符"));
+        else if (role == "packet_length") {
+            lengthField = id;
+            xml.writeAttribute("role", QStringLiteral("包长度"));
+        }
+        else if (!role.isEmpty() && role != "other") xml.writeAttribute("role", role);
+    }
+    xml.writeEndElement();
+    xml.writeStartElement("SubSystems");
+    xml.writeStartElement("SubSystem");
+    xml.writeAttribute("name", metadata.value("protocolName").toString());
+    xml.writeStartElement("TmPkts");
+    for (int index = 0; index < packets.size(); ++index) {
+        const auto packet = packets.at(index).toObject();
+        xml.writeStartElement("TmPkt");
+        xml.writeAttribute("name", packet.value("name").toString());
+        xml.writeAttribute("dateTime", QStringLiteral("实时"));
+        bool hasLength = false;
+        for (const auto item : packet.value("match").toArray()) {
+            const auto match = item.toObject();
+            const auto id = match.value("fieldId").toString();
+            if (!names.contains(id)) continue;
+            hasLength |= id == lengthField;
+            if (match.value("value").isString()) {
+                xml.writeTextElement(names.value(id), match.value("value").toString());
+                continue;
+            }
+            const auto value = match.value("value").toVariant().toULongLong();
+            xml.writeTextElement(names.value(id), "0x" + QString::number(value,16).toUpper()
+                .rightJustified(qBound(1, (widths.value(id)+3)/4, 16), QLatin1Char('0')));
+        }
+        // Satellite packet routing stores total bytes. The legacy field is
+        // the last payload byte index, with a six-byte header preceding it.
+        const auto route = packet.value("route").toObject();
+        if (!hasLength && !lengthField.isEmpty() && route.value("kind") == "satellite_packet"
+            && route.value("dataLength").toInteger() >= 7) {
+            const qint64 n = route.value("dataLength").toInteger() - 7;
+            xml.writeTextElement(names.value(lengthField), "0x" + QString::number(n,16).toUpper());
+        }
+        xml.writeStartElement("Condition");
+        auto condition = packet.value("condition").toObject();
+        if (condition.isEmpty()) condition = metadata.value("conditionDefinitions").toObject()
+            .value(packet.value("conditionRef").toString()).toObject();
+        satelliteCondition(xml, condition);
+        xml.writeEndElement();
+        xml.writeStartElement("TmParas");
+        for (const auto d : byPacket.value(index)) writeSatelliteField(xml,*d);
+        xml.writeEndElement();
+        xml.writeEndElement();
+        if (bytes.size() > maxSatelliteFile || xml.hasError()) return {};
+    }
+    xml.writeEndElement();
+    xml.writeEndElement();
+    xml.writeEndElement();
+    xml.writeEmptyElement("TmFuncs");
+    xml.writeEmptyElement("InputTypes");
+    xml.writeEmptyElement("Calibrations");
+    xml.writeEndElement();
+    xml.writeEndDocument();
+    return xml.hasError() ? QByteArray{} : bytes;
+}
+
+bool satelliteDraft(const QString& filePath, QFile& file, QJsonObject* draft, QString* error)
+{
+    if (file.size() > maxSatelliteFile) return fail(error, QStringLiteral("Satellite XML 文件超过 64 MiB。"));
+    file.seek(0);
+    const auto bytes = file.readAll();
+    const auto marker = bytes.lastIndexOf(satelliteExtension);
+    if (marker < 0) return LegacyXmlProtocolImporter::importSatelliteFile(filePath,draft,error);
+    const auto tail = bytes.mid(marker+qstrlen(satelliteExtension)).trimmed();
+    const auto data = tail.endsWith("?>") ? QByteArray::fromBase64(tail.chopped(2),
+        QByteArray::AbortOnBase64DecodingErrors) : QByteArray{};
+    const auto protocol = QJsonDocument::fromJson(data).object();
+    QVector<TelemetryDefinition> defs;
+    QJsonObject metadata;
+    QString detail;
+    // Validate the extension as ordinary JSON, then re-create the visible tree.
+    // No checksum or embedded data can overrule edits to the exported XML.
+    if (protocol.isEmpty() || !ProtocolJsonCodec::loadFromObject(protocol,&defs,&detail,&metadata)
+        || satelliteTree(defs,metadata) != bytes.left(marker)) {
+        if (!LegacyXmlProtocolImporter::importSatelliteFile(filePath,draft,error)) return false;
+        auto issues = draft->value("issues").toArray();
+        issues.append(QJsonObject{{"code","SATELLITE_EXTENSION_STALE"},{"severity","warning"},
+            {"message",QStringLiteral("XML 已被修改或扩展不可读，按可见的 Satellite 字段重新解析，请复核路由与换算。")}});
+        draft->insert("issues",issues);
+        auto stats = draft->value("statistics").toObject();
+        stats.insert("warning_count",stats.value("warning_count").toInt()+1);
+        draft->insert("statistics",stats);
+        return true;
+    }
+    const auto digest = QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex();
+    QJsonArray warnings;
+    for (const auto& d : defs) {
+        if (d.availability != "conversion_unresolved") continue;
+        warnings.append(QJsonObject{{"code","CONVERSION_FUNCTION_UNRESOLVED"},{"severity","warning"},
+            {"telemetry_id",d.id},{"field","TmFunc/@code"},
+            {"message",QStringLiteral("遥测 %1 的 %2（无法解析），已保留公式及系数并停用该项。").arg(d.id,d.sourceFunction)}});
+    }
+    *draft = {{"schema_version","1.0"},{"draft_id","protocol-satellite-import-"+QString::fromLatin1(digest.left(16))},
+        {"source_document",QFileInfo(filePath).absoluteFilePath()},{"source_sha256",QString::fromLatin1(digest)},
+        {"status","Draft"},{"confirmed",false},{"protocol",protocol},{"tables",QJsonArray{}},{"issues",warnings},
+        {"statistics",QJsonObject{{"source_format","SatelliteXml"},{"telemetry_count",defs.size()},
+            {"error_count",0},{"warning_count",warnings.size()}}}};
+    return true;
+}
 }
 
 static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString* error)
@@ -211,7 +535,7 @@ static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString
     if (localName(xml.name().toString()) == QLatin1String("CRecordDB"))
         return LegacyXmlProtocolImporter::importFile(filePath, draft, error);
     if (localName(xml.name().toString()) == QLatin1String("Satellite"))
-        return LegacyXmlProtocolImporter::importSatelliteFile(filePath, draft, error);
+        return satelliteDraft(filePath, file, draft, error);
     if (xml.name() != QLatin1String("TelemetryProtocol"))
         return fail(error, QStringLiteral("XML 根节点 %1 不受支持（第 %2 行，第 %3 列）；支持 TelemetryProtocol、CRecordDB、Satellite。")
             .arg(xml.name().toString()).arg(xml.lineNumber()).arg(xml.columnNumber()));
@@ -1069,6 +1393,13 @@ static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString
     if (!protocolDescription.isEmpty()) protocol.insert(QStringLiteral("description"), protocolDescription);
     if (!defaultEndianness.isEmpty()) protocol.insert(QStringLiteral("defaultEndianness"), defaultEndianness);
     if (!defaultBitNumbering.isEmpty()) protocol.insert(QStringLiteral("defaultBitNumbering"), defaultBitNumbering);
+    if (rootAttributes.hasAttribute(QStringLiteral("edsByteOffset"))) {
+        bool ok = false;
+        const auto offset = attribute(rootAttributes, "edsByteOffset").toInt(&ok);
+        if (!ok || offset < -65535 || offset > 65535)
+            return fail(error, QStringLiteral("EDS 报文偏置无效。"));
+        protocol.insert(QStringLiteral("edsByteOffset"), offset);
+    }
     if (!defaultNewTelemetryStart.isEmpty())
         protocol.insert(QStringLiteral("defaultNewTelemetryStart"),
                         defaultNewTelemetryStart);
@@ -1290,6 +1621,33 @@ bool XmlProtocolCodec::loadFromFile(
     return true;
 }
 
+
+bool XmlProtocolCodec::saveSatelliteToFile(
+    const QString& filePath, const QVector<TelemetryDefinition>& definitions,
+    const QString& protocolId, const QString& protocolName, QString* error,
+    const QJsonObject& metadata)
+{
+    auto header = metadata;
+    header.insert("protocolId", protocolId.isEmpty() ? QStringLiteral("protocol-001") : protocolId);
+    header.insert("protocolName", protocolName.isEmpty() ? QStringLiteral("遥测协议") : protocolName);
+    const auto protocol = ProtocolJsonCodec::toJsonObject(definitions,header,error);
+    if (protocol.isEmpty()) return false;
+    QVector<TelemetryDefinition> normalized;
+    QJsonObject normalizedHeader;
+    if (!ProtocolJsonCodec::loadFromObject(protocol,&normalized,error,&normalizedHeader)) return false;
+    const auto visible = satelliteTree(normalized,normalizedHeader);
+    if (visible.isEmpty()) return fail(error,QStringLiteral("Satellite XML 内容无效或文件过大。"));
+    const auto extension = QByteArray(satelliteExtension)
+        + QJsonDocument(protocol).toJson(QJsonDocument::Compact).toBase64() + "?>\n";
+    if (visible.size()+extension.size() > maxSatelliteFile)
+        return fail(error,QStringLiteral("Satellite XML 文件超过 64 MiB。"));
+    QSaveFile output(filePath);
+    if (!output.open(QIODevice::WriteOnly) || output.write(visible) != visible.size()
+        || output.write(extension) != extension.size() || !output.commit())
+        return fail(error,QStringLiteral("无法写入 Satellite XML：%1").arg(output.errorString()));
+    return true;
+}
+
 bool XmlProtocolCodec::saveToFile(
     const QString& filePath, const QVector<TelemetryDefinition>& definitions,
     const QString& protocolId, const QString& protocolName, QString* error,
@@ -1322,7 +1680,7 @@ bool XmlProtocolCodec::saveToFile(
     for (const QString& key : {QStringLiteral("protocolVersion"), QStringLiteral("createdAt"),
              QStringLiteral("description"), QStringLiteral("defaultEndianness"),
              QStringLiteral("defaultBitNumbering"),
-             QStringLiteral("defaultNewTelemetryStart"),
+             QStringLiteral("edsByteOffset"), QStringLiteral("defaultNewTelemetryStart"),
              QStringLiteral("telemetryIdDefaultPacket"),
              QStringLiteral("telemetryIdIncludesPacketNumber"),
              QStringLiteral("telemetryIdNumberStart"),
@@ -1342,6 +1700,13 @@ bool XmlProtocolCodec::saveToFile(
     xml.writeStartElement(QStringLiteral("TelemetryDefinitions"));
 
     const auto writeTypedMembership = [&xml](const TelemetryDefinition& definition) {
+        if (!definition.normalRange.isEmpty()) xml.writeAttribute("normalRange", definition.normalRange);
+        if (!definition.displayType.isEmpty()) xml.writeAttribute("displayType", definition.displayType);
+        if (!definition.sourceFunction.isEmpty()) xml.writeAttribute("sourceFunction", definition.sourceFunction);
+        if (!definition.sourceCoefficient.isEmpty()) xml.writeAttribute("sourceCoefficient", definition.sourceCoefficient);
+        if (!definition.satelliteAttributes.isEmpty())
+            xml.writeAttribute("satelliteAttributes", QString::fromUtf8(
+                QJsonDocument(definition.satelliteAttributes).toJson(QJsonDocument::Compact)));
         for (const QString& sourceId : definition.sourceIds) {
             xml.writeEmptyElement(QStringLiteral("SourceId"));
             xml.writeAttribute(QStringLiteral("id"), sourceId);
@@ -1424,11 +1789,11 @@ bool XmlProtocolCodec::saveToFile(
         xml.writeAttribute(QStringLiteral("availability"), definition.availability);
         if (!definition.signTelemetryId.isEmpty())
             xml.writeAttribute(QStringLiteral("signTelemetryId"), definition.signTelemetryId);
-        writeTypedMembership(definition);
         if (definition.elementCount > 1) {
             xml.writeAttribute(QStringLiteral("elementCount"), QString::number(definition.elementCount));
             xml.writeAttribute(QStringLiteral("elementLength"), QString::number(definition.elementLength));
         }
+        writeTypedMembership(definition);
         if (!definition.isDerived) {
             xml.writeStartElement(QStringLiteral("SourceField"));
             xml.writeAttribute(QStringLiteral("streamPosition"), QString::number(definition.streamPosition));

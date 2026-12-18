@@ -1246,6 +1246,9 @@ QString MonitoringRuntime::recordEvent(const QString& kind, const MonitoringRule
     if (kind == QStringLiteral("ALARM_ACKNOWLEDGED")) record.acknowledged = true;
     QJsonObject event = record.toJsonObject();
     event.insert(QStringLiteral("profile_name"), profile_.name);
+    if (embeddedTestSession_ && rule && !rule->report.isEmpty()
+        && (kind == "JUDGEMENT_CYCLE_ENDED" || kind == "EVENT_ENDED"))
+        event.insert("report", rule->report);
     if (!eventContext_.isEmpty())
         event.insert(QStringLiteral("vtp_context"), eventContext_);
     if (eventContextProvider_) {

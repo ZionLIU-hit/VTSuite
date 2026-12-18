@@ -1,0 +1,526 @@
+import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
+import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
+import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import type { Context } from '@deepseek-ai/cordis';
+import type {} from '@deepseek-ai/dsh-api-remotes/client';
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
+import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
+import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
+import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
+import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
+import { telecommandRemote } from '../../vtsuite-telecommand-ui/src/remote.js';
+import { monitoringRemote } from '../../vtsuite-monitoring/src/remote.js';
+import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
+import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
+import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
+import { testingRemote } from '../../vtsuite-testing/src/remote.js';
+import { Authoring } from './authoring.js';
+import { Dialog, Empty, Mark, Status } from './components.js';
+import type { TcRead } from './command-fields.js';
+import type { CriterionValidator } from './step-editor.js';
+import { bindTestingAgent } from './agent-context.js';
+import { TestingController, isPublished, explorerVersion, type CommandDestination, type CommandTransfer } from './controller.js';
+import { ImportDialog } from './imports.js';
+import { LaunchDialog, startQueuedItem, type LaunchMeta } from './launch.js';
+import { asJson, statusLabels, isLive, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
+import { Review, type LaunchMode } from './review.js';
+import { RunExplorer } from './run-explorer.js';
+import { saveRunMeta, type RunPurpose } from './run-meta.js';
+import { ReportController } from './report-controller.js';
+import { ReportPreview } from './report-preview.js';
+import reportStyles from './report-preview.css';
+import { Running } from './running.js';
+import styles from './styles.css';
+import editorStyles from './focus-editor.css';
+import stepConfigStyles from './step-config.css';
+import stepMenuStyles from './step-context-menu.css';
+import resourceStyles from './resource-focus.css';
+import drawerStyles from './command-drawer.css';
+import comboStyles from './command-combo.css';
+import pickerStyles from '../../vtsuite-telecommand-ui/src/picker-catalog.css';
+import browserStyles from './telemetry-browser.css';
+import { authoringSelection } from './authoring-selection.js';
+import launchStyles from './launch.css';
+import runningStyles from './running.css';
+import reviewStyles from './review.css';
+import reviewCompact from './review-compact.css';
+import { activeCommandSource, currentProtocols } from './command-options.js';
+import { useCommandFiles } from './command-shelf.js';
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    'vtsuite.testing-agent': { kind: 'single'; scope: 'session' };
+    'vtsuite.testing-run-agent': { kind: 'single'; scope: 'session' };
+  }
+}
+declare module '../../vtsuite-library-ui/src/workbench.js' {
+  interface VTSuiteWorkbench {
+    testing?: {
+      addTelemetry(definitions: Json[]): boolean | void;
+      addCommand(payload: Json): void;
+      commandDestination(): CommandDestination | Promise<CommandDestination>;
+      addCommands(payloads: Json[], expected?: CommandDestination): CommandTransfer | Promise<CommandTransfer>;
+    };
+  }
+}
+
+const noSelection = () => () => {};
+const PANEL = 'vtsuite-testing' as MainPanelId;
+const MONITOR_PANEL = 'vtsuite-testing-run' as MainPanelId;
+const phases: [Phase, string][] = [['author', '编制'], ['review', '审核固化']];
+export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
+type PanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.testing-agent'>;
+type MonitorPanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.testing-run-agent'>;
+type Remote = {
+  request(modelId: string, method: string, args: Json): Promise<unknown>;
+  approvePublication(modelId: string, args: Json): Promise<unknown>;
+  startExecution(modelId: string, args: Json): Promise<unknown>;
+  confirmStep(modelId: string, args: Json): Promise<unknown>;
+};
+type MonitorModalState = { kind: 'launch'; mode: LaunchMode; publication: Publication; item?: QueueItem; selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose };
+type ModalState =
+  | { kind: 'import' }
+  | { kind: 'remove' }
+  | MonitorModalState;
+
+export async function apply(root: Context) {
+  if (!shouldMountPlugin([PANEL, MONITOR_PANEL])) return;
+  await root.remote.$mount(testingRemote);
+  // The standalone editor still reads saved command files and monitoring profiles.
+  // Mount the service contracts only, without either workspace or controller.
+  if (isStandaloneWindow()) {
+    await root.remote.$mount(telecommandRemote);
+    await root.remote.$mount(monitoringRemote);
+  }
+  root.inject(['remote.vtsuiteTesting', 'vtsuiteWorkbench'], mount);
+}
+function getResult(response: unknown) {
+  const envelope = asJson(response);
+  if (envelope.ok === false) throw new Error(String(asJson(envelope.error).message ?? '测试服务请求失败。'));
+  const result = envelope.ok === true ? asJson(envelope.value) : envelope;
+  if (!Object.keys(result).length || (typeof result.status === 'string' && !['OK', 'REVIEW_REQUIRED', 'PARTIAL_RESULT'].includes(result.status))) {
+    throw new Error(String(result.message ?? asJson(result.error).message ?? result.status ?? '测试服务没有返回结果。'));
+  }
+  return result;
+}
+function mount(ctx: Context) {
+  const workbench: VTSuiteWorkbench = ctx.vtsuiteWorkbench;
+  const { library, EventLog } = workbench;
+  // The author list shares the explorer slot. Keep its visibility local to this panel.
+  const setListHidden = (hidden: boolean) => {
+    if (!!library.getSnapshot().authorListHidden !== hidden) library.patch({ authorListHidden: hidden });
+  };
+  const expandList = () => ctx.layout.toggleSidebar();
+  const links = workbench.links ?? workbench;
+  const remote = (ctx.remote as unknown as { vtsuiteTesting: Remote }).vtsuiteTesting;
+  const rpcArgs = (args: Json) => JSON.parse(JSON.stringify(args)) as Json;
+  const c = new TestingController(async (id, method, args) => getResult(await remote.request(id, method, rpcArgs(args))),
+    async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))));
+  const select = () => library.windows.config ? library.showOwnedPanel(PANEL) : ctx.layout.selectPanel(PANEL);
+  const selectMonitor = () => library.windows.config ? library.showOwnedPanel(MONITOR_PANEL) : ctx.layout.selectPanel(MONITOR_PANEL);
+  const reports = new ReportController({
+    call: id => c.call(id), show: selectMonitor,
+    notify: (id, message, error) => c.patch(error ? {error:message} : {notice:message}, id),
+    renderPlot: (run, item) => {
+      if (!workbench.renderReportPlot) throw new Error('历史查询插件未加载。');
+      return workbench.renderReportPlot(run,item);
+    },
+  });
+  let monitorModalState: MonitorModalState | undefined;
+  const monitorModalListeners = new Set<() => void>();
+  const setMonitorModal = (next: MonitorModalState | undefined) => {
+    monitorModalState = next;
+    for (const listener of monitorModalListeners) listener();
+  };
+  const subscribeMonitorModal = (listener: () => void) => {
+    monitorModalListeners.add(listener);
+    return () => { monitorModalListeners.delete(listener); };
+  };
+  const getMonitorModal = () => monitorModalState;
+  let launchOpen = false;
+  let lastRuntimeUpdate = 0;
+  ctx.effect(() => {
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles;
+    document.head.append(style);
+    const guard = () => {
+      if (!library.isPanelOwner(PANEL)) return;
+      const { dirty, busy, liveRuns } = c.getSnapshot();
+      if (dirty) return '请先保存或放弃测试细则草稿。';
+      if (busy || launchOpen || monitorModalState?.kind === 'launch') return '请先完成当前测试操作。';
+      if (reports.get().runs) return '请先完成测试报告编辑。';
+      if (liveRuns.some(run => isLive(run.status))) return '测试正在运行，请在运行监视中确认结束后再切换。';
+    };
+    const unregister = library.registerPanelGuard(PANEL, guard);
+    const sync = () => {
+      if (!library.isPanelOwner(PANEL)) {
+        reports.select('');
+        if (!library.windows.config && c.getSnapshot().modelId) {
+          setMonitorModal(undefined);
+          c.releaseWindow();
+        }
+        return;
+      }
+      const modelId = library.getSnapshot().selectedId;
+      if (modelId !== c.getSnapshot().modelId) setMonitorModal(undefined);
+      c.selectModel(modelId);
+      reports.select(modelId);
+    };
+    const off = library.subscribe(sync); sync();
+    // The run workspace may unmount while the test continues on the host.
+    let checkingRun = false;
+    const watchRun = setInterval(async () => {
+      const { modelId, liveRuns } = c.getSnapshot();
+      if (!library.isPanelOwner(PANEL) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
+          || !liveRuns.some(run => isLive(run.status))) return;
+      checkingRun = true;
+      try {
+        const result = await c.call(modelId)<{ runs?: Run[]; run?: Run }>('test.run.snapshot');
+        if (c.getSnapshot().liveRuns === liveRuns && library.isPanelOwner(PANEL))
+          c.patch({ liveRuns: result.runs ?? (result.run ? [result.run] : []) }, modelId);
+      } catch { /* A failed read cannot establish that the run has stopped. */ }
+      finally { checkingRun = false; }
+    }, 2500);
+    const previous = workbench.testing;
+    const previousReports = workbench.report;
+    workbench.report = reports;
+    const actions = {
+      addTelemetry: (definitions: Json[]) => { if (!c.addTelemetry(definitions)) return false; select(); return true; },
+      addCommand: (payload: Json) => { if (c.addCommand(payload)) select(); },
+      commandDestination: () => c.commandDestination(),
+      addCommands: (payloads: Json[]) => {
+        const result = c.addCommands(payloads);
+        if (result.ok) select();
+        return result;
+      },
+    };
+    workbench.testing = actions;
+    const warnUnsaved = (event: BeforeUnloadEvent) => { if (guard()) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', warnUnsaved);
+    return () => {
+      off(); unregister(); clearInterval(watchRun); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
+      reports.dispose();
+      if (workbench.report === reports) workbench.report = previousReports;
+      if (workbench.testing === actions) workbench.testing = previous;
+    };
+  });
+
+  function Explorer() {
+    const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const [query, setQuery] = useState('');
+    useEffect(() => setQuery(''), [state.modelId]);
+    const matches = createSearchMatcher(query);
+    const drafts = state.listed.map(item => ({
+      item, ...explorerVersion(item, state.catalogPublications, state.draft?.specification_id === item.specification_id && state.dirty),
+    })).filter(({item, revision, status}) => matches([item.name || '未命名细则', item.specification_id,
+      revision ? '第' + revision + '版' : '', status, statusLabels[status]]));
+    const released = Array.from(new Map(state.catalogPublications.slice().sort((a, b) => a.publication_revision - b.publication_revision)
+      .filter(item => !state.listed.some(draft => draft.specification_id === item.specification_id)).map(item => [item.specification_id, item])).values())
+      .filter(item => matches([item.name || '未命名细则', item.specification_id, '第' + item.publication_revision + '版', 'APPROVED', statusLabels.APPROVED]));
+    return <nav className="vt-test-explorer" aria-label="测试细则资源">
+      <div className="vt-test-explorer-head"><strong>测试细则</strong><button className="vt-test-icon" title="新建细则" aria-label="新建细则" disabled={!state.modelId || state.busy}
+        onClick={() => { c.newDraft(); select(); }}>＋</button></div>
+      <input className="vt-test-spec-search" type="search" aria-label="搜索测试细则" placeholder="搜索名称、版本或状态" title="多个关键词用空格分隔"
+        value={query} onChange={e => setQuery(e.target.value)}/>
+      {drafts.map(({item, revision, status}) => {
+        const current = state.draft?.specification_id === item.specification_id;
+        return <button key={item.specification_id} className="vt-test-explorer-item" aria-current={current ? 'true' : undefined}
+          disabled={state.busy} onClick={() => { c.open(item.specification_id); select(); }}>
+          <Mark/><span><strong>{item.name || '未命名细则'}</strong>
+            <small>{revision && (status === 'APPROVED' ? '第 ' : '上次发布第 ') + revision + ' 版 '}<Status value={status}/></small></span>
+        </button>;
+      })}
+      {released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
+        disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
+        <Mark/><span><strong>{String(item.name || '未命名细则')}</strong><small>第 {item.publication_revision} 版 <Status value="APPROVED"/></small></span>
+      </button>)}
+      {!drafts.length && !released.length && <small className="vt-test-explorer-empty">{query.trim() ? '没有匹配的细则' : state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
+    </nav>;
+  }
+
+  function Workspace(props: PanelProps) {
+    const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
+    const [agentOpen, setAgentOpen] = useState(false);
+    const [eventsCollapsed, setEventsCollapsed] = useState(true);
+    const [modal, setModal] = useState<ModalState>();
+    useEffect(() => {
+      launchOpen = modal?.kind === 'launch';
+      return () => { launchOpen = false; };
+    }, [modal]);
+    const [importGuard, setImportGuard] = useState(false);
+    const modelId = state.modelId;
+    const model = shared.models.find(item => item.id === modelId);
+    const attachContext = useMemo(() => (sessionId: string) => bindTestingAgent(c, modelId, sessionId), [modelId]);
+    const call = useMemo(() => c.call(modelId), [modelId]);
+    const validateCriterion = useMemo<CriterionValidator>(() => criterion => call('test.spec.validateCriterion', { criterion }), [call]);
+    const loadMonitoringProfiles = useMemo(() => async () => {
+      const monitoring = ctx.get('remote.vtsuiteMonitoring') as { request(operation: string, args: Json): Promise<unknown> } | undefined;
+      if (!monitoring) throw new Error('状态监视插件未启用。');
+      const result = getResult(await monitoring.request('list', { modelId }));
+      return Array.isArray(result.profiles) ? result.profiles.map(asJson) : [];
+    }, [modelId]);
+    const readCommand = useMemo<TcRead>(() => async (method, args, signal) => {
+      const tc = ctx.get('remote.vtsuiteTc') as { request(operation: string, args: Json, signal?: AbortSignal): Promise<unknown> } | undefined;
+      if (!tc) throw new Error('遥控界面服务未启用。');
+      if (method === 'parameter_table') return getResult(await tc.request('parameter_table', rpcArgs({ ...args, modelId, action: 'search' }), signal));
+      return getResult(await tc.request('api', rpcArgs({ ...args, modelId, method }), signal));
+    }, [modelId]);
+    useEffect(() => { setModal(undefined); setImportGuard(false); }, [modelId]);
+    const sources = shared.sources.filter(item => item.modelId === modelId && item.exists);
+    const files = sources.filter(item => item.type === 'file');
+    const choices = files.map(item => ({ id: uiResourceId(item.sourceId), label: item.displayName || item.absolutePath.split(/[\\/]/).at(-1) || item.absolutePath, item }));
+    const tc = workbench.telecommandSelection;
+    const commandSource = useSyncExternalStore(tc?.subscribe ?? noSelection, () => activeCommandSource(tc, modelId));
+    const options = useCommandFiles(readCommand, !!modelId && !!state.draft && state.phase !== 'run',
+      shared.directoryRevision + '/' + commandSource);
+    const loadedProtocols = useMemo(() => currentProtocols(commandSource, options.files?.protocols), [commandSource, options.files]);
+    const [interfaces, setInterfaces] = useState<{ read: TcRead; rows: Json[] }>();
+    useEffect(() => {
+      if (!modelId || !options.files) return;
+      const request = new AbortController();
+      void readCommand('tc.interface.list', {}, request.signal).then(result => {
+        if (request.signal.aborted) return;
+        const rows = Array.isArray(result.interfaces) ? result.interfaces.map(row => asJson(asJson(row).configuration)) : [];
+        setInterfaces({ read: readCommand, rows });
+      }).catch(() => { if (!request.signal.aborted) setInterfaces(undefined); });
+      return () => request.abort();
+    }, [modelId, readCommand, options.files, shared.communicationRevisionByModel?.[modelId]]);
+    const resources = {
+      interfaces: interfaces?.read === readCommand ? interfaces.rows : undefined,
+      readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision: options.files,
+      fileError: options.fileError, loadingFiles: !options.files && !options.fileError,
+      loadedProtocols,
+      protocols: options.files?.protocols ?? choices.filter(item => item.item.resourceKind === 'tc_protocol'),
+      bins: options.files?.bins ?? [],
+      firmware: choices.filter(item => /\.(elf|out)$/i.test(item.item.absolutePath)),
+      specifications: Array.from(new Map(state.catalogPublications.filter(item => item.specification_id !== state.draft?.specification_id)
+        .map(item => [item.specification_id, { id: item.specification_id, label: String(item.name || '未命名细则') }])).values()),
+    };
+    const spreadsheets = choices.filter(item => /\.xlsx?$/i.test(item.item.absolutePath));
+    const directories = sources.filter(item => item.type === 'directory').map(item => ({ id: item.sourceId, label: item.displayName }));
+    const telemetry = links.telemetrySelection;
+    const definitions = useSyncExternalStore(telemetry?.subscribe ?? noSelection, () => telemetry?.definitions(modelId)) ?? [];
+    const browse = (complete: (rows: Json[]) => void, limit = 30, title = '正在选择遥测') => {
+      if (!telemetry || (!telemetry.remote && !definitions.length)) {
+        c.patch({ error: '请先在遥测显示中加载协议。' });
+        return;
+      }
+      const request = authoringSelection(state, () => c.getSnapshot(), complete, select, limit, title);
+      const error = telemetry.browse(request);
+      if (error) c.patch({ error });
+    };
+    const close = () => setModal(undefined);
+    const showImport = () => c.beforeImport(() => {
+      if (state.dirty) setImportGuard(true); else setModal({ kind: 'import' });
+    });
+    const setPhase = (phase: Phase) => c.patch({ phase });
+    const showLaunch = (mode: LaunchMode) => {
+      if (state.publication) setModal({ kind: 'launch', mode, publication: state.publication });
+    };
+    const runStarted = (run: Run, meta?: LaunchMeta) => {
+      if (c.getSnapshot().modelId === modelId) {
+        if (meta) saveRunMeta(modelId, run.runId, meta);
+        close(); c.started(run); selectMonitor();
+      }
+    };
+    const startExecution = async (args: Json) => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>;
+    return <div className="vt-test-shell" data-testid="testing-workbench">
+      <main className="vt-test-main vt-message-anchor">
+        <WorkbenchHeader kind="testing" model={model?.name}><button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新细则</button>
+            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
+        <div className="vt-test-phases" aria-label="测试细则工作步骤">
+          {phases.map(([key, title], index) => <button key={key} aria-current={state.phase === key ? 'step' : undefined}
+            disabled={!modelId || state.busy} onClick={() => setPhase(key)}><span>{index + 1}</span>{title}</button>)}
+        </div>
+        <FloatingMessages>
+          {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
+          <FloatingMessage text={state.notice} timeout={state.commandUndo ? undefined : 3500} dismiss={() => c.patch({ notice: '' })}>
+            {state.commandUndo && <button type="button" onClick={() => c.undoCommands()}>撤销本次转入</button>}
+          </FloatingMessage>
+        </FloatingMessages>
+        {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>细则、发布版本与历史记录按型号管理。</Empty>
+          : state.phase === 'author' ? <Authoring key={modelId} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+            specification={state.draft} dirty={state.dirty} busy={state.busy}
+            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
+            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
+            published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
+            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>
+          : state.phase === 'review' ? <Review onViewingRelease={viewingRelease => c.patch({ viewingRelease })} resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
+            publications={state.publications} publication={state.publication} busy={state.busy}
+            onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
+            onLocate={target => c.locate(target)} onApprove={() => void c.publish()}
+            onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
+            onRestorePublication={pub => c.restoreFromPublication(pub)}/>
+          : <Authoring key={modelId} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+            specification={state.draft} dirty={state.dirty} busy={state.busy}
+            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
+            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
+            published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
+            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>}
+        {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
+      </main>
+      {agentOpen && <NativeAgentPane attachContext={attachContext} controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
+        Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-agent', {})}
+        openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}
+        onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
+      {state.pendingNavigation && <Dialog title="草稿有未保存的修改" close={() => c.patch({ pendingNavigation: undefined })} actions={<>
+        <button onClick={() => c.patch({ pendingNavigation: undefined })}>继续编辑</button>
+        <button onClick={() => { const next = state.pendingNavigation; c.patch({ pendingNavigation: undefined }); next?.(); }}>放弃修改并切换</button>
+        <button className="vt-test-primary" disabled={state.busy || !state.draft?.name.trim()} onClick={async () => {
+          await c.save();
+          if (!c.getSnapshot().dirty && c.getSnapshot().modelId === modelId) {
+            const next = state.pendingNavigation; c.patch({ pendingNavigation: undefined }); next?.();
+          }
+        }}>保存并切换</button></>}>
+        <p>切换前可以将当前修改保存到草稿。</p>{state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
+      </Dialog>}
+      {importGuard && <Dialog title="先处理当前草稿" close={() => setImportGuard(false)} actions={<>
+        <button onClick={() => setImportGuard(false)}>取消</button>
+        <button className="vt-test-primary" disabled={state.busy || !state.draft?.name.trim()} onClick={async () => {
+          await c.save();
+          if (!c.getSnapshot().dirty && c.getSnapshot().modelId === modelId) { setImportGuard(false); setModal({ kind: 'import' }); }
+        }}>保存草稿并导入</button></>}><p>导入会打开一份新草稿。请先保存当前编辑。</p>
+        {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
+      </Dialog>}
+      {modal?.kind === 'remove' && state.draft && <Dialog title="删除草稿" close={close} actions={<>
+        <button disabled={state.busy} onClick={close}>取消</button><span className="vt-test-spacer"/>
+        <button className="vt-test-danger" disabled={state.busy} onClick={() => void c.removeDraft(() => { if (c.getSnapshot().modelId === modelId) close(); })}>确认删除草稿</button>
+      </>}><p>删除「{state.draft.name || '未命名细则'}」草稿？</p>
+        {state.publications.length > 0 && <p>该细则的已发布版本仍可从资源管理器查看。</p>}
+        {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
+      </Dialog>}
+      {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
+        resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
+      {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
+        initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}
+        call={call} startExecution={startExecution} close={close} started={runStarted} queued={() => {
+          if (c.getSnapshot().modelId === modelId) { close(); c.bumpMonitor(); c.patch({ notice: modal.item ? '已保存测试序列项设置。' : '已加入测试序列。' }); selectMonitor(); }
+        }}/>}
+    </div>;
+  }
+  function RunExplorerPane({ active }: PropsRuntime<'vtsuite.explorer'>) {
+    const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const modelId = state.modelId;
+    const call = useMemo(() => c.call(modelId), [modelId]);
+    const editQueue = (item: QueueItem) => {
+      selectMonitor();
+      setMonitorModal({ kind: 'launch', mode: 'queue', item,
+        publication: { specification_id: item.specificationId, publication_revision: item.publicationRevision, name: item.name } });
+    };
+    return <RunExplorer key={modelId} active={active}
+      modelId={modelId}
+      queue={state.queue}
+      liveRuns={state.liveRuns}
+      activeRunId={state.monitorTarget?.kind === 'live' ? state.monitorTarget.runId : state.initialRun?.runId}
+      call={call}
+      onRefresh={() => c.bumpMonitor()}
+      onStartQueueItem={async (item, signal) => {
+        const run = await startQueuedItem(item, call, () => {
+          const latest = c.getSnapshot();
+          if (signal.aborted || latest.modelId !== modelId || monitorModalState || latest.monitorTarget?.kind === 'record'
+            || latest.liveRuns.some(other => other.mode === 'EXECUTE' && isLive(other.status))) return;
+          return latest.queue.find(row => row.queueItemId === item.queueItemId);
+        }, args => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>);
+        saveRunMeta(modelId, run.runId, { runPurpose: 'INITIAL' });
+        if (c.getSnapshot().modelId === modelId) {
+          c.started(run);
+          selectMonitor();
+        }
+      }}
+      onEditQueueItem={editQueue}
+      monitorTarget={state.monitorTarget} refreshTick={state.monitorRefreshTick}
+      onSelectRecord={(runId, previousRunId) => { c.patch({ monitorTarget: { kind: 'record', runId, previousRunId } }); selectMonitor(); }}
+      onReport={reports.openRecords}
+      onSelectRun={runId => { c.patch({ monitorTarget: { kind: 'live', runId } }); selectMonitor(); }}
+      onOpenReview={() => { c.patch({ phase: 'review' }); select(); }}
+      onQueueChanged={() => c.bumpMonitor()}
+    />;
+  }
+  function MonitorWorkspace(props: MonitorPanelProps) {
+    const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
+    const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
+    const report = useSyncExternalStore(reports.subscribe,reports.get);
+    const reportTelemetry = report.runs ? workbench.telemetrySelection : undefined;
+    const definitions = useSyncExternalStore(reportTelemetry?.subscribe ?? noSelection,
+      () => reportTelemetry?.definitions(state.modelId)) ?? [];
+    const [agentOpen, setAgentOpen] = useState(false);
+    const [eventsCollapsed, setEventsCollapsed] = useState(true);
+    const modelId = state.modelId;
+    const model = shared.models.find(item => item.id === modelId);
+    const call = useMemo(() => c.call(modelId), [modelId]);
+    const close = () => setMonitorModal(undefined);
+    const startExecution = async (args: Json) => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>;
+    const runStarted = (run: Run, meta?: LaunchMeta) => {
+      if (c.getSnapshot().modelId === modelId) {
+        if (meta) saveRunMeta(modelId, run.runId, meta);
+        close(); c.started(run);
+      }
+    };
+    const reviseSpec = (specificationId: string, publicationRevision: number) =>
+      void c.reviseRun(specificationId, publicationRevision, select);
+    return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
+      <main className="vt-test-main vt-message-anchor">
+        <WorkbenchHeader kind="running" model={model?.name}>
+            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
+        <FloatingMessages>
+          {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
+          <FloatingMessage text={state.notice} timeout={3500} dismiss={() => c.patch({ notice: '' })}/>
+        </FloatingMessages>
+        {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
+          : <Running onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
+            monitorTarget={state.monitorTarget}
+            refreshTick={state.monitorRefreshTick}
+            onSyncRuntime={(liveRuns, queue) => { lastRuntimeUpdate = Date.now(); c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); }}
+            onLaunchPublication={(mode, publication, opts) => setMonitorModal({
+              kind: 'launch', mode, publication,
+              selectedSteps: opts?.selectedSteps, parentRunId: opts?.parentRunId, runPurpose: opts?.runPurpose,
+            })}
+            onReviseSpec={reviseSpec}
+            confirmStep={async args => c.ui(modelId, 'confirmStep', args) as Promise<{ run: Run }>}
+            onHistory={links.history ? event => {
+              links.history?.fromEvent({ ...event, modelId });
+              ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
+            } : undefined}/>}
+        {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
+      </main>
+      {report.runs && <ReportPreview key={report.serial} definitions={definitions} runs={report.runs} locations={report.locations}
+        renderPlot={reports.renderPlot} onExport={reports.save} onClose={reports.close}
+        onOpen={report.locations?.sources.length ? (target, folder) => {
+          const normalized = target.replaceAll('\\','/');
+          const source = report.locations?.sources.find(entry => normalized.toLowerCase().startsWith(entry.path.replaceAll('\\','/').replace(/\/$/,'').toLowerCase() + '/'));
+          if (!source) { c.patch({error:'找不到报告所属数据目录。'},modelId); return; }
+          const resourceId = uiResourceId(source.id,normalized.slice(source.path.replace(/[\\/]$/,'').length+1));
+          void library.perform(folder ? 'resource_locate' : 'resource_open',{resourceId,...(folder ? {revealInExplorer:true} : {})},'');
+        } : undefined}/>}
+      {agentOpen && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
+        Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-run-agent', {})}
+        openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}
+        onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
+      {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
+        initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}
+        call={call} startExecution={startExecution} close={close} started={runStarted} queued={() => {
+          if (c.getSnapshot().modelId === modelId) { close(); c.bumpMonitor(); c.patch({ notice: modal.item ? '已保存测试序列项设置。' : '已加入测试序列。' }); }
+        }}/>}
+    </div>;
+  }
+  function Agent(props: PropsRuntime<'vtsuite.testing-agent'> & PropsRenderFactories) {
+    return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
+  }
+  function RunAgent(props: PropsRuntime<'vtsuite.testing-run-agent'> & PropsRenderFactories) {
+    return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
+  }
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -86, label: '测试细则' }, ({ size }) => <FeatureMark kind="testing" size={size}/>));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, ({ size }) => <FeatureMark kind="running" size={size}/>));
+  ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
+  ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: MONITOR_PANEL }, RunExplorerPane));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MONITOR_PANEL, children: { 'vtsuite.testing-run-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, MONITOR_PANEL, MonitorWorkspace)));
+  ctx.slots.inject('vtsuite.testing-agent', () => ctx.slots.register({ name: 'vtsuite.testing-agent' }, Agent));
+  ctx.slots.inject('vtsuite.testing-run-agent', () => ctx.slots.register({ name: 'vtsuite.testing-run-agent' }, RunAgent));
+}

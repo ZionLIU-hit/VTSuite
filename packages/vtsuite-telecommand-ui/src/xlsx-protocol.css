@@ -1,0 +1,32 @@
+.vtc-modal.vtc-xlsx.is-wide {width:min(1020px,100%)}
+.vtc-xlsx .vtc-modal-content {container-type:inline-size}
+.vtc-xlsx > header, .vtc-xlsx > footer {padding:10px 16px}
+.vtc-xlsx > footer [role=status] {margin-right:auto; color:var(--tc-muted)}
+.vtc-xlsx .vtc-modal-content fieldset {min-width:0; border:none; padding:0; margin:0}
+.vtc-xlsx :is(.vtc-xlsx-source,.vtc-xlsx-id,.vtc-xlsx-row,.vtc-xlsx-headers,.vtc-xlsx-map) {
+  display:grid; align-items:center; gap:8px 16px; margin-bottom:10px
+}
+.vtc-xlsx .vtc-xlsx-source {grid-template-columns:auto minmax(0,1fr)}
+.vtc-xlsx.is-wide .vtc-xlsx-source {grid-template-columns:auto minmax(0,1fr) minmax(160px,23%) minmax(175px,31%)}
+.vtc-xlsx :is(.vtc-xlsx-source > span, .vtc-xlsx-scroll td) {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.vtc-xlsx .vtc-xlsx-id {grid-template-columns:1.3fr 1fr .85fr}
+.vtc-xlsx .vtc-xlsx-row {grid-template-columns:1.4fr 1fr}
+.vtc-xlsx .vtc-xlsx-map {grid-template-columns:1fr 1fr; margin:8px 0 0}
+.vtc-xlsx .vtc-xlsx-headers {grid-template-columns:1fr 1fr 1.25fr}
+.vtc-xlsx :is(label, .vtc-xlsx-headers > div) {min-width:0; display:flex; align-items:center; gap:8px; white-space:nowrap; color:var(--tc-muted)}
+.vtc-xlsx .vtc-xlsx-headers .vtc-zlq-combo, .vtc-xlsx label > :is(select,input) {min-width:0; flex:1 1 0; width:100%; color:var(--tc-text)}
+.vtc-xlsx .vtc-xlsx-map label {display:grid; grid-template-columns:7em minmax(0,1fr)}
+.vtc-xlsx .vtc-xlsx-scroll {overflow:auto; max-height:min(32vh,340px); border:1px solid var(--tc-border); border-radius:4px}
+.vtc-xlsx-scroll table {width:100%; text-align:left; border-spacing:0; white-space:nowrap; background:var(--tc-bg)}
+.vtc-xlsx-scroll :is(td, th) {max-width:24em; padding:6px 10px; border-bottom:1px solid var(--tc-border)}
+.vtc-xlsx-scroll th {position:sticky; top:0; background:var(--tc-layer); color:var(--tc-muted); font-weight:500}
+.vtc-xlsx-scroll tr:last-child td {border:none}
+.vtc-xlsx-scroll tr:hover td {background:var(--tc-layer)}
+.vtc-xlsx-issues {overflow:auto; max-height:100px; margin-bottom:8px}
+@container (max-width:760px) {
+  .vtc-xlsx.is-wide .vtc-xlsx-source, .vtc-xlsx .vtc-xlsx-id, .vtc-xlsx .vtc-xlsx-headers {grid-template-columns:1fr 1fr}
+  .vtc-xlsx .vtc-xlsx-id label:first-child, .vtc-xlsx .vtc-xlsx-headers > div:last-child {grid-column:1/-1}
+}
+@container (max-width:570px) {
+  .vtc-xlsx :is(.vtc-xlsx-row,.vtc-xlsx-map) {grid-template-columns:1fr}
+}

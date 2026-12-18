@@ -1,3 +1,5 @@
+import { nsToLocalInput } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
+export { nsToLocalInput, formatReceiveTime } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
 import type { HistoryFigure } from './history-figures.js';
 
@@ -5,6 +7,10 @@ export type Json = Record<string, any>;
 export type HistoryValueMode = 'raw' | 'engineering' | 'both';
 export type HistorySampling = 'raw' | 'second';
 export const MAX_HISTORY_VARIABLES = 100;
+function pendingLimitMessage(count: number) {
+  return count > MAX_HISTORY_VARIABLES
+    ? `待加入变量共 ${count} 项，查询上限为 ${MAX_HISTORY_VARIABLES} 项。未处理项会保留在待确认列表。` : '';
+}
 export interface HistoryTemplateReference { id: string; name?: string; unit?: string }
 export function queryTemplateDocument(variables: HistoryVariable[], valueMode: HistoryValueMode, sampling: HistorySampling): Json {
   return {
@@ -15,8 +21,8 @@ export function queryTemplateDocument(variables: HistoryVariable[], valueMode: H
     sampling,
     // VTM ignores this optional extension. It preserves VTSuite's full
     // identities when equal telemetry IDs come from different sources.
-    vtsuite_variables: variables.map(({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId }) =>
-      ({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId })),
+    vtsuite_variables: variables.map(({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId, packetName, sourceName }) =>
+      ({ id, telemetryId, recordingId, name, unit, group, sourceId, referenceSourceId, packetId, packetName, sourceName })),
   };
 }
 export function monitoringTemplateReferences(template: Json): HistoryTemplateReference[] {
@@ -50,6 +56,8 @@ export interface HistoryVariable {
   sourceId: string;
   referenceSourceId?: string;
   packetId?: string;
+  packetName?: string;
+  sourceName?: string;
   [key: string]: any;
 }
 
@@ -76,6 +84,7 @@ export interface HistoryRow {
 }
 
 export interface HistoryQueryTab {
+  historyPane?: 'left' | 'right' | 'float-left' | 'float-right';
   /** Local UI identity. Several figures may borrow the same frozen native query. */
   localTabId?: string;
   borrowedFigure?: { requestId: string; consumerId: string };
@@ -103,6 +112,10 @@ export interface HistoryQueryTab {
   plotSeries?: Json[];
   plotFromNs?: string;
   plotToNs?: string;
+  activePlotPanel?: number;
+  referenceLinked?: boolean;
+  /** When omitted, all time panels use the tab's plot window. */
+  panelWindows?: Array<{ fromNs: string; toNs: string }>;
   loading: boolean;
   loadingPlot: boolean;
   error: string;
@@ -154,25 +167,11 @@ export interface HistoryReplayAgentCommand {
 }
 
 const now = () => new Date();
-export function nsToLocalInput(ns?: string, fallback = now()) {
-  const date = ns && /^-?\d+$/.test(ns) ? new Date(Number(BigInt(ns) / 1_000_000n)) : fallback;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
 export function localInputToNs(value: string, inclusiveEnd = false) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) throw new Error('请输入有效的起止时间。');
   const ns = BigInt(date.getTime()) * 1_000_000n;
   return (ns + (inclusiveEnd ? 1_000_000_000n : 0n)).toString();
-}
-
-export function formatReceiveTime(timeNs: string, fractionDigits: 3 | 9 = 9) {
-  if (!/^-?\d+$/.test(timeNs)) return timeNs;
-  const nanoseconds = BigInt(timeNs);
-  const remainder = (nanoseconds % 1_000_000_000n + 1_000_000_000n) % 1_000_000_000n;
-  const date = nsToLocalInput(String(nanoseconds - remainder)).replace('T', ' ');
-  return date + '.' + String(remainder).padStart(9, '0').slice(0, fractionDigits);
 }
 
 function defaultState(modelId = ''): HistoryState {
@@ -202,7 +201,9 @@ function queryTab(result: HistoryResult, request: Json, view: HistoryQueryTab['v
     queryId: String(result.queryId), title,
     sourceIds, fromNs, toNs, columns, rows: result.rows ?? [], pages: result.rows?.length ? [result.rows] : [], pageIndex: 0, pageSize: 100,
     nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
-    hasMore: result.hasMore === false ? false : true, totalRows: result.totalRows == null ? undefined : String(result.totalRows),
+    hasMore: result.hasMore !== false,
+    totalRows: result.totalRows != null ? String(result.totalRows)
+      : result.hasMore === false ? String(result.rows?.length ?? 0) : undefined,
     warnings: result.warnings ?? [], diagnostics: result.diagnostics ?? [], valueMode: request.valueMode ?? 'engineering',
     sampling: request.sampling ?? 'raw', plotType: 'time', loading: false, loadingPlot: false, error: '',
     selectedCells: [], view,
@@ -215,11 +216,12 @@ function configuredFigure(request: Json, plotType: HistoryQueryTab['plotType'], 
     const xId = String(request.xTelemetryId ?? variableIds[0] ?? '');
     const yIds = Array.isArray(request.yTelemetryIds) ? request.yTelemetryIds.map(String) : variableIds.filter(id => id !== xId);
     const requestedModes = request.valueModes && typeof request.valueModes === 'object' ? request.valueModes : {};
+    const mode = (primary: unknown, fallback: unknown) =>
+      primary === 'raw' || primary === 'decoded' ? primary :
+      fallback === 'raw' || fallback === 'decoded' ? fallback : valueMode;
     const valueModes = Object.fromEntries([
-      [xId, requestedModes[xId] === 'raw' || request.xValueMode === 'raw' ? 'raw'
-        : requestedModes[xId] === 'decoded' || request.xValueMode === 'decoded' ? 'decoded' : valueMode],
-      ...yIds.map(id => [id, requestedModes[id] === 'raw' || request.yValueMode === 'raw' ? 'raw'
-        : requestedModes[id] === 'decoded' || request.yValueMode === 'decoded' ? 'decoded' : valueMode]),
+      [xId, mode(request.xValueMode, requestedModes[xId])],
+      ...yIds.map(id => [id, mode(requestedModes[id], request.yValueMode)]),
     ]);
     return { layout: '1×1', panels: [{ id: 'agent-xy', type: 'xy', ids: [xId, ...yIds], xId,
       yId: yIds[0] ?? '', toleranceNs: String(request.toleranceNs ?? '0'), seriesValueModes: true, valueModes }] };
@@ -263,6 +265,22 @@ export function borrowedFigureVariableIds(request: Json) {
 export function historyVariableKey(variable: HistoryVariable) {
   return JSON.stringify([variable.recordingId ?? '', variable.sourceId, variable.id,
     variable.referenceSourceId ?? '', variable.packetId ?? '']);
+}
+
+export function liveHistoryVariable(definition: Json): HistoryVariable {
+  const reference = definition.identity ?? definition;
+  const telemetryId = String(reference.telemetryId ?? reference.id ?? '');
+  return { id: telemetryId, telemetryId, recordingId: '', sourceId: '',
+    name: String(definition.name || definition.variableName || telemetryId), unit: definition.unit || undefined,
+    referenceSourceId: String(reference.sourceId ?? reference.source_id ?? ''),
+    packetId: String(reference.packetId ?? reference.packet_id ?? ''),
+    packetName: definition.packetName, sourceName: definition.sourceName, group: definition.subsystem };
+}
+
+export function historyGroupName(variable: HistoryVariable) {
+  const packet = variable.packetName?.trim();
+  if (packet && packet !== variable.packetId) return packet;
+  return variable.group && variable.group !== variable.packetId ? variable.group : variable.packetId ? '未命名分包' : '未分类';
 }
 
 const variableKey = historyVariableKey;
@@ -361,13 +379,20 @@ export class HistoryController {
     catch (error) { if (this.state.modelId === modelId) this.patch({ error: error instanceof Error ? error.message : String(error) }); }
     finally { if (this.state.modelId === modelId && this.state.loading === label) this.patch({ loading: '' }); }
   }
-  async loadSources(directory?: string, fallbackDirectory?: string) {
+  async loadSources(directory?: string, fallbackDirectory?: string, options: { preserve?: boolean } = {}) {
     const requestId = ++this.requestEpoch;
     this.active.get('sources')?.abort();
-    this.active.get('variables')?.abort();
+    if (!options.preserve) this.active.get('variables')?.abort();
     const controller = new AbortController();
     this.active.set('sources', controller);
-    this.patch({ loading: '本地录制', error: '', sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [], pendingError: '' });
+    if (!options.preserve) {
+      this.patch({
+        loading: '本地录制',
+        error: '',
+        ...(directory?.trim() ? { sources: [], selectedSourceIds: [], variables: [], variableResolutionIssues: [] } : {}),
+        pendingError: '',
+      });
+    }
     let loadedDirectory = directory?.trim() || '';
     try {
       const fetchSources = async (targetDirectory?: string) => {
@@ -399,13 +424,15 @@ export class HistoryController {
       if (!result || requestId !== this.requestEpoch) return;
       this.patch({ sources: result.sources, sourceDirectory: result.directory });
     } catch (error) {
-      if (!controller.signal.aborted) this.patch({ error: error instanceof Error ? error.message : String(error) });
+      if (!controller.signal.aborted && !options.preserve) this.patch({ error: error instanceof Error ? error.message : String(error) });
     } finally {
       if (this.active.get('sources') === controller) this.active.delete('sources');
       if (this.state.loading === '本地录制') this.patch({ loading: '' });
     }
     if (requestId === this.requestEpoch && !controller.signal.aborted) {
-      await this.loadVariables([], { silent: true });
+      if (!options.preserve || !this.state.variables.length) {
+        await this.loadVariables(this.state.selectedSourceIds, { silent: true });
+      }
     }
   }
   setSelectedSources(ids: string[]) {
@@ -497,6 +524,31 @@ export class HistoryController {
       if (this.active.get('variables') === controller) this.active.delete('variables');
       if (this.state.loading === '参数目录') this.patch({ loading: '' });
     }
+  }
+  // Live browsing adds to the draft without touching a pending event or its time range.
+  appendBrowsed(definitions: Json[]) {
+    const rows = definitions.map(liveHistoryVariable).filter(item => item.id);
+    const { selectedVariables, selectedSourceIds, variables } = this.state;
+    const selected = new Map(selectedVariables.map(item => [variableKey(item), item]));
+    const candidates = [...selectedVariables, ...rows];
+    const scoped = selectedSourceIds.length > 0;
+    const resolved = scoped || variables.length ? resolveVariables(candidates, variables) : [];
+    for (const [i, row] of rows.entries()) {
+      const target = resolved[selectedVariables.length + i];
+      if (scoped && !target?.value) {
+        this.patch({ error: target?.issue || '请等待录制参数目录加载后再选取。' });
+        return;
+      }
+      const variable = target?.value ?? row;
+      const key = variableKey(variable);
+      if (!selected.has(key)) selected.set(key, { ...variable, packetName: variable.packetName || row.packetName,
+        sourceName: variable.sourceName || row.sourceName });
+    }
+    if (selected.size > MAX_HISTORY_VARIABLES) {
+      this.patch({ error: `一次查询最多选择 ${MAX_HISTORY_VARIABLES} 个参数。` });
+      return;
+    }
+    this.patch({ selectedVariables: [...selected.values()], variableQuery: '', error: '' });
   }
   toggleVariable(variable: HistoryVariable) {
     const key = variableKey(variable);
@@ -645,13 +697,15 @@ export class HistoryController {
     this.active.set(key, controller);
     try {
       const result = await this.request('query.page', { queryId: tab.queryId, afterCursor: tab.nextCursor,
-        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling }, signal);
+        limit: tab.pageSize, valueMode: tab.valueMode, sampling: tab.sampling, deferTotal: true }, signal);
       if (signal.aborted || this.active.get(key) !== controller) return;
       const rows = result.rows ?? [];
       const pages = [...tab.pages, rows];
       this.updateTab(tabKey, { rows, pages, pageIndex: pages.length - 1,
         nextCursor: result.nextCursor == null ? undefined : String(result.nextCursor),
-        hasMore: result.hasMore === true, totalRows: result.totalRows == null ? tab.totalRows : String(result.totalRows),
+        hasMore: result.hasMore === true,
+        totalRows: result.totalRows != null ? String(result.totalRows)
+          : result.hasMore === false ? String(pages.reduce((count, page) => count + page.length, 0)) : tab.totalRows,
         loading: false, warnings: result.warnings ?? tab.warnings });
     } catch (error) {
       if (!signal.aborted) this.updateTab(tabKey, { loading: false, error: error instanceof Error ? error.message : String(error) });
@@ -712,13 +766,17 @@ export class HistoryController {
     return this.request('query.sample', { queryId, variableId: sampleVariable,
       ...(point.sampleIdentity ? { sampleIdentity: point.sampleIdentity } : { targetNs: point.receiveNs }) }, signal);
   }
-  async loadPacket(queryId: string, row: HistoryRow) {
+  async loadPacket(tabRef: string, row: HistoryRow) {
+    const tab = this.findTab(tabRef);
+    if (!tab) return;
+    const queryId = tab.queryId;
+    const tabKey = historyTabKey(tab);
     const sessionId = row.recordingId ?? row.sessionId ?? row.session;
     if (!sessionId || !row.sequence) { this.patch({ error: '该样本没有可追溯的物理包身份。' }); return; }
     try {
       const result = await this.request('query.packet', { queryId, recordingId: sessionId, sessionId, sequence: row.sequence });
-      this.updateTab(queryId, { rawPacket: result });
-    } catch (error) { this.updateTab(queryId, { error: error instanceof Error ? error.message : String(error) }); }
+      this.updateTab(tabKey, { rawPacket: result });
+    } catch (error) { this.updateTab(tabKey, { error: error instanceof Error ? error.message : String(error) }); }
   }
   async setValueMode(queryId: string, valueMode: HistoryValueMode) {
     const tab = this.findTab(queryId); if (!tab) return;
@@ -785,13 +843,16 @@ export class HistoryController {
       sourceIds: [...new Set([...(this.state.pendingContext?.sourceIds ?? []), ...(context.sourceIds ?? [])])],
     } : this.state.pendingContext;
     this.patch({ pendingVariables: [...map.values()], pendingContext,
-      pendingError: map.size > MAX_HISTORY_VARIABLES
-        ? `待加入变量共 ${map.size} 项，查询上限为 ${MAX_HISTORY_VARIABLES} 项。未处理项会保留在待确认列表。` : '' });
+      pendingError: pendingLimitMessage(map.size) });
   }
   removePending(variable: HistoryVariable) {
-    const key = variableKey(variable);
-    const pendingVariables = this.state.pendingVariables.filter(item => variableKey(item) !== key);
-    this.patch({ pendingVariables, pendingError: pendingVariables.length > MAX_HISTORY_VARIABLES ? this.state.pendingError : '' });
+    this.removePendingKeys([variableKey(variable)]);
+  }
+  removePendingKeys(keys: string[]) {
+    const remove = new Set(keys);
+    const pendingVariables = this.state.pendingVariables.filter(item => !remove.has(variableKey(item)));
+    this.patch({ pendingVariables, pendingContext: pendingVariables.length ? this.state.pendingContext : undefined,
+      pendingError: pendingLimitMessage(pendingVariables.length) });
   }
   async confirmPending(selectedRecordingId?: string) {
     const pending = this.state.pendingVariables;
@@ -971,6 +1032,32 @@ export class HistoryController {
     return { imported: variables.length, issues };
   }
   removeTemplate(index: number) { const templates = this.state.templates.filter((_, position) => position !== index); this.patch({ templates }); this.persistTemplates(); }
+  windowSnapshot() {
+    const { sourceDirectory, selectedSourceIds, selectedVariables, variableQuery, queryFrom, queryTo,
+      exactFromNs, exactToNs, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext,
+      templates, tabs } = this.state;
+    return { sourceDirectory, selectedSourceIds, selectedVariables, variableQuery, queryFrom, queryTo,
+      exactFromNs, exactToNs, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext, templates,
+      tabs: tabs.filter(tab => !tab.borrowedFigure).map(tab => ({
+        ...tab, rows: [], pages: [], pageIndex: 0, nextCursor: undefined, hasMore: true, selectedCells: [],
+        plotSeries: undefined, rawPacket: undefined, loading: false, loadingPlot: false, error: '',
+      })) };
+  }
+  releaseWindow() {
+    // The incoming owner needs the existing native handles. selectModel would close them.
+    this.cancelAll();
+    this.state = defaultState(this.state.modelId);
+    this.resultSequence = 0;
+    this.emit();
+  }
+  restoreWindow(snapshot: ReturnType<HistoryController['windowSnapshot']>) {
+    const { tabs, activeTabId } = snapshot;
+    const active = tabs.find(tab => historyTabKey(tab) === activeTabId) ?? tabs.at(-1);
+    this.resultSequence = tabs.length;
+    this.patch({ ...snapshot, modelId: this.state.modelId, activeTabId: active ? historyTabKey(active) : '' });
+    this.persistTemplates();
+    void this.loadSources(snapshot.sourceDirectory, undefined, { preserve: true });
+  }
   private persistTemplates() {
     try { localStorage.setItem(`vtsuite.history.templates.${this.state.modelId || 'workstation'}`, JSON.stringify(this.state.templates)); } catch { /* local template storage is optional */ }
   }

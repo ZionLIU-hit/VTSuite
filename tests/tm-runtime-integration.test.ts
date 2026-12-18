@@ -167,11 +167,11 @@ test('TM loads 6000 definitions, searches and saves one field without dropping t
   } finally { await f.dispose(); }
 });
 
-test('bundled Word and XLS adapters export and import Chinese protocol definitions without system Python', async () => {
+test('bundled Word, XLS, XLSX and XML adapters export and import Chinese protocol definitions without system Python', async () => {
   const f = await fixture();
   try {
     const created = await f.call('protocol.create', { protocol: protocol([{ ...definition('TM001', 0), sourceOrder: 1, sourceSymbol: 'U', unit: 'V' }]), saveTo: { sourceId: f.source.id, relativePath: 'document-source.json' } });
-    for (const extension of ['docx', 'xls']) {
+    for (const extension of ['docx', 'xls', 'xlsx', 'xml']) {
       const filename = '协议导入导出.' + extension;
       const exported = await f.call('protocol.export', { resourceId: created.resourceId, saveTo: { sourceId: f.source.id, relativePath: filename } });
       assert.equal(exported.status, 'OK', JSON.stringify(exported));
@@ -184,7 +184,7 @@ test('bundled Word and XLS adapters export and import Chinese protocol definitio
   } finally { await f.dispose(); }
 });
 
-test('Word and XLS round trips retain canonical conversion and independent bitfields', async () => {
+test('Word, XLS, XLSX and XML round trips retain canonical conversion and independent bitfields', async () => {
   const f = await fixture();
   try {
     const fields = [
@@ -194,7 +194,7 @@ test('Word and XLS round trips retain canonical conversion and independent bitfi
       { ...definition('BITS', 4), sourceOrder: 4, streamBit: 3, bitWidth: 3, semanticType: 'BitField' },
     ];
     const original = await f.call('protocol.create', { protocol: protocol(fields), saveTo: { sourceId: f.source.id, relativePath: 'conversions.json' } });
-    for (const extension of ['docx', 'xls']) {
+    for (const extension of ['docx', 'xls', 'xlsx', 'xml']) {
       const filename = 'conversions.' + extension;
       await f.call('protocol.export', { resourceId: original.resourceId, saveTo: { sourceId: f.source.id, relativePath: filename } });
       const imported = await f.call('protocol.import', { resourceId: resourceId(f.source.id, filename) });

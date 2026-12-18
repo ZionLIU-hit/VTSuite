@@ -9,7 +9,6 @@
       config:
         tcEnabled: true
         tmEnabled: true
-        allowReal: false
     - id: vtsuite-events
       name: '@vtsuite/events'
       config: {}
@@ -33,4 +32,10 @@
       config: {}
     - id: vtsuite-history
       name: '@vtsuite/history'
+      config: {}
+    - id: vtsuite-testing
+      name: '@vtsuite/testing'
+      config: {}
+    - id: vtsuite-testing-ui
+      name: '@vtsuite/testing-ui'
       config: {}

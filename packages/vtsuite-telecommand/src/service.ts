@@ -1,9 +1,11 @@
 import path from 'node:path';
-import { mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
+import { protocolDestination } from './protocol-folder.js';
+import { DecodeSnapshots } from './decode-snapshots.js';
 import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { ResourceResolver } from '../../vtsuite-library/src/search/resources.js';
+import { ResourceResolver, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
@@ -12,7 +14,9 @@ import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { COMMAND_CATEGORY, isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { preparesSend } from './send-method.js';
 const api = new Set([
+  'composition.preview', 'composition.save', 'composition.list',
   'protocol.patch.begin', 'protocol.patch.append', 'protocol.patch.cancel',
   'protocol.list', 'protocol.describe', 'protocol.open', 'protocol.close', 'protocol.validate', 'protocol.import', 'protocol.export', 'protocol.create', 'protocol.update', 'protocol.snapshot', 'protocol.destination', 'protocol.saveAs', 'protocol.template', 'protocol.command.create', 'protocol.command.remove', 'protocol.command.clone', 'protocol.category.list', 'protocol.category.rename', 'protocol.category.remove',
   'command.list', 'command.search', 'command.describe', 'command.preview', 'command.previewBatch', 'command.generate', 'command.decode', 'command.send', 'command.status', 'command.abort',
@@ -63,6 +67,7 @@ export class TelecommandService {
     }
     return { status: 'OK', available: true, ...this.policy.snapshot() };
   }
+  private readonly decodeSnapshots = new DecodeSnapshots();
   readonly agentWorkflows = new AgentWorkflows(this);
   readonly access: LibraryScopeResolver;
   readonly communications: ModelCommunicationSettingsService;
@@ -80,7 +85,7 @@ export class TelecommandService {
     }));
   }
   private configurations(settings: ModelCommunicationSettings) {
-    return { standard: { ...settings.standard, revision: settings.revision }, dynamics: { ...settings.dynamics, revision: settings.revision } };
+    return { ...(settings.routes ? { routes: settings.routes } : {}), standard: { ...settings.standard, revision: settings.revision }, dynamics: { ...settings.dynamics, revision: settings.revision } };
   }
   private async rawCommunicationCall(modelId: string, method: string, args: Record<string, unknown>, signal: AbortSignal, confirm: boolean) {
     const current = this.communicationScope.getStore();
@@ -169,18 +174,10 @@ export class TelecommandService {
     this.pickedProtocolImports.delete(token);
     return { status: 'OK', cancelled: true };
   }
-  async commitPickedProtocolImport(token: string, destinationSourceId: string, relativePath: string, scope: NativeModelScope, signal: AbortSignal) {
+  async commitPickedProtocolImport(token: string, destinationSourceId: string, relativePath: string, scope: NativeModelScope, signal: AbortSignal, folder = '') {
     const picked = this.pickedProtocolImports.get(token);
     if (!picked || picked.modelId !== scope.modelId) throw new RuntimeFailure('IMPORT_TOKEN_EXPIRED', '导入预览已取消或失效，请重新选择源文件。');
     if (picked.committing) throw new RuntimeFailure('IMPORT_IN_PROGRESS', '此导入预览正在提交，请稍候。');
-    const destination = scope.sources.find(source => source.id === destinationSourceId);
-    if (!destination || !isProtocolDirectory(destination, 'tc_protocol')) {
-      throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请选择型号库中已登记的遥控协议目录。');
-    }
-    if (!relativePath || path.basename(relativePath) !== relativePath || /[\\/]/.test(relativePath) ||
-      relativePath === '.' || relativePath === '..' || path.extname(relativePath).toLowerCase() !== '.json') {
-      throw new RuntimeFailure('INVALID_ARGUMENT', '新遥控协议库必须使用当前目录中的单个 .json 文件名。');
-    }
     let imported = false;
     let completed = false;
     picked.committing = true;
@@ -193,10 +190,11 @@ export class TelecommandService {
         this.pickedProtocolImports.delete(token);
         throw new RuntimeFailure('PROTOCOL_CHANGED', '源协议在预览后发生变化，请重新选择并解析。');
       }
+      const target = await protocolDestination(importScope, destinationSourceId, folder, relativePath, signal);
       const result = await this.request('tc.protocol.saveAs', {
         protocolResourceId: picked.sourceResourceId, expectedVersion: picked.sourceVersion,
-        sourceId: destinationSourceId, relativePath, overwrite: false,
-      }, importScope, signal);
+        ...target.destination, overwrite: false,
+      }, target.scope, signal, target.registration);
       if (result.status !== 'OK') throw new RuntimeFailure(String(result.status ?? 'IMPORT_FAILED'), String(result.message ?? '导入并保存遥控协议失败。'));
       completed = true;
       return result;
@@ -210,7 +208,7 @@ export class TelecommandService {
       else if (this.pickedProtocolImports.has(token)) picked.committing = false;
     }
   }
-  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }): Promise<Record<string, unknown>> {
+  async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }, checkOwner?: () => void): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     if (!api.has(method)) throw new RuntimeFailure('METHOD_NOT_FOUND', '未开放此遥控 API。');
     await this.startup;
@@ -219,14 +217,27 @@ export class TelecommandService {
       const state = await this.communications.get(scope.modelId, signal), settings = state.settings!;
       const target = args.targetType === 'dynamics' ? 'dynamics' : 'standard';
       if (args.targetType !== undefined && args.targetType !== 'standard' && args.targetType !== 'dynamics') throw new RuntimeFailure('INVALID_TARGET_TYPE', '目标必须为 standard/dynamics。');
-      const endpoint = { ...settings[target], revision: settings.revision };
-      if (method === 'tc.interface.list') return { status: 'OK', interfaces: ['standard', 'dynamics'].map(key => ({ targetType: key, configuration: { ...settings[key as 'standard' | 'dynamics'], revision: settings.revision } })), realSendingAllowed: state.realSendingAllowed, persisted: state.persisted, revision: settings.revision };
-      if (method === 'tc.interface.describe') return { status: 'OK', targetType: target, configuration: endpoint, realSendingAllowed: state.realSendingAllowed, deviceConnectionVerified: false, persisted: state.persisted };
-      if (method === 'tc.interface.check') return this.communications.check(scope.modelId, target, args.configuration ?? endpoint, signal);
+      const route = settings.routes?.find(item => item.interfaceId === args.interfaceId);
+      if (args.interfaceId !== undefined && (!route || (args.targetType !== undefined && target !== route.targetType)))
+        throw new RuntimeFailure('INVALID_INTERFACE', '未找到该目标下的指定接口。');
+      const endpoint = { ...(route ?? settings[target]), revision: settings.revision };
+      if (method === 'tc.interface.list') return { status: 'OK', interfaces: [settings.standard, settings.dynamics, ...(settings.routes ?? [])].filter(configuration => !configuration.deleted).map(configuration => ({ targetType: configuration.targetType, configuration: { ...configuration, revision: settings.revision } })), persisted: state.persisted, revision: settings.revision };
+      if (method === 'tc.interface.describe' && endpoint.deleted)
+        throw new RuntimeFailure('INTERFACE_CHANGED', '默认接口已移除，请重新选择通信接口。');
+      if (method === 'tc.interface.describe') return { status: 'OK', targetType: endpoint.targetType, configuration: endpoint, deviceConnectionVerified: false, persisted: state.persisted };
+      if (route && method !== 'tc.interface.check') throw new RuntimeFailure('INVALID_INTERFACE', '请从型号通信接口设置修改命名接口。');
+      if (method === 'tc.interface.check') return this.communications.check(scope.modelId, endpoint.targetType, route ? { ...endpoint, ...(args.configuration ?? {}), interfaceId: route.interfaceId } : args.configuration ?? endpoint, signal);
       if (method === 'tc.interface.review') return this.communications.review(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), signal);
       return this.communications.update(scope.modelId, target, args.configuration, String(args.expectedRevision ?? settings.revision), undefined, signal);
     });
-    const createsSend = ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'].includes(method);
+    const createsSend = preparesSend(method);
+    if (method.startsWith('tc.composition.')) {
+      this.access.checkReferences(scope, args);
+      // A composition is always local. Use the same interface snapshot as a generated
+      // command for its BIN binding, without creating a pending send or a send receipt.
+      if (method === 'tc.composition.save' || method === 'tc.composition.preview')
+        scope = await this.configuredScope(scope, signal);
+    }
     if (createsSend || /^tc\.(command|memory)\..*(preview|generate)/.test(method)) scope = await this.configuredScope(scope, signal, createsSend);
     const writesProtocol = ['tc.protocol.create', 'tc.protocol.saveAs', 'tc.protocol.export'].includes(method);
     if (writesProtocol && typeof args.sourceId === 'string' && typeof args.relativePath === 'string') {
@@ -238,6 +249,24 @@ export class TelecommandService {
         const target = path.resolve(directory.absolutePath, args.relativePath);
         const existing = scope.sources.find(source => source.type === 'file' && source.absolutePath.toLocaleLowerCase() === target.toLocaleLowerCase());
         if (existing && existing.resourceKind !== 'tc_protocol') throw new RuntimeFailure('RESOURCE_KIND_MISMATCH', '目标已有其他用途登记，请先在型号库确认其用途，不能直接覆盖。');
+      }
+    }
+    // Snapshots are local metadata. Never send them to the encoder or include
+    // them in the operation ID that controls idempotent file creation.
+    let snapshot, snapshotWarning;
+    if (method === 'tc.command.generate' || (method === 'tc.command.decode' && args.specialSnapshot != null)) {
+      try { snapshot = await this.decodeSnapshots.prepare(scope, args); }
+      catch (error) {
+        if (args.specialSnapshot != null) throw error;
+        snapshotWarning = '参数总表不可用，未保存本次反解快照。';
+      }
+    }
+    if ('specialSnapshot' in args) {
+      args = { ...args };
+      delete args.specialSnapshot;
+      if (method === 'tc.command.decode') {
+        delete args.parameters;
+        delete args.commandId;
       }
     }
     const importCommit = method === 'tc.bin.import' && args.confirmCopy === true;
@@ -283,6 +312,8 @@ export class TelecommandService {
         await writeFile(payloadFile, JSON.stringify(payload), { flag: 'wx' });
         input.tcPayloadId = tcPayloadId;
       }
+      // Recheck at dispatch, after asynchronous scope and interface resolution.
+      if (createsSend) checkOwner?.();
       try { result = await this.runtime.call(method, input, signal, timeout); }
       catch (error) {
         if (!operationId || signal.aborted) throw error;
@@ -291,6 +322,26 @@ export class TelecommandService {
       }
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
     if (result.receipt) result = await readReceipt();
+    if (result.status === 'OK') {
+      if (method === 'tc.bin.decode' || method === 'tc.command.decode') {
+        await this.decodeSnapshots.enrich(scope, result, signal, snapshot);
+      } else if (method === 'tc.command.generate') {
+        if (snapshotWarning) result.snapshotWarning = snapshotWarning;
+        if (snapshot) {
+          const artifact = (result.artifacts ?? result.files)?.[0];
+          const hash = String(artifact?.content_sha256 ?? artifact?.sha256 ?? '');
+          const source = artifact?.source_command_id ?? artifact?.sourceCommandId;
+          try {
+            if (source && source !== snapshot.commandId) throw new Error('生成回执中的指令与快照不符。');
+            if (await this.decodeSnapshots.save(scope, hash, snapshot))
+              result.snapshotWarning = '相同 BIN 对应多份不同的生成记录，反解时不能自动确认。';
+          } catch {
+            // The native write already succeeded. Do not ask for a second write.
+            result.snapshotWarning = 'BIN 已生成，但反解快照未保存。';
+          }
+        }
+      }
+    }
     if (method === 'tc.bin.import' && result.status === 'IMPORT_REVIEW_REQUIRED' && !args.offset) {
       const entries = [...result.entries];
       let cursor = result.nextOffset;
@@ -322,6 +373,33 @@ export class TelecommandService {
     if (result.status === 'OK' && Array.isArray(generated) && generated.length) {
       try {
         const files = generated.filter(file => typeof file.path === 'string');
+        // Operation receipts are immutable. The catalog keeps the old path when
+        // the user archives a flat BIN or copies a generated cache entry.
+        if (method === 'tc.artifact.list' || result.operationId) {
+          const catalog = await this.library.catalog.load(signal);
+          const sources = catalog.sources.filter(source => source.modelId === scope.modelId && source.type === 'file');
+          const key = (value: string) => path.normalize(value).toLowerCase();
+          const current = new Map(sources.map(source => [key(source.absolutePath), source]));
+          const moved = new Map(sources.filter(source => source.previousBinPath && source.resourceKind === 'command_library')
+            .map(source => [key(source.previousBinPath!), source]));
+          for (const file of files) {
+            const previous = file.path as string;
+            let source = current.get(key(previous));
+            if (!source) {
+              source = moved.get(key(previous));
+              // A new, explicitly named save can reuse a former root filename.
+              if (source && scope.rootPath && path.relative(path.join(scope.rootPath, '指令'), path.dirname(previous)) === ''
+                && await lstat(previous).catch(error => { if (error.code !== 'ENOENT') throw error; })) source = undefined;
+            }
+            if (!source) continue;
+            if (method !== 'tc.artifact.list') await sourceRoot(source, signal);
+            file.path = source.absolutePath;
+            file.sourceId = source.id;
+            file.resourceId = resourceId(source.id, '');
+          }
+          // Inspection must not register files or repopulate a cleared workset.
+          if (method === 'tc.artifact.list') return result;
+        }
         const registered = await this.library.catalog.registerMany(files.map(file => ({
           modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN',
           category: COMMAND_CATEGORY, resourceKind: 'command_library', tags: ['遥控', 'BIN', 'Runtime 产物'],
@@ -329,12 +407,20 @@ export class TelecommandService {
         const rows = files.map((file, index) => {
           const source = registered[index];
           file.sourceId = source.id; file.resourceId = resourceId(source.id, ''); file.path = source.absolutePath;
+          const alias = typeof file.generatedSourceId === 'string' && typeof file.generatedRelativePath === 'string'
+            ? scope.sources.find(s => s.id === file.generatedSourceId && s.type === 'directory' &&
+                path.relative(path.resolve(s.absolutePath, file.generatedRelativePath as string), source.absolutePath) === '')
+            : undefined;
           return { resourceId: file.resourceId, targetType: file.target_type ?? file.targetType,
+            ...(alias && { generatedAlias: resourceId(alias.id, file.generatedRelativePath as string) }),
+            sourceCommandId: file.source_command_id ?? file.sourceCommandId,
             payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' };
         });
         const fresh = await this.access.forModel(scope.modelId, signal); fresh.actor = scope.actor;
         for (let offset = 0; offset < rows.length; offset += 100) {
           const ids = new Set(registered.slice(offset, offset + 100).map(source => source.id));
+          for (const file of files.slice(offset, offset + 100))
+            if (typeof file.generatedSourceId === 'string') ids.add(file.generatedSourceId);
           const chunkScope = { ...fresh, sources: fresh.sources.filter(source => ids.has(source.id)) };
           await this.runtime.call('tc.bin.workset.openBatch', this.access.nativeArguments(chunkScope, { rows: rows.slice(offset, offset + 100) }), signal);
         }
@@ -345,7 +431,7 @@ export class TelecommandService {
           { operationId: result.operationId, cause: error instanceof Error ? error.message : String(error) });
       }
     }
-    if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
+    if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.composition\.save|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
     return result;
   }
   async synchronize(args: Record<string, unknown>, signal: AbortSignal) {
@@ -373,7 +459,9 @@ export class TelecommandService {
     } while (true);
     this.policy.requireFields(missing);
   }
-  async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> { return this.request(method, args, await this.access.forModel(args.modelId, signal), signal); }
+  async forModel(method: string, args: Record<string, unknown>, signal: AbortSignal, checkOwner?: () => void): Promise<Record<string, unknown>> {
+    return this.request(method, args, await this.access.forModel(args.modelId, signal), signal, undefined, checkOwner);
+  }
   async forAgent(method: string, args: Record<string, unknown>, agentId: string | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
     if (agentId) this.linkedSessions.add(agentId);
@@ -405,8 +493,19 @@ export class TelecommandService {
     const result = await this.agentWorkflows.apply(args, scope, signal, proposal => automatic ? Promise.resolve(true) : approve(proposal));
     return { ...result, approved: !automatic, authorization: automatic ? 'VT_MODE_INFER' : 'OPERATOR_REVIEW', vtPolicy: this.policy.snapshot() };
   }
-  async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal) {
+  // UI-only working copies are not exposed through the generic TC tool API.
+  async editCatalogForOperator(action: 'open' | 'save' | 'changes', scope: NativeModelScope,
+      args: Record<string, unknown>, signal: AbortSignal) {
+    await this.startup;
+    if (scope.actor.kind !== 'ui') throw new RuntimeFailure('MODEL_SCOPE_DENIED','请在指令库中编辑。');
+    const bound = action === 'save' && args.defaultInterfaceId ? await this.configuredScope(scope, signal) : scope;
+    const result = await this.runtime.call('tc.bin.edit.' + action, this.access.nativeArguments(bound, args), signal);
+    if (action === 'save' && result.status === 'OK') this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
+    return result;
+  }
+  async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal, checkOwner?: () => void) {
     const scope = await this.configuredScope(await this.access.forModel(args.modelId, signal), signal, true);
+    checkOwner?.();
     return this.runtime.confirmOperatorAction('tc.send.confirm', this.access.nativeArguments(scope, args), signal);
   }
   async updateInterfaceForOperator(args: Record<string, unknown>, signal: AbortSignal) {

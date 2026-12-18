@@ -246,7 +246,7 @@ test('changed files/configuration, stale preview, expired approval, cancellation
     const expired = { ...input, requestId: randomUUID(), validityMs: 1 }; prepared = (await f.call('tc.send.prepare', expired)).request as any; await new Promise(resolve => setTimeout(resolve, 15)); await assert.rejects(f.operator({ requestId: expired.requestId, bindingMessage: prepared.bindingMessage, decision: 'approve' }), hasCode('APPROVAL_EXPIRED'));
     const command = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } }; const preview = await f.call('tc.command.preview', command); await assert.rejects(f.call('tc.send.prepare', { ...command, requestId: randomUUID(), parameters: { Mode: 0, Value: 513 }, expectedPayloadHash: preview.payloadHash }), hasCode('PREVIEW_CHANGED'));
     await writeFile(file, Buffer.alloc(65508, 1)); await assert.rejects(f.call('tc.send.prepare', { resourceId: rid, requestId: randomUUID() }), hasCode('DATAGRAM_TOO_LARGE'));
-    await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'real' }, approved: true }), hasCode('REAL_SENDING_DISABLED'));
+    await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'real' }, approved: true }), hasCode('HUMAN_APPROVAL_REQUIRED'));
     await assert.rejects(f.call('tc.interface.update', { configuration: { host: '192.0.2.1', mode: 'simulation' } }), hasCode('SIMULATION_TARGET_REQUIRED'));
     await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(received.length, 0);
   } finally { receiver.close(); await f.dispose(); }

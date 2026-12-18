@@ -1,9 +1,14 @@
 #include "formula/FormulaEngine.h"
 #include "core/TelemetryStore.h"
+#include "protocol/LegacyConversion.h"
+#include "protocol/LegacyFrameDecoder.h"
+#include "protocol/ProtocolImportDraft.h"
 #include "protocol/ProtocolJsonCodec.h"
+#include "testverdict/VerdictEngine.h"
 
 #include <QElapsedTimer>
 #include <QtTest>
+#include <limits>
 
 class TelemetryIdentityFormulaTest final : public QObject
 {
@@ -109,6 +114,451 @@ private:
     }
 
 private slots:
+    void legacyNumberedConversionAliasesAndUnsupportedCodes()
+    {
+        struct Case { const char* code; const char* coefficient; double scale, bias; };
+        const Case known[] = {
+            {"Func001", "/", 1, 0}, {"FUNC2", "", 1, 0}, {"func03", "", 1, 0},
+            {"Func0004", "", 1, 0}, {"func5", "4", 1, 4}, {"Func06", "4", 1, -4},
+            {"Func007", "2*3", 6, 0}, {"Func0008", "4", 0.25, 0}, {"func10", "2,-3", 2, -3},
+            {"Func010", "min(2,3)， -1", 2, -1}, {"func0010", "1；2", 1, 2}
+        };
+        QString issue;
+        for (const auto& item : known) {
+            auto d = field("A", 0);
+            d["sourceFunction"] = item.code;
+            d["sourceCoefficient"] = item.coefficient;
+            QVERIFY2(LegacyConversion::apply(&d, &issue), qPrintable(issue));
+            QVERIFY(issue.isEmpty());
+            QCOMPARE(d.value("sourceFunction").toString(), QString::fromLatin1(item.code));
+            const auto conversion = d.value("conversion").toObject();
+            QCOMPARE(conversion.value("scale").toDouble(1), item.scale);
+            QCOMPARE(conversion.value("bias").toDouble(), item.bias);
+        }
+        auto expression = field("A", 0);
+        expression["sourceFunction"] = "FuncExpr";
+        expression["sourceCoefficient"] = "A=Math.pow(A,2)+1";
+        QVERIFY2(LegacyConversion::apply(&expression, &issue), qPrintable(issue));
+        QCOMPARE(expression.value("conversion").toObject().value("formula").toObject()
+                     .value("expression").toString(), QStringLiteral("pow(raw,2)+1"));
+        for (const auto& code : {"func9", "Func011", "Func12", "Func013", "Func14", "func15"}) {
+            auto d = field("B", 0);
+            d["sourceFunction"] = code;
+            d["sourceCoefficient"] = "k=12";
+            QVERIFY(LegacyConversion::apply(&d, &issue));
+            QVERIFY(issue.contains(QStringLiteral("无法解析")));
+            QCOMPARE(d.value("sourceFunction").toString(), QString::fromLatin1(code));
+            QCOMPARE(d.value("sourceCoefficient").toString(), QStringLiteral("k=12"));
+            QCOMPARE(d.value("availability").toString(), QStringLiteral("conversion_unresolved"));
+            QVERIFY(!d.value("enabled").toBool(true));
+            QVERIFY(!d.contains("conversion"));
+        }
+        auto invalid = field("C", 0);
+        invalid["sourceFunction"] = "Func008";
+        invalid["sourceCoefficient"] = "0";
+        QVERIFY(!LegacyConversion::apply(&invalid, &issue));
+        QVERIFY(!issue.isEmpty());
+        invalid["sourceFunction"] = "FuncCustom";
+        QVERIFY(!LegacyConversion::apply(&invalid, &issue));
+    }
+
+    void unresolvedFormulaSurvivesConfirmationAndClearsOnlyOnCorrection()
+    {
+        auto d = field("TM1", 0);
+        d["subsystem"] = "TM";
+        d["sourceTableIndex"] = 0;
+        d["sourceRowIndex"] = 1;
+        d["sourceFunction"] = "func15";
+        d["sourceCoefficient"] = "1,2,3";
+        d["satelliteAttributes"] = QJsonObject{{"TmFuncName", "unknown"}, {"DisplayAttributes", "keep"}};
+        QString error;
+        QVERIFY(LegacyConversion::apply(&d, &error));
+        QJsonObject protocol{{"schemaVersion", "2.0"}, {"protocolId", "test"}, {"protocolName", "test"},
+                             {"telemetry", QJsonArray{d}}};
+        ProtocolImportDraft draft;
+        const QJsonObject document{{"schema_version", "1.0"}, {"draft_id", "tm-1"},
+            {"source_document", "test.xlsx"}, {"protocol", protocol},
+            {"issues", QJsonArray{}}, {"statistics", QJsonObject{}}};
+        QVERIFY2(draft.loadFromJson(document, &error), qPrintable(error));
+        QVERIFY2(draft.replaceProtocol(draft.protocol(), &error), qPrintable(error));
+        QVERIFY(!draft.hasErrors());
+        QCOMPARE(draft.issues().first().toObject().value("code").toString(),
+                 QStringLiteral("CONVERSION_FUNCTION_UNRESOLVED"));
+        QVERIFY2(draft.confirm(&error), qPrintable(error));
+        QJsonObject formal;
+        QVERIFY2(draft.toFormalProtocol(&formal, &error), qPrintable(error));
+        const auto preserved = formal.value("telemetry").toArray().first().toObject();
+        QCOMPARE(preserved.value("sourceFunction").toString(), QStringLiteral("func15"));
+        QVERIFY(!preserved.value("enabled").toBool(true));
+        d["conversion"] = QJsonObject{{"scale", 2.0}};
+        protocol["telemetry"] = QJsonArray{d};
+        QVERIFY2(draft.replaceProtocol(protocol, &error), qPrintable(error));
+        const auto fixed = draft.protocol().value("telemetry").toArray().first().toObject();
+        QVERIFY(!fixed.contains("sourceFunction"));
+        QVERIFY(!fixed.contains("sourceCoefficient"));
+        QVERIFY(!fixed.value("satelliteAttributes").toObject().contains("TmFuncName"));
+        QVERIFY(fixed.value("satelliteAttributes").toObject().contains("DisplayAttributes"));
+        QCOMPARE(fixed.value("availability").toString(), QStringLiteral("available"));
+        QVERIFY(!fixed.value("enabled").toBool(true));
+    }
+
+    void signedThreeByteValuesUsePhysicalWidthForLiveAndHistory()
+    {
+        for (const auto order : {Endianness::BigEndian, Endianness::LittleEndian}) {
+            TelemetryDefinition d;
+            d.id = d.name = QStringLiteral("I24");
+            d.dataType = TelemetryDataType::Int32;
+            d.streamPosition = 0;
+            d.elementLength = d.declaredLength = 3;
+            d.bitWidth = 24;
+            d.endianness = order;
+            QString error;
+            LegacyFrameDecoder live, history;
+            QVERIFY2(live.configure({d}, &error), qPrintable(error));
+            QVERIFY2(history.configure({d}, &error), qPrintable(error));
+            history.prepareHistoryQueryExecution();
+            for (const int number : {-8388608, -2, -1, 0, 8388607}) {
+                QByteArray packet(3, '\0');
+                for (int i = 0; i < 3; ++i)
+                    packet[order == Endianness::BigEndian ? 2 - i : i] =
+                        static_cast<char>((static_cast<quint32>(number) >> (8 * i)) & 0xff);
+                TelemetryBatch batch, replay;
+                QVERIFY2(live.decodePacket(packet, 42, &batch, &error), qPrintable(error));
+                LegacyFrameDecoder::HistoryPreparedPacket prepared;
+                QVERIFY2(history.prepareHistoryPacket(packet, 42, &prepared, &error), qPrintable(error));
+                QVERIFY2(history.decodeHistoryPrepared(prepared, {0}, &replay, &error), qPrintable(error));
+                QCOMPARE(batch.updates.size(), 1);
+                QCOMPARE(replay.updates.size(), 1);
+                QCOMPARE(batch.updates.first().rawInteger, QString::number(number));
+                QCOMPARE(replay.updates.first().rawInteger, QString::number(number));
+            }
+        }
+    }
+
+    void testingFormulaUsesPreviousValidSamplesAndWaterline()
+    {
+        TelemetryDefinition reading;
+        reading.id = QStringLiteral("Bus.Current");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({reading}, &error), qPrintable(error));
+        const QJsonObject criterion{{"kind", "FORMULA"},
+            {"expression", "abs(Bus.Current.value - Bus.Current.pre1) == 1"}};
+        const auto update = [&](quint64 sequence, double value, DataQuality quality) {
+            TelemetryBatch batch;
+            batch.batchSequence = sequence;
+            batch.timestampNs = 1000000000 + static_cast<qint64>(sequence) * 1000000;
+            batch.logicalFrameOrdinal = 2;
+            TelemetryUpdate sample;
+            sample.telemetryIndex = 0;
+            sample.rawValue = value;
+            sample.quality = quality;
+            batch.updates.append(sample);
+            store.applyBatch(batch);
+        };
+        auto result = VerdictEngine::evaluateTestingCriterion(store, criterion);
+        QCOMPARE(result.value("state").toString(), QStringLiteral("INDETERMINATE"));
+        QCOMPARE(result.value("diagnostics").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("NOT_RECEIVED"));
+
+        update(1, 21, DataQuality::Valid);
+        result = VerdictEngine::evaluateTestingCriterion(store, criterion);
+        QCOMPARE(result.value("diagnostics").toArray().last().toObject().value("reason").toString(),
+                 QStringLiteral("HISTORY_MISSING"));
+        update(2, 99, DataQuality::ParseError);
+        update(3, 22, DataQuality::Valid);
+        result = VerdictEngine::evaluateTestingCriterion(store, criterion);
+        QCOMPARE(result.value("state").toString(), QStringLiteral("TRUE"));
+        auto previous = result.value("diagnostics").toArray().last().toObject()
+            .value("referenced_sample").toObject();
+        QCOMPARE(previous.value("frame_sequence").toString(), QStringLiteral("1"));
+        QCOMPARE(previous.value("frame_ordinal").toInt(), 2);
+
+        auto rejected = VerdictEngine::evaluateTestingCriterion(store, criterion,
+            QJsonObject{{"waterline_sequence", QString::number(store.totalValueUpdates())}});
+        QCOMPARE(rejected.value("diagnostics").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("BEFORE_WATERLINE"));
+        const auto stale = VerdictEngine::evaluateTestingCriterion(store, criterion,
+            QJsonObject{{"now_ns", "1005000000"}, {"max_age_ms", 1}});
+        QCOMPARE(stale.value("diagnostics").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("STALE"));
+
+        for (quint64 sequence = 4; sequence <= 13; ++sequence)
+            update(sequence, static_cast<double>(sequence), DataQuality::Valid);
+        QCOMPARE(store.validSampleCount(0), 10);
+        QCOMPARE(store.validSample(0, 9)->value.engineeringValue, 4.0);
+        QVERIFY(!store.validSample(0, 10));
+        store.resetRuntimeValues();
+        QCOMPARE(store.validSampleCount(0), 0);
+    }
+
+    void testingCriterionBindingAndAbsoluteTolerance()
+    {
+        TelemetryDefinition first;
+        first.id = QStringLiteral("test1");
+        first.aliases.append(QStringLiteral("shared"));
+        TelemetryDefinition second;
+        second.id = QStringLiteral("test2");
+        second.aliases.append(QStringLiteral("shared"));
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({first, second}, &error), qPrintable(error));
+        QJsonObject criterion{{"kind", "STRUCTURED"}, {"op", "approximately_equal"},
+                              {"value", 1}, {"absolute_tolerance", 0.001}};
+        const auto issue = [&](const QString& id) {
+            criterion["telemetry_ref"] = id;
+            return VerdictEngine::validateTestingCriterion(store, criterion).value("error").toString();
+        };
+        QVERIFY(issue("test1").contains(QStringLiteral("未知误差方式")));
+        criterion["tolerance_mode"] = "absolute";
+        QVERIFY(issue("test1").isEmpty());
+        QVERIFY(issue("").contains(QStringLiteral("尚未选择遥测")));
+        QVERIFY(issue("shared").contains(QStringLiteral("多个同名")));
+        QVERIFY(issue("absent").contains(QStringLiteral("当前协议未找到")));
+        criterion["source_id"] = "missing";
+        QVERIFY(issue("test1").contains(QStringLiteral("来源或报文")));
+    }
+
+    void testingFormulaBindsEnumAndKeepsExactUnsignedValues()
+    {
+        TelemetryDefinition raw;
+        raw.id = QStringLiteral("source/packet/counter");
+        raw.dataType = TelemetryDataType::UInt64;
+        TelemetryDefinition state;
+        state.id = QStringLiteral("State");
+        state.enumMapping.insert(2, QStringLiteral("就绪"));
+        TelemetryDefinition absent;
+        absent.id = QStringLiteral("Absent");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({raw, state, absent}, &error), qPrintable(error));
+        TelemetryBatch batch;
+        TelemetryUpdate counter;
+        counter.telemetryIndex = 0;
+        counter.rawInteger = QStringLiteral("18446744073709551615");
+        counter.logicalRawHex = QStringLiteral("FFFFFFFFFFFFFFFF");
+        counter.logicalRawBitWidth = 64;
+        TelemetryUpdate stateSample;
+        stateSample.telemetryIndex = 1;
+        stateSample.rawInteger = QStringLiteral("2");
+        stateSample.rawValue = 2;
+        batch.updates = {counter, stateSample};
+        store.applyBatch(batch);
+        const QChar quote(0x60);
+        const QString rawRef = quote + raw.id + quote + QStringLiteral(".raw");
+        const auto evaluate = [&](const QString& expression, bool partialLogic = true) {
+            return VerdictEngine::evaluateTestingCriterion(store,
+                QJsonObject{{"kind", "FORMULA"}, {"expression", expression},
+                            {"partial_logic", partialLogic}}).value("state").toString();
+        };
+        QCOMPARE(evaluate(rawRef + QStringLiteral(" == 0xFFFFFFFFFFFFFFFF && INENUM(State.value)")),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(evaluate(rawRef + QStringLiteral(" == 0xFFFFFFFFFFFFFFFE")),
+                 QStringLiteral("FALSE"));
+        QCOMPARE(evaluate(QStringLiteral("Absent.value < 1 || INENUM(State.value)")),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(evaluate(QStringLiteral("Absent.value < 1 && State.value < 0")),
+                 QStringLiteral("FALSE"));
+        QCOMPARE(evaluate(QStringLiteral("Absent.value < 1 || INENUM(State.value)"), false),
+                 QStringLiteral("INDETERMINATE"));
+        const auto invalid = VerdictEngine::validateTestingCriterion(store,
+            QJsonObject{{"kind", "FORMULA"}, {"expression", QStringLiteral("INENUM(Absent.value)")}});
+        QVERIFY(!invalid.value("valid").toBool());
+        const auto rawCriterion = VerdictEngine::evaluateTestingCriterion(store,
+            QJsonObject{{"kind", "STRUCTURED"}, {"telemetry_ref", raw.id}, {"op", "greater"},
+                        {"value_source", "RAW"}, {"value", "0xFFFFFFFFFFFFFFFE"}});
+        QCOMPARE(rawCriterion.value("state").toString(), QStringLiteral("TRUE"));
+        const auto enumCriterion = VerdictEngine::evaluateTestingCriterion(store,
+            QJsonObject{{"kind", "STRUCTURED"}, {"telemetry_ref", state.id}, {"op", "enum_equal"},
+                        {"value_source", "RAW"}, {"value", "2"}});
+        QCOMPARE(enumCriterion.value("state").toString(), QStringLiteral("TRUE"));
+
+        const QJsonObject counterCriterion{{"kind", "STRUCTURED"}, {"telemetry_ref", raw.id},
+                                           {"op", "counter_increment"}, {"telemetry_width_bits", 64}};
+        const auto baseline = VerdictEngine::captureTestingBaseline(store, QJsonArray{counterCriterion});
+        counter.rawInteger = QStringLiteral("0");
+        counter.logicalRawHex = QStringLiteral("0000000000000000");
+        batch.updates = {counter};
+        store.applyBatch(batch);
+        const auto wrapped = VerdictEngine::evaluateTestingCriterion(store, counterCriterion, baseline);
+        QCOMPARE(wrapped.value("state").toString(), QStringLiteral("TRUE"));
+    }
+
+    void testingCounterAutomaticRollover()
+    {
+        const auto check = [](const TelemetryDefinition& field, int width, quint64 maximum,
+                              const QJsonObject& overrides = QJsonObject{}) {
+            TelemetryStore store;
+            QString error;
+            QVERIFY2(store.initialize({field}, &error), qPrintable(error));
+            QJsonObject rule = overrides;
+            rule["op"] = "counter_increment";
+            rule["telemetry_ref"] = field.id;
+            const auto validation = VerdictEngine::validateTestingCriterion(store, rule);
+            QVERIFY2(validation.value("valid").toBool(), qPrintable(validation.value("error").toString()));
+            const auto update = [&](quint64 value) {
+                TelemetryBatch batch;
+                TelemetryUpdate sample;
+                sample.telemetryIndex = 0;
+                sample.rawInteger = QString::number(value);
+                sample.logicalRawBitWidth = width;
+                batch.updates.append(sample);
+                store.applyBatch(batch);
+            };
+            update(maximum);
+            const auto baseline = VerdictEngine::captureTestingBaseline(store, QJsonArray{rule});
+            QVERIFY(baseline.value("valid").toBool());
+            auto evaluate = [&] {
+                return VerdictEngine::evaluateTestingCriterion(store, rule, baseline).value("state").toString();
+            };
+            QCOMPARE(evaluate(), QStringLiteral("INDETERMINATE")); // No fresh sample.
+            update(0);
+            QCOMPARE(evaluate(), QStringLiteral("TRUE"));
+            update(1);
+            QCOMPARE(evaluate(), QStringLiteral("FALSE"));
+            if (maximum > 1) {
+                rule["increment"] = 2;
+                QCOMPARE(evaluate(), QStringLiteral("TRUE"));
+            }
+            if (maximum < 9007199254740991ULL) {
+                rule["increment"] = static_cast<qint64>(maximum + 1);
+                QVERIFY(!VerdictEngine::validateTestingCriterion(store, rule).value("valid").toBool());
+                rule["increment"] = 1;
+                update(maximum + 1);
+                QCOMPARE(evaluate(), QStringLiteral("INDETERMINATE"));
+            }
+        };
+
+        TelemetryDefinition field;
+        field.id = QStringLiteral("Counter");
+        field.dataType = TelemetryDataType::Boolean;
+        check(field, 1, 1);
+        field.dataType = TelemetryDataType::UInt8;
+        field.bitWidth = 1;
+        check(field, 1, 1);
+        field.bitWidth = 2;
+        check(field, 2, 3);
+        field.bitWidth = 0;
+        field.positions = {{0, 5}, {0, 4}};
+        check(field, 2, 3);
+        field.positions.clear();
+        check(field, 8, 255);
+        check(field, 8, 9, {{"wrap_modulus", 10}});
+        check(field, 8, 3, {{"telemetry_width_bits", 2}});
+        field.dataType = TelemetryDataType::UInt32;
+        field.declaredLength = 3;
+        check(field, 24, 16777215);
+        field.dataType = TelemetryDataType::UInt64;
+        field.declaredLength = 8;
+        check(field, 64, std::numeric_limits<quint64>::max());
+    }
+
+    void testingCounterRejectsInvalidDefinitionsAndOverrides()
+    {
+        TelemetryDefinition field;
+        field.id = QStringLiteral("Counter");
+        const auto reject = [&](QJsonObject rule) {
+            TelemetryStore store;
+            QString error;
+            QVERIFY2(store.initialize({field}, &error), qPrintable(error));
+            rule["op"] = "counter_increment";
+            rule["telemetry_ref"] = field.id;
+            QVERIFY(!VerdictEngine::validateTestingCriterion(store, rule).value("valid").toBool());
+            QCOMPARE(VerdictEngine::evaluateTestingCriterion(store, rule).value("state").toString(),
+                     QStringLiteral("INDETERMINATE"));
+        };
+        field.dataType = TelemetryDataType::Float32;
+        reject({});
+        field.dataType = TelemetryDataType::Int16;
+        reject({});
+        field.dataType = TelemetryDataType::UInt8;
+        field.bitWidth = 2;
+        field.bitFieldSigned = true;
+        reject({});
+        field.bitFieldSigned = false;
+        reject({{"increment", 0}});
+        reject({{"increment", 0.5}});
+        reject({{"wrap_modulus", 0}});
+        reject({{"wrap_modulus", 5}});
+        reject({{"telemetry_width_bits", 3}});
+        reject({{"telemetry_width_bits", 0}});
+    }
+
+    void testingFormulaAndCounterReadOnlyCapturedBaselines()
+    {
+        TelemetryDefinition counter;
+        counter.id = QStringLiteral("Ack");
+        counter.dataType = TelemetryDataType::UInt8;
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({counter}, &error), qPrintable(error));
+        const auto update = [&](int raw) {
+            TelemetryBatch batch;
+            TelemetryUpdate sample;
+            sample.telemetryIndex = 0;
+            sample.rawValue = raw;
+            sample.rawInteger = QString::number(raw);
+            sample.logicalRawBitWidth = 8;
+            batch.updates.append(sample);
+            store.applyBatch(batch);
+        };
+        const QJsonObject formula{{"kind", "FORMULA"}, {"expression", "Ack.baseline == 255 && Ack.value == 0"}};
+        const QJsonObject relative{{"kind", "STRUCTURED"}, {"telemetry_ref", "Ack"},
+                                   {"op", "counter_increment"}, {"increment", 1}};
+        update(255);
+        const auto captured = VerdictEngine::captureTestingBaseline(store, QJsonArray{formula, relative});
+        QVERIFY(captured.value("valid").toBool());
+        update(0);
+        for (const auto& criterion : {formula, relative}) {
+            const auto evaluation = VerdictEngine::evaluateTestingCriterion(store, criterion, captured);
+            QCOMPARE(evaluation.value("state").toString(), QStringLiteral("TRUE"));
+            const auto unavailable = VerdictEngine::evaluateTestingCriterion(store, criterion);
+            QCOMPARE(unavailable.value("state").toString(), QStringLiteral("INDETERMINATE"));
+        }
+    }
+
+    void testingBaselineUsesLastSampleStrictlyBeforeTheObservedCommand()
+    {
+        TelemetryDefinition supply;
+        supply.id = QStringLiteral("Supply");
+        TelemetryDefinition ack;
+        ack.id = QStringLiteral("Ack");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({supply, ack}, &error), qPrintable(error));
+        const auto update = [&](int index, qint64 atNs, double value, DataQuality quality = DataQuality::Valid) {
+            TelemetryBatch batch;
+            batch.timestampNs = atNs;
+            TelemetryUpdate sample;
+            sample.telemetryIndex = index;
+            sample.rawValue = value;
+            sample.quality = quality;
+            batch.updates.append(sample);
+            store.applyBatch(batch);
+        };
+        const qint64 commandNs = 1005000000;
+        const QJsonObject formula{{"kind", "FORMULA"},
+            {"expression", "Supply.baseline == 3 && Ack.value == 1"}};
+        update(0, 1001000000, 3);
+        update(0, 1002000000, 99, DataQuality::ParseError);
+        update(0, commandNs, 5);
+        update(1, commandNs + 1000000, 1);
+        auto captured = VerdictEngine::captureTestingBaseline(store, QJsonArray{formula}, commandNs);
+        QVERIFY(captured.value("valid").toBool());
+        auto baseline = captured.value("baseline").toObject().value("Supply").toObject();
+        QCOMPARE(baseline.value("value").toDouble(), 3.0);
+        QCOMPARE(baseline.value("age_ms").toInt(), 4);
+        captured.remove("waterline_sequence");
+        captured["waterline_receive_ns"] = QString::number(commandNs);
+        const auto result = VerdictEngine::evaluateTestingCriterion(store, formula, captured);
+        QCOMPARE(result.value("state").toString(), QStringLiteral("TRUE"));
+
+        auto missing = VerdictEngine::captureTestingBaseline(store, QJsonArray{formula}, 1001000000);
+        QVERIFY(!missing.value("valid").toBool());
+        QCOMPARE(missing.value("diagnostics").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("BASELINE_MISSING"));
+    }
+
     void duplicateIdsKeepIndependentStoreSlotsForSameAndDifferentLayouts()
     {
         for (const int secondOffset : {0, 1}) {
@@ -296,6 +746,60 @@ private slots:
                           << "candidateDependencyVisits=" << engine.dependencyVisitCount()
                           << "candidateEvaluations=" << engine.evaluationCount()
                           << "candidateElapsedMs=" << candidateMs;
+    }
+
+    void testingFormulaSupportsChineseOperatorsBooleansAndSameMsSequenceWaterline()
+    {
+        TelemetryDefinition a, b;
+        a.id = QStringLiteral("TME.A");
+        b.id = QStringLiteral("TMB.B");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({a, b}, &error), qPrintable(error));
+
+        TelemetryBatch batch;
+        batch.batchSequence = 10;
+        batch.timestampNs = 2000000000;
+        TelemetryUpdate u1, u2;
+        u1.telemetryIndex = 0; u1.rawValue = 5; u1.quality = DataQuality::Valid;
+        u2.telemetryIndex = 1; u2.rawValue = 12; u2.quality = DataQuality::Valid;
+        batch.updates = {u1, u2};
+        store.applyBatch(batch);
+
+        const auto eval = [&](const QString& expr, const QJsonObject& ctx = {}) {
+            return VerdictEngine::evaluateTestingCriterion(store,
+                QJsonObject{{"kind", "FORMULA"}, {"expression", expr}, {"partial_logic", true}}, ctx);
+        };
+        QCOMPARE(eval(QStringLiteral("TME.A.value == 5 与 TMB.B.value > 10")).value("state").toString(),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(eval(QStringLiteral("TME.A.value == 99 或 TMB.B.value == 12")).value("state").toString(),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(eval(QStringLiteral("非(TME.A.value == 99) 与 true")).value("state").toString(),
+                 QStringLiteral("TRUE"));
+        QCOMPARE(eval(QStringLiteral("TME.A.value == 5 与 false")).value("state").toString(),
+                 QStringLiteral("FALSE"));
+
+        // High-speed loopback: sequence strictly increased, receive timestamp in same ms.
+        const quint64 beforeWaterline = store.totalValueUpdates();
+        TelemetryBatch nextBatch;
+        nextBatch.batchSequence = 11;
+        nextBatch.timestampNs = batch.timestampNs;
+        nextBatch.updates = {u1};
+        store.applyBatch(nextBatch);
+
+        const auto accepted = eval(QStringLiteral("TME.A.value == 5"), QJsonObject{
+            {"waterline_sequence", QString::number(beforeWaterline)},
+            {"waterline_receive_ns", QString::number(batch.timestampNs)},
+            {"now_ns", QString::number(batch.timestampNs)}
+        });
+        QCOMPARE(accepted.value("state").toString(), QStringLiteral("TRUE"));
+
+        // Judge-mode timestamp waterline allows same-ns samples (< rather than <=).
+        const auto judgeAccepted = eval(QStringLiteral("TME.A.value == 5"), QJsonObject{
+            {"waterline_receive_ns", QString::number(batch.timestampNs)},
+            {"now_ns", QString::number(batch.timestampNs)}
+        });
+        QCOMPARE(judgeAccepted.value("state").toString(), QStringLiteral("TRUE"));
     }
 };
 

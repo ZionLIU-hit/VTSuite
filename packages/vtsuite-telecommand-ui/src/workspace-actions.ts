@@ -1,3 +1,5 @@
+import { headerNumber, isHeaderRole } from './zlq-header.js';
+
 export type MemoryOperationKind = 'write' | 'dump';
 export type MemoryOperationDraft = {
   symbol: Record<string, any>;
@@ -42,14 +44,13 @@ export function nativePreviewSendability(packetFormat: unknown, preview: unknown
   const result = preview as { sendabilityKnown?: unknown; sendable?: unknown; sendabilityMessage?: unknown };
   const format = String(packetFormat ?? 'tw2').toLowerCase();
   // TW2 has no separate Native sendability oracle; its Runtime gate allows an
-  // unknown verdict. zlq requires the CCSDS/PUS length and checksum to be proven.
+  // unknown verdict. ZLQ and custom both require an explicit Native verdict.
+  // A custom payload may have no checksum at all, so do not require checksumKnown.
   const blocked = format === 'tw2'
     ? result.sendabilityKnown === true && result.sendable === false
     : result.sendabilityKnown !== true || result.sendable !== true;
   return { blocked, message: blocked ? String(result.sendabilityMessage ?? 'Native Core 尚未确认此报文可发送。') : '' };
 }
-
-const configurablePacketInitialRoles = new Set(['service_type', 'service_subtype', 'destination_address']);
 
 /**
  * Derive display/validation values from explicit zlq packet-header defaults.
@@ -61,7 +62,7 @@ export function generationValuesWithExplicitPacketInitials(fields: Record<string
   for (const field of fields) {
     const role = String(field.packet_role ?? '');
     const name = String(field.name ?? '');
-    if (!configurablePacketInitialRoles.has(role) || !name) continue;
+    if (!isHeaderRole(role) || !name) continue;
     if (Object.prototype.hasOwnProperty.call(values, name)) continue;
     if (Object.prototype.hasOwnProperty.call(field, 'initial_value')) effective[name] = field.initial_value;
   }
@@ -101,10 +102,23 @@ export function validateGenerationValues(fields: Record<string, any>[], values: 
     const type = String(field.input_type ?? '').toLowerCase();
     if (type === '校验和' || type === '自动长度' || field.bit_items?.length) continue;
     const fixed = field.input_mode === 'fixed';
-    const value = fixed ? field.fixed_value : effectiveValues[name];
-    if ((value === undefined || value === null || value === '') && field.required !== false) return `${name}为必填参数。`;
-    if (value === undefined || value === null || value === '') continue;
-    if (field.input_options?.length && !field.input_options.some((option: any) => JSON.stringify(option.value) === JSON.stringify(value))) return `${name}必须从协议定义的选项中选择。`;
+    const raw = fixed ? field.fixed_value : effectiveValues[name];
+    const value = isHeaderRole(field.packet_role) ? headerNumber(field, raw) ?? raw : raw;
+    // ZLQ header candidates are shortcuts. A manual value must fit the wire
+    // width, but unlike a regular enum it need not appear in the list.
+    const header = isHeaderRole(field.packet_role);
+    if (value === undefined || value === null || value === '') {
+      if (header || field.required !== false) return `${name}为必填参数。`;
+      continue;
+    }
+    if (header) {
+      const bits = field.packet_role === 'destination_address' ? 16 : 8;
+      const number = typeof value === 'number' ? value
+        : typeof value === 'string' && /^(?:0x[a-f0-9]+|[0-9]+)$/i.test(value.trim()) ? Number(value) : NaN;
+      if (!Number.isInteger(number) || number < 0 || number >= 2 ** bits)
+        return `${packetRoleLabel(field)}需为 1–${bits / 4} 位 HEX。`;
+    }
+    if (!header && field.input_options?.length && !field.input_options.some((option: any) => JSON.stringify(option.value) === JSON.stringify(value))) return `${name}必须从协议定义的选项中选择。`;
     const numeric = /^(uint|sint|float)(\d+)$/i.exec(type);
     if (!numeric) continue;
     const text = typeof value === 'number' ? String(value) : String(value).trim();

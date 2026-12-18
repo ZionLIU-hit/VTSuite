@@ -1,6 +1,8 @@
 #include "RpcServer.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
+#include "ResourceScope.h"
+#include "testing/TestRecords.h"
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -34,20 +36,26 @@ static QJsonObject runtimeInformation(const QJsonObject& bootstrap, const QStrin
   if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap.value("profileId")}};
   return {{"status", "OK"}, {"state", stopping ? "STOPPING" : busy ? "BUSY" : "READY"}, {"capabilities", capabilities}, {"pid", double(QCoreApplication::applicationPid())}};
 }
-RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), executor_(new QObject), tmExecutor_(new QObject),tmReadExecutor_(new QObject),historyExecutor_(new QObject) {
+RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), executor_(new QObject), tmExecutor_(new QObject),tmReadExecutor_(new QObject),historyExecutor_(new QObject), testRecordExecutor_(new QObject) {
   executor_->moveToThread(&worker_); connect(&worker_, &QThread::finished, executor_, &QObject::deleteLater); worker_.start();
   tmExecutor_->moveToThread(&tmRpcWorker_);connect(&tmRpcWorker_,&QThread::finished,tmExecutor_,&QObject::deleteLater);tmRpcWorker_.start();
   tmReadExecutor_->moveToThread(&tmReadRpcWorker_);connect(&tmReadRpcWorker_,&QThread::finished,tmReadExecutor_,&QObject::deleteLater);tmReadRpcWorker_.start();
   historyExecutor_->moveToThread(&historyRpcWorker_);
   connect(&historyRpcWorker_, &QThread::finished, historyExecutor_, &QObject::deleteLater);
   historyRpcWorker_.start();
+  testRecordExecutor_->moveToThread(&testRecordWorker_);
+  connect(&testRecordWorker_, &QThread::finished, testRecordExecutor_, &QObject::deleteLater);
+  testRecordWorker_.start();
   std::exception_ptr error;
   QMetaObject::invokeMethod(executor_, [&] { try { events_ = std::make_unique<EventStore>(bootstrap_.value("stateDirectory").toString()); } catch (...) { error = std::current_exception(); } }, Qt::BlockingQueuedConnection);
-  if (error) { worker_.quit(); worker_.wait();tmRpcWorker_.quit();tmRpcWorker_.wait();tmReadRpcWorker_.quit();tmReadRpcWorker_.wait();historyRpcWorker_.quit();historyRpcWorker_.wait(); std::rethrow_exception(error); }
+  if (error) { worker_.quit(); worker_.wait();tmRpcWorker_.quit();tmRpcWorker_.wait();tmReadRpcWorker_.quit();tmReadRpcWorker_.wait();historyRpcWorker_.quit();historyRpcWorker_.wait();testRecordWorker_.quit();testRecordWorker_.wait(); std::rethrow_exception(error); }
 }
 RpcServer::~RpcServer() {
   for (const auto& token : activeTokens_) token->store(true);
   server_.close(); for (auto* socket : server_.findChildren<QLocalSocket*>()) socket->abort();
+  QMetaObject::invokeMethod(testRecordExecutor_, []{}, Qt::BlockingQueuedConnection);
+  testRecordWorker_.quit();
+  testRecordWorker_.wait();
   QMetaObject::invokeMethod(historyExecutor_, []{}, Qt::BlockingQueuedConnection);
   historyRpcWorker_.quit();
   historyRpcWorker_.wait();
@@ -74,7 +82,8 @@ void RpcServer::registerCapabilityProvider(const QString& name, const QString& v
 }
 void RpcServer::listen() {
   server_.setSocketOptions(QLocalServer::UserAccessOption);
-  require(server_.listen(bootstrap_.value("socketName").toString()), "IPC_LISTEN_FAILED", server_.errorString());
+  const bool listening = server_.listen(bootstrap_.value("socketName").toString());
+  require(listening, "IPC_LISTEN_FAILED", server_.errorString());
   connect(&server_, &QLocalServer::newConnection, this, [this] {
     while (auto* socket = server_.nextPendingConnection()) {
       socket->setReadBufferSize(FrameLimit + 1);
@@ -126,23 +135,33 @@ void RpcServer::listen() {
             continue;
           }
           if (stopping_) { reject(RuntimeError("RUNTIME_STOPPING", "Runtime 正在安全停止。")); continue; }
+          if (method.startsWith("tm.testing.")) {
+            reject(RuntimeError("METHOD_NOT_FOUND", "此方法仅供测试细则内核调用。"));
+            continue;
+          }
+          const bool testRecord = method.startsWith("test.record.");
+          if (testRecord && !mainCapabilities_.value("test").toObject().value("loaded").toBool()) {
+            reject(RuntimeError("CAPABILITY_UNAVAILABLE", "当前 Runtime 未加载测试细则能力。"));
+            continue;
+          }
           auto cancelled = std::make_shared<std::atomic_bool>(false); state->pending[key] = cancelled;
           activeTokens_.insert(cancelled);
           const bool telemetry=method.startsWith("tm.");
           const bool history=method.startsWith("tm.history.");
           const bool lightRead=method=="tm.telemetry.values"||method=="tm.source.status"||method=="tm.runtime.status"||method=="tm.recording.status"||method=="tm.source.raw";
           const bool trackTmOperation=telemetry&&!lightRead&&!history;
-          auto* lane=history?historyExecutor_:lightRead?tmReadExecutor_:telemetry?tmExecutor_:executor_;
-          QMetaObject::invokeMethod(lane, [this, state, id, key, method, params, reply, watched, cancelled,telemetry,history,trackTmOperation] {
+          auto* lane=testRecord?testRecordExecutor_:history?historyExecutor_:lightRead?tmReadExecutor_:telemetry?tmExecutor_:executor_;
+          QMetaObject::invokeMethod(lane, [this, state, id, key, method, params, reply, watched, cancelled,telemetry,history,testRecord,trackTmOperation] {
             QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}};
             busy_.fetch_add(1);
             if(trackTmOperation){const auto model=params.value("modelId").toString();QMetaObject::invokeMethod(this,[this,model,id,method]{if(!model.isEmpty())tmOperations_[model]=QJsonObject{{"requestId",id},{"method",method},{"state","RUNNING"},{"startedAtUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"cancellable",true}};},Qt::QueuedConnection);}
             try { RequestGuard guard(cancelled, qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint();
-              if(telemetry){RpcHandler handler;{QMutexLocker lock(&tmHandlerMutex_);handler=tmHandler_;}require(bool(handler),"CAPABILITY_UNAVAILABLE","当前 Runtime 未加载 TM 能力。");response["result"]=handler(method,params);}else response["result"] = invoke(method, params);RequestGuard::checkpoint(); }
+              if (testRecord) response["result"] = TestRecords{}.call(method, params, ResourceScope(params));
+              else if(telemetry){RpcHandler handler;{QMutexLocker lock(&tmHandlerMutex_);handler=tmHandler_;}require(bool(handler),"CAPABILITY_UNAVAILABLE","当前 Runtime 未加载 TM 能力。");response["result"]=handler(method,params);}else response["result"] = invoke(method, params);RequestGuard::checkpoint(); }
             catch (const RuntimeError& e) { response["error"] = QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}, {"detail", e.detail}}}}; }
             catch (const std::exception& e) { response["error"] = QJsonObject{{"code", -32603}, {"message", QString::fromUtf8(e.what())}, {"data", QJsonObject{{"code", "INTERNAL_ERROR"}}}}; }
             busy_.fetch_sub(1);
-            if (history) {
+            if (history || testRecord || method.startsWith("test.")) {
               auto frames = historyReplyFrames(response);
               QMetaObject::invokeMethod(this, [this, state, key, watched, cancelled, frames = std::move(frames)] {
                 state->pending.remove(key);
@@ -167,7 +186,7 @@ QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
   }
   if (method.startsWith("event.")) {
     const auto scope = p.value("scope").toObject(); const auto model = p.value("modelId").toString(); require(!model.isEmpty() && model == scope.value("modelId").toString(), "MODEL_SCOPE_DENIED", "事件不属于当前授权型号。");
-    if (method == "event.clear") return events_->clearDisplay(model);
+    if (method == "event.clear") return events_->clearDisplay(model, p.value("sendOnly").toBool());
     if (method == "event.query" || method == "event.subscribe") return events_->query(model, p);
     if (method == "event.export.options") return events_->exportOptions(model, scope);
     if (method == "event.export") return events_->exportEvents(model, p, scope);

@@ -272,6 +272,7 @@ QJsonObject MonitoringProfileCodec::toJsonObject(const MonitoringProfile& profil
                     {QStringLiteral("criteria"), criteriaToJson(rule.assertionCriteria,
                         rule.requirement == QStringLiteral("RECORD_CHANGES"))}}},
                 {QStringLiteral("timing"), timing}};
+            if (!rule.report.isEmpty()) ruleJson.insert("report", rule.report);
             QJsonObject compatibility;
             if (rule.legacyReachReenter) compatibility.insert("reach_reenter", true);
             const auto boundary = [](const MonitoringBoundaryTiming& timing) {
@@ -340,6 +341,7 @@ bool MonitoringProfileCodec::fromJsonObject(const QJsonObject& object,
             rule.intervalEntryWindowMs = 0; // Missing in existing profiles means immediate entry.
             rule.ruleId = ruleObject.value(QStringLiteral("rule_id")).toString();
             rule.name = ruleObject.value(QStringLiteral("name")).toString();
+            rule.report = ruleObject.value("report").toObject();
             rule.description = ruleObject.value(QStringLiteral("description")).toString();
             rule.enabled = ruleObject.value(QStringLiteral("enabled")).toBool(true);
             rule.severity = ruleObject.value(QStringLiteral("severity")).toString(QStringLiteral("WARNING"));

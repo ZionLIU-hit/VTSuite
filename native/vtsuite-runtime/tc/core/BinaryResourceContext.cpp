@@ -1,5 +1,8 @@
 #include "core/BinaryResourceContext.h"
 
+#include <QDate>
+#include <QFile>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 
@@ -59,7 +62,8 @@ QJsonObject BinaryResourceContext::withPathBase(QJsonObject metadata,
 
 QString BinaryResourceContext::resolveReadPath(const QString& resourcePath,
                                                const QJsonObject& metadata,
-                                               QString* error) const
+                                               QString* error,
+                                               const QString& expectedSha256) const
 {
     const QString raw = resourcePath.trimmed();
     if (raw.isEmpty()) {
@@ -70,10 +74,31 @@ QString BinaryResourceContext::resolveReadPath(const QString& resourcePath,
         const auto target = QDir(modelCommands_).filePath(raw);
         const auto relative = relativeToModelCommands(target, error);
         if (relative.isEmpty() || relative != raw) return {};
-        if (QFileInfo(target).isSymLink() || QFileInfo(QFileInfo(target).absolutePath()).isSymLink()
-            || QFileInfo(modelCommands_).isSymLink()) {
+        if (QFileInfo(target).isSymLink() || QFileInfo(target).isJunction()) {
             fail(error, QStringLiteral("指令文件或目录不能重定向。"));
             return {};
+        }
+        // Keep the old artifact ID after a managed flat BIN has been archived.
+        // A matching name alone cannot establish identity. Metadata-only callers
+        // omit the hash and never trigger file reads during catalog startup.
+        if (expectedSha256.size() == 64 && !raw.contains(QLatin1Char('/')) && !QFileInfo::exists(target)) {
+            const QDir archive(QDir(modelCommands_).filePath(QStringLiteral("独立指令")));
+            const QFileInfo folder(archive.absolutePath());
+            if (folder.isDir() && !folder.isSymLink() && !folder.isJunction()) {
+                const auto days = archive.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name);
+                for (const auto& day : days) {
+                    const QString candidate = archive.filePath(day + QLatin1Char('/') + raw);
+                    if (relativeToModelCommands(candidate).isEmpty()) continue;
+                    const QFileInfo file(candidate);
+                    if (!file.isFile() || file.isSymLink() || file.isJunction()) continue;
+                    QFile input(candidate);
+                    QCryptographicHash hash(QCryptographicHash::Sha256);
+                    if (input.open(QIODevice::ReadOnly) && hash.addData(&input)
+                        && input.error() == QFileDevice::NoError
+                        && QString::fromLatin1(hash.result().toHex()).compare(expectedSha256, Qt::CaseInsensitive) == 0)
+                        return candidate;
+                }
+            }
         }
         return target;
     }
@@ -174,10 +199,25 @@ QString BinaryResourceContext::relativeToBinRoot(const QString& absolutePath,
 QString BinaryResourceContext::relativeToModelCommands(const QString& absolutePath, QString* error) const {
     if (!modelCommands_.isEmpty()) {
         const auto relative = QDir::fromNativeSeparators(QDir(modelCommands_).relativeFilePath(absolutePath));
+        const auto parent = QFileInfo(relative).path();
+        const auto parts = parent.split(QLatin1Char('/'));
+        // Existing registry rows use the flat paths. New model archives are dated.
+        const bool dated = (parts.size() == 2 || (parts.size() == 3 && parts[2] == QStringLiteral("动力学")))
+            && parts[0] == QStringLiteral("独立指令") && parts[1].size() == 10
+            && QDate::fromString(parts[1], Qt::ISODate).toString(Qt::ISODate) == parts[1];
         if (!QFileInfo(relative).isAbsolute() && !relative.contains(QLatin1Char(':'))
             && !relative.startsWith(QLatin1Char('/')) && !relative.startsWith(QStringLiteral("../"))
             && QFileInfo(relative).suffix().compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0
-            && (QFileInfo(relative).path() == QStringLiteral(".") || QFileInfo(relative).path() == QStringLiteral("动力学"))) {
+            && (dated || parent == QStringLiteral(".") || parent == QStringLiteral("动力学"))) {
+            QDir directory(modelCommands_);
+            for (qsizetype i = 0; i <= parts.size(); ++i) {
+                if (i) directory.setPath(directory.filePath(parts[i - 1]));
+                const QFileInfo info(directory.absolutePath());
+                if (info.isSymLink() || info.isJunction()) {
+                    fail(error, QStringLiteral("指令目录不能重定向。"));
+                    return {};
+                }
+            }
             if (error) error->clear();
             return relative;
         }

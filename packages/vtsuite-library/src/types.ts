@@ -9,7 +9,7 @@ export interface Model {
 }
 export interface Source {
   id: string; modelId: string; type: 'file' | 'directory'; absolutePath: string;
-  displayName: string; category: string; tags: string[]; resourceKind?: ResourceKind; createdAt: string; updatedAt: string;
+  displayName: string; category: string; tags: string[]; resourceKind?: ResourceKind; previousBinPath?: string; createdAt: string; updatedAt: string;
 }
 export interface Catalog { schemaVersion: 1; models: Model[]; sources: Source[]; revokedSessionIds?: string[]; revokedWorkspaceIds?: string[] }
 export interface Resource {

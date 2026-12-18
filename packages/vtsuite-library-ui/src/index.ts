@@ -1,4 +1,5 @@
-import { categoryPaths, isProtocolDirectory, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
+import { WindowBridgeHost } from './window-bridge-host.js';
+import { categoryPaths, isProtocolDirectory, isRecordingSidecar, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -24,13 +25,16 @@ import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { ModelCommunicationSettingsService, type CommunicationTarget } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { listRegisteredDirectoryChildren, DirectoryBrowseError } from './directory-browser.js';
+import { WindowManager, type WindowAuthenticator, type WindowWebServer } from './window-manager.js';
 export { libraryRemote } from './remote.js';
 export const name = 'vtsuite-library-ui';
 export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController', 'workspaceRegistry'];
 export class LibraryUiHost extends TypertRemoteService {
+  private readonly windowBridge = new WindowBridgeHost();
   static inject = inject;
   private readonly telemetryKinds = new TelemetryFileKinds();
   private readonly communicationSettings: ModelCommunicationSettingsService;
+  readonly windowManager = new WindowManager();
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
     const { catalog } = ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
@@ -38,6 +42,7 @@ export class LibraryUiHost extends TypertRemoteService {
     try { tc = ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { /* TC can be disabled independently. */ }
     this.communicationSettings = tc?.communications ?? new ModelCommunicationSettingsService(catalog, () => undefined);
     (ctx.typert as TypertRegistry).register({ package: libraryRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: libraryRemote.descriptors });
+    ctx.effect(() => () => this.windowManager.dispose());
   }
   @Remote
   async request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
@@ -111,9 +116,14 @@ export class LibraryUiHost extends TypertRemoteService {
       });
       return { status: 'OK' };
     }
+    if (operation === 'communication.routeDefaults.get') return this.communicationSettings.getRouteDefaults(String(args.modelId ?? ''), signal);
+    if (operation === 'communication.routeDefaults.save') return this.communicationSettings.saveRouteDefaults(
+      String(args.modelId ?? ''), args.expectedRevision, args.interfaceRevision, args.rules, signal);
     if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
     if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
     if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.remove') return this.communicationSettings.removeRoute(String(args.modelId ?? ''), String(args.interfaceId ?? ''), String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.importControlRoutes') return this.communicationSettings.importControlRoutes(String(args.modelId ?? ''), args.entries, String(args.expectedRevision ?? ''), signal);
     if (operation === 'communication.update') return this.communicationSettings.update(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), args.bindingMessage, signal);
     const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
       if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });
@@ -153,7 +163,46 @@ export class LibraryUiHost extends TypertRemoteService {
     };
     if (!args || typeof args !== 'object' || Array.isArray(args)) return { status: 'INVALID_ARGUMENT', message: '需要参数对象。' };
     try {
-      if (operation === 'catalog_status') return { status: 'OK', catalogRevision: await catalog.revision(signal) };
+      if (operation === 'window_bridge') return this.windowBridge.handle(args, this.windowManager);
+      if (operation === 'window_open') {
+        // Never trust a renderer-provided origin, including a loopback port.
+        const connection = this.ctx.get('connection') as WindowAuthenticator | undefined;
+        const webServer = this.ctx.get('webServer') as WindowWebServer | undefined;
+        return JSON.parse(JSON.stringify(await this.windowManager.openWindow({
+          presentation: args.presentation === 'web' ? 'web' : 'desktop',
+          pluginId: String(args.pluginId ?? ''),
+          label: typeof args.label === 'string' ? args.label : undefined,
+          modelId: typeof args.modelId === 'string' ? args.modelId : undefined,
+          width: typeof args.width === 'number' ? args.width : undefined,
+          height: typeof args.height === 'number' ? args.height : undefined,
+          screenX: typeof args.screenX === 'number' ? args.screenX : undefined,
+          screenY: typeof args.screenY === 'number' ? args.screenY : undefined,
+        }, { connection, webServer })));
+      }
+      if (operation === 'window_cancel') {
+        return this.windowManager.cancelWebWindow(String(args.windowId ?? ''), String(args.backendInstanceId ?? ''));
+      }
+      if (operation === 'window_heartbeat') {
+        return this.windowManager.heartbeat(
+          String(args.windowId ?? ''), String(args.pluginId ?? ''),
+          String(args.backendInstanceId ?? ''), String(args.clientId ?? ''),
+          typeof args.modelId === 'string' ? args.modelId : undefined,
+          typeof args.guardReason === 'string' ? args.guardReason : '',
+          typeof args.previousClientId === 'string' ? args.previousClientId : undefined,
+        );
+      }
+      if (operation === 'window_set_model') {
+        return this.windowManager.setActiveModel(String(args.modelId ?? ''),
+          typeof args.expectedModelRevision === 'number' ? args.expectedModelRevision : undefined);
+      }
+      if (operation === 'window_close' || operation === 'window_release') {
+        return this.windowManager.closeWindow(String(args.windowId ?? ''), String(args.backendInstanceId ?? ''),
+          String(args.clientId ?? ''), operation === 'window_release');
+      }
+      if (operation === 'window_list') return { status: 'OK', ...this.windowManager.getSharedState() };
+      if (operation === 'catalog_status') {
+        return { status: 'OK', catalogRevision: await catalog.revision(signal), ...this.windowManager.getSharedState() };
+      }
       if (operation === 'snapshot') {
         const catalogRevision = await catalog.revision(signal);
         const models = await call('model_list', {}), sources = await call('source_list', {});
@@ -163,7 +212,9 @@ export class LibraryUiHost extends TypertRemoteService {
           const result = await search.search({ query: '', modelId: model.id, limit: 1 }, signal);
           return { ...model, hasFiles: result.results.length > 0, contentUnknown: result.reasons.some(reason => reason !== 'MAX_RESULTS') };
         }));
-        const identified = await Promise.all((sources.sources as UiSource[]).map(async source => {
+        const visibleSources = (sources.sources as UiSource[]).filter(source =>
+          !isRecordingSidecar(path.basename(source.absolutePath), source.type === 'directory'));
+        const identified = await Promise.all(visibleSources.map(async source => {
           if (!source.exists || source.type !== 'file' || source.resourceKind !== 'tm_protocol') return source;
           const file = await sourceRoot(source, signal).catch(() => { signal.throwIfAborted(); return undefined; });
           if (!file) return source;
@@ -171,8 +222,9 @@ export class LibraryUiHost extends TypertRemoteService {
           return classification ? { ...source, telemetryKind: classification.kind, telemetryName: classification.name,
             documentType: classification.documentType, documentValid: classification.valid, documentError: classification.reason } : source;
         }));
-        return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision };
+        return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision, ...this.windowManager.getSharedState() };
       }
+      if (operation === 'project_organize') return await project.organize(args.modelId, signal);
       if (operation === 'project_initialize') return await project.initialize(args, signal);
       if (operation === 'project_git_diagnose') {
         if (typeof args.sessionId === 'string' && args.sessionId) {
@@ -239,7 +291,11 @@ export class LibraryUiHost extends TypertRemoteService {
         try {
           const resource = await resolver.resolve(id, signal);
           if (resource.modelId !== modelId) return { status: 'MODEL_SCOPE_DENIED', message: '文件不属于当前型号。' };
-          const document = await this.telemetryKinds.inspect(resource.absolutePath);
+          // Ordinary workbooks in other document folders must still open in Excel.
+          const isWorkbook = resource.extension === 'xlsx';
+          const document = isWorkbook && !(await catalog.load(signal)).sources.some(source =>
+            source.id === resource.sourceId && source.modelId === modelId && isProtocolDirectory(source, 'tm_protocol'))
+            ? undefined : await this.telemetryKinds.inspect(resource.absolutePath);
           return {
             status: 'OK',
             resourceId: resource.resourceId,
@@ -285,8 +341,13 @@ export class LibraryUiHost extends TypertRemoteService {
       }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };
-        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}}finally{$picker.Dispose();$owner.Dispose()}";
-        const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, signal, encoding: 'utf8' });
+        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -in '1','3'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '3'); $picker.Title=if($picker.Multiselect){'导入遥测协议（可多选 XLSX、XML）'}else{'导入遥测协议'}; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; if($env:VTSUITE_PICK_TM -eq '2'){$picker.Title='导入分包 XLSX'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -eq '7'){$picker.Title='导入 B 令 · 发送指令集'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -in '5','6'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '6'); $picker.Title='选择动力学工作簿'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){if($picker.Multiselect){[Console]::Write((ConvertTo-Json -InputObject @($picker.FileNames) -Compress))}else{[Console]::Write($picker.FileName)}}}finally{$picker.Dispose();$owner.Dispose()}";
+        const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, signal, encoding: 'utf8',
+          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'b-workbook' ? '7' : args.purpose === 'scene-batch' ? '6' : args.purpose === 'scene' ? '5' : args.purpose === 'tm-import-batch' ? '3' : args.purpose === 'tm-packet' ? '2' : args.purpose === 'tm-import' ? '1' : '0' } });
+        if (args.purpose === 'tm-import-batch' || args.purpose === 'scene-batch') {
+          const paths: string[] = JSON.parse(result.stdout.trim() || '[]');
+          return { status: 'OK', path: paths[0] ?? null, paths };
+        }
         return { status: 'OK', path: result.stdout.trim() || null };
       }
       if (operation === 'agent_session' || operation === 'agent_sessions') {

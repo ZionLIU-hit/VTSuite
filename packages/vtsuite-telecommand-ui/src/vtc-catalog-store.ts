@@ -1,0 +1,422 @@
+import path from 'node:path';
+import { bDisplayIdentity, bNumber, readBWorkbook, writeBWorkbook } from './b-workbook.js';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, lstat, unlink } from 'node:fs/promises';
+import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
+import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
+
+const batchPattern = /^VTC-(?:SW-)?[0-9A-F]{12}$/;
+const catalogName = 'command_catalog.json', settingsName = 'bin-settings.json';
+const invalid = (message: string): never => { throw new RuntimeFailure('INVALID_VTC_CATALOG', message); };
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+type Json = Record<string, any>;
+function parse(bytes: Buffer, name: string): Json {
+  try { return JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')); }
+  catch { return invalid(name + ' 不是有效的 UTF-8 JSON。'); }
+}
+async function regular(file: string, signal: AbortSignal, max = 32 * 1024 * 1024) {
+  signal.throwIfAborted();
+  const info = await lstat(file);
+  if (!info.isFile() || info.isSymbolicLink() || info.size > max) invalid('文件类型或大小异常 ' + path.basename(file));
+  return readFile(file, { signal });
+}
+async function directory(dir: string, signal: AbortSignal) {
+  return sourceRoot({ type: 'directory', absolutePath: dir }, signal);
+}
+async function destination(scope: NativeModelScope, signal: AbortSignal) {
+  const source = scope.sources.find(s => s.modelId === scope.modelId && s.resourceKind === 'command_library'
+    && s.type === 'directory' && scope.rootPath && !path.relative(path.join(scope.rootPath, '指令'), s.absolutePath));
+  if (!source) throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请在型号库登记当前型号的「指令」目录。');
+  return { root: await sourceRoot(source, signal), source };
+}
+function commands(data: Buffer) {
+  const all = parse(data, catalogName)?.commands;
+  if (!Array.isArray(all) || all.length > 10000) invalid('VTC 协议缺少 commands 数组或超过 10000 项。');
+  const seen = new Set<string>();
+  for (const row of all) {
+    if (!row || typeof row.command_id !== 'string' || !row.command_id.trim() || seen.has(row.command_id) ||
+        typeof row.name !== 'string' || !row.name.trim() || !Array.isArray(row.parameters ?? []))
+      invalid('协议编号、名称或参数列表无效，或编号重复。');
+    seen.add(row.command_id);
+  }
+  return all as Json[];
+}
+function indexRows(data: Buffer) {
+  const obj = parse(data, settingsName);
+  if (obj?.schema_version !== '1.0' || !obj.bins || typeof obj.bins !== 'object' || Array.isArray(obj.bins))
+    invalid('bin-settings.json 版本或索引格式无效。');
+  const rows = Object.entries(obj.bins as Record<string, Json>);
+  if (rows.length > 10000) invalid('一次最多导入 10000 条 BIN。');
+  const paths = new Set<string>(), ids = new Set<string>();
+  for (const [key, item] of rows) {
+    const binding = item?.main_control_binding;
+    if (!/\.bin$/i.test(key) || paths.has(key.toLowerCase()) || key.split('/').some(part =>
+      !part || /[\\:*?"<>|\x00-\x1f]|[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) invalid('无效或重复的 BIN 路径 ' + key);
+    const control = binding?.sunwise_control;
+    if (!/^[A-Za-z0-9_-]{1,160}$/.test(item?.resource_id || '') ||
+      typeof binding?.name !== 'string' || !binding.name.trim() || binding.name.trim().length > 160 ||
+      !['VXWORK','VXWORKBB','VXWORKB','VXWORKC'].includes(control?.node) ||
+      !['function_id','interface_id','unit_id'].every(k => Number.isSafeInteger(control?.[k]) && control[k] >= 0))
+      invalid('主控 BIN 标识或绑定无效 ' + key);
+    if (typeof item?.resource_id !== 'string' || !item.resource_id.trim() || ids.has(item.resource_id)
+      || !/^[a-f0-9]{64}$/i.test(binding?.sha256 ?? '') || !binding?.sunwise_control?.node || !binding?.name
+      || item.target_type !== 'standard' || item.binary_payload_semantics !== 'command_payload')
+      invalid('主控 BIN 绑定缺失、重复或不受支持 ' + key);
+    paths.add(key.toLowerCase()); ids.add(item.resource_id);
+  }
+  return rows;
+}
+function batchId(catalog?: Buffer, settings?: Buffer) {
+  const hash = createHash('sha256');
+  if (catalog) hash.update(catalog);
+  if (settings) hash.update(settings);
+  return (settings ? 'VTC-SW-' : 'VTC-') + hash.digest('hex').slice(0, 12).toUpperCase();
+}
+type ImportSource = 'file' | 'commands';
+async function inspect(file: string, signal: AbortSignal, source: ImportSource | 'managed' = 'file') {
+  if (source === 'file' && path.extname(file).toLowerCase() === '.xlsx') {
+    const {settings,payloads}=await readBWorkbook(await regular(file,signal),signal);
+    const catalog=Buffer.from('{"commands":[]}');
+    return {id:batchId(catalog,settings),definitions:[] as Json[],catalog,rows:indexRows(settings),bins:'',settings,payloads};
+  }
+  // Only a managed legacy batch can contain both a protocol and a BIN index.
+  // A file selection never inspects siblings, and a directory selection never reads a catalog.
+  const managed = source === 'managed';
+  const bins = source === 'commands' ? await directory(file, signal) : path.dirname(file);
+  const managedBins = managed && path.basename(bins).startsWith('VTC-SW-');
+  const catalog = source === 'commands' ? undefined : await regular(file, signal).catch(e => {
+    if (managedBins && missing(e)) return undefined;
+    throw e;
+  });
+  const definitions = catalog ? commands(catalog) : [];
+  const settings = source === 'commands' || managedBins
+    ? await regular(path.join(bins, settingsName), signal).catch(e => {
+        if (missing(e)) invalid('所选目录缺少 bin-settings.json。普通 BIN 请使用「导入 BIN」。');
+        throw e;
+      })
+    : undefined;
+  const rows = settings ? indexRows(settings) : [];
+  if (!rows.length && !definitions.length) invalid(settings ? '指令库索引中没有 BIN。' : '文件中没有遥控协议。');
+  const id = batchId(catalog, settings);
+  if (managed && path.basename(bins) !== id) invalid('本地目录的协议或索引已改变，请重新导入。');
+  return { id, definitions, catalog, rows, bins, settings, payloads:undefined };
+}
+type Bundle = Awaited<ReturnType<typeof inspect>>;
+type EditPage = (folderId: string, offset: number) => Promise<Json>;
+type BEdit = { name: string; node: string; content: Buffer };
+
+// A workbook is a snapshot of one imported batch plus its local edits. Never
+// pair commands by name, number or bytes: two rows can share all but their path.
+async function workbookChanges(folderId: string, rows: Bundle['rows'], signal: AbortSignal, editPage?: EditPage) {
+  const edits = new Map<string, BEdit>();
+  if (!editPage) return edits;
+  const originals = new Map(rows.filter(([, item]) => bNumber(item.resource_id)));
+  let revision: string | undefined, offset = 0, total = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const page = await editPage(folderId, offset);
+    if (page.status !== 'OK' || !Array.isArray(page.items) || typeof page.revision !== 'string')
+      invalid('无法读取指令库修改，请刷新后重新导出。');
+    if (revision !== undefined && page.revision !== revision)
+      invalid('导出期间指令库已变化，请重新导出。');
+    revision = page.revision;
+    for (const edit of page.items) {
+      const key = edit?.relativePath;
+      const binding = originals.get(key)?.main_control_binding;
+      if (!binding || edits.has(key) || typeof edit.originalHash !== 'string' ||
+          binding.sha256.toLowerCase() !== edit.originalHash.toLowerCase())
+        invalid('B 令修改与当前批次的原文件不匹配，请刷新后重新导出。');
+      const hex = typeof edit.hex === 'string' ? edit.hex.replace(/\s/g, '') : '';
+      if (typeof edit.name !== 'string' || !edit.name.trim() || edit.name.length > 160 ||
+          !['VXWORK','VXWORKBB','VXWORKB','VXWORKC'].includes(edit.node) ||
+          hex.length > 32766 || !/^(?:[a-f\d]{2})+$/i.test(hex))
+        invalid('B 令名称、发送方向或码字无效 ' + key);
+      total += hex.length / 2 + 3;
+      if (total > 32 * 1024 * 1024) invalid('B 令总大小超过 32 MiB。');
+      edits.set(key, { name: edit.name.trim(), node: edit.node, content: Buffer.from(hex, 'hex') });
+    }
+    if (page.nextOffset === null) return edits;
+    if (!page.items.length || page.nextOffset !== offset + page.items.length || page.nextOffset >= originals.size)
+      invalid('B 令修改分页位置无效，请重新导出。');
+    offset = page.nextOffset;
+  }
+}
+
+function describe(b: Bundle) {
+  const bCount=b.rows.filter(([,v])=>bNumber(v.resource_id)).length;
+  return { id: b.id,bCount,bWorkbook:!!b.catalog && !!bCount && bCount===b.rows.length && !b.definitions.length, count: b.definitions.length, bins: b.rows.length,
+    special: b.definitions.some(r => r.packet_format === 'sunwise_control' || r.metadata?.sunwise_control),
+    fields: b.definitions.reduce((n, r) => n + (r.parameters?.length ?? 0), 0) };
+}
+async function verifyBins(bundle: Bundle, signal: AbortSignal, stage?: string) {
+  const parents = new Map<string, Promise<void>>();
+  let cursor = 0, total = 0;
+  async function run() {
+    for (;;) {
+      const i = cursor++;
+      if (i >= bundle.rows.length) return;
+      signal.throwIfAborted();
+      const [key, binding] = bundle.rows[i], parent = path.dirname(key);
+      if (!parents.has(parent)) parents.set(parent, (async () => {
+        let start = bundle.bins;
+        if (!bundle.payloads && parent !== '.') for (const part of parent.split('/')) {
+          start = path.join(start, part);
+          await directory(start, signal);
+        }
+        if (stage && parent !== '.') await mkdir(path.join(stage, parent), { recursive: true });
+      })());
+      await parents.get(parent);
+      const bytes = bundle.payloads?.get(key) ?? await regular(path.join(bundle.bins, key), signal, 16 * 1024 * 1024);
+      total += bytes.length;
+      if (total > 256 * 1024 * 1024) invalid('本批 BIN 超过 256 MiB。');
+      if (createHash('sha256').update(bytes).digest('hex') !== binding.main_control_binding.sha256.toLowerCase())
+        invalid('BIN 校验不一致 ' + key);
+      if (stage) await writeFile(path.join(stage, key), bytes, { flag: 'wx', signal });
+    }
+  }
+  const done = await Promise.allSettled(Array.from({ length: 8 }, run));
+  for (const result of done) if (result.status === 'rejected') throw result.reason;
+}
+
+export async function installCatalog(scope: NativeModelScope, file: string, signal: AbortSignal, expected?: string, source: ImportSource = 'file') {
+  const { root } = await destination(scope, signal);
+  const b = await inspect(file, signal, source);
+  if (expected && b.id !== expected) invalid('预览后 VTC 资料已变化，请重新选择。');
+  const target = path.join(root, b.id);
+  const exists = await lstat(target).then(() => true, e => { if (missing(e)) return false; throw e; });
+  if (exists) {
+    await directory(target, signal);
+    await verifyBins(await inspect(path.join(target, catalogName), signal, 'managed'), signal);
+  } else {
+    // Stage outside the registered BIN tree so a scan cannot open a partial batch.
+    const model = path.dirname(root);
+    const stage = await mkdtemp(path.join(model, '.vtc-stage-'));
+    try {
+      if (b.catalog) await writeFile(path.join(stage, catalogName), b.catalog, { flag: 'wx', signal });
+      if (b.settings) await writeFile(path.join(stage, settingsName), b.settings, { flag: 'wx', signal });
+      await verifyBins(b, signal, stage);
+      signal.throwIfAborted();
+      if (await directory(root, signal) !== root) invalid('指令目录已更改。');
+      await rename(stage, target);
+    } finally { await rm(stage, { force: true, recursive: true }); }
+  }
+  return { ...describe(b), existing: exists };
+}
+
+function binRows(rows: Bundle['rows'], info: ReturnType<typeof describe>, cursor: unknown) {
+  const start = Number(cursor ?? 0);
+  if (!Number.isSafeInteger(start) || start < 0 || start > rows.length) invalid('无效的指令列表位置。');
+  const items = rows.slice(start, start + 240).map(([key, item]) => {
+    const binding = item.main_control_binding;
+    const index = bNumber(item.resource_id);
+    const serial = index && (typeof binding.b_number === 'string' && binding.b_number || index);
+    const { code, name } = item.resource_id.startsWith('SW_')
+      ? bDisplayIdentity(binding.name, binding.description, serial) : { code: undefined, name: binding.name };
+    return {
+      code: code || item.resource_id, ...(serial && { serial }),
+      ...(code && { resourceId: item.resource_id }), ...(name !== binding.name && { originalName: binding.name }),
+      name, control: !info.bWorkbook,
+      group: info.bWorkbook ? 'B令' : path.posix.dirname(key) === '.' ? '' : path.posix.dirname(key),
+      count: 0, node: info.bWorkbook ? String(binding.description ?? '').slice(0, 120)
+        : binding.sunwise_control.node,
+    };
+  });
+  return {status:'OK',info,items,fields:[],next:start+items.length<rows.length ? start+items.length : null};
+}
+
+export class VtcCatalogStore {
+  // Retain only the last immutable protocol for row selection. Loading a batch
+  // always revalidates its manifest against the current registered directory.
+  private viewed?: { file: string; model: string; definitions: Json[] };
+  private binPage?: { file: string; model: string; info: ReturnType<typeof describe>; rows: Bundle['rows'] };
+  private picked = new Map<string, {file: string; id: string; source: ImportSource}>();
+  async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
+      open: (id: string, replaceWorkbook?: boolean) => Promise<Json>, register: (file: string) => Promise<string>, editPage?: EditPage): Promise<Json> {
+    if (['startup','template_instances'].includes(args.action) && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
+        !path.relative(s.absolutePath, path.join(scope.rootPath!, '指令'))))) return {status:'OK'};
+    const { root, source } = await destination(scope, signal);
+    const model = scope.modelId;
+    if (['pick', 'pick_protocol', 'pick_commands', 'pick_b'].includes(args.action)) {
+      this.picked.delete(model);
+      const kind = args.action === 'pick_commands' ? 'commands' : 'file';
+      const file = kind === 'commands' ? args.path : await pick();
+      if (!file) return {status: 'OK', cancelled: true};
+      if (typeof file !== 'string' || !path.isAbsolute(file)) invalid('请选择有效的绝对路径。');
+      if (args.action === 'pick_b') {
+        if (path.extname(file).toLowerCase() !== '.xlsx') invalid('请选择主控的发送指令集.xlsx。');
+      } else if (kind === 'file' && path.extname(file).toLowerCase() !== '.json') invalid('请选择遥控协议 JSON 文件。');
+      const b = await inspect(file, signal, kind);
+      this.picked.set(model, {file, id: b.id, source: kind});
+      return {status: 'OK', preview: describe(b)};
+    }
+    if (args.action === 'template_instances') {
+      // Only read an installed, content-addressed command batch. The protocol
+      // file and the interface registry are independent resources.
+      const key = String(args.templateId ?? '');
+      if (!/^T[0-9]{2,6}$/.test(key)) invalid('协议模板编号无效。');
+      const batches = await this.request(scope, {action:'list'}, signal, pick, open, register, editPage) as Json;
+      for (const id of batches.directories) {
+        const home = await directory(path.join(root, id), signal);
+        const settings = await regular(path.join(home, settingsName), signal);
+        const data = parse(settings, settingsName);
+        const catalog = data.preset_instances;
+        if (!catalog || typeof args.commandId !== 'string' || !args.commandId || catalog.template_ids?.[key] !== args.commandId) continue;
+        if (batchId(undefined, settings) !== id) invalid('已安装的指令索引已变化，请重新导入。');
+        if (!Array.isArray(catalog.instances)) invalid('指令实例索引无效。');
+        const rows = new Map(indexRows(settings).filter(([,item]) => item.template_id === key)
+          .map(([file,item]) => [item.resource_id, { file, binding:item.main_control_binding }]));
+        const snapshots: Json = {};
+        const instances = catalog.instances.filter((c: Json) => c.template_id === key).map((c: Json) => {
+          const row = rows.get(c.command_id);
+          if (!row || row.binding.name !== c.name || path.posix.dirname(row.file) !== c.category)
+            return invalid('指令实例的名称、编号或目录与 BIN 不匹配。');
+          rows.delete(c.command_id);
+          for (const ref of c.scene_slots ?? []) {
+            if (ref === null) continue;
+            const snapshot = catalog.scene_snapshots?.[ref];
+            if (!/^S[0-9]+$/.test(ref) || snapshot?.template_id !== key) invalid('场景快照与模板不匹配。');
+            snapshots[ref] = snapshot;
+          }
+          return { command_id:c.command_id, name:c.name, category:c.category, values:c.values,
+            scene_slots:c.scene_slots, resourceId:resourceId(source.id, id + '/' + row.file),
+            control:row.binding.sunwise_control, hash:row.binding.sha256 };
+        });
+        if (rows.size || !instances.length) invalid('指令实例与 BIN 索引数量不符。');
+        return { status:'OK', instances, snapshots, profiles:catalog.enum_profiles };
+      }
+      return {status:'OK', instances:[]};
+    }
+    if (args.action === 'list') {
+      const ids = (await readdir(root, {withFileTypes: true})).filter(e => e.isDirectory() && batchPattern.test(e.name)).map(e => e.name);
+      const imported: Record<string, number> = {};
+      const directories = new Set<string>();
+      const workbooks = await Promise.all(ids.map(async id => {
+        const dir = await directory(path.join(root,id), signal);
+        const data = await lstat(dir);
+        imported[id] = data.birthtimeMs || data.mtimeMs;
+        if (!id.startsWith('VTC-SW-')) return null;
+        const catalog = await lstat(path.join(dir, catalogName)).catch(e => { if (missing(e)) return; throw e; });
+        if (!catalog) { directories.add(id); return null; }
+        return lstat(path.join(dir, 'B令')).then(s => s.isDirectory() ? id : null, e => {
+          if (missing(e)) return null;
+          throw e;
+        });
+      }));
+      ids.sort((a,b) => imported[b] - imported[a] || a.localeCompare(b));
+      return {status:'OK', ids, imported, directories: ids.filter(id => directories.has(id)), workbooks: workbooks.filter(Boolean)};
+    }
+    const marker = path.join(root, '.vtc-load-once');
+    if (args.action === 'startup') {
+      const queued = await regular(marker, signal, 32).catch(e => {if (missing(e)) return; throw e;});
+      if (!queued) return {status: 'OK'};
+      args = {...args, id: queued.toString('utf8').trim()};
+    }
+    const id = String(args.id ?? '');
+    if (!batchPattern.test(id)) invalid('无效的 VTC 资料编号。');
+    if (args.action === 'install') {
+      const picked = this.picked.get(model);
+      if (!picked || picked.id !== id) return invalid('请重新选择 VTC 文件。');
+      await installCatalog(scope, picked.file, signal, id, picked.source);
+      this.picked.delete(model);
+    }
+    const home = path.join(root, id);
+    await directory(home, signal);
+    const file = path.join(home, catalogName);
+    if (args.action === 'browse' && args.code && this.viewed?.file === file && this.viewed.model === model)
+      return {status: 'OK', fields: parameterRows(this.viewed.definitions, args.code)};
+    // Subsequent pages are read from one verified snapshot. Loading and
+    // exporting still reopen the files and verify the selected batch.
+    if (args.action === 'browse' && args.start && this.binPage?.file === file && this.binPage.model === model)
+      return binRows(this.binPage.rows, this.binPage.info, args.start);
+    const b = await inspect(file, signal, 'managed');
+    const info = describe(b);
+    if(args.action==='export_b'){
+      const edits = await workbookChanges(resourceId(source.id, id), b.rows, signal, editPage);
+      const rows: Bundle['rows'] = b.rows.map(([key, item]) => {
+        const edit = edits.get(key);
+        if (!edit) return [key, item];
+        const binding = item.main_control_binding;
+        // Edits contain the shortened display name. Restore its original prefix
+        // on export so that re-import can recover the code, even without a note.
+        const original = bDisplayIdentity(binding.name, binding.description, bNumber(item.resource_id));
+        let name = edit.name;
+        if (name === original.name) name = binding.name;
+        else if (original.prefix && bDisplayIdentity(name, '').code !== original.code) {
+          const separator = /[0-9]$/.test(original.prefix) && /^[0-9]/.test(name) ? ' ' : '';
+          name = original.prefix + separator + name;
+        }
+        if (name.trim().length > 160) invalid('导出的 B 令名称含编号超过 160 字，请缩短名称。');
+        return [key, { ...item, main_control_binding: { ...binding, name,
+          sunwise_control: { ...binding.sunwise_control, node: edit.node } } }];
+      });
+      let total=0, originalTotal=0;
+      const data=await writeBWorkbook(rows,async (key,expected)=>{
+        let parent=home;
+        for(const segment of key.split('/').slice(0,-1)) {
+          parent=path.join(parent,segment); await directory(parent,signal);
+        }
+        const bytes=await regular(path.join(home,key),signal,16386);
+        originalTotal+=bytes.length;
+        if(originalTotal>32*1024*1024||createHash('sha256').update(bytes).digest('hex')!==expected)
+          invalid('B 令总大小超过 32 MiB 或校验失败 '+key);
+        const edit = edits.get(key);
+        if (edit && bytes.length <= 3) invalid('B 令原文件缺少有效内容 ' + key);
+        const payload = edit ? Buffer.concat([bytes.subarray(0, 3), edit.content]) : bytes;
+        total += payload.length;
+        if (total > 32 * 1024 * 1024) invalid('B 令总大小超过 32 MiB。');
+        return payload;
+      });
+      await directory(root,signal);
+      const target=path.join(root,'发送指令集-'+new Date().toISOString().replace(/\D/g,'')+'.xlsx');
+      await writeFile(target,data,{flag:'wx',signal});
+      return {status:'OK',path:target,count:info.bCount};
+    }
+    if (['install','load','startup','load_protocol','load_bins'].includes(args.action)) {
+      if (args.action === 'load_protocol' && !info.count) invalid('当前库没有可加载的遥控协议。');
+      if (args.action === 'load_bins' && !info.bins) invalid('当前库没有可加载的 BIN。');
+      let skippedB=0;
+      if (b.rows.length && args.action !== 'load_protocol') {
+        const response = await open(resourceId(source.id, id), args.action === 'install' && info.bWorkbook);
+        if (response.status !== 'OK') return response;
+        skippedB=response.skippedB??0;
+        if (response.openedCount + skippedB !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');
+      }
+      let protocolId: string | undefined;
+      if (b.catalog && info.count && args.action !== 'load_bins') {
+        // Keep the imported snapshot immutable. The editor owns a separate copy.
+        const editable = path.join(home, 'protocol.json');
+        try { await writeFile(editable, b.catalog, {flag:'wx',signal}); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; await regular(editable, signal); }
+        protocolId = await register(editable);
+      }
+      if (args.action === 'startup') await unlink(marker).catch(e => { if (!missing(e)) throw e; });
+      return {status:'OK', loaded: info, skippedB, folder: home, ...(protocolId && {protocolId})};
+    }
+    if (args.action !== 'browse') invalid('未知 VTC 资料操作。');
+    if (!b.catalog || info.bWorkbook) {
+      this.binPage = {file, model, info, rows:b.rows};
+      return binRows(b.rows, info, args.start);
+    }
+    const items = b.definitions.map(c => ({ code: String(c.command_id), name: String(c.name),
+      group: String(c.category ?? ''), count: c.parameters?.length ?? 0, control: !!c.metadata?.sunwise_control,
+      node: String(c.metadata?.sunwise_control?.node ?? c.packet_format ?? '') }));
+    this.viewed = {model, file, definitions: b.definitions};
+    const fields = parameterRows(b.definitions, args.code);
+    if (JSON.stringify([items, fields]).length > 270000) invalid('单次预览过大，请按库拆分后再打开。');
+    return {status:'OK', info, items, fields};
+  }
+}
+
+function parameterRows(definitions: Json[], code?: string) {
+  const active = definitions.find(c => c.command_id === code);
+  const fields = (active?.parameters ?? []).map((p: Json) => {
+      const raw = String(p?.fixed_value ?? p?.metadata?.xlsx_initial_value ?? p?.default_value ?? p?.value ?? '');
+      const options = Array.isArray(p?.input_options) ? p.input_options : [];
+      const label = options.find((o: Json) => String(o?.value) === raw)?.label;
+      return { name: String(p?.name ?? ''), type: String(p?.input_type ?? ''), order: String(p?.byte_order ?? ''),
+        value: label ? label + ' (' + raw + ')' : raw, unit: String(p?.unit ?? ''), note: String(p?.remark ?? '') };
+    });
+  if (JSON.stringify(fields).length > 270000) invalid('该指令的参数超过单次预览限制。');
+  return fields;
+}

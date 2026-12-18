@@ -1,0 +1,444 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
+import type { ReviewTarget } from './review.js';
+import { CommandDialog, type CommandActions } from './command-dialog.js';
+import { commandStep, stepsFromChoices, useCommandCatalog } from './command-shelf.js';
+import { choices, type PickerItem } from './command-choices.js';
+import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
+import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
+import { loadCommands } from './command-options.js';
+import { Empty, Status } from './components.js';
+import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
+import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
+import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
+import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
+
+export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
+  setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
+  specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
+  onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
+  definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
+  loadMonitoringProfiles(): Promise<Json[]>;
+}) {
+  const editor = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = editor.current;
+    if (!target || !root || target.stepId !== selection) return;
+    if (!target.stepId) {
+      root.querySelector<HTMLInputElement>('input[aria-label="细则名称"]')?.focus();
+      return;
+    }
+    const inspector = root.querySelector<HTMLElement>('.vt-test-inspector');
+    if (!inspector) return;
+    const branch = target.branchIndex == null ? null : inspector.querySelector<HTMLElement>(`[data-branch-index="${target.branchIndex}"]`);
+    const parent = branch ?? inspector;
+    const group = target.group === 'command' ? parent.querySelector<HTMLElement>('.vt-test-payload, .vt-test-action')
+      : target.group && parent.querySelector<HTMLElement>(`[data-criterion-group="${target.group}"]`);
+    if (group) expandResourceGroup(group);
+    const row = group && target.criterionIndex != null
+      ? group.querySelector<HTMLElement>(`[data-criterion-index="${target.criterionIndex}"]`) : null;
+    const match = row ?? group ?? parent;
+    if (!group && branch instanceof HTMLDetailsElement) branch.open = true;
+    row?.querySelector<HTMLButtonElement>('[data-edit-criterion]')?.click();
+    const frame = requestAnimationFrame(() => {
+      root.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+      match.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const field = match.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+        match.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
+      field?.focus({ preventScroll: true });
+    });
+    match.classList.add('vt-review-located');
+    const timer = window.setTimeout(() => match.classList.remove('vt-review-located'), 3200);
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); match.classList.remove('vt-review-located'); };
+  }, [target, selection]);
+  const [fallbackId, setFallbackId] = useState('');
+  const setSelectedId = select ?? setFallbackId;
+  const [stepMenu, setStepMenu] = useState<StepMenuTarget>();
+  const closeStepMenu = React.useCallback(() => setStepMenu(undefined), []);
+  const [draggedStepId, setDraggedStepId] = useState('');
+  const [drawer, setDrawer] = useState<'list' | 'library' | null>(null);
+  const inserting = drawer === 'library';
+  const listOpen = drawer === 'list' && !listCollapsed;
+  const [batchOpen, setBatchOpen] = useState(false);
+  React.useLayoutEffect(() => { setDrawer(null); setBatchOpen(false); }, [specification?.specification_id]);
+  const hideList = !!specification && drawer !== 'list';
+  React.useLayoutEffect(() => { setListHidden?.(hideList); }, [hideList, setListHidden]);
+  React.useLayoutEffect(() => () => setListHidden?.(false), [setListHidden]);
+  // Mod+B still operates on the host sidebar. If only the rail was visible, its
+  // next toggle should reveal the list, even when the host considered it open.
+  const lastCollapsed = useRef(listCollapsed);
+  React.useLayoutEffect(() => {
+    const changed = lastCollapsed.current !== listCollapsed;
+    lastCollapsed.current = listCollapsed;
+    if (!changed || !hideList || !editor.current?.getClientRects().length) return;
+    setDrawer('list');
+    if (listCollapsed) expandList?.();
+  }, [listCollapsed, hideList, expandList]);
+  const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
+  useEffect(() => {
+    if (stepId && !target && !stepMenu) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
+  }, [stepId, target]);
+  const [commandProtocol, chooseProtocol] = useState('');
+  const protocols = React.useMemo(() => drawerProtocols(resources), [resources.protocols, resources.loadedProtocols]);
+  const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol, inserting);
+  const catalog = useCommandCatalog({ ...resources, loadedProtocols: protocol ? [protocol] : [] }, !!specification);
+  const targets = useRef<CommandActions['targets']>(new Map());
+  const hoverCard = useRef<HTMLElement>();
+  const [dropAt, setDropAt] = useState<number>();
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    if (busy || adding) setBatchOpen(false);
+    if (stepMenu && (busy || adding || stepId !== stepMenu.stepId || !stepMenu.trigger.isConnected)) setStepMenu(undefined);
+  }, [stepMenu, busy, adding, stepId, specification]);
+  const [problem, setProblem] = useState('');
+  useEffect(() => { setProblem(''); }, [stepId]);
+  const pending = useRef<AbortController>();
+  const latest = useRef(specification);
+  latest.current = specification;
+  useEffect(() => {
+    setStepMenu(undefined);
+    setAdding(false); chooseProtocol(''); setProblem(''); setDropAt(undefined);
+    return () => { pending.current?.abort(); pending.current = undefined; };
+  }, [specification?.specification_id]);
+  const [showMonitor, setShowMonitor] = useState(false);
+  const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
+  const [monitorFeedback, setMonitorFeedback] = useState('');
+  const snapshot = asJson(specification?.monitoring_snapshot);
+  const loadMonitor = showMonitor || !!(snapshot.profile_id ?? snapshot.profileId);
+  useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
+  useEffect(() => { setFallbackId(''); setShowMonitor(false); }, [specification?.specification_id]);
+  useEffect(() => {
+    if (!loadMonitor) return;
+    let active = true;
+    setMonitorFeedback('正在读取状态监视规则包…');
+    loadMonitoringProfiles().then(profiles => {
+      if (!active) return;
+      setMonitorProfiles(profiles);
+      setMonitorFeedback('');
+    }).catch(error => {
+      if (active) setMonitorFeedback(error instanceof Error ? error.message : String(error));
+    });
+    return () => { active = false; };
+  }, [loadMonitor, showMonitor, loadMonitoringProfiles]);
+  if (!specification) return <Empty title="开始编制测试细则" actions={<>
+    <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入细则…</button>
+  </>}>从资源管理器打开已有细则，或编制一份新细则。</Empty>;
+  const spec = specification;
+  const steps = spec.steps ?? [];
+  const requestedIndex = steps.findIndex(step => step.step_id === (selection ?? fallbackId));
+  const selectedIndex = steps.length ? Math.max(requestedIndex, 0) : -1;
+  const selected = steps[selectedIndex];
+  const edit = (step: Step) => {
+    onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
+  };
+  const showBlankMenu = (trigger: HTMLElement, x: number, y: number) => {
+    if (busy || adding || draggedStepId) return;
+    setStepMenu({ stepId, blank: true, x, y, trigger });
+  };
+  const blankMenuProps: React.HTMLAttributes<HTMLElement> = {
+    tabIndex: busy || adding ? -1 : 0,
+    'aria-haspopup': 'menu',
+    onContextMenu(event) {
+      if ((event.target as Element).closest('li, button, input, textarea, select, a, summary')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      showBlankMenu(event.currentTarget, event.clientX, event.clientY);
+    },
+    onKeyDown(event) {
+      if (event.currentTarget !== event.target || (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10'))) return;
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      showBlankMenu(event.currentTarget, rect.left + 20, rect.top + 20);
+    },
+  };
+  const showStepMenu = (step: Step, trigger: HTMLButtonElement, x: number, y: number) => {
+    if (busy || adding || draggedStepId) return;
+    if (selected?.step_id !== step.step_id) {
+      setSelectedId(step.step_id);
+    }
+    setStepMenu({ stepId: step.step_id, x, y, trigger });
+  };
+  const insert = (kind: StepKind = 'TEXT', at = selectedIndex < 0 ? steps.length : selectedIndex + 1) => {
+    const step = makeStep(kind);
+    onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
+    setSelectedId(step.step_id);
+  };
+  const retainProtocol = (file?: string) => {
+    // The detached editor may be showing its first registered file as a fallback.
+    // Retain that source after closing the drawer if an assignment was accepted.
+    if (file && !resources.loadedProtocols?.length && !commandProtocol) chooseProtocol(file);
+  };
+  const commitSteps = (batch: Step[], at: number) => {
+    setProblem('');
+    onUpdate(withSteps(spec, [...steps.slice(0, at), ...batch, ...steps.slice(at)]));
+    setSelectedId(batch[0].step_id);
+    retainProtocol(batch.find(step => step.payload?.protocol_resource_id)?.payload?.protocol_resource_id);
+  };
+  const insertCommands = (items: PickerItem[], at = selectedIndex + 1) => {
+    if (!items.length || busy || adding || latest.current !== spec) return;
+    let batch: Step[];
+    try { batch = stepsFromChoices(items, protocols, resources.interfaces); }
+    catch (error) { setProblem(error instanceof Error ? error.message : String(error)); return; }
+    commitSteps(batch, at);
+  };
+  const commandActions: CommandActions = {
+    toolbar: batchOpen,
+    protocolId: protocol?.id,
+    selectProtocol: chooseProtocol,
+    closeToolbar: () => setBatchOpen(false),
+    insert: insertCommands,
+    targets: targets.current,
+    retainProtocol,
+  };
+  const assign = (item: PickerItem, card?: HTMLElement) => {
+    if (busy || adding || latest.current !== spec) return;
+    if (!selected) return insertCommands([item]);
+    let index = -1;
+    if (selected.step_kind === 'CONDITIONAL_SINGLE') {
+      const branch = card?.closest<HTMLElement>('[data-branch-index]');
+      const open = editor.current?.querySelectorAll('details[data-branch-index][open]');
+      if (!branch && open?.length !== 1) return setProblem('请展开一个分支，或将指令拖到指定分支的指令区。');
+      index = Number((branch ?? open?.[0])?.getAttribute('data-branch-index'));
+    }
+    const fill = targets.current.get(index);
+    if (!fill) return setProblem('请选择发令步骤，或将指令拖到步骤列表中新建发令步骤。');
+    setProblem('');
+    fill(item);
+  };
+  // Only external drops (e.g. an entire protocol file) need asynchronous resolution.
+  const addExternalProtocol = async (item: CommandDrag, at: number) => {
+    if (busy || pending.current || item.kind === 'bin' || item.modelId !== spec.model_id) return;
+    const request = new AbortController();
+    pending.current = request;
+    setAdding(true);
+    setProblem('');
+    try {
+      const read = resources.readCommand;
+      if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
+      if (!protocols.some(file => file.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
+      const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
+      const step = commandStep(item, { ...resources, protocols }, commands);
+      if (request.signal.aborted) return;
+      if (latest.current !== spec) throw new Error('细则已变化，请重新选择插入位置。');
+      chooseProtocol(item.resourceId);
+      commitSteps([step], at);
+    } catch (error) {
+      if (!request.signal.aborted) setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (pending.current === request) { pending.current = undefined; setAdding(false); }
+    }
+  };
+  const dropIndex = (event: React.DragEvent) => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-insert-index]');
+    if (!row) return steps.length;
+    const rect = row.getBoundingClientRect();
+    return Number(row.dataset.insertIndex) + Number(event.clientY >= rect.top + rect.height / 2);
+  };
+  const markDrop = (card?: HTMLElement, at?: number) => {
+    if (hoverCard.current !== card) {
+      if (hoverCard.current) delete hoverCard.current.dataset.commandDrop;
+      hoverCard.current = card;
+      if (card) card.dataset.commandDrop = 'true';
+    }
+    setDropAt(at);
+  };
+  const dropZone = (event: React.DragEvent) => {
+    const target = event.target as Element;
+    const card = target.closest<HTMLElement>('.vt-test-step-config .vt-test-action[data-resource-key="command"]');
+    if (card) return { card };
+    if (target.closest('.vt-test-step-rows')) return { at: dropIndex(event) };
+    return {};
+  };
+  const duplicate = () => {
+    if (!selected) return;
+    const step = { ...structuredClone(selected), step_id: newId('step') };
+    onUpdate(withSteps(spec, [...steps.slice(0, selectedIndex + 1), step, ...steps.slice(selectedIndex + 1)]));
+    setSelectedId(step.step_id);
+  };
+  const remove = () => {
+    if (!selected) return;
+    const updated = steps.filter(step => step.step_id !== selected.step_id);
+    onUpdate(withSteps(spec, updated));
+    const next = updated[Math.min(selectedIndex, updated.length - 1)];
+    setSelectedId(next?.step_id ?? '');
+  };
+  const reorder = (from: number, to: number) => {
+    const reordered = move(steps, from, to);
+    if (reordered !== steps) onUpdate(withSteps(spec, reordered));
+  };
+  const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
+  const monitoring = companionMonitoring(spec, monitorProfiles);
+  const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
+    ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
+  } });
+  const updateGuards = (records: Json[]) => patch({ monitoring_snapshot: { ...snapshot, step_scoped_guards: records } });
+  const stepIndexes = new Map(steps.map((step, index) => [step.step_id, index]));
+  const stagesByStep = new Map<string, typeof monitoring.stages>();
+  const unplacedStages: typeof monitoring.stages = [];
+  const selectedStageRules = new Set<string>();
+  for (const stage of monitoring.stages) {
+    const first = stepIndexes.get(stage.start);
+    const last = stepIndexes.get(stage.end);
+    if (first === undefined || last === undefined || first > last) {
+      unplacedStages.push(stage);
+      continue;
+    }
+    const stages = stagesByStep.get(stage.start) ?? [];
+    stages.push(stage);
+    stagesByStep.set(stage.start, stages);
+    if (first <= selectedIndex && selectedIndex <= last) {
+      stage.guards.forEach(guard => selectedStageRules.add(guard.ruleId));
+    }
+  }
+  const nextStageRule = monitoring.rules.find(rule => rule.enabled && !selectedStageRules.has(rule.id));
+  const stageEditor = (stage: (typeof monitoring.stages)[number]) => <StageMonitoring
+    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}
+    browse={browse} onReportChange={updateReport}/>;
+  return <section ref={editor} className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
+    <div className="vt-test-author-bar" role="group" aria-label="细则工具栏">
+      <div className="vt-test-author-name">
+        <button type="button" className="vt-test-list-toggle" aria-expanded={listOpen} aria-label="测试细则列表"
+          title={listOpen ? '收起测试细则列表' : '展开测试细则列表'} onClick={() => {
+            if (listCollapsed) expandList?.();
+            setDrawer(listOpen ? null : 'list');
+          }}>
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M7 3v14M10 7h5m-5 3h5m-5 3h3"/>
+          </svg>细则列表
+        </button>
+        <input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/>
+        <span title={dirty ? '有未保存的修改' : undefined}><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && ' *'}</span>
+      </div>
+      <div role="group" aria-label="配置">
+        <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
+          title="协议指令与 BIN 指令" onClick={() => setDrawer(inserting ? null : 'library')}>指令库</button>
+        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
+          onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
+        <details className="vt-test-file-menu" onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
+          <summary>文件</summary>
+          <div>
+            <label>自定义版本<input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onImport(); }}>导入细则…</button>
+            <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onRemove(); }}>删除草稿…</button>
+          </div>
+        </details>
+      </div>
+      <div className="vt-test-actions">
+        <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
+        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
+      </div>
+    </div>
+    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
+      browse={browse} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
+      selectProfile={profile_id => {
+        if (profile_id === monitoring.profileValue) return;
+        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
+          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
+      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
+        <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
+          title={monitoring.profileValue ? '以选中步骤为起点' : '请先选择状态监视规则包'}
+          onClick={() => {
+            if (!selected || !nextStageRule) return;
+            updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
+          }}>添加阶段监视</button>}>
+      {unplacedStages.map(stageEditor)}
+    </GlobalMonitoring>
+    {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
+    <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
+    <div className="vt-test-edit-layout"
+      data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
+      onDragOver={event => {
+        if (!hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        const { card, at } = dropZone(event);
+        const valid = !busy && !adding && (!!card || at !== undefined);
+        event.dataTransfer.dropEffect = valid ? 'copy' : 'none';
+        if (valid) markDrop(card, at); else markDrop();
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) markDrop();
+      }}
+      onDrop={event => {
+        markDrop();
+        if (!hasCommandDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (busy || adding) return;
+        const { card, at } = dropZone(event);
+        if (!card && at === undefined) return;
+        const ref = readCommandDrag(event.dataTransfer, spec.model_id);
+        if (!ref) return setProblem('请拖入当前型号下的遥控协议、指令或 BIN 文件。');
+        const item = ref.kind === 'bin' ? choices(resources.bins).find(entry => entry.row.id === ref.resourceId)
+          : ref.kind === 'command' ? choices(catalog.rows).find(entry =>
+            entry.protocolResourceId === ref.resourceId && entry.row.id === ref.commandId) : undefined;
+        if (item) {
+          if (card) assign(item, card);
+          else insertCommands([item], at);
+        } else if (at !== undefined && (ref.kind === 'protocol' || (ref.kind === 'command' && ref.resourceId !== protocol?.id))) {
+          void addExternalProtocol(ref, at);
+        } else setProblem('请从当前型号的指令库中选择一条有效指令。');
+      }}>
+      <div className="vt-test-step-column">
+        <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
+          <button disabled={busy} onClick={() => insert()}>插入步骤</button>
+          <button className="vt-batch-commands" aria-label="批量插入指令" title="批量插入指令" aria-haspopup="dialog"
+            disabled={busy || adding} onClick={() => setBatchOpen(true)}>
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 4h14M3 9h8M3 14h5M15 10v8m-4-4h8"/>
+            </svg>
+          </button>
+          <button disabled={busy || !selected} onClick={duplicate}>复制</button>
+          <button disabled={busy || !selected} onClick={remove}>删除</button>
+          <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
+          <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+        </div>
+        <fieldset className="vt-test-step-rows" disabled={busy || adding}>
+          {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => (
+            <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
+              onDrop={event => {
+                if (!draggedStepId) return;
+                event.preventDefault();
+                reorder(steps.findIndex(item => item.step_id === draggedStepId), index);
+                setDraggedStepId('');
+              }}>
+              {stagesByStep.get(step.step_id)?.map(stageEditor)}
+              <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
+              aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
+              onContextMenu={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                showStepMenu(step, event.currentTarget, event.clientX, event.clientY);
+              }}
+              onKeyDown={event => {
+                if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                showStepMenu(step, event.currentTarget, rect.left + 20, rect.bottom);
+              }}
+              draggable={!busy && !adding} onDragStart={event => {
+                event.dataTransfer.setData('text/plain', step.step_id);
+                event.dataTransfer.effectAllowed = 'move';
+                setDraggedStepId(step.step_id);
+              }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
+              <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
+            </button></li>
+          ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
+        </fieldset>
+      </div>
+      {selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+        browse={browse}/></ResourceFocus.Provider></fieldset>}
+    </div>
+    {batchOpen && !busy && !adding && selected?.step_kind !== 'COMMAND' &&
+      <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
+    {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
+      <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
+        insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
+    {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
+      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} insert={assign}/>}
+    </div>
+    <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
+  </section>;
+}

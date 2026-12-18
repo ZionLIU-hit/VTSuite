@@ -6,6 +6,8 @@
 #include "formula/FormulaEngine.h"
 #include "core/TelemetryStore.h"
 #include "history/simple/SimpleHistory.h"
+#include "history/HistoryStore.h"
+#include <QSysInfo>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QtTest>
@@ -59,6 +61,182 @@ private slots:
     p["resourceId"]=directoryId;const auto version=created.value("version");p["configurationId"]="rx";p.remove("hex");p.remove("apply");tm.call("tm.source.start",p);auto replacement=protocol({field("A",0)});replacement["protocolName"]="不同磁盘版本";QSaveFile changed(dir.filePath("test.json"));QVERIFY(changed.open(QIODevice::WriteOnly));QVERIFY(changed.write(QJsonDocument(replacement).toJson())>0);QVERIFY(changed.commit());p["resourceId"]=fileId;bool runningGuard=false;try{tm.call("tm.protocol.open",p);}catch(const RuntimeError& error){runningGuard=error.code=="RECEIVER_RUNNING";}QVERIFY(runningGuard);QCOMPARE(tm.call("tm.source.status",p).value("protocolVersion"),version);QCOMPARE(tm.call("tm.telemetry.values",p).value("protocolVersion"),version);QCOMPARE(tm.call("tm.telemetry.values",p).value("items").toArray().first().toObject().value("rawValue").toString(),QString("43"));
     QSaveFile other(dir.filePath("other.json"));QVERIFY(other.open(QIODevice::WriteOnly));QVERIFY(other.write(QJsonDocument(protocol({field("A",0)})).toJson())>0);QVERIFY(other.commit());p["resourceId"]=ResourceScope::id("protocols","other.json");bool differentFileGuard=false;try{tm.call("tm.protocol.open",p);}catch(const RuntimeError& error){differentFileGuard=error.code=="RECEIVER_RUNNING";}QVERIFY(differentFileGuard);bool differentValuesGuard=false;try{tm.call("tm.telemetry.values",p);}catch(const RuntimeError& error){differentValuesGuard=error.code=="PROTOCOL_NOT_ACTIVE";}QVERIFY(differentValuesGuard);tm.call("tm.source.stop",p);p["resourceId"]=fileId;const auto reopened=tm.call("tm.protocol.open",p);QVERIFY(reopened.value("version")!=version);QVERIFY(!tm.call("tm.telemetry.values",p).value("items").toArray().first().toObject().value("hasData").toBool());p["resourceId"]=directoryId;QCOMPARE(tm.call("tm.telemetry.values",p).value("protocolVersion"),reopened.value("version"));QCOMPARE(tm.call("tm.source.status",p).value("activeResourceId").toString(),fileId);
   }
+  void emptyAutomaticRecordingLifecycle_data() {
+    QTest::addColumn<QString>("stopMode");
+    QTest::newRow("last receiver stops") << QString("source");
+    QTest::newRow("explicitly stop automatic recording") << QString("recording");
+    QTest::newRow("normal shutdown") << QString("shutdown");
+    QTest::newRow("manual recording is retained") << QString("manual");
+    QTest::newRow("failed receiver startup") << QString("bind-failure");
+  }
+
+  void emptyAutomaticRecordingLifecycle() {
+    QFETCH(QString, stopMode);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QDir database(dir.filePath("database"));
+    QVERIFY(QDir().mkpath(database.path()));
+    QString session, path;
+    const bool manual = stopMode == "manual";
+    try {
+      TmService tm(dir.path());
+      auto request = params(dir.path());
+      request["protocol"] = protocol({field("A", 0)});
+      request["saveTo"] = QJsonObject{{"sourceId","protocols"},{"relativePath","test.json"}};
+      request["activate"] = true;
+      const auto created = tm.call("tm.protocol.create",request);
+      request["resourceId"] = created.value("resourceId");
+      request.remove("protocol");
+      request.remove("saveTo");
+      auto scope = request.value("scope").toObject();
+      auto sources = scope.value("sources").toArray();
+      sources.append(QJsonObject{{"id","data"},{"modelId","test-model"},{"type","directory"},
+        {"category","试验数据"},{"absolutePath",dir.path()}});
+      scope["sources"] = sources;
+
+      QUdpSocket first, second;
+      QVERIFY(first.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+      QVERIFY(second.bind(QHostAddress::LocalHost, 0, QUdpSocket::DontShareAddress));
+      const auto config = [](const QString& id, quint16 port) {
+        return QJsonObject{{"id",id},{"channel","telemetry"},{"bindAddress","127.0.0.1"},
+                           {"shareAddress",false},{"port",int(port)}};
+      };
+      scope["receiverConfigurations"] = QJsonObject{
+        {"a",config("a",first.localPort())},{"b",config("b",second.localPort())}};
+      if (stopMode != "bind-failure") first.close();
+      second.close();
+      request["scope"] = scope;
+      request["configurationId"] = "a";
+      const QJsonObject target{{"sourceId","data"},{"relativePath","database/capture.sqlite"}};
+      request["automaticRecordingTo"] = target;
+      if (manual) {
+        request["saveTo"] = target;
+        tm.call("tm.recording.start",request);
+        request.remove("saveTo");
+      }
+      if (stopMode == "bind-failure") {
+        bool rejected = false;
+        try { tm.call("tm.source.start",request); }
+        catch (const RuntimeError& error) { rejected = error.code == "RECEIVER_START_FAILED"; }
+        QVERIFY(rejected);
+        QVERIFY(database.entryList({"*.sqlite*", "*.protocol.json"},QDir::Files).isEmpty());
+        QVERIFY(QDir(database.filePath(".observations-v2")).entryList({"*.sqlite*"},QDir::Files).isEmpty());
+        return;
+      }
+      const auto initial = tm.call("tm.source.start",request).value("recording").toObject();
+      QVERIFY(initial.value("active").toBool());
+      path = initial.value("path").toString();
+      session = initial.value("raw").toObject().value("session_id").toString();
+      QVERIFY(!session.isEmpty());
+      QVERIFY(QFileInfo::exists(path));
+      QVERIFY(QFileInfo::exists(database.filePath(session + ".protocol.json")));
+      if (stopMode == "source") {
+        request["configurationId"] = "b";
+        tm.call("tm.source.start",request);
+        const auto partial = tm.call("tm.source.stop",request).value("recording").toObject();
+        QVERIFY(partial.value("active").toBool());
+        QCOMPARE(partial.value("path").toString(),path);
+        QVERIFY(QFileInfo::exists(path));
+        request["configurationId"] = "a";
+      }
+      if (manual) {
+        const auto partial = tm.call("tm.source.stop",request).value("recording").toObject();
+        QVERIFY(partial.value("active").toBool());
+      }
+      if (stopMode != "shutdown") {
+        const auto final = tm.call(stopMode == "source" ? "tm.source.stop" : "tm.recording.stop",
+                                   request).value("recording").toObject();
+        QVERIFY(!final.value("active").toBool());
+        QCOMPARE(final.value("path").toString(),manual ? path : QString{});
+      }
+    } catch (const RuntimeError& error) {
+      QFAIL(qPrintable(error.code + ": " + error.message));
+    }
+    QCOMPARE(QFileInfo::exists(path),manual);
+    QCOMPARE(QFileInfo::exists(database.filePath(session + ".protocol.json")),manual);
+    const auto sidecar = VtmHistory::SimpleHistory::rowObservationFile(database.path(),session,{});
+    QCOMPARE(QFileInfo::exists(sidecar),manual);
+    QCOMPARE(QFileInfo::exists(sidecar+".parts"),manual);
+    if (!manual) {
+      for (const auto& file : {path,sidecar})
+        for (const auto* suffix : {"-wal","-shm",".writer.lock"})
+          QVERIFY(!QFileInfo::exists(file + suffix));
+    }
+    QVERIFY(QFileInfo::exists(dir.filePath("test.json")));
+  }
+
+  void staleRecordingRecovery() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    TmService tm(dir.path());
+    auto request = params(dir.path());
+    auto scope = request.value("scope").toObject();
+    scope["actor"] = QJsonObject{{"kind","ui"}};
+    scope["sources"] = QJsonArray{QJsonObject{{"id","data"},{"modelId","test-model"},{"type","directory"},
+                                              {"category","试验数据"},{"absolutePath",dir.path()}}};
+    request["scope"] = scope;
+    const QDir database(dir.filePath("database"));
+    QVERIFY(QDir().mkpath(database.path()));
+    const auto host = QSysInfo::machineHostName().toUtf8();
+    QVERIFY(!host.isEmpty());
+    for (const QString scenario : {"empty", "packet", "manual", "active", "remote"}) {
+      const bool empty = scenario == "empty", packet = scenario == "packet";
+      const QDir root(empty ? dir.path() : database.path());
+      QString session;
+      {
+        HistoryStore raw;
+        QString error;
+        QVERIFY2(raw.start(root.path(), &error, true, scenario == "manual" ? HistoryStore::Origin::Manual : HistoryStore::Origin::Automatic), qPrintable(error));
+        session = raw.status().value("session_id").toString();
+        QVERIFY(!session.isEmpty());
+        if (packet) QVERIFY(raw.append(QByteArray(8, 'x'), "fixture", "test", 1760000000000000000LL));
+        raw.stop();
+        QCOMPARE(raw.status().value("committed").toString(), packet ? QString("1") : QString("0"));
+      }
+      const auto path = root.filePath(session + ".sqlite");
+      const auto snapshot = root.filePath(session + ".protocol.json");
+      const auto sidecar = VtmHistory::SimpleHistory::rowObservationFile(database.path(), session, {});
+      const auto json = QJsonDocument(protocol({field("A",0)})).toJson();
+      QFile file(snapshot);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(json), json.size());
+      file.close();
+      {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", session);
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery query(db);
+        QVERIFY(query.exec("UPDATE session SET state='RECORDING', ended_ns=NULL"));
+        QCOMPARE(query.numRowsAffected(), 1);
+      }
+      QSqlDatabase::removeDatabase(session);
+      if (empty) {
+        // Older recordings can have the raw file and its derived store in different directories.
+        QVERIFY(QDir().mkpath(QFileInfo(sidecar).absolutePath()));
+        auto store = VtmHistory::createCompactObservationStore(sidecar);
+        store->initialize(session, "test-fingerprint", {}, {});
+        QVERIFY(QFileInfo::exists(sidecar));
+      }
+      const auto pid = scenario == "active" ? QCoreApplication::applicationPid() : 2147483646LL;
+      const auto owner = QByteArray::number(pid) + "\nvtsuite-runtime\n" +
+                         (scenario == "remote" ? host + "-remote" : host) + "\n";
+      QStringList locks{path + ".writer.lock"};
+      if (empty) locks.append(sidecar + ".writer.lock");
+      for (const auto& lock : locks) {
+        QFile fake(lock);
+        QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(fake.write(owner), owner.size());
+      }
+      const auto result = tm.call("tm.recording.recover", request);
+      QCOMPARE(result.value("removed").toInt(-1), empty ? 1 : 0);
+      QCOMPARE(result.value("unlocked").toInt(-1), (packet || scenario == "manual") ? 1 : 0);
+      QCOMPARE(QFileInfo::exists(path), !empty);
+      QCOMPARE(QFileInfo::exists(snapshot), !empty);
+      QVERIFY(!QFileInfo::exists(sidecar));
+      for (const auto& lock : locks) QCOMPARE(QFileInfo::exists(lock), scenario == "active" || scenario == "remote");
+    }
+  }
+
   void recordsFormalRawAndTypedUInt64InRecordingFamily() {
     QTemporaryDir dir(QDir::currentPath() + "/tm-record-XXXXXX");
     QVERIFY(dir.isValid());

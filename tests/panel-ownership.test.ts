@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { buildSync } from 'esbuild';
+import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
+
+const entry = buildSync({ entryPoints: ['packages/vtsuite-library-ui/src/client.tsx'], bundle: true,
+  format: 'cjs', platform: 'node', write: false, loader: { '.css': 'empty' },
+  external: ['@deepseek-ai/*', 'react', 'react-dom'] }).outputFiles[0].text;
+const load = createRequire(import.meta.url);
+const tm = 'vtsuite-telemetry';
+const child = { windowId: 'tm1', pluginId: tm, backendInstanceId: 'session', modelId: 'A', ready: true };
+const base = { status: 'OK', models: [{ id: 'A' }, { id: 'B' }], sources: [], catalogRevision: 'same',
+  backendInstanceId: 'session', windows: [], windowRevision: 0, activeModelId: 'A', modelRevision: 1 };
+function controller(call: (op: string, args: any) => Promise<any>, standalone = false, browser: Record<string, unknown> = {}): LibraryController {
+  const hash = standalone ? '#vtsuite-window=' + Buffer.from(JSON.stringify(child)).toString('base64url') : '';
+  const mod = { exports: {} };
+  new Function('module', 'exports', 'require', 'window', entry)(mod, mod.exports,
+    (name: string) => name.startsWith('@deepseek-ai/') ? {} : load(name), { innerWidth: 1280, location: { hash }, ...browser });
+  const Controller = (mod.exports as any).LibraryController;
+  return new Controller(call);
+}
+
+test('late catalog response and stale revision cannot undo a model switch', async () => {
+  let release!: () => void, slow = false;
+  let latest = base;
+  const ctl = controller(async (op, args) => {
+    if (op === 'window_set_model') {
+      assert.equal(args.expectedModelRevision, 1);
+      latest = { ...base, activeModelId: args.modelId, modelRevision: 2 };
+    }
+    const snapshot = latest;
+    if (slow && op === 'snapshot') await new Promise<void>(r => { release = r; });
+    return snapshot;
+  });
+  await ctl.refresh();
+  slow = true;
+  const late = ctl.refresh(false);
+  await ctl.select('B');
+  release();
+  await late;
+  assert.equal(ctl.getSnapshot().selectedId, 'B');
+  await ctl.checkCatalog();
+  assert.equal(ctl.getSnapshot().selectedId, 'B');
+  assert.equal(ctl.windowContext().modelRevision, 2);
+  ctl.dispose();
+});
+
+test('handoff blocks concurrent opens, protects drafts and ignores expired ownership snapshots', async () => {
+  let release!: () => void, count = 0;
+  const moved = { ...base, windows: [child], windowRevision: 2 };
+  const ctl = controller(async op => {
+    if (op !== 'window_open') return base;
+    ++count;
+    await new Promise<void>(r => { release = r; });
+    return moved;
+  });
+  await ctl.refresh();
+  const off = ctl.registerPanelGuard(tm, () => 'save first');
+  await ctl.openPluginWindow(tm, 'TM');
+  assert.equal(count, 0);
+  assert.equal(ctl.getSnapshot().error, 'save first');
+  off();
+  const opening = ctl.openPluginWindow(tm, 'TM');
+  await new Promise(r => setImmediate(r));
+  assert.equal(ctl.isPanelOwner(tm), false);
+  await ctl.openPluginWindow(tm, 'TM');
+  assert.equal(count, 1);
+  release();
+  await opening;
+  assert.equal(ctl.isPanelOwner(tm), false);
+  assert.equal(ctl.isPanelOwner('vtsuite-telecommand'), true);
+  ctl.syncWindows({ ...base, windowRevision: 3 } as any);
+  ctl.syncWindows(moved as any);
+  assert.equal(ctl.isPanelOwner(tm), true);
+  ctl.dispose();
+});
+
+test('child needs its own heartbeat and never mounts another plugin', async () => {
+  const moved = { ...base, windows: [child], windowRevision: 2 };
+  const ctl = controller(async () => moved, true);
+  await ctl.refresh();
+  assert.equal(ctl.isPanelOwner(tm), false);
+  ctl.syncWindows(moved as any, true);
+  assert.equal(ctl.isPanelOwner(tm), true);
+  assert.equal(ctl.isPanelOwner('vtsuite-telecommand'), false);
+  const off = ctl.registerPanelGuard(tm, () => 'save first');
+  const switched = { ...moved, modelRevision: 2, activeModelId: 'B' };
+  ctl.syncWindows(switched as any, true);
+  assert.equal(ctl.getSnapshot().selectedId, 'A');
+  off();
+  ctl.syncWindows(switched as any, true);
+  assert.equal(ctl.getSnapshot().selectedId, 'B');
+  ctl.windows.suspend();
+  assert.equal(ctl.isPanelOwner(tm), false);
+  ctl.syncWindows({ ...moved, backendInstanceId: 'new' } as any, true);
+  assert.equal(ctl.windows.closed, true);
+  ctl.dispose();
+});
+
+test('testing and run monitor move as a unit, launch failure restores main', async () => {
+  const ctl = controller(async op => {
+    if (op === 'window_open') throw new Error('missing browser');
+    return base;
+  });
+  await ctl.refresh();
+  await ctl.openPluginWindow(tm, 'TM');
+  assert.equal(ctl.getSnapshot().error, 'missing browser');
+  assert.equal(ctl.isPanelOwner(tm), true);
+  ctl.syncWindows({ ...base, windows: [{ ...child, pluginId: 'vtsuite-testing-run' }], windowRevision: 1 } as any);
+  assert.equal(ctl.isPanelOwner('vtsuite-testing'), false);
+  assert.equal(ctl.isPanelOwner('vtsuite-testing-run'), false);
+  ctl.dispose();
+});
+
+test('DSH desktop never opens the user browser, even when the helper fails', async () => {
+  for (const browser of [{ location: { protocol: 'dsh-app:' } }, { location: { protocol: 'https:' }, dshDesktop: {} }]) {
+    let popup = 0, mode;
+    const ctl = controller(async (op, args) => {
+      if (op === 'window_open') {
+        mode = args.presentation;
+        throw Error('missing helper');
+      }
+      return base;
+    }, false, { ...browser, open: () => { popup++; } });
+    await ctl.refresh();
+    await ctl.openPluginWindow(tm, 'TM');
+    assert.equal(mode, 'desktop');
+    assert.equal(popup, 0);
+    assert.equal(ctl.isPanelOwner(tm), true);
+    ctl.dispose();
+  }
+});
+
+test('blocked web popups leave ownership and all business state in the main page', async () => {
+  let requests = 0;
+  const ctl = controller(async op => {
+    if (op === 'window_open') requests++;
+    return base;
+  }, false, { location: { protocol: 'https:' }, open: () => null });
+  await ctl.refresh();
+  await ctl.openPluginWindow(tm, 'TM');
+  assert.equal(requests, 0);
+  assert.equal(ctl.isPanelOwner(tm), true);
+  assert.match(ctl.getSnapshot().error, /拦截/);
+  ctl.dispose();
+});

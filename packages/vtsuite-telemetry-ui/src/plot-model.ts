@@ -17,7 +17,16 @@ export interface PlotSeries {
   linePattern: SeriesLinePattern;
   lineWidth: number;
 }
-export interface PlotReferenceLine { id: string; axis: PlotAxis; value: number; label: string }
+export interface PlotReferenceLabelPosition { x: number; y: number }
+export interface PlotReferenceLine {
+  id: string;
+  axis: PlotAxis;
+  value: number;
+  label: string;
+  timeNs?: string;
+  plotType?: PlotType;
+  labelPositions?: Record<string, PlotReferenceLabelPosition>;
+}
 export interface View3DSpec { azimuth: number; elevation: number; zoom: number }
 export interface LegendLayout { x: number; y: number; width: number; height: number; sizeMode?: 'auto' | 'manual'; positionMode?:'right'|'free' }
 export interface PlotSettings {
@@ -53,7 +62,7 @@ export interface PlotPoint { x: number; y: number }
 export interface PlotPoint3D { x: number; y: number; z: number }
 export interface ScreenPoint { x: number; y: number }
 
-export const PLOT_COLORS = ['#36b7d3', '#f0ad4e', '#b986ee', '#62c58c', '#ed8177', '#8ca7f0', '#d6ca61', '#58c6bd'];
+export const PLOT_COLORS = ['#0070c0', '#ed7d31', '#70ad47', '#a55eea', '#009999', '#c0504d'];
 export const plotReferenceKey = (reference: Reference) => JSON.stringify([reference.sourceId, reference.packetId, reference.telemetryId]);
 export function plotSampleValue(sample:PlotSample,reference:Reference,valueMode:'decoded'|'raw'='decoded'):number|undefined {
   if(valueMode==='decoded')return sample.values[plotReferenceKey(reference)];
@@ -64,7 +73,25 @@ export function plotSampleValue(sample:PlotSample,reference:Reference,valueMode:
 }
 function normalizeLegend(value:LegendLayout):LegendLayout {
   const width=Math.max(8,Math.min(100,Number(value.width)||34)),height=Math.max(8,Math.min(100,Number(value.height)||42));
-  return {...value,width,height,x:Math.max(0,Math.min(100-width,Number(value.x)||0)),y:Math.max(0,Math.min(100-height,Number(value.y)||0)),sizeMode:value.sizeMode==='manual'?'manual':'auto',positionMode:value.positionMode==='right'?'right':'free'};
+  const sizeMode = value.sizeMode === 'manual' ? 'manual' : 'auto';
+  const positionMode = value.positionMode === 'right' ? 'right' : 'free';
+  // Automatic width and height are limits. The renderer fits the actual box.
+  const measuredAtRender = sizeMode === 'auto' && positionMode === 'free';
+  return { ...value, width, height, sizeMode, positionMode,
+    x: Math.max(0, Math.min(measuredAtRender ? 100 : 100 - width, Number(value.x) || 0)),
+    y: Math.max(0, Math.min(measuredAtRender ? 100 : 100 - height, Number(value.y) || 0)) };
+}
+
+function restoreReferenceLines(lines: PlotReferenceLine[]): PlotReferenceLine[] {
+  return lines.filter(line => line && typeof line.id === 'string' && Number.isFinite(line.value)
+    && ['x', 'left', 'right', 'y', 'z'].includes(line.axis) && typeof line.label === 'string').map(line => {
+    const { labelPositions, ...rest } = line;
+    if (!labelPositions || typeof labelPositions !== 'object' || Array.isArray(labelPositions)) return rest;
+    const normalized = Object.fromEntries(Object.entries(labelPositions).flatMap(([seriesId, position]) =>
+      position && Number.isFinite(position.x) && Number.isFinite(position.y)
+        ? [[seriesId, { x: Math.max(0, Math.min(1, position.x)), y: Math.max(0, Math.min(1, position.y)) }]] : []));
+    return Object.keys(normalized).length ? { ...rest, labelPositions: normalized } : rest;
+  });
 }
 export const emptyAxis = (): AxisRange => ({ automatic: true });
 export function updatePlotPanelSettings(panels:PlotPanelState[],id:string,settings:PlotSettings):PlotPanelState[]{return panels.map(panel=>panel.id===id?{...panel,settings:structuredClone(settings)}:panel);}
@@ -152,7 +179,7 @@ export function defaultPlotSettings(type: PlotType, references: Reference[]): Pl
     axes: { x: emptyAxis(), left: emptyAxis(), right: emptyAxis(), y: emptyAxis(), z: emptyAxis() },
     series: references.map((reference, index) => ({
       reference: { ...reference }, color: PLOT_COLORS[index % PLOT_COLORS.length], visible: true,
-      axis: 'left', style: type === 'step' ? 'step' : 'line', valueMode: 'decoded', linePattern: 'solid', lineWidth: 2.5,
+      axis: 'left', style: type === 'step' ? 'step' : 'line', valueMode: 'decoded', linePattern: 'solid', lineWidth: 1.8,
     })),
     view3d: { azimuth: 45, elevation: 28, zoom: 1 },
     referenceLines: [], showLegend: true, legend: {x:62,y:4,width:34,height:42,sizeMode:'auto',positionMode:'right'},
@@ -208,7 +235,7 @@ export function createPlotTemplate(name: string, settings: PlotSettings, id = cr
   const options = {
     series: settings.series.map(series => ({ ...normalizePlotSeries(series), reference: { ...series.reference } })),
     view3d: { ...settings.view3d },
-    referenceLines: settings.referenceLines.map(line => ({ ...line })),
+    referenceLines: restoreReferenceLines(settings.referenceLines),
     showLegend: settings.showLegend,
     legend: {...settings.legend, sizeMode:settings.legend.sizeMode??'auto'},
   };
@@ -242,9 +269,7 @@ export function settingsFromTemplate(template: unknown): PlotSettings | undefine
   }
   if (options?.view3d && Number.isFinite(options.view3d.azimuth) && Number.isFinite(options.view3d.elevation)
     && Number.isFinite(options.view3d.zoom) && options.view3d.zoom > 0) base.view3d = { ...options.view3d };
-  if (Array.isArray(options?.referenceLines)) base.referenceLines = options.referenceLines.filter(line => line
-    && typeof line.id === 'string' && Number.isFinite(line.value)
-    && ['x', 'left', 'right', 'y', 'z'].includes(line.axis) && typeof line.label === 'string').map(line => ({ ...line }));
+  if (Array.isArray(options?.referenceLines)) base.referenceLines = restoreReferenceLines(options.referenceLines);
   if (typeof options?.showLegend === 'boolean') base.showLegend = options.showLegend;
   if (options?.legend && [options.legend.x,options.legend.y,options.legend.width,options.legend.height].every(Number.isFinite)) base.legend = normalizeLegend(options.legend);
   return base;
@@ -259,7 +284,7 @@ export function restorePlotSettings(value: unknown, references: Reference[], typ
         restored.axes=Object.fromEntries((['x','left','right','y','z'] as const).map(axis=>[axis,{...session.axes![axis]}])) as Record<PlotAxis,AxisRange>;
       if(session.view3d&&Number.isFinite(session.view3d.azimuth)&&Number.isFinite(session.view3d.elevation)&&Number.isFinite(session.view3d.zoom)&&session.view3d.zoom>0)
         restored.view3d={...session.view3d};
-      if(Array.isArray(session.referenceLines))restored.referenceLines=session.referenceLines.filter(line=>line&&typeof line.id==='string'&&Number.isFinite(line.value)&&['x','left','right','y','z'].includes(line.axis)&&typeof line.label==='string').map(line=>({...line}));
+      if(Array.isArray(session.referenceLines))restored.referenceLines=restoreReferenceLines(session.referenceLines);
       if(typeof session.showLegend==='boolean')restored.showLegend=session.showLegend;
       if(session.legend&&[session.legend.x,session.legend.y,session.legend.width,session.legend.height].every(Number.isFinite))restored.legend=normalizeLegend(session.legend);
       return restored;
@@ -291,7 +316,7 @@ function normalizePlotSeries(value: PlotSeries): PlotSeries {
   return {...value,
     valueMode:value.valueMode==='raw'?'raw':'decoded',
     linePattern:normalizeLinePattern(value.linePattern),
-    lineWidth:Number.isFinite(value.lineWidth)?Math.min(30,Math.max(.1,Number(value.lineWidth))):2.5,
+    lineWidth:Number.isFinite(value.lineWidth)?Math.min(30,Math.max(.1,Number(value.lineWidth))):1.8,
   };
 }
 
@@ -379,6 +404,69 @@ export function scalePoint(value: number, range: [number, number], extent: [numb
   const ratio = (value - range[0]) / Math.max(range[1] - range[0], Number.EPSILON);
   const bounded = Math.min(1, Math.max(0, ratio));
   return invert ? extent[1] - bounded * (extent[1] - extent[0]) : extent[0] + bounded * (extent[1] - extent[0]);
+}
+
+export const LIVE_PLOT_HOVER_MAX_DISTANCE_PX = 16;
+
+export function isolatedPlotPoints<T extends PlotPoint>(points: ReadonlyArray<T | null>): T[] {
+  const isolated: T[] = [];
+  let segment: T[] = [];
+  const finish = () => {
+    if (segment.length === 1) isolated.push(segment[0]!);
+    segment = [];
+  };
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      finish();
+      continue;
+    }
+    segment.push(point);
+  }
+  finish();
+  return isolated;
+}
+
+export function findNearestPlotPoint<T extends PlotPoint>(
+  points: ReadonlyArray<T>,
+  cursorX: number,
+  cursorY: number,
+  scaleX: number,
+  scaleY: number,
+  options: { monotonicX?: boolean; maxDistancePx?: number } = {},
+): { point: T; distance: number } | undefined {
+  if (!points.length) return undefined;
+  const maxDistancePx = options.maxDistancePx ?? LIVE_PLOT_HOVER_MAX_DISTANCE_PX;
+  let best: { point: T; distance: number } | undefined;
+  const evaluate = (point: T) => {
+    const dxCss = (point.x - cursorX) * scaleX;
+    const dyCss = (point.y - cursorY) * scaleY;
+    const distance = Math.hypot(dxCss, dyCss);
+    if (distance <= maxDistancePx && (!best || distance < best.distance)) {
+      best = { point, distance };
+    }
+  };
+  if (options.monotonicX !== false) {
+    const maxDxSvg = maxDistancePx / Math.max(scaleX, 1e-6);
+    let low = 0, high = points.length;
+    while (low < high) {
+      const middle = low + ((high - low) >> 1);
+      if (points[middle]!.x < cursorX) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low - 1; index >= 0; --index) {
+      const point = points[index]!;
+      if (cursorX - point.x > maxDxSvg) break;
+      evaluate(point);
+    }
+    for (let index = low; index < points.length; ++index) {
+      const point = points[index]!;
+      if (point.x - cursorX > maxDxSvg) break;
+      evaluate(point);
+    }
+    return best;
+  }
+  for (let index = 0; index < points.length; ++index) evaluate(points[index]!);
+  return best;
 }
 
 export function linePath(points: (PlotPoint | null)[], style: SeriesStyle = 'line'): string {

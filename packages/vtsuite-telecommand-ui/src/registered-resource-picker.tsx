@@ -57,18 +57,14 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
       if (!resourceId) throw new Error('RESOURCE_NOT_FOUND：请选择当前型号已登记的资源。');
       if (modal.resourceType === 'protocol') { if (modal.action === 'import') importProtocol = resourceId; else protocol = resourceId; controller.patch({ modal: null }, modelId); return; }
       await controller.api(directory ? 'tc.bin.workset.openDirectory' : 'tc.bin.workset.openFile', { resourceId }, modelId);
-      if (!directory) {
-        const info = await controller.api('tc.bin.describe', { resourceId }, modelId);
-        controller.patch({ binId: resourceId, binInfo: info, binSettings: info.metadata, binSettingsDirty: false, binHex: undefined, decoded: undefined, binVerifiedHash: undefined }, modelId);
-      }
-      controller.patch({ modal: null }, modelId);
-      await controller.refreshBins();
+      controller.patch({ modal: null, catalogFilter: undefined }, modelId);
+      controller.catalogChanged(modelId);
     });
     if (protocol) await controller.openProtocol(protocol, false, modal.returnMode);
     if (importProtocol) await controller.importProtocol(importProtocol);
   };
   const candidates = modal.candidates ?? [];
-  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? modal.action === 'import' ? '选择要合并的协议' : '打开遥控协议' : directory ? '打开 BIN 目录' : '打开 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>打开</button>}</>}>
+  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? modal.action === 'import' ? '选择要合并的协议' : '打开遥控协议' : directory ? '加载 BIN 目录' : '加载 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>{firmware ? '打开' : '加载到工作集'}</button>}</>}>
     {!protocol && <label>已登记资源路径<div className="vtc-path-input"><input autoFocus aria-label="遥控资源本地路径" value={modal.path ?? ''} onChange={event => controller.modal({ path: event.target.value })}/><button onClick={() => void choose()}>{directory ? '选择目录…' : '选择文件…'}</button></div></label>}
     {<div className="vtc-candidate-list">{candidates.map((row: any) => <button key={row.resourceId} disabled={!!state.busy || row.exists === false} title={row.path} onClick={() => void apply(row.resourceId)}><strong>{row.name}</strong><small>{row.path}</small></button>)}{!candidates.length && <p>{protocol ? '暂无已登记的遥控协议，请先在型号库设置资料用途。' : firmware ? '没有可用的已登记固件。' : '暂无已登记的指令库，请先在型号库设置资料用途。'}</p>}{modal.nextOffset != null && <button onClick={() => void controller.work('读取资源', async () => { const result = await controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { offset: modal.nextOffset, limit: 100 }); controller.modal({ candidates: [...candidates, ...(result.protocols ?? result.items ?? [])], nextOffset: result.nextOffset }); })}>更多</button>}</div>}
   </Frame>;

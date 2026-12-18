@@ -1,5 +1,5 @@
 .vtc-resource-context-menu{position:fixed;z-index:9999;min-width:210px;padding:5px;background:var(--tc-layer2);border:1px solid var(--tc-border);border-radius:7px;box-shadow:0 8px 26px #0003;color:var(--tc-text)}
-.vtc-resource-context-menu button{display:block;width:100%;min-height:31px;padding:5px 10px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:12px;cursor:pointer}
+.vtc-resource-context-menu button{display:block;width:100%;min-height:31px;padding:5px 10px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:13px;cursor:pointer}
 .vtc-resource-context-menu button:hover,.vtc-resource-context-menu button:focus-visible{background:var(--tc-layer);outline:none}
 .vtc-resource-context-menu hr{height:1px;margin:4px 3px;border:0;background:var(--tc-border)}
 .vtc-resource-context-menu [role=menuitem]:focus-visible{outline:2px solid var(--tc-accent);outline-offset:1px}
@@ -8,14 +8,15 @@
 .vtc-file-menu>summary{list-style:none;cursor:pointer;white-space:nowrap;font-size:18px;font-weight:650}
 .vtc-file-menu>summary::-webkit-details-marker{display:none}
 .vtc-file-dropdown,.vtc-file-dropdown .vtc-submenu{min-width:255px;padding:5px;background:var(--tc-layer2);border:1px solid var(--tc-border);border-radius:7px;box-shadow:0 8px 26px #0003;color:var(--tc-text)}
-.vtc-file-dropdown{position:absolute;z-index:900;top:calc(100% + 7px);left:0}
-.vtc-file-dropdown button,.vtc-file-dropdown>details>summary{display:flex;width:100%;min-height:32px;align-items:center;justify-content:space-between;padding:6px 9px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:12px;cursor:pointer}
-.vtc-file-dropdown button:hover,.vtc-file-dropdown>details>summary:hover{background:var(--tc-layer)}
+.vtc-file-dropdown{position:absolute;z-index:900;top:calc(100% + 7px);left:0;max-height:calc(100dvh - 110px);overflow:auto;overscroll-behavior:contain}
+.vtc-file-menu .vtc-file-dropdown button{display:flex;width:100%;min-height:32px;align-items:center;justify-content:space-between;padding:6px 9px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font:inherit;font-size:13px;cursor:pointer}
+.vtc-file-menu .vtc-file-dropdown button:hover,.vtc-file-dropdown button[aria-expanded=true]{background:var(--tc-layer)}
 .vtc-file-dropdown button:disabled{opacity:.48;cursor:default}
 .vtc-file-dropdown hr{height:1px;margin:4px 3px;border:0;background:var(--tc-border)}
-.vtc-file-dropdown>details{position:relative}
-.vtc-file-dropdown .vtc-submenu{position:absolute;left:calc(100% + 3px);top:0;display:none}
-.vtc-file-dropdown>details[open] .vtc-submenu{display:block}
+.vtc-flyout>button::after{content:'▸';color:var(--tc-muted)}
+.vtc-file-dropdown[data-side=left] .vtc-flyout>button::after{content:'◂'}
+.vtc-file-dropdown .vtc-submenu{position:fixed;z-index:1;max-height:calc(100dvh - 8px);overflow:auto;overscroll-behavior:contain}
+.vtc-file-dropdown .vtc-submenu[hidden]{display:none}
 .vtc-library-indicator{overflow:hidden;max-width:230px;text-overflow:ellipsis;white-space:nowrap}
 .vtc-import-bin-choice{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}
 .vtc-import-bin-choice button{min-height:62px;border:1px solid var(--tc-border);border-radius:6px;background:var(--tc-layer2);color:inherit;font:inherit;font-weight:600;cursor:pointer}
@@ -23,3 +24,29 @@
 .vtc-import-conflicts{display:flex;flex-direction:column;gap:8px;max-height:45vh;overflow:auto;padding:8px;border:1px solid var(--tc-border);border-radius:6px}
 .vtc-import-conflicts>div{display:flex;flex-direction:column;gap:4px}
 .vtc-import-conflicts label{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:8px;align-items:center;padding:3px 0;border-bottom:1px solid var(--tc-border)}
+.vtc-library-indicator[draggable=true], .vtc-explorer button[draggable=true] { cursor: grab; }
+
+.vtc-catalog{display:flex;flex-flow:column;flex:1;min-height:0;min-width:0;overflow:hidden;padding:0 16px}
+.vtc-catalog>header,.vtc-catalog>footer,.vtc-catalog-bytes,.vtc-bin-source{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0}
+.vtc-catalog>header>input{flex:1 1 175px}
+.vtc-catalog>header>select{max-width:165px}
+.vtc-catalog>header label{display:flex;gap:4px;align-items:center}
+.vtc-catalog>header input[type=checkbox]{min-height:0}
+.vtc-catalog-gap,.vtc-catalog-bytes>span:first-child,.vtc-bin-source>span{flex:1}
+.vtc-catalog-list{flex:1;min-height:80px;overflow:auto;border-block:1px solid var(--tc-border)}
+.vtc-catalog-list table{width:100%;text-align:left;border-spacing:0;white-space:nowrap;font-size:14px}
+.vtc-catalog-list th,.vtc-catalog-list td{padding:6px 10px;max-width:250px;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid color-mix(in srgb,var(--tc-border) 65%,transparent)}
+.vtc-catalog-list th{position:sticky;top:0;z-index:1;background:var(--tc-layer2);font-weight:500;color:var(--tc-muted)}
+.vtc-catalog-list tbody tr{cursor:pointer}
+.vtc-catalog-list tbody tr:hover{background:var(--tc-layer2)}
+.vtc-catalog-list tr[aria-selected=true]{background:color-mix(in srgb,var(--tc-accent) 12%,transparent)}
+.vtc-catalog-list tr[aria-selected=true] td:first-child{box-shadow:inset 2px 0 var(--tc-accent)}
+.vtc-catalog-list .vtc-bin-link{padding:0;min-height:20px;max-width:100%;overflow:hidden;text-overflow:ellipsis;background:transparent;border:0;vertical-align:middle;text-align:left}
+.vtc-catalog-list small{color:var(--tc-accent);margin-left:6px}
+.vtc-catalog-list td:nth-child(5){text-align:right;font-variant-numeric:tabular-nums}
+.vtc-catalog-info{max-height:34%;overflow:auto;border-top:1px solid var(--tc-border);padding:8px 0;color:var(--tc-muted);font-size:13px}
+.vtc-catalog-info>div:first-child,.vtc-bin-source>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.vtc-catalog-info pre,.vtc-catalog-settings pre{max-height:124px;overflow:auto;padding:8px 10px;margin:0;font:13px/1.6 Consolas,monospace;white-space:pre-wrap;word-break:break-word;background:var(--tc-layer2);color:var(--tc-text);user-select:text}
+.vtc-catalog-bytes button,.vtc-bin-source button,.vtc-catalog footer button{font-size:13px;min-height:24px;padding:2px 7px}
+.vtc-catalog-settings fieldset{display:grid;gap:10px;border:0;margin:0;padding:0;min-width:0}
+.vtc-catalog-settings fieldset>label{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:6px}

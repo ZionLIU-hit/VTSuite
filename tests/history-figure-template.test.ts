@@ -4,9 +4,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { historyFigureFromVtmTemplate, historyFigureVtmTemplate } from '../packages/vtsuite-history/src/history-figures.js';
+import { bindVariable, type AxisBinding } from '../packages/vtsuite-history/src/history-axis-bindings.js';
+import { historyFigureFromVtmTemplate, historyFigureVtmTemplate, rebindHistoryXY } from '../packages/vtsuite-history/src/history-figures.js';
 import { historyPlotInsets, HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
-import { defaultPlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
+import { defaultPlotSettings, restorePlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/history-template-nondefault.vtplot', import.meta.url));
 const columns = [
@@ -59,7 +60,7 @@ test('history renderer applies template axes, per-series mode, line style, visib
   }));
 
   const xyPath = markup.match(/data-series-id="col-alt" d="M([\d.]+),([\d.]+)"/)?.slice(1).map(Number);
-  const xyInsets = historyPlotInsets('xy', 800);
+  const xyInsets = historyPlotInsets('xy', 800, 400, { leftRange: [-5, 30], rightRange: [0, 100], rightTitle: true });
   const expectedX = xyInsets.left + (2 / 12) * (800 - xyInsets.left - xyInsets.right);
   const expectedY = xyInsets.top + (1 - (15 + 5) / 35) * (400 - xyInsets.top - xyInsets.bottom);
   assert.ok(xyPath && Math.abs(xyPath[0]! - expectedX) < 1e-9 && Math.abs(xyPath[1]! - expectedY) < 1e-9,
@@ -89,6 +90,15 @@ test('history renderer applies template axes, per-series mode, line style, visib
   assert.ok(xyzPath?.startsWith('M'), 'template axis value modes and manual ranges should produce a 3D trajectory');
   assert.match(xyzMarkup, /data-series-id="col-z"[^>]*stroke="#5e35b1" stroke-width="4\.25" stroke-dasharray="8 4"/);
   assert.match(xyzMarkup, /data-reference-line-id="xyz-z-plane"/);
+  const crossModeSettings = structuredClone(xyzPanel.settings!);
+  crossModeSettings.referenceLines.push(
+    { id: 'old-time-guide', axis: 'x', value: 2, timeNs: '2000000000', label: 'Old time guide' },
+    { id: 'old-relative-time', axis: 'x', value: 3, plotType: 'time', label: 'Old relative time' },
+    { id: 'old-left-guide', axis: 'left', value: 4, label: 'Old Y threshold' },
+  );
+  const crossModeMarkup = renderToStaticMarkup(React.createElement(HistoryPlot, { ...xyzProps, plotSettings: crossModeSettings }));
+  assert.match(crossModeMarkup, /data-reference-line-id="xyz-z-plane"/);
+  assert.doesNotMatch(crossModeMarkup, /data-reference-line-id="old-/);
   assert.match(xyzMarkup, /East/);
   assert.match(xyzMarkup, /North/);
   assert.match(xyzMarkup, /Altitude/);
@@ -109,11 +119,70 @@ test('history renderer applies template axes, per-series mode, line style, visib
       reference: { sourceId: column.referenceSourceId!, packetId: column.packetId!, telemetryId: column.telemetryId! } })),
     plotSettings: timeSettings, useExplicitPlotSettings: true,
   }));
-  assert.match(timeMarkup, /data-reference-line-id="time-marker"><line x1="148\.5" y1="18" x2="148\.5"/,
+  assert.match(timeMarkup, /data-reference-line-id="time-marker"[^>]*><line x1="148\.5" y1="18" x2="148\.5"/,
     'VTM history axes and x reference lines use elapsed seconds');
+  assert.match(timeMarkup, /data-reference-series-id="col-time"[^>]*><title>Time \(TIME\)\n[^<]*03\.000\n3<\/title>/);
   assert.match(timeMarkup, /VTM elapsed seconds/);
   assert.match(timeMarkup, /text-anchor="start">2<\/text>/);
   assert.match(timeMarkup, /text-anchor="end">10<\/text>/);
+});
+
+test('interactive time guides stay attached to the recorded instant after panning', () => {
+  const settings = defaultPlotSettings('time', []);
+  settings.referenceLines = [{ id: 'anchor', axis: 'x', value: 3, timeNs: '3000000000', label: '08:00:03.000' }];
+  const render = (fromNs: string, toNs: string) => renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { fromNs, toNs, series: [] }, mode: 'time', width: 800, height: 400, showControls: false,
+    plotSettings: settings,
+  }));
+  const original = render('0', '6000000000');
+  const panned = render('1000000000', '7000000000');
+  assert.match(original, /data-reference-line-id="anchor"[^>]*><line x1="420"/);
+  const inset = historyPlotInsets('time', 800);
+  const pannedX = Number(panned.match(/data-reference-line-id="anchor"[^>]*><line x1="([^"]+)"/)?.[1]);
+  assert.ok(Math.abs(pannedX - (inset.left + (800 - inset.left - inset.right) / 3)) < 1e-6);
+  assert.doesNotMatch(render('4000000000', '10000000000'), /data-reference-line-id="anchor"/);
+});
+
+test('manual guide label placement and compact readings survive settings restore and plot resize', () => {
+  const refs = [{ sourceId: 'SRC-A', packetId: 'PKT', telemetryId: 'A' },
+    { sourceId: 'SRC-A', packetId: 'PKT', telemetryId: 'B' }];
+  const settings = defaultPlotSettings('time', refs);
+  settings.referenceLines = [{ id: 'cursor', axis: 'x', value: 3, label: '', timeNs: '3000000000',
+    labelPositions: { A: { x: .65, y: .62 } } }];
+  const restored = restorePlotSettings(JSON.parse(JSON.stringify(settings)), refs, 'time');
+  assert.deepEqual(restored.referenceLines[0]?.labelPositions, { A: { x: .65, y: .62 } });
+  const render = (width: number) => renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { fromNs: '0', toNs: '6000000000', series: [
+      { variableId: 'A', name: 'Voltage', unit: 'V', points: [{ receiveNs: '3000000000', engineering: '5.68789898090' }] },
+      { variableId: 'B', name: 'Counter', points: [{ receiveNs: '3000000000', engineering: '1234556789' }] },
+    ] }, mode: 'time', width, height: 370, showControls: false, plotSettings: restored,
+  }));
+  const full = render(900);
+  const narrow = render(500);
+  const coordinates = (html: string, seriesId: string) => html.match(
+    new RegExp(`data-reference-series-id="${seriesId}"[^>]*transform="translate\\(([^ ]+) ([^)]+)\\)"`),
+  )?.slice(1).map(Number);
+  const a = coordinates(full, 'A'), b = coordinates(full, 'B'), resized = coordinates(narrow, 'A');
+  assert.ok(a && b && resized && a[1]! > b[1]! && resized[0]! < a[0]! && resized[0]! + 212 <= 500);
+  assert.match(full, /class="vh-reference-value">5\.687899 V<\/text>/);
+  assert.match(full, /class="vh-reference-value">1234556789<\/text>/);
+  assert.match(full, /5\.68789898090 V<\/title>/);
+});
+
+test('moving a short automatic legend to the lower right survives plot settings restoration', () => {
+  const references = [{ sourceId: 'SRC-A', packetId: 'PKT-A', telemetryId: 'ALT' }];
+  const settings = defaultPlotSettings('time', references);
+  settings.legend = { ...settings.legend, positionMode: 'free', x: 87, y: 91 };
+  const restored = restorePlotSettings(settings, references, 'time');
+  assert.deepEqual(restored.legend, settings.legend);
+  const markup = renderToStaticMarkup(React.createElement(HistoryPlot, {
+    data: { series: [] }, mode: 'time', plotSettings: restored,
+  }));
+  assert.match(markup, /style="left:87%;right:auto;top:91%;width:max-content/);
+
+  const manual = restorePlotSettings({ ...settings, legend: { ...settings.legend, sizeMode: 'manual' } }, references, 'time');
+  assert.equal(manual.legend.x, 66);
+  assert.equal(manual.legend.y, 58);
 });
 
 test('history time ticks include both ends of a short window crossing local midnight', () => {
@@ -134,4 +203,33 @@ test('script-authored layouts retain column count outside the four toolbar prese
   assert.equal(figure.panels.length, 2);
   const saved = historyFigureVtmTemplate(figure, columns, 'decoded');
   assert.deepEqual(saved.compiledSpec.layout, { rows: 1, columns: 2 });
+});
+
+test('XY axis swaps and replacements retain independent modes, style and exact source through a template', async () => {
+  const figure = historyFigureFromVtmTemplate(JSON.parse(await readFile(fixturePath, 'utf8')), columns);
+  const original = figure.panels[0]!;
+  const choices = [...columns, { ...columns[1]!, id: 'other-alt', referenceSourceId: 'SRC-C' }];
+  const rows: AxisBinding[] = original.ids.map((id, i) => ({ id, mode: original.settings!.series[i]!.valueMode }));
+  const swapped = bindVariable(rows, 0, 'col-alt', true);
+  assert.deepEqual(swapped, [rows[1], rows[0], rows[2]]);
+  const next = rebindHistoryXY(original, choices, bindVariable(swapped, 1, 'other-alt', true));
+  assert.deepEqual(next.ids, ['col-alt', 'other-alt', 'col-err']);
+  assert.equal(next.xId, 'col-alt');
+  assert.equal(next.yId, 'other-alt');
+  assert.equal(next.settings!.series[1]!.color, original.settings!.series[1]!.color);
+  assert.equal(next.settings!.series[1]!.label, undefined);
+  assert.deepEqual(next.settings!.series[2], original.settings!.series[2]);
+  const exported = historyFigureVtmTemplate({ ...figure, panels: [next, figure.panels[1]!] }, choices, 'decoded');
+  const restored = historyFigureFromVtmTemplate(JSON.parse(JSON.stringify(exported)), choices).panels[0]!;
+  assert.deepEqual(restored.ids, next.ids);
+  assert.deepEqual(restored.settings!.series.map(s => s.valueMode), ['decoded', 'raw', 'raw']);
+  assert.equal(restored.toleranceNs, original.toleranceNs);
+});
+
+test('default XYZ template uses the workbench mode on all axes before any edits', () => {
+  const output = historyFigureVtmTemplate({ layout: '1×1', panels: [
+    { type: 'xyz', ids: ['col-x', 'col-y', 'col-z'] },
+  ] }, columns, 'raw');
+  const trajectory = output.compiledSpec.panels[0]!.trajectories3d[0]!;
+  assert.deepEqual([trajectory.xValueMode, trajectory.yValueMode, trajectory.zValueMode], ['raw','raw','raw']);
 });

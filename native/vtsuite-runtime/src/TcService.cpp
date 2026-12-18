@@ -1,6 +1,7 @@
 #include "RpcPageBudget.h"
 #include <QRegularExpression>
 #include "TcService.h"
+#include "TcControlTemplate.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include <QCryptographicHash>
@@ -49,8 +50,8 @@ static QByteArray libraryBytes(const QList<vtc::CommandDefinition>& commands, co
 static void atomicProtocolWrite(const QString& target, const QByteArray& bytes) {
   QSaveFile out(target); require(out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size(), "PROTOCOL_SAVE_FAILED", out.errorString()); RequestGuard::checkpoint(); require(out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
 }
-TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal, DatagramWriter writer)
-  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), allowReal_(allowReal), datagramWriter_(std::move(writer)) {
+TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer)
+  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), datagramWriter_(std::move(writer)) {
   if (!datagramWriter_) datagramWriter_ = [](const QByteArray& bytes, const QString& host, quint16 port, QString* error) { QUdpSocket socket; const auto written = socket.writeDatagram(bytes, QHostAddress(host), port); if (written != bytes.size() && error) *error = socket.errorString(); return written; };
   QSqlQuery q(events_.database());
   require(q.exec("CREATE TABLE IF NOT EXISTS tc_state(modelId TEXT NOT NULL,key TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(modelId,key))"), "STATE_STORE_ERROR", q.lastError().text());
@@ -107,7 +108,14 @@ ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope
   vtc::ProtocolService parser(&model.catalog); QString error, code;
   require(parser.parse({{"path", path}}, &doc.commands, &doc.warnings, &error), "PROTOCOL_PARSE_FAILED", error);
   require(parser.validate(doc.commands, true, &code, &error), code.isEmpty() ? "PROTOCOL_INVALID" : code, error);
-  if (doc.sourceFormat == "JSON") { doc.libraryMetadata = QJsonDocument::fromJson(readBounded(path, 64LL * 1024 * 1024)).object(); doc.libraryMetadata.remove("commands"); }
+  if (doc.sourceFormat == "JSON") {
+    doc.libraryMetadata = QJsonDocument::fromJson(readBounded(path, 64LL * 1024 * 1024)).object();
+    doc.libraryMetadata.remove("commands");
+    if (doc.libraryMetadata.value("schema_version") == "1.2" && doc.libraryMetadata.contains("instances")) {
+      // Rebuild the table from the edited definitions; never carry stale instances through save-as.
+      for (const auto *key : {"instances", "templates", "scene_snapshots"}) doc.libraryMetadata.remove(key);
+    }
+  }
   doc.categories = libraryCategories(doc.libraryMetadata.value("categories"), doc.commands);
   require(version == fileVersion(path), "PROTOCOL_CHANGED", "协议在读取期间发生变化，请重试打开。");
   model.documents[resourceId] = std::move(doc); return model.documents[resourceId];
@@ -191,6 +199,7 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& incoming) 
     if (method.startsWith("tc.protocol.")) return protocol(method, p, scope, m);
     if (method.startsWith("tc.interface.")) return interfaces(method, p, scope, m);
     if (method.startsWith("tc.send.") || method == "tc.command.send" || method == "tc.bin.send" || method == "tc.artifact.send" || method == "tc.command.status" || method == "tc.command.abort") return send(method, p, scope, m);
+    if (method.startsWith("tc.composition.")) return composition(method, p, scope, m);
     if (method.startsWith("tc.command.")) return command(method, p, scope, m);
     if (method.startsWith("tc.bin.")) return bin(method, p, scope, m);
     if (method.startsWith("tc.artifact.")) return artifact(method, p, scope, m);
@@ -223,7 +232,11 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     if (generator == "normal") { definition.commandId = "TC_001"; definition.name = "新指令"; vtc::FieldDefinition field; field.name = "参数1"; field.inputType = "uint08"; field.outputType = "uint08"; field.metadata["definition_default"] = 0; definition.fields.append(field); }
     else { require(generator == "memory_write" || generator == "memory_dump", "INVALID_ARGUMENT", "指令模板类型无效。"); vtc::CommandCatalog templates; vtc::MemorySymbolService::ensureMemoryCommands(&templates); for (const auto& candidate : templates.logicalCommands()) if (candidate.generatorType == generator) { definition = candidate; break; } }
     const auto packetFormat = p.value("packetFormat").toString(p.value("packet_format").toString(vtc::LegacyVtcPacketFormat));
-    require(packetFormat == vtc::LegacyVtcPacketFormat || packetFormat == vtc::CcsdsPusPacketFormat, "INVALID_PACKET_FORMAT", "包格式必须为 tw2 或 zlq。");
+    if (packetFormat == "custom" || packetFormat == "sunwise_control") {
+      require(generator == "normal", "INVALID_ARGUMENT", "自定义协议只支持普通指令。");
+      return {{"status", "OK"}, {"definition", vtc::CommandCatalog::toJson(controlPacketTemplate(p))}};
+    }
+    require(packetFormat == vtc::LegacyVtcPacketFormat || packetFormat == vtc::CcsdsPusPacketFormat, "INVALID_PACKET_FORMAT", "请选择空白协议、TW2、ZLQ 或动力学场景模板。");
     definition.packetFormat = packetFormat;
     if (packetFormat == vtc::CcsdsPusPacketFormat) {
       const auto headers = vtc::defaultCcsdsPusHeaderFields();

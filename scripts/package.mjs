@@ -17,7 +17,16 @@ async function copyUserGuides(destination) {
   for (const guide of userGuides) await copyFile(path.join('docs', guide), path.join(destination, guide));
 }
 const runtime = path.resolve('packages/vtsuite-all/runtime');
-for (const file of ['vtsuite-runtime.exe', 'Qt6Core.dll', 'Qt6Network.dll', 'Qt6Sql.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'plugins/sqldrivers/qsqlite.dll', 'qt.conf', 'python/python.exe', 'python/python313.zip', 'tools/word_bridge/main.py']) if (!(await stat(path.join(runtime, file))).isFile()) throw new Error('Missing Runtime dependency: ' + file);
+const runtimeFiles = [
+  'vtsuite-runtime.exe', 'Qt6Core.dll', 'Qt6Network.dll', 'Qt6Sql.dll', 'libgcc_s_seh-1.dll',
+  'libstdc++-6.dll', 'libwinpthread-1.dll', 'plugins/sqldrivers/qsqlite.dll', 'qt.conf',
+  'python/python.exe', 'python/python313.zip', 'tools/word_bridge/main.py',
+  'tools/word_bridge/testing_excel.py', 'tools/word_bridge/telemetry_xlsx.py', 'tools/testing/document_renderer.py',
+];
+for (const file of runtimeFiles) {
+  const entry = await stat(path.join(runtime, file));
+  if (!entry.isFile()) throw new Error('Missing Runtime dependency: ' + file);
+}
 const nativeVersion = execFileSync(path.join(runtime, 'vtsuite-runtime.exe'), ['--version'], { encoding: 'utf8', env: { ...process.env, PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`, QT_PLUGIN_PATH: path.join(runtime, 'plugins') }, windowsHide: true }).trim();
 if (!nativeVersion.endsWith(version)) throw new Error(`Runtime/Bundle version mismatch: ${nativeVersion} / ${version}`);
 await mkdir('.local', { recursive: true });
@@ -46,7 +55,7 @@ try {
   if (!temp.startsWith(path.resolve('.local') + path.sep)) throw new Error('Unexpected staging directory');
   await rm(temp, { recursive: true, force: true });
 }
-const deliveryName = `VTSuite-${version}-sqlite-history-setup`;
+const deliveryName = `VTSuite-${version}-testing-setup`;
 const delivery = path.join(output, deliveryName); await mkdir(delivery, { recursive: true });
 await copyFile(path.join(output, `vtsuite-all-${version}.tgz`), path.join(delivery, `vtsuite-all-${version}.tgz`));
 await copyUserGuides(path.join(delivery, 'docs'));

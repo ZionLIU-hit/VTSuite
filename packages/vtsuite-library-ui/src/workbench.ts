@@ -1,21 +1,43 @@
 import type { ComponentType } from 'react';
 import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
+export interface TelemetryBrowseRequest {
+  max: number;
+  ids: string[];
+  initial?: Record<string, unknown>[];
+  title?: string;
+  allowEmpty?: boolean;
+  completed(definitions: Record<string, any>[]): void;
+  cancelled(restore?: boolean): void;
+}
+
 export interface VTSuiteWorkbench {
+  links?: Pick<VTSuiteWorkbench, 'testing' | 'monitoring' | 'history' | 'telemetrySelection' | 'telemetryResource' | 'telecommandResource'>;
+  report?: import('./report-types.js').ReportBridge;
+  renderReportPlot?: import('./report-types.js').RenderReportPlot;
   monitoring?: { add(definitions: Record<string, any>[]): void };
   history?: {
-    append(references: { telemetryId: string; sourceId: string; packetId: string; name?: string; variableName?: string; unit?: string }[]): void;
+    append(references: { telemetryId: string; sourceId: string; packetId: string; sourceName?: string; packetName?: string; name?: string; variableName?: string; unit?: string }[]): void;
     fromEvent(event: Record<string, unknown>): void;
   };
   telemetrySelection?: {
-    definitions(): Record<string, any>[];
+    remote?: boolean;
+    subscribe?(listener: () => void): () => void;
+    definitions(modelId?: string): Record<string, any>[];
     historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
     beginHistoryReplay?(): HistoryReplayDisplaySession;
-    browse(request: { max: number; ids: string[]; completed(definitions: Record<string, any>[]): void; cancelled(): void }): void;
+    browse(request: TelemetryBrowseRequest): string | void;
   };
   library: LibraryController;
-  telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source', resourceId: string, name?: string) => void;
-  telecommandResource?: (action: 'edit' | 'copy', resourceId: string, name?: string) => void;
+  telemetryResource?: (action: 'load' | 'edit' | 'import' | 'sources' | 'export' | 'add-source' | 'new-protocol' | 'open-import', resourceId: string, name?: string) => void;
+  telecommandSelection?: {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): {
+      modelId: string; protocol?: { resourceId?: string; version?: string; file?: { name?: string } };
+      bins: { resourceId?: string }[]; binTotal: number;
+    };
+  };
+  telecommandResource?: (action: 'edit' | 'copy' | 'create' | 'import', resourceId: string, name?: string) => void;
   /** Shared model-scoped event view for professional workspaces. */
   EventLog: ComponentType<Omit<EventPanelProps, 'request' | 'onPickDirectory'>>;
 }

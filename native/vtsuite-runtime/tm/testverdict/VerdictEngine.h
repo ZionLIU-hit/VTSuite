@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "EvidenceStore.h"
 #include "RelativeVerdict.h"
 #include "TestAlarmManager.h"
@@ -24,6 +26,18 @@ public:
     static QString evaluateScalarValue(double value, const QJsonObject& expression);
     static QJsonObject evaluateExpressionForStore(const TelemetryStore* store,
                                                   const QJsonObject& expression);
+    using TestingPacketId = std::function<QString(const QString& sourceId, const QString& packetId)>;
+    static QJsonObject validateTestingCriterion(const TelemetryStore& store,
+                                                const QJsonObject& criterion,
+                                                const TestingPacketId& packetId = {});
+    static QJsonObject evaluateTestingCriterion(const TelemetryStore& store,
+                                                const QJsonObject& criterion,
+                                                const QJsonObject& context = {},
+                                                const TestingPacketId& packetId = {});
+    static QJsonObject captureTestingBaseline(const TelemetryStore& store,
+                                              const QJsonArray& criteria,
+                                              qint64 beforeReceiveNs = 0,
+                                              const TestingPacketId& packetId = {});
     bool start(const TestSpecification& specification, QString* error);
     bool pause(QString* error);
     bool resume(QString* error);

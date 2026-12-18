@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { UiModel, UiResult } from './remote.js';
-import type { CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import type { ControlNode, CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings, CommunicationRoute } from '../../vtsuite-library/src/catalog/communication-settings.js';
 
 export type CommunicationSettingsCall = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 export interface CommunicationSettingsDialogProps {
@@ -9,126 +9,352 @@ export interface CommunicationSettingsDialogProps {
   onClose(): void;
   onChanged?(settings: ModelCommunicationSettings): void;
 }
-type Review = { targetType: CommunicationTarget; bindingMessage: string; configuration: CommunicationEndpoint; expectedRevision: string };
+// The persisted mode is a compatibility detail. Use the target, never a second user choice.
+export function modeForTarget(host: string): CommunicationEndpoint['mode'] {
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return 'simulation';
+  const octets = host.split('.');
+  return octets.length === 4 && octets[0] === '127' &&
+    octets.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? 'simulation' : 'real';
+}
 const defaults = (): ModelCommunicationSettings => ({
   schemaVersion: 1, revision: '',
-  standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: false, standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
+  standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: true, standardEnvelope: 'zlq_eb90', standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
   dynamics: { targetType: 'dynamics', host: '127.0.0.1', port: 50007, mode: 'simulation', enabled: true, wrapStandard: false },
 });
+const envelopeNames = {
+  raw: '直发（不加封装）',
+  complete: '仅限完整报文（直发）',
+  eb65: '标准前缀',
+  zlq_eb90: 'ZLQ 主控 · EB90',
+  sunwise_control: '主控专用封装 · VX',
+  dms_eb90: 'DMS 注入 · EB90',
+} as const;
+const envelopeFor = (endpoint: CommunicationEndpoint) =>
+  endpoint.completeDatagramOnly ? 'complete' : endpoint.targetType === 'standard' && endpoint.wrapStandard ? endpoint.standardEnvelope ?? 'eb65' : 'raw';
 const resultMessage = (result: UiResult) => String(result.message ?? result.status ?? '接口操作失败。');
 
-export function CommunicationSettingsDialog({ model, call, onClose, onChanged }: CommunicationSettingsDialogProps) {
+
+type Draft = CommunicationEndpoint & Partial<Pick<CommunicationRoute, 'interfaceId' | 'interfaceName'>>;
+const label = (value: Draft) => value.interfaceName || (value.targetType === 'standard' ? '标准接口' : '动力学接口');
+const nodes: readonly ControlNode[] = ['VXWORK', 'VXWORKB', 'VXWORKC', 'VXWORKBB'];
+function changeEnvelope(draft: Draft, layout: keyof typeof envelopeNames): Draft {
+  const { completeDatagramOnly, controlNode, controlDefaults, controlSplit994, ...base } = draft;
+  if (layout === 'complete') return { ...base, completeDatagramOnly: true, wrapStandard: false, standardEnvelope: 'eb65' };
+  if (layout === 'sunwise_control')
+    return { ...base, wrapStandard: true, standardEnvelope: layout, controlSplit994: true, ...(controlNode && { controlNode }) };
+  return { ...base, wrapStandard: layout !== 'raw', standardEnvelope: layout === 'raw' ? 'eb65' : layout };
+}
+
+// randomUUID is unavailable on non-secure LAN origins.
+function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return [...bytes].map((b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
+}
+export function newInterface(interfaceId: string, targetType: CommunicationTarget = 'standard'): Draft {
+  return { ...defaults()[targetType], interfaceId, interfaceName: '', enabled: true, host: '', port: 0,
+    wrapStandard: false, ...(targetType === 'standard' ? { standardEnvelope: 'eb65' as const } : {}) };
+}
+
+// One explicit save submits exactly the settings in the form. Native validation and
+// revision binding are part of that save, separate from authorizing any later send.
+async function prepareInterface(call: CommunicationSettingsCall, modelId: string,
+    draft: Draft, expectedRevision: string, restoring: boolean) {
+  const mode = modeForTarget(draft.host);
+  const args = { modelId, targetType: draft.targetType, expectedRevision,
+    configuration: { ...draft, mode, ...(restoring ? { restoreDefault: true } : {}) } };
+  if (mode !== 'real') return { ...args, bindingMessage: undefined };
+  const checked = await call('communication.review', args);
+  if (checked.status !== 'REVIEW_REQUIRED' || typeof checked.bindingMessage !== 'string' || !checked.bindingMessage)
+    throw Error(resultMessage(checked));
+  return { ...args, bindingMessage: checked.bindingMessage };
+}
+
+export async function saveInterface(call: CommunicationSettingsCall, modelId: string,
+    draft: Draft, expectedRevision: string, restoring: boolean) {
+  return call('communication.update', await prepareInterface(call, modelId, draft, expectedRevision, restoring));
+}
+
+type ControlImport = { route: CommunicationRoute; status: string; selected: boolean };
+export function planControlImport(text: string, settings: ModelCommunicationSettings): ControlImport[] {
+  let document;
+  try { document = JSON.parse(text.replace(/^\uFEFF/, '')); }
+  catch { throw Error('接口文件不是有效的 JSON。'); }
+  const endpoints = document?.legacy_main_control_endpoints;
+  if (!endpoints || typeof endpoints !== 'object' || Array.isArray(endpoints) || !Object.keys(endpoints).length)
+    throw Error('未找到主控接口，请选择接口配置文件。');
+  const names = new Set(activeRoutes(settings).map(r => label(r).trim().toLowerCase()));
+  return Object.entries(endpoints).map(([node, value]) => {
+    if (!nodes.includes(node as ControlNode) || !value || typeof value !== 'object') throw Error('未知主控终端：' + node);
+    const { name, host, port, split_994, controlSplit994 } = value as Record<string, unknown>;
+    const split = controlSplit994 === undefined ? split_994 : controlSplit994;
+    if (split !== undefined && typeof split !== 'boolean') throw Error(node + ' 的分帧设置无效。');
+    if (typeof host !== 'string' || !host.trim() || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
+      throw Error(node + ' 的 IP 或端口无效。');
+    const base = (typeof name === 'string' && name.trim() || node).slice(0, 44);
+    let interfaceName = base;
+    for (let n = 2; names.has(interfaceName.toLowerCase()); n++) interfaceName = base + ' ' + n;
+    names.add(interfaceName.toLowerCase());
+    const prior = settings.routes?.find(r => r.controlNode === node);
+    const status = !prior ? '新增' : !prior.enabled ? '已停用' :
+      prior.host === host.trim() && prior.port === port ? '已存在' : '地址冲突';
+    return { status, selected: !prior, route: {
+      interfaceId: newId(), interfaceName: prior?.interfaceName ?? interfaceName, targetType: 'standard',
+      host: host.trim(), port, mode: modeForTarget(host.trim()), enabled: true,
+      standardEnvelope: 'sunwise_control', controlNode: node as ControlNode, wrapStandard: true, controlSplit994: split ?? true,
+    } };
+  });
+}
+
+export async function importControlRoutes(call: CommunicationSettingsCall, modelId: string,
+    rows: ControlImport[], expectedRevision: string) {
+  const entries = [];
+  for (const { route, selected } of rows) {
+    if (!selected) continue;
+    const { targetType, configuration, bindingMessage } = await prepareInterface(call, modelId, route, expectedRevision, false);
+    entries.push({ targetType, configuration, bindingMessage });
+  }
+  return call('communication.importControlRoutes', { modelId, entries, expectedRevision });
+}
+const activeRoutes = (settings: ModelCommunicationSettings): Draft[] =>
+  [settings.standard, settings.dynamics, ...settings.routes ?? []].filter(r => !r.deleted);
+const identifier = (value: Draft) => value.interfaceId || value.targetType;
+
+export function CommunicationSettingsDialog(props: CommunicationSettingsDialogProps) {
+  return <InterfaceEditor key={props.model.id} {...props}/>;
+}
+
+function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSettingsDialogProps) {
   const [settings, setSettings] = useState(defaults);
-  const [realSendingAllowed, setRealSendingAllowed] = useState(false);
-  const [runtimeAvailable, setRuntimeAvailable] = useState(false);
-  const [persisted, setPersisted] = useState(false);
+  const [draft, setDraft] = useState<Draft>(settings.standard);
+  const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [removing, setRemoving] = useState(false);
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const [imports, setImports] = useState<ControlImport[]>([]);
+  const importing = imports.length > 0;
+  const additions = imports.filter(row => row.selected);
+  const routes = activeRoutes(settings);
+  const restoring = !draft.deleted && !draft.interfaceId && settings[draft.targetType].deleted;
+  const empty = !!draft.deleted;
+  const selectedButton = React.useRef<HTMLButtonElement>(null);
+  const saved = routes.find(item => identifier(item) === identifier(draft));
+  useEffect(() => { selectedButton.current?.scrollIntoView?.({ block: 'nearest' }); }, [saved]);
+  const dirty = !empty && saved !== draft;
+  const disabled = busy || !available || !model.rootPath || !settings.revision;
+  const editing = disabled || removing || importing;
+  const accept = (result: UiResult, selected?: string) => {
+    if (result.status !== 'OK' || !result.settings) throw Error(resultMessage(result));
+    const next = result.settings as unknown as ModelCommunicationSettings;
+    setSettings(next); setRemoving(false);
+    const choices = activeRoutes(next);
+    setDraft(choices.find(r => identifier(r) === selected) ?? choices[0] ?? next.standard);
+    if (result.runtimeAvailable !== undefined) setAvailable(result.runtimeAvailable === true);
+    onChanged?.(next);
+  };
   useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(''), 3000);
-    return () => clearTimeout(timer);
-  }, [notice]);
-  const [review, setReview] = useState<Review>();
-  const [confirmed, setConfirmed] = useState(false);
-  const reload = async () => {
-    setBusy(true); setError(''); setNotice(''); setReview(undefined); setConfirmed(false);
+    let active = true;
+    setBusy(true);
+    call('communication.get', { modelId: model.id }).then(result => {
+      if (active) accept(result);
+    }).catch(reason => { if (active) setError(resultMessage(reason)); }).finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [model.id]);
+  const discard = () => !dirty || window.confirm('放弃当前接口的未保存修改？');
+  const select = (value: Draft) => {
+    if (!discard()) return;
+    setError(''); setNotice(''); setDraft(value);
+  };
+  const loadFile = async (file: File) => {
+    if (editing || !discard()) return;
+    setError(''); setNotice(''); setBusy(true);
     try {
-      const result = await call('communication.get', { modelId: model.id });
-      if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
-      setSettings(result.settings as unknown as ModelCommunicationSettings);
-      onChanged?.(result.settings as unknown as ModelCommunicationSettings);
-      setRealSendingAllowed(result.realSendingAllowed === true);
-      setRuntimeAvailable(result.runtimeAvailable === true);
-      setPersisted(result.persisted === true);
-    } catch (reason) { setError(resultMessage(reason as UiResult)); }
+      if (file.size > 1024 * 1024) throw Error('接口文件大小不能超过 1 MB。');
+      const rows = planControlImport(await file.text(), settings);
+      setDraft(saved ?? routes[0] ?? settings.standard);
+      setImports(rows);
+    } catch (e) { setError(resultMessage(e as UiResult)); }
     finally { setBusy(false); }
   };
-  useEffect(() => { void reload(); }, [model.id]);
-
-  const patch = (target: CommunicationTarget, update: Partial<CommunicationEndpoint>) =>
-    setSettings(current => ({ ...current, [target]: { ...current[target], ...update } }));
-  const save = async (targetType: CommunicationTarget) => {
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const configuration = settings[targetType];
-      if (configuration.mode === 'real') {
-        if (!realSendingAllowed) throw new Error('当前运行环境未启用真实发送，无法保存真实目标设置。');
-        const checked = await call('communication.review', { modelId: model.id, targetType, configuration, expectedRevision: settings.revision });
-        if (checked.status !== 'REVIEW_REQUIRED' || typeof checked.bindingMessage !== 'string') throw new Error(resultMessage(checked));
-        setReview({ targetType, bindingMessage: checked.bindingMessage, configuration: checked.configuration as CommunicationEndpoint, expectedRevision: settings.revision });
-        setConfirmed(false);
-        return;
-      }
-      const result = await call('communication.update', { modelId: model.id, targetType, configuration, expectedRevision: settings.revision });
-      if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
-      const next = result.settings as unknown as ModelCommunicationSettings;
-      setSettings(next); setPersisted(result.persisted === true); onChanged?.(next);
-      setRuntimeAvailable(result.runtimeAvailable === true);
-      setNotice('此接口设置已保存在当前型号主目录。');
-    } catch (reason) { setError(resultMessage(reason as UiResult)); }
-    finally { setBusy(false); }
-  };
-  const confirmReal = async () => {
-    if (!review || !confirmed) return;
+  const applyImport = async () => {
+    if (disabled || !additions.length) return;
     setBusy(true); setError('');
     try {
-      const result = await call('communication.update', {
-        modelId: model.id, targetType: review.targetType, configuration: review.configuration,
-        expectedRevision: review.expectedRevision, bindingMessage: review.bindingMessage,
-      });
-      if (result.status !== 'OK' || !result.settings) throw new Error(resultMessage(result));
-      const next = result.settings as unknown as ModelCommunicationSettings;
-      setSettings(next); setPersisted(true); setReview(undefined); setConfirmed(false); onChanged?.(next);
-      setNotice('此型号的真实接口设置已保存；发令仍逐次经过 Runtime 审核。');
+      accept(await importControlRoutes(call, model.id, imports, settings.revision), additions[0].route.interfaceId);
+      setNotice('已导入 ' + additions.length + ' 个主控接口');
+      setImports([]);
+    } catch (e) { setError(resultMessage(e as UiResult)); }
+    finally { setBusy(false); }
+  };
+  const patch = (update: Partial<Draft>) => {
+    setNotice(''); setError(''); setDraft(prev => ({ ...prev, ...update }));
+  };
+  const remove = async () => {
+    if (!saved || !removing || busy) return;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      accept(await call('communication.remove', { modelId: model.id, interfaceId: identifier(saved), expectedRevision: settings.revision }));
+      setNotice('已删除 ' + label(saved));
     } catch (reason) { setError(resultMessage(reason as UiResult)); }
     finally { setBusy(false); }
   };
-
-  const endpointEditor = (targetType: CommunicationTarget, title: string) => {
-    const value = settings[targetType];
-    return <fieldset disabled={!model.rootPath || busy || persisted && !runtimeAvailable} className="vt-comm-endpoint" style={{ border: '1px solid var(--vt-border)', borderRadius: 8, padding: '14px 16px', margin: '0 0 14px' }} key={targetType}>
-      <legend>{title}</legend>
-      <div className="vt-comm-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 14 }}>
-        <label>目标 IP<input aria-label={`${title}目标 IP`} value={value.host} onChange={e => patch(targetType, { host: e.target.value })}/></label>
-        <label>UDP 端口<input aria-label={`${title}UDP 端口`} type="number" min={1} max={65535} value={value.port} onChange={e => patch(targetType, { port: Number(e.target.value) })}/></label>
-        <label>接口类型<select aria-label={`${title}接口类型`} value={value.mode} onChange={e => patch(targetType, { mode: e.target.value as CommunicationEndpoint['mode'] })}>
-          <option value="simulation">仿真（仅 loopback）</option>
-          <option value="real" disabled={!realSendingAllowed}>真实设备{realSendingAllowed ? '' : '（当前环境未开放）'}</option>
-        </select></label>
-      </div>
-      <label className="vt-checkbox"><input type="checkbox" checked={value.enabled} onChange={e => patch(targetType, { enabled: e.target.checked })}/>启用此接口</label>
-      {targetType === 'standard' && <>
-        <label className="vt-checkbox"><input type="checkbox" checked={value.wrapStandard} onChange={e => patch(targetType, { wrapStandard: e.target.checked })}/>启用标准接口外层封装</label>
-        <div className="vt-comm-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: 14 }}>
-          <label>前缀编码<select aria-label="标准接口前缀编码" value={value.standardPrefixEncoding ?? 'hex'} onChange={e => patch(targetType, { standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">Hex</option><option value="ascii">ASCII</option></select></label>
-          <label className="vt-comm-prefix">前缀内容<input aria-label="标准接口自定义前缀" value={value.standardPrefix ?? 'EB65EB65'} disabled={!value.wrapStandard} placeholder={value.standardPrefixEncoding === 'ascii' ? '例如 ABK9999' : '例如 EB65EB65'} onChange={e => patch(targetType, { standardPrefix: e.target.value })}/></label>
-        </div>
-      </>}
-      <button type="button" disabled={busy || (!!review && review.targetType !== targetType)} onClick={() => void save(targetType)}>{value.mode === 'real' ? '检查并申请保存…' : '保存此接口'}</button>
-    </fieldset>;
+  const save = async () => {
+    if (disabled || !dirty || removing) return;
+    if (!draft.interfaceName?.trim() && (!saved || draft.interfaceName !== undefined)) {
+      setError('请输入接口名称。');
+      return;
+    }
+    if (!draft.host || !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) {
+      setError('请填写目标 IP 和 UDP 端口（1–65535）。');
+      return;
+    }
+    if (draft.controlDefaults) {
+      const { function_id, interface_id, unit_id } = draft.controlDefaults;
+      const valid = (n: number, max = 65535) => Number.isInteger(n) && n >= 0 && n <= max;
+      if (!valid(function_id) || !valid(interface_id) || !valid(unit_id, 255)) {
+        setError('请填写功能号、接口号（0–65535）和部件号（0–255）。');
+        return;
+      }
+    }
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await saveInterface(call, model.id, draft, settings.revision, !!restoring);
+      accept(result, identifier(draft));
+      setNotice('已保存 ' + label(draft));
+    } catch (reason) { setError(resultMessage(reason as UiResult)); }
+    finally { setBusy(false); }
   };
-
-  return <div className="vt-modal-backdrop" onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose(); }}>
-    <section className="vt-dialog vt-communication-dialog" style={{ width: 'min(760px,100%)' }} role="dialog" aria-modal="true" aria-labelledby="vt-communication-title">
-      <header><div><h2 id="vt-communication-title">型号通信接口</h2><p>{model.name}{model.rootPath ? ` · ${model.rootPath}` : ''}</p></div><button type="button" aria-label="关闭通信设置" disabled={busy} onClick={onClose}>×</button></header>
+  const envelope = envelopeFor(draft);
+  const close = () => { if (!busy) onClose(); };
+  return <div className="vt-modal-backdrop" onKeyDown={e => { if (e.key === 'Escape') close(); }}>
+    <section className="vt-dialog vt-communication-dialog" role="dialog" aria-modal="true" aria-labelledby="vt-communication-title">
+      <header><div><h2 id="vt-communication-title">接口设置 · {model.name}</h2></div>
+        <button type="button" aria-label="关闭通信设置" disabled={busy} onClick={close}>×</button>
+      </header>
       <div className="vt-communication-body">
-        {persisted && <p className="vt-form-help">接口配置保存在此型号主目录的内部配置文件中（版本 {settings.revision}）。真实发送权限仍由当前 DSH Profile 决定。</p>}
-        {!persisted && model.rootPath && <p className="vt-form-help">首次保存前将从旧 Runtime 配置迁移一次；之后以本型号主目录中的配置为准。</p>}
-        {!model.rootPath && <p className="vt-form-error" role="alert">此型号尚无主文件夹。请先设置型号主文件夹，再将通信配置保存到型号。</p>}
-        {settings && <>{endpointEditor('standard', '标准接口')}{endpointEditor('dynamics', '动力学接口')}</>}
-        {review && <section className="vt-comm-review" aria-label="真实接口设置审核">
-          <h3>审核本次真实接口配置</h3>
-          <p>目标、端口、外层前缀和配置版本已绑定到这次确认。保存设置不会发令；真实发送权限由本机 Runtime 决定，之后每次发送仍须单独审核。</p>
-          <pre>{JSON.stringify({ target: review.targetType, ...review.configuration }, null, 2)}</pre>
-          <label className="vt-checkbox"><input aria-label="已核对真实接口设置" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>我已核对当前型号的接口类型、目标和外层封装</label>
-          <div className="vt-comm-actions"><button type="button" disabled={busy} onClick={() => { setReview(undefined); setConfirmed(false); }}>取消</button><button type="button" className="vt-primary" disabled={busy || !confirmed} onClick={() => void confirmReal()}>{busy ? '正在确认…' : '确认并保存此接口'}</button></div>
-        </section>}
-        {error && <p className="vt-form-error" role="alert">{error}<button type="button" onClick={() => setError('')}>关闭</button></p>}
-        {notice && <p className="vt-notice" role="status">{notice}</p>}
+        <div className="vt-route-editor">
+          <nav aria-label="型号接口">
+            <button type="button" className="vt-route-add" disabled={editing} onClick={() => select(newInterface(newId()))}>＋ 新增接口</button>
+            <input type="file" ref={fileInput} accept=".json" hidden onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void loadFile(file);
+            }}/>
+            <button type="button" className="vt-route-add" disabled={editing} onClick={() => fileInput.current?.click()}>导入主控接口…</button>
+            <div className="vt-route-list">
+            {routes.map(value => <button type="button" key={identifier(value)} disabled={editing} onClick={() => select(value)}
+              ref={saved === value ? selectedButton : undefined} aria-pressed={saved === value} title={label(value) + ' · ' + value.host + ' · ' + value.port}>
+              <span>{label(value)}</span><small>{value.enabled ? '' : '停用 · '}{value.host} · {value.port}</small>
+            </button>)}
+            </div>
+          </nav>
+          <div>
+            {importing ? <div className="vt-route-import">
+              <strong>主控专用封装 · VX</strong>
+              {imports.map(({ route, selected, status }, i) => <label key={route.interfaceId}>
+                <input type="checkbox" checked={selected} disabled={busy || status !== '新增'}
+                  onChange={() => setImports(rows => rows.map((row, j) => i === j ? { ...row, selected: !row.selected } : row))}/>
+                <span>{route.interfaceName}<small>{route.controlNode}</small></span>
+                <code>{route.host}:{route.port}</code>
+                <small>{status}</small>
+              </label>)}
+              {imports.some(row => row.status !== '新增') && <p className="vt-form-help">保留已有终端的设置，仅新增勾选项。</p>}
+            </div> : empty ? <p className="vt-form-help">暂无接口，请从左侧新增。</p> :
+            !removing && <fieldset className="vt-route-fields" disabled={editing}>
+              <div className="vt-comm-grid">
+                <label>接口名称<input value={draft.interfaceName ?? label(draft)} maxLength={48} placeholder="输入接口名称"
+                  onChange={e => patch({ interfaceName: e.target.value })}/></label>
+                <label>指令类型<select value={draft.targetType} disabled={!!saved} onChange={e => {
+                  const kind = e.target.value as CommunicationTarget;
+                  setNotice(''); setError('');
+                  setDraft({ ...newInterface(draft.interfaceId || newId(), kind), interfaceName: draft.interfaceName,
+                    host: draft.host, port: draft.port, mode: draft.mode, enabled: draft.enabled });
+                }}><option value="standard">标准</option><option value="dynamics">动力学</option></select></label>
+                <label>目标 IP<input value={draft.host} spellCheck={false} onChange={e => patch({ host: e.target.value.trim() })}/></label>
+                <label>UDP 端口<input type="number" min={1} max={65535} value={draft.port || ''} placeholder="1 – 65535" onChange={e => patch({ port: Number(e.target.value) })}/></label>
+                <label>外层封装<select value={envelope} disabled={draft.targetType === 'dynamics'} onChange={e => {
+                  setNotice(''); setError('');
+                  setDraft(changeEnvelope(draft, e.target.value as keyof typeof envelopeNames));
+                }}>{Object.entries(envelopeNames).filter(([id]) => {
+                  if (draft.targetType === 'dynamics') return id === 'raw';
+                  if (saved?.completeDatagramOnly) return true;
+                  return id !== 'complete' && (id !== 'sunwise_control' || !!draft.interfaceId);
+                }).map(([key, name]) => <option key={key} value={key}>{draft.targetType === 'dynamics' ? '直发（场景已预封装）' : name}</option>)}</select></label>
+                {envelope === 'sunwise_control' && <label>主控终端<select value={draft.controlNode ?? ''} required
+                  onChange={e => patch({ controlNode: e.target.value as ControlNode })}>
+                  <option value="" disabled>选择终端</option>
+                  {nodes.map(node => <option key={node} value={node}>{node}</option>)}
+                </select></label>}
+                {envelope === 'sunwise_control' && <label>分帧方式<select value={draft.controlSplit994 === undefined ? 'legacy' : draft.controlSplit994 ? 'split' : 'single'}
+                  onChange={e => patch({ controlSplit994: e.target.value === 'split' })}>
+                  {draft.controlSplit994 === undefined && <option value="legacy" disabled>沿用旧分帧设置</option>}
+                  <option value="split">按 994 字节分帧</option><option value="single">不分帧</option>
+                </select></label>}
+                <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
+                {envelope === 'sunwise_control' && <label className="vt-checkbox"><input type="checkbox" checked={!!draft.controlDefaults}
+                  onChange={e => {
+                    if (e.target.checked) patch({ controlDefaults: { function_id: NaN, interface_id: NaN, unit_id: NaN,
+                      ...(draft.controlSplit994 === undefined && { split_994: false }) } });
+                    else {
+                      const { controlDefaults, ...data } = draft;
+                      setNotice(''); setError(''); setDraft(data);
+                    }
+                  }}/>
+                  接口默认参数</label>}
+                {!saved && settings[draft.targetType].deleted && envelope !== 'sunwise_control' &&
+                  <label className="vt-checkbox" title="恢复原来引用该默认接口的关联">
+                    <input type="checkbox" checked={!!restoring} onChange={e => {
+                      const { interfaceId, ...data } = draft;
+                      setNotice(''); setError('');
+                      setDraft(e.target.checked ? data : { ...data, interfaceId: newId() });
+                    }}/>{draft.targetType === 'standard' ? '设为默认标准接口' : '设为默认动力学接口'}
+                  </label>}
+                {envelope === 'eb65' && <>
+                  <label>前缀编码<select value={draft.standardPrefixEncoding} onChange={e => patch({ standardPrefixEncoding: e.target.value as 'hex' | 'ascii' })}><option value="hex">HEX</option><option value="ascii">ASCII</option></select></label>
+                  <label>前缀<input value={draft.standardPrefix ?? ''} onChange={e => patch({ standardPrefix: e.target.value })}/></label>
+                </>}
+              </div>
+              {envelope === 'sunwise_control' && draft.controlDefaults && <div className="vt-comm-grid vt-comm-defaults">
+                  {([['function_id','功能号',65535], ['interface_id','接口号',65535], ['unit_id','部件号',255]] as const).map(([key,name,max]) => {
+                    const current = draft.controlDefaults![key];
+                    return <label key={key}>{name}<input type="number" min={0} max={max} placeholder={'0 – ' + max}
+                      value={Number.isFinite(current) ? current : ''} required
+                      onChange={e => patch({ controlDefaults: { ...draft.controlDefaults!, [key]: e.target.valueAsNumber } })}/></label>;
+                  })}
+              </div>}
+            </fieldset>}
+            {removing && saved && <div className="vt-comm-review" role="alert">
+              <p>删除「{label(saved)}」？引用它的待发项和细则将无法继续使用此接口。</p>
+              <div className="vt-comm-actions">
+                <button disabled={busy} onClick={() => setRemoving(false)}>取消</button>
+                <button className="vt-remove-route" disabled={busy} onClick={() => void remove()}>确认删除</button>
+              </div>
+            </div>}
+          </div>
+        </div>
+        {!model.rootPath ? <p className="vt-form-error">请先设置型号主目录。</p> :
+          !busy && !available && !error && <p className="vt-form-error">遥控运行服务未就绪，暂时无法保存。</p>}
+        {error && <p className="vt-form-error" role="alert">{error}</p>}
       </div>
-      <footer className="vt-comm-footer"><span>{busy ? '正在读取或保存…' : realSendingAllowed ? 'Runtime 允许逐次审核真实发送' : '当前运行环境的真实发送未启用'}</span><button type="button" disabled={busy} onClick={onClose}>关闭</button></footer>
+      <footer className="vt-comm-footer">
+        {saved && !removing && !importing && <button type="button" className="vt-remove-route" disabled={disabled}
+          onClick={() => setRemoving(true)}>删除接口</button>}
+        <span role="status">{busy ? '正在处理…' : notice}</span>
+        <div className="vt-comm-actions">
+          {importing ? <>
+            <button type="button" disabled={busy} onClick={() => { setImports([]); setError(''); }}>返回</button>
+            <button type="button" className="vt-primary" disabled={disabled || !additions.length}
+              onClick={() => void applyImport()}>导入 {additions.length} 个接口</button>
+          </> : <>
+          <button type="button" disabled={busy} onClick={close}>关闭</button>
+          <button type="button" className="vt-primary" disabled={disabled || removing || !dirty || envelope === 'sunwise_control' && !draft.controlNode}
+            onClick={() => void save()}>保存</button></>}
+        </div>
+      </footer>
     </section>
   </div>;
 }

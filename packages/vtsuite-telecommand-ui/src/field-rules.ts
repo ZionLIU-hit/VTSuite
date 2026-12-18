@@ -1,4 +1,16 @@
 export const numericTypes = ['uint08', 'uint16', 'uint24', 'uint32', 'uint48', 'uint64', 'sint08', 'sint16', 'sint24', 'sint32', 'sint48', 'sint64', 'float32', 'float64'];
+export const fieldSumLabels = {
+  sum: '字节累加',
+  word_sum_be: '16 位字累加（大端）',
+  ck1_ck2: 'CK1 / CK2 双累加',
+} as const;
+
+// Preserve the single algorithm identifier used by both protocol codecs.
+export function splitFieldSum(id: string) {
+  const invert = id.endsWith('_not');
+  const algorithm = invert ? id.slice(0, -4) : id;
+  return { algorithm, invert, supported: Object.hasOwn(fieldSumLabels, algorithm) };
+}
 export const specialFieldKinds = {
   '对查值': 'lookup',
   '指令组合': 'combination',
@@ -75,11 +87,43 @@ export function bitRangeWidth(bit: BitDefinition, width: number) {
   const high = bitIndex(bit.high_bit), low = bitIndex(bit.low_bit);
   return low >= 0 && low <= high && high < width ? high - low + 1 : 0;
 }
+// VTC accepts decimal digits, 0x-prefixed hex and bare hex containing A–F.
+// Always return a BigInt so a high bit cannot be rounded through a JS number.
+export function bitInteger(value: unknown): bigint | undefined {
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) return undefined;
+  const text = String(value ?? '').trim().replace(/^\+/, '');
+  if (!/^(?:0x)?[0-9a-f]+$/i.test(text)) return undefined;
+  const token = text.replace(/^0x/i, '').replace(/^0+/, '') || '0';
+  const hex = /^0x/i.test(text) || /[a-f]/i.test(text);
+  if (token.length > (hex ? 16 : 20)) return undefined;
+  const integer = BigInt(hex ? '0x' + token : token);
+  return integer < 1n << 64n ? integer : undefined;
+}
+
+export function bitHex(value: bigint) {
+  return '0x' + value.toString(16).toUpperCase();
+}
+
+export function firstFreeBit(bits: BitDefinition[], width: number) {
+  const used = new Set<number>();
+  for (const bit of bits) {
+    if (!bitRangeWidth(bit, width)) continue;
+    for (let i = Number(bit.low_bit); i <= Number(bit.high_bit); i++) used.add(i);
+  }
+  for (let i = 0; i < width; i++) if (!used.has(i)) return i;
+  return -1;
+}
+
+export function bitLabel(bit: BitDefinition) {
+  const range = String(bit.high_bit) === String(bit.low_bit) ? 'D' + bit.low_bit : 'D' + bit.high_bit + '~D' + bit.low_bit;
+  return bit.name ? bit.name + '（' + range + '）' : range;
+}
+
 export function candidateRangeIssue(candidates: Candidate[], width: number) {
   for (const [index, candidate] of candidates.entries()) {
-    const value = String(candidate.value).trim();
-    const valid = /^\+?(?:\d+|0x[0-9a-f]+)$/i.test(value) && BigInt(value.replace(/^\+/, '')) < (1n << BigInt(width));
-    if (!valid) return `第 ${index + 1} 个选项超出 ${width} 位范围，请填写非负整数或十六进制值。`;
+    const value = bitInteger(candidate.value);
+    if (value === undefined || value >= 1n << BigInt(width))
+      return `第 ${index + 1} 个选项超出 ${width} 位范围，请填写非负整数或十六进制值。`;
   }
   return '';
 }

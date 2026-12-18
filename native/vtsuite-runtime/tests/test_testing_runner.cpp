@@ -1,0 +1,1053 @@
+#include "EventStore.h"
+#include "TestService.h"
+#include "tm/history/HistoryCacheCoordinator.h"
+#include <QScopeGuard>
+#include "ResourceScope.h"
+#include "RuntimeError.h"
+#include "TcService.h"
+#include "TmService.h"
+#include "testing/TestRecords.h"
+#include "testing/TestSpecifications.h"
+#include "testing/TestingRunner.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QMessageAuthenticationCode>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QUdpSocket>
+
+using namespace vtsuite;
+
+namespace {
+QJsonObject monitoringRule(const QString& id, bool enabled = true, const QString& requirement = "HOLD",
+                           const QString& action = "ALARM") {
+  return {{"rule_id", id}, {"name", id}, {"enabled", enabled}, {"severity", "CRITICAL"},
+    {"alarm_action", action}, {"alarm_direction", "WHEN_FALSE"},
+    {"judgement_interval", QJsonObject{{"requirement", requirement},
+      {"start", QJsonObject{{"type", "IMMEDIATE"}, {"logic", "AND"}, {"criteria", QJsonArray{}}}},
+      {"end", QJsonObject{{"type", "SESSION_END"}, {"logic", "AND"}, {"criteria", QJsonArray{}}}}}},
+    {"assertion", QJsonObject{{"logic", "AND"}, {"criteria", QJsonArray{QJsonObject{
+      {"criterion_id", "c-" + id}, {"telemetry_id", "A"}, {"op", "less_equal"}, {"value", 10},
+      {"value_source", "ENGINEERING"}}}}}}};
+}
+
+QJsonObject monitoringProfile(const QJsonArray& rules) {
+  return {{"document_type", "vtm.monitoring-profile"}, {"schema_version", "1.0"},
+    {"profile_id", "test-profile"}, {"name", "Reusable monitor rules"}, {"version", "1.0"},
+    {"groups", QJsonArray{QJsonObject{{"group_id", "g1"}, {"name", "Test rules"}, {"rules", rules}}}}};
+}
+
+struct Fixture {
+  QTemporaryDir directory;
+  QString secret = QString(64, 'x');
+  int sentCount = 0;
+  QByteArray lastWrite;
+  QJsonArray archives;
+  QJsonObject scope, publication;
+  EventStore events{directory.path()};
+  TcService tc{directory.path(), events, secret,
+    [this](const QByteArray& bytes, const QString&, quint16, QString*) {
+      ++sentCount;
+      lastWrite = bytes;
+      return bytes.size();
+    }};
+  TmService tm{directory.path()};
+  TestingRunner runner{tc, tm, events, secret,
+    [this](const ResourceScope& scope, const QJsonObject& params) {
+      require(scope.modelId == "test-model" && params.value("specificationId") == "test-spec" && params.value("publicationRevision") == 1,
+        "PUBLICATION_NOT_FOUND", "Unknown test publication");
+      return publication;
+    }, [this](const ResourceScope&, const QJsonObject& run, const QJsonObject&) { archives.append(run); return QJsonObject{}; }};
+
+  bool setup(bool manual = true) {
+    if (!directory.isValid()) return false;
+    const auto path = directory.filePath("payload.bin");
+    QFile binary(path);
+    if (!binary.open(QIODevice::WriteOnly) || binary.write(QByteArray::fromHex("010203")) != 3) return false;
+    binary.close();
+    QFile tmFile(directory.filePath("tm.json"));
+    if (!tmFile.open(QIODevice::WriteOnly)) return false;
+    const QJsonObject tmProtocol{
+      {"schemaVersion", "2.0"}, {"protocolId", "test-tm"}, {"protocolName", "Test TM"},
+      {"telemetry", QJsonArray{QJsonObject{{"id", "A"}, {"name", "A"}, {"dataType", "UInt8"}, {"streamPosition", 0}, {"declaredLength", 1}}}}
+    };
+    const auto tmBytes = QJsonDocument(tmProtocol).toJson();
+    if (tmFile.write(tmBytes) != tmBytes.size()) return false;
+    tmFile.close();
+    const QJsonObject source{{"id", "bin"}, {"modelId", "test-model"}, {"resourceKind", "command_library"},
+      {"type", "file"}, {"absolutePath", path}};
+    const QJsonObject tmSource{{"id", "tm-src"}, {"modelId", "test-model"}, {"resourceKind", "tm_protocol"},
+      {"type", "file"}, {"absolutePath", directory.filePath("tm.json")}};
+    scope = {{"modelId", "test-model"}, {"rootPath", directory.path()}, {"actor", QJsonObject{{"kind", "ui"}}},
+      {"sources", QJsonArray{source, tmSource}}};
+    const auto resourceId = ResourceScope::id("bin", "");
+    auto params = arguments({{"resourceId", resourceId}, {"metadata", QJsonObject{{"targetType", "standard"}, {"payloadSemantics", "command_payload"}}}});
+    tc.call("tc.bin.metadata.update", params);
+    auto command = tc.previewForTesting(params);
+    command["physical_step_id"] = "dispatch#cmd-0";
+    const QJsonObject send{{"step_id", "dispatch"}, {"step_kind", "COMMAND"}, {"step_name", "Send"},
+      {"require_manual_confirm", manual}, {"establishes_anchor", "T0"}};
+    const QJsonObject tail{{"step_id", "tail"}, {"step_kind", "TEXT"}, {"step_name", "After T0"},
+      {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "ANCHOR_T0"}, {"delay_ms", 1}}}};
+    const QJsonObject frozen{{"step_id", "dispatch"}, {"compiled_commands", QJsonArray{command}}};
+    publication = {{"specification_id", "test-spec"}, {"publication_revision", 1}, {"snapshot_sha256", "test-fixture-fixture"},
+      {"frozen_steps", QJsonArray{frozen}}, {"specification", QJsonObject{{"name", "Runner fixture"}, {"steps", QJsonArray{send, tail}}}}};
+    return true;
+  }
+  QJsonObject arguments(QJsonObject params = {}) const {
+    params["modelId"] = "test-model";
+    params["scope"] = scope;
+    return params;
+  }
+  QJsonObject call(const QString& method, QJsonObject params = {}) {
+    params = arguments(params);
+    return runner.call(method, params, ResourceScope(params));
+  }
+  QJsonObject signedArgs(QJsonObject params) const {
+    const auto body = params.value("bindingMessage").toString().toUtf8();
+    params["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(body, secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+    return params;
+  }
+  QJsonObject pubArgs(QJsonObject params = {}) const {
+    params["specificationId"] = "test-spec";
+    params["publicationRevision"] = 1;
+    return params;
+  }
+  QJsonObject state(const QString& runId) {
+    return call("test.run.snapshot", {{"runId", runId}}).value("run").toObject();
+  }
+  QString failure(const QString& method, const QJsonObject& params) {
+    try { call(method, params); } catch (const RuntimeError& error) { return error.code; }
+    return {};
+  }
+};
+}
+
+class TestingRunnerTest final : public QObject {
+  Q_OBJECT
+private slots:
+  void reportReceiptIsAnIndependentEvent() {
+    QTemporaryDir dir;
+    EventStore events(dir.path());
+    const QString secret(64, 'x');
+    auto tc = std::make_shared<TcService>(dir.path(), events, secret);
+    auto tm = std::make_shared<TmService>(dir.path());
+    TestService service(tc, tm, events, secret);
+    const QJsonObject scope{{"modelId","test-model"},{"rootPath",dir.path()},{"sources",QJsonArray{}},
+                            {"actor",QJsonObject{{"kind","ui"}}}};
+    const auto file = dir.filePath("result.docx");
+    QJsonObject request{{"scope",scope},{"modelId","test-model"},{"path",file},{"sha256",QString(64,'b')},
+      {"runs",QJsonArray{QJsonObject{{"kind","monitoring"},{"runId","r1"}},QJsonObject{{"kind","testing"},{"runId","r2"}}}}};
+    QCOMPARE(service.call("test.report.receipt",request).value("status").toString(),QStringLiteral("OK"));
+    const auto rows = events.query("test-model",{{"type","report.exported"}}).value("events").toArray();
+    QCOMPARE(rows.size(),2);
+    QCOMPARE(rows.first().toObject().value("runId").toString(),QStringLiteral("r1"));
+    QCOMPARE(rows.last().toObject().value("details").toObject().value("path").toString(),file);
+  }
+  void reportEvidencePreservesJudgementAndRecordingOwnership() {
+    Fixture fixture;
+    HistoryCacheCoordinator::configureForTests(fixture.directory.filePath(QStringLiteral("ledger")));
+    const auto resetLedger = qScopeGuard([] { HistoryCacheCoordinator::configureForTests({}); });
+    QVERIFY(fixture.setup());
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "data"}, {"modelId", "test-model"}, {"type", "directory"},
+      {"category", "试验数据"}, {"absolutePath", fixture.directory.path()}});
+    fixture.scope["sources"] = sources;
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    const auto started = fixture.tm.call("tm.recording.start", fixture.arguments({
+      {"saveTo", QJsonObject{{"sourceId", "data"}, {"relativePath", "run.sqlite"}}}}));
+    const auto database = started.value("recording").toObject().value("path").toString();
+    QVERIFY(!database.isEmpty());
+    fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", resource}, {"hex", "2A"}, {"apply", true}}));
+    const QJsonObject report{{"plot", "always"}, {"beforeSec", 1}, {"afterSec", 2}};
+    const auto check = [&](const QString& id, int value, int stable, int timeout) {
+      const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "equal"}, {"value", value}};
+      const QJsonObject expectation{{"atoms", QJsonArray{atom}}, {"report", report},
+        {"timeout_ms", timeout}, {"stable_for_ms", stable}, {"max_age_ms", 60000}};
+      return QJsonObject{{"step_id", id}, {"step_name", id}, {"step_kind", "VERDICT"}, {"expectation", expectation}};
+    };
+    const QJsonArray steps{QJsonObject{{"step_id", "note"}, {"step_kind", "TEXT"}}, check("passed", 42, 50, 3000),
+      check("unstable", 42, 200, 200), check("outside", 10, 0, 100), check("stop", 10, 0, 10000)};
+    fixture.publication["specification"] = QJsonObject{{"name", "Report"}, {"steps", steps}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    fixture.publication["monitoring_snapshot"] = QJsonObject{{"reportByRule", QJsonObject{{"rule", report}}}};
+    const auto request = fixture.pubArgs({{"selectedSteps", QJsonArray{"note", "passed", "unstable", "outside"}}});
+    const auto run = fixture.call("test.judge.start", request).value("run").toObject();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.archives.size(), 1, 4000);
+    const auto active = fixture.tm.call("tm.recording.status", fixture.arguments()).value("recording").toObject();
+    QVERIFY(active.value("active").toBool());
+    QCOMPARE(active.value("path").toString(), database);
+    TestRecords records;
+    const ResourceScope scope(fixture.arguments());
+    records.archive(scope, fixture.archives.first().toObject(), fixture.publication);
+    const auto record = records.call("test.record.get", {{"runId", run.value("runId")}}, scope);
+    QCOMPARE(record.value("run").toObject().value("recordingContext").toObject().value("databasePath").toString(), database);
+    QCOMPARE(record.value("reportByRule").toObject().value("rule").toObject(), report);
+    const auto rows = record.value("steps").toArray();
+    QVERIFY(!rows.at(0).toObject().contains("judgement"));
+    const auto pass = rows.at(1).toObject().value("judgement").toObject();
+    QCOMPARE(pass.value("verdict").toString(), QStringLiteral("PASS"));
+    QCOMPARE(pass.value("criteria").toObject().value("report").toObject(), report);
+    QCOMPARE(pass.value("extrema").toArray().at(0).toObject().value("max").toInt(), 42);
+    QVERIFY(pass.value("startNs").toString().toLongLong() > 0);
+    QVERIFY(pass.value("startNs").toString() <= pass.value("firstMatchedNs").toString());
+    QCOMPARE(pass.value("firstMatchedNs"), pass.value("stableStartNs"));
+    QVERIFY(pass.value("stableStartNs").toString() <= pass.value("endNs").toString());
+    const auto unstable = rows.at(2).toObject();
+    QCOMPARE(unstable.value("verdict").toString(), QStringLiteral("TRUE"));
+    QCOMPARE(unstable.value("judgement").toObject().value("verdict").toString(), QStringLiteral("FAIL"));
+    QCOMPARE(unstable.value("judgement").toObject().value("reason").toString(), QStringLiteral("EXPECTATION_TIMEOUT"));
+    const auto outside = rows.at(3).toObject().value("judgement").toObject();
+    QVERIFY(outside.value("firstViolationNs").toString().toLongLong() > 0);
+    QVERIFY(outside.value("firstViolationNs").toString() <= outside.value("lastViolationNs").toString());
+    QVERIFY(!outside.contains("stableStartNs"));
+    QVERIFY(!rows.at(4).toObject().contains("judgement"));
+    QCOMPARE(rows.at(4).toObject().value("expectation").toObject().value("report").toObject(), report);
+
+    fixture.tm.call("tm.recording.stop", fixture.arguments());
+    try {
+      // Exercise the exact file, protocol selection and half-open window consumed by the report plot.
+      const QFileInfo info(database);
+      auto query = fixture.arguments({{"directory",info.absolutePath()}, {"useRecordingProtocol",true},
+        {"sourceIds",QJsonArray{info.completeBaseName()}}, {"variableIds",QJsonArray{"A"}},
+        {"fromNs",QString::number(pass.value("startNs").toString().toLongLong() - 5000000000LL)},
+        {"toNs",pass.value("endNs")}});
+      const auto result = fixture.tm.call("tm.history.open", query);
+      query["queryId"] = result.value("queryId");
+      const auto described = fixture.tm.call("tm.history.describe",query);
+      QVERIFY(described.value("hasSamples").toBool());
+      query["representation"] = "viewport";
+      const auto chart = fixture.tm.call("tm.history.plot", query);
+      QCOMPARE(chart.value("queryId"), query.value("queryId"));
+      QCOMPARE(chart.value("toNs"), query.value("toNs"));
+      fixture.tm.call("tm.history.close", query);
+    } catch(const RuntimeError& e) {
+      QFAIL(qPrintable(e.code + ": " + e.message));
+    } catch(const std::exception& e) {
+      QFAIL(e.what());
+    }
+    const auto onlyLast = fixture.pubArgs({{"selectedSteps", QJsonArray{"stop"}}});
+    const auto id = fixture.call("test.judge.start", onlyLast).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("currentStep").toObject().value("phase").toString(), QStringLiteral("EXPECTATION"), 3000);
+    fixture.call("test.judge.stop", {{"runId", id}});
+    const auto interrupted = fixture.archives.last().toObject();
+    QVERIFY(!interrupted.contains("recordingContext"));
+    const auto stopped = interrupted.value("steps").toArray().last().toObject().value("judgement").toObject();
+    QCOMPARE(stopped.value("verdict").toString(), QStringLiteral("INCOMPLETE"));
+    QCOMPARE(stopped.value("reason").toString(), QStringLiteral("OPERATOR_STOPPED"));
+    QVERIFY(!fixture.tm.call("tm.recording.status", fixture.arguments()).value("recording").toObject().value("active").toBool());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void approvalsAreBoundAndObserversNeverSend() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    QStringList judges;
+    for (int i = 0; i < 3; ++i) judges.append(fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString());
+    const auto queueItem = fixture.call("test.queue.add", fixture.pubArgs()).value("item").toObject();
+    const auto review = fixture.call("test.execute.reviewGrant", {{"queueItemId", queueItem.value("queueItemId")}});
+    QCOMPARE(review.value("status").toString(), QStringLiteral("REVIEW_REQUIRED"));
+    QJsonObject start{{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}, {"approved", true}};
+    QCOMPARE(fixture.failure("test.execute.start", start), QStringLiteral("HUMAN_APPROVAL_REQUIRED"));
+    QCOMPARE(fixture.sentCount, 0);
+    const auto runId = fixture.call("test.execute.start", fixture.signedArgs(start)).value("run").toObject().value("runId").toString();
+    QVERIFY(!runId.isEmpty());
+    QVERIFY(fixture.call("test.queue.list").value("queue").toArray().isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("WAITING_CONFIRMATION"), 3000);
+    QCOMPARE(fixture.sentCount, 0);
+    auto confirmation = fixture.state(runId).value("confirmation").toObject();
+    confirmation["runId"] = runId;
+    confirmation["approved"] = true;
+    QCOMPARE(fixture.failure("test.execute.confirmStep", confirmation), QStringLiteral("HUMAN_APPROVAL_REQUIRED"));
+    QCOMPARE(fixture.sentCount, 0);
+    fixture.call("test.execute.confirmStep", fixture.signedArgs(confirmation));
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    for (const auto& id : judges) QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 1);
+    const auto reviewed = review.value("commands").toArray().first().toObject();
+    QCOMPARE(reviewed.value("command_payload_hex").toString(), QStringLiteral("010203"));
+    QCOMPARE(fixture.lastWrite, QByteArray::fromHex(reviewed.value("wire_hex").toString().toLatin1()));
+    QCOMPARE(fixture.archives.size(), 4);
+    QCOMPARE(fixture.failure("test.execute.start", fixture.signedArgs(start)), QStringLiteral("APPROVAL_EXPIRED"));
+    QCOMPARE(fixture.failure("test.execute.confirmStep", fixture.signedArgs(confirmation)), QStringLiteral("APPROVAL_EXPIRED"));
+    QCOMPARE(fixture.sentCount, 1);
+  }
+  void interfaceDriftWhileWaitingRevokesDispatch() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("WAITING_CONFIRMATION"), 3000);
+    QVERIFY(QDir(fixture.directory.path()).mkpath(".vtsuite"));
+    QFile communication(fixture.directory.filePath(".vtsuite/communications.json"));
+    QVERIFY(communication.open(QIODevice::WriteOnly));
+    const auto newConfig = QJsonDocument(QJsonObject{{"schemaVersion", 1}, {"revision", "replacement"},
+      {"standard", QJsonObject{{"host", "127.0.0.1"}, {"port", 50677}, {"mode", "simulation"}, {"wrapStandard", false}, {"enabled", true}}}}).toJson();
+    QCOMPARE(communication.write(newConfig), newConfig.size());
+    communication.close();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("INTERFACE_CHANGED"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void manualConfirmationDoesNotRestartAnElapsedStepDelay() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    auto send = steps.first().toObject();
+    send["dispatch"] = QJsonObject{{"mode", "DELAY"}, {"anchor", "STEP_STARTED"}, {"delay_ms", 1000}};
+    steps.replace(0, send);
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("WAITING_CONFIRMATION"), 3000);
+    const auto waiting = fixture.state(runId);
+    QTest::qWait(96);
+    QCOMPARE(fixture.state(runId).value("elapsedMs"), waiting.value("elapsedMs"));
+    QCOMPARE(fixture.sentCount, 0);
+
+    auto confirmation = waiting.value("confirmation").toObject();
+    confirmation["runId"] = runId;
+    QElapsedTimer timer;
+    timer.start();
+    fixture.call("test.execute.confirmStep", fixture.signedArgs(confirmation));
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.sentCount, 1, 500);
+    QVERIFY(timer.elapsed() < 1000);
+  }
+  void verifiesFrozenEnvelopeBeforeAnInjectedSend() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto frozen = fixture.publication.value("frozen_steps").toArray().first().toObject();
+    auto command = frozen.value("compiled_commands").toArray().first().toObject();
+    const auto wrongWire = QByteArray::fromHex("010204");
+    command["wire_hex"] = QString::fromLatin1(wrongWire.toHex());
+    command["wire_sha256"] = QString::fromLatin1(QCryptographicHash::hash(wrongWire, QCryptographicHash::Sha256).toHex());
+    frozen["compiled_commands"] = QJsonArray{command};
+    fixture.publication["frozen_steps"] = QJsonArray{frozen};
+
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("PUBLICATION_INVALID"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void recognizesShortHandCriteriaAsTelemetryDependent() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    auto send = steps.first().toObject();
+    send["expectation"] = QJsonObject{{"expression", "TM.Temperature.value < 10"}};
+    steps.replace(0, send);
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    QCOMPARE(fixture.failure("test.execute.start", start), QStringLiteral("TELEMETRY_NOT_LISTENING"));
+    QCOMPARE(fixture.failure("test.judge.start", fixture.pubArgs()), QStringLiteral("PROTOCOL_REQUIRED"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void commandOnlyJudgeCanWarnAboutMissingTelemetry() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto specification = fixture.publication.value("specification").toObject();
+    specification["telemetry_interruption_warning"] = QJsonObject{{"enabled", true}, {"timeout_ms", 100}};
+    fixture.publication["specification"] = specification;
+    const auto runId = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("abnormals").toArray().size(), 1, 3000);
+    QCOMPARE(fixture.state(runId).value("abnormals").toArray().first().toObject().value("code").toString(),
+      QStringLiteral("TELEMETRY_INTERRUPTION"));
+    QCOMPARE(fixture.state(runId).value("status").toString(), QStringLiteral("RUNNING"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void archiveDistinguishesUnselectedJumpedAndUnreachedSteps() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QJsonArray steps{
+      QJsonObject{{"step_id", "jump"}, {"step_kind", "JUMP"}, {"target_step_id", "wait"}},
+      QJsonObject{{"step_id", "excluded"}, {"step_kind", "TEXT"}},
+      QJsonObject{{"step_id", "bypassed"}, {"step_kind", "TEXT"}},
+      QJsonObject{{"step_id", "wait"}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "PREVIOUS_STEP"}, {"delay_ms", 60000}}}},
+      QJsonObject{{"step_id", "later"}, {"step_kind", "TEXT"}}};
+    fixture.publication["specification"] = QJsonObject{{"name", "Selection"}, {"steps", steps}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    const auto args = fixture.pubArgs({{"selectedSteps", QJsonArray{"jump", "bypassed", "wait", "later"}}});
+    const auto id = fixture.call("test.judge.start", args).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("stepId").toString(), QStringLiteral("wait"), 3000);
+    fixture.call("test.judge.stop", {{"runId", id}});
+    QCOMPARE(fixture.archives.size(), 1);
+    const auto rows = fixture.archives.first().toObject().value("steps").toArray();
+    QCOMPARE(rows, fixture.state(id).value("steps").toArray());
+    QCOMPARE(rows.at(1).toObject().value("status").toString(), QStringLiteral("SKIPPED_BY_SELECTION"));
+    QCOMPARE(rows.at(2).toObject().value("status").toString(), QStringLiteral("SKIPPED_BY_FLOW"));
+    QCOMPARE(rows.at(4).toObject().value("status").toString(), QStringLiteral("NOT_RUN"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void queueValidatesT0BeforeWritingAndPreservesTheOriginalItemOnError() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto request = fixture.pubArgs({{"selectedSteps", QJsonArray{"tail"}}});
+    QCOMPARE(fixture.failure("test.queue.add", request), QStringLiteral("T0_NOT_AVAILABLE"));
+    QVERIFY(fixture.call("test.queue.list").value("queue").toArray().isEmpty());
+    request["t0PresetSeconds"] = 0;
+    const auto queued = fixture.call("test.queue.add", request);
+    const auto id = queued.value("item").toObject().value("queueItemId");
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", id}, {"t0PresetSeconds", QJsonValue::Null}}),
+      QStringLiteral("T0_NOT_AVAILABLE"));
+    QCOMPARE(fixture.call("test.queue.list").value("queue"), queued.value("queue"));
+    const auto updated = fixture.call("test.queue.updateSelection", {{"queueItemId", id}, {"t0PresetSeconds", QJsonValue::Null},
+      {"selectedSteps", QJsonArray{"dispatch", "tail"}}});
+    QVERIFY(!updated.value("item").toObject().contains("t0PresetSeconds"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void queueAndReviewCheckTheReachableAnchorPath() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    steps.prepend(QJsonObject{{"step_id", "jump"}, {"step_kind", "JUMP"}, {"target_step_id", "tail"}});
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+    const auto all = fixture.pubArgs();
+    QCOMPARE(fixture.failure("test.queue.add", all), QStringLiteral("T0_NOT_AVAILABLE"));
+    QCOMPARE(fixture.failure("test.execute.reviewGrant", all), QStringLiteral("T0_NOT_AVAILABLE"));
+    const auto queued = fixture.call("test.queue.add", fixture.pubArgs({{"selectedSteps", QJsonArray{"dispatch", "tail"}}}));
+    const auto id = queued.value("item").toObject().value("queueItemId");
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", id}, {"selectedSteps", QJsonArray{"jump"}}}),
+      QStringLiteral("INVALID_STEP_SELECTION"));
+    QCOMPARE(fixture.call("test.queue.list").value("queue"), queued.value("queue"));
+    const auto updated = fixture.call("test.queue.updateSelection", {{"queueItemId", id}, {"selectedSteps", QJsonArray{"jump", "tail"}},
+      {"t0PresetSeconds", 0}});
+    QCOMPARE(updated.value("item").toObject().value("selectedSteps").toArray().size(), 2);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void subsetCannotBypassAnActiveProcessGuard() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    steps.append(QJsonObject{{"step_id", "guard-end"}, {"step_kind", "TEXT"}});
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+    fixture.publication["monitoring_snapshot"] = QJsonObject{{"step_scoped_guards", QJsonArray{QJsonObject{
+      {"rule_id", "guard"}, {"start_step_id", "dispatch"}, {"end_step_id", "guard-end"}, {"violation_action", "ABORT_TEST"}}}}};
+    const auto request = fixture.pubArgs({{"selectedSteps", QJsonArray{"tail"}}, {"t0PresetSeconds", 0}});
+    QCOMPARE(fixture.failure("test.queue.add", request), QStringLiteral("INVALID_GUARD_SELECTION"));
+    const auto queued = fixture.call("test.queue.add", fixture.pubArgs());
+    const auto id = queued.value("item").toObject().value("queueItemId");
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", id}, {"selectedSteps", QJsonArray{"dispatch", "tail"}}}),
+      QStringLiteral("INVALID_GUARD_SELECTION"));
+    QCOMPARE(fixture.call("test.queue.list").value("queue"), queued.value("queue"));
+    QCOMPARE(fixture.failure("test.execute.reviewGrant", request), QStringLiteral("INVALID_GUARD_SELECTION"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void datedDraftsReadBothLocationsAndMoveOnlyOnExplicitWrite() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const auto create = [&](const QString& id) {
+      const QJsonObject step{{"step_id", "step"}, {"step_kind", "TEXT"}, {"step_name", id}};
+      const QJsonObject spec{{"specification_id", id}, {"name", id}, {"steps", QJsonArray{step}}};
+      return call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    };
+    const QDir drafts(fixture.directory.filePath("测试细则"));
+    const QDir old(fixture.directory.filePath(".vtsuite/testing/drafts"));
+    const auto saved = create("first");
+    const auto name = drafts.entryList({"*.vtspec.json"}, QDir::Files).value(0);
+    QVERIFY(!name.isEmpty());
+    QVERIFY(QDir().mkpath(old.path()));
+    const auto legacy = old.filePath(name);
+    QVERIFY(QFile::rename(drafts.filePath(name), legacy));
+    QVERIFY(QDir().rmdir(drafts.path()));
+    const QJsonObject args{{"specificationId", "first"}, {"expectedRevision", saved.value("revision")}};
+    QCOMPARE(call("test.spec.get", args).value("specification").toObject(), saved);
+    QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
+    QVERIFY(!drafts.exists());
+    create("second");
+    QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 2);
+    QVERIFY(QFileInfo::exists(legacy));
+    const auto pending = call("test.spec.submitReview", args).value("specification").toObject();
+    QVERIFY(!QFileInfo::exists(legacy));
+    QVERIFY(QFileInfo::exists(drafts.filePath(name)));
+    QVERIFY(QFile::copy(drafts.filePath(name), legacy));
+    const QJsonObject removeArgs{{"specificationId", "first"}, {"expectedRevision", pending.value("revision")}};
+    try {
+      call("test.spec.delete", removeArgs);
+      QFAIL("Expected a cross-directory identity conflict");
+    } catch (const RuntimeError& error) {
+      QCOMPARE(error.code, QStringLiteral("TEST_STORAGE_CONFLICT"));
+    }
+    QVERIFY(QFileInfo::exists(legacy));
+    QVERIFY(QFileInfo::exists(drafts.filePath(name)));
+    QVERIFY(QFile::remove(legacy));
+    QVERIFY(call("test.spec.delete", removeArgs).value("deleted").toBool());
+    QCOMPARE(call("test.spec.list", {}).value("specifications").toArray().size(), 1);
+    QVERIFY(!QFileInfo::exists(drafts.filePath(name)));
+  }
+  void legacyDraftKeepsInstanceIdsAfterTemplateMigration() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto protocol = ResourceScope::id("legacy-tc", "");
+    const QJsonObject binding{{"node", "VXWORK"}, {"function_id", 1}, {"interface_id", 2},
+                              {"unit_id", 3}, {"split_994", true}};
+    QJsonArray definitions, steps;
+    // Same name and structure. Only the original instance ID identifies the intended preset.
+    for (int i = 1; i <= 2; ++i) {
+      const auto id = QString("SW_XLSX_001_000%1").arg(i);
+      const QJsonObject field{{"name", "value"}, {"input_type", "uint32"}, {"byte_order", "little"},
+        {"required", true}, {"metadata", QJsonObject{{"xlsx_initial_value", QString::number(i)}}}};
+      definitions.append(QJsonObject{{"command_id", id}, {"name", "Shared title"}, {"packet_format", "sunwise_control"},
+        {"target_type", "standard"}, {"generator_type", "normal"},
+        {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
+        {"metadata", QJsonObject{{"sunwise_control", binding}}}, {"parameters", QJsonArray{field}}});
+      const QJsonObject payload{{"command_source", "protocol_command"}, {"protocol_resource_id", protocol},
+        {"command_id", id}, {"parameters", QJsonObject{{"value", i + 10}}}};
+      steps.append(QJsonObject{{"step_id", id}, {"step_kind", "COMMAND"}, {"step_name", id}, {"payload", payload}});
+    }
+    QFile file(fixture.directory.filePath("legacy.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(QJsonObject{{"commands", definitions}}).toJson()) > 0);
+    file.close();
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "legacy-tc"}, {"modelId", "test-model"}, {"resourceKind", "tc_protocol"},
+      {"type", "file"}, {"absolutePath", file.fileName()}});
+    fixture.scope["sources"] = sources;
+    const auto request = fixture.arguments({{"protocolResourceId", protocol}});
+    const auto opened = fixture.tc.call("tc.protocol.open", request);
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject spec{{"specification_id", "legacy-draft"}, {"name", "Legacy"}, {"steps", steps}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    const QJsonObject args{{"specificationId", "legacy-draft"}, {"expectedRevision", draft.value("revision")}};
+    const auto before = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(before.value("errors").toArray().isEmpty(), QJsonDocument(before).toJson().constData());
+    auto update = request;
+    update["expectedVersion"] = opened.value("version");
+    update["commandChanges"] = QJsonArray{};
+    fixture.tc.call("tc.protocol.update", update);
+    fixture.tc.call("tc.protocol.close", request);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto saved = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    QCOMPARE(saved.value("schema_version").toString(), QStringLiteral("1.2"));
+    QCOMPARE(saved.value("templates").toObject().size(), 1);
+    QCOMPARE(saved.value("instances").toArray().size(), 2);
+    QVERIFY(!saved.contains("commands"));
+    fixture.tc.call("tc.protocol.open", request);
+    const auto after = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(after.value("errors").toArray().isEmpty(), QJsonDocument(after).toJson().constData());
+    const auto oldSteps = before.value("frozen_steps").toArray();
+    const auto newSteps = after.value("frozen_steps").toArray();
+    QCOMPARE(oldSteps.size(), steps.size());
+    QCOMPARE(newSteps.size(), steps.size());
+    for (int i = 0; i < steps.size(); ++i) {
+      const auto original = oldSteps[i].toObject().value("compiled_commands").toArray().at(0).toObject();
+      const auto restored = newSteps[i].toObject().value("compiled_commands").toArray().at(0).toObject();
+      QCOMPARE(restored.value("command_id"), definitions[i].toObject().value("command_id"));
+      QCOMPARE(restored.value("dependency").toObject().value("protocol_resource_id").toString(), protocol);
+      QCOMPARE(restored.value("parameters"), original.value("parameters"));
+      QCOMPARE(restored.value("payload_sha256"), original.value("payload_sha256"));
+      QCOMPARE(restored.value("wire_sha256"), original.value("wire_sha256"));
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void specialCommandDraftPreflight() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QStringList kinds{"parameter_injection", "telemetry_replacement"};
+    const QStringList keys{"参数注入数据", "遥测替换数据"};
+    const QStringList encoded{"0012FEFF", "E3010000AB12000000040000000C"};
+    const auto protocolId = ResourceScope::id("tc-source", "");
+    QJsonArray definitions, steps;
+    for (int i = 0; i < 2; ++i) {
+      const auto id = QString("TC-S%1").arg(i);
+      const QJsonObject field{{"name", keys[i]}, {"type", "raw"}, {"input_type", "原码"},
+        {"output_type", "值"}, {"input_mode", "raw"}, {"required", true}, {"byte_order", "big"}};
+      definitions.append(QJsonObject{{"command_id", id}, {"name", id}, {"target_type", "standard"},
+        {"format", QJsonObject{{"packet_id", "16 01"}, {"packet_control", "C0 00"}, {"packet_type", "20"}}},
+        {"metadata", QJsonObject{{kinds[i], true}}}, {"parameters", QJsonArray{field}}});
+      const QJsonObject entry = i == 0
+        ? QJsonObject{{"field", QJsonObject{{"code", "0012"}, {"type", "int16"}, {"little", true}}}, {"value", "-2"}}
+        : QJsonObject{{"address", "AB12"}, {"length", "4"}, {"offset", "12"}};
+      const QJsonObject special{{"kind", kinds[i]}, {i == 0 ? "items" : "rows", QJsonArray{entry}}};
+      const QJsonObject payload{{"command_source", "protocol_command"}, {"protocol_resource_id", protocolId},
+        {"command_id", id}, {"parameters", QJsonObject{{keys[i], encoded[i]}}}, {"special_command", special}};
+      steps.append(QJsonObject{{"step_id", id}, {"step_kind", "COMMAND"}, {"step_name", id}, {"payload", payload}});
+    }
+    QFile file(fixture.directory.filePath("special.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QJsonDocument(QJsonObject{{"commands", definitions}}).toJson()) > 0);
+    file.close();
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "tc-source"}, {"modelId", "test-model"}, {"resourceKind", "tc_protocol"},
+      {"type", "file"}, {"absolutePath", file.fileName()}});
+    fixture.scope["sources"] = sources;
+    const auto request = fixture.arguments({{"protocolResourceId", protocolId}});
+    fixture.tc.call("tc.protocol.open", request);
+    const auto list = fixture.tc.call("tc.command.list", request).value("commands").toArray();
+    QCOMPARE(list.size(), 2);
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject spec{{"specification_id", "special-spec"}, {"name", "Special"}, {"steps", steps}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    QJsonObject args{{"specificationId", "special-spec"}, {"expectedRevision", draft.value("revision")}};
+    const auto check = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    const auto frozen = check.value("frozen_steps").toArray();
+    QCOMPARE(frozen.size(), 2);
+    for (int i = 0; i < 2; ++i) {
+      QCOMPARE(list[i].toObject().value("specialKind").toString(), kinds[i]);
+      const auto payload = steps[i].toObject().value("payload").toObject();
+      QCOMPARE(draft.value("steps").toArray()[i].toObject().value("payload").toObject().value("special_command"), payload.value("special_command"));
+      auto query = request;
+      query["commandId"] = payload.value("command_id");
+      query["parameters"] = payload.value("parameters");
+      auto expected = fixture.tc.call("tc.command.preview", query).value("hex").toString().remove(' ').toUpper();
+      QVERIFY(expected.contains(encoded[i]));
+      const auto compiled = frozen[i].toObject().value("compiled_commands").toArray();
+      QCOMPARE(compiled.size(), 1);
+      QCOMPARE(compiled.first().toObject().value("command_payload_hex").toString().toUpper(), expected);
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void sceneFramePreflightChecksImportedHashAndSemantics() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto rid = ResourceScope::id("bin", "");
+    const auto setMetadata = [&](const QString& target, const QString& semantics) {
+      const QJsonObject meta{{"targetType", target}, {"payloadSemantics", semantics}};
+      fixture.tc.call("tc.bin.metadata.update", fixture.arguments({{"resourceId", rid}, {"metadata", meta}}));
+    };
+    setMetadata("dynamics", "full_datagram");
+    const auto hash = fixture.tc.call("tc.bin.verify", fixture.arguments({{"resourceId", rid}})).value("payloadHash");
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject frame{{"number", 2}, {"total", 2}, {"sha256", hash}};
+    const QJsonObject payload{{"command_source", "bin"}, {"bin_resource_id", rid},
+                              {"target_type", "dynamics"}, {"scene_frame", frame}};
+    const QJsonObject dispatch{{"mode", "DELAY"}, {"anchor", "PREVIOUS_STEP"}, {"delay_ms", 5}};
+    const QJsonObject step{{"step_id", "scene"}, {"step_kind", "COMMAND"}, {"step_name", "Scenario 2/2"},
+                           {"payload", payload}, {"dispatch", dispatch}};
+    const QJsonObject spec{{"specification_id", "scene-spec"}, {"name", "Scene"}, {"steps", QJsonArray{step}}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    const auto preflight = [&]() {
+      return call("test.spec.preflight", {{"specificationId", "scene-spec"}, {"expectedRevision", draft.value("revision")}})
+        .value("preflight").toObject();
+    };
+    const auto check = preflight();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    const auto commands = check.value("frozen_steps").toArray().first().toObject().value("compiled_commands").toArray();
+    QCOMPARE(commands.size(), 1);
+    QCOMPARE(commands.first().toObject().value("wire_sha256"), hash);
+    QCOMPARE(commands.first().toObject().value("semantics").toString(), QString("full_datagram"));
+    setMetadata("dynamics", "command_payload");
+    QVERIFY(!preflight().value("errors").toArray().isEmpty());
+    setMetadata("standard", "full_datagram");
+    QVERIFY(!preflight().value("errors").toArray().isEmpty());
+    setMetadata("dynamics", "full_datagram");
+    QFile binary(fixture.directory.filePath("payload.bin"));
+    QVERIFY(binary.open(QIODevice::WriteOnly));
+    QCOMPARE(binary.write("abc"), qint64(3));
+    binary.close();
+    QVERIFY(!preflight().value("errors").toArray().isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void namedRouteSurvivesDraftAndPreflight() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QString id = "e57cebfe-fa55-4882-bb8d-664216e5558d";
+    const QJsonObject standard{{"host", "127.0.0.1"}, {"port", 50006}, {"enabled", true},
+      {"targetType", "standard"}, {"mode", "simulation"}, {"wrapStandard", false}, {"revision", "r1"}};
+    auto route = standard;
+    route["interfaceId"] = id;
+    route["interfaceName"] = "Bench";
+    route["port"] = 50401;
+    QJsonObject configuration{{"schemaVersion", 1}, {"standard", standard}, {"revision", "r1"}, {"routes", QJsonArray{route}}};
+    fixture.scope["interfaceConfigurations"] = configuration;
+    QVERIFY(QDir().mkpath(fixture.directory.filePath(".vtsuite")));
+    QFile file(fixture.directory.filePath(".vtsuite/communications.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(QJsonDocument(configuration).toJson());
+    file.close();
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject payload{{"command_source", "bin"}, {"bin_resource_id", ResourceScope::id("bin", "")},
+      {"target_type", "standard"}, {"interface_id", id}, {"interface_name", "Bench"}};
+    const QJsonObject step{{"step_id", "first"}, {"step_kind", "COMMAND"}, {"step_name", "First"}, {"payload", payload}};
+    const QJsonObject spec{{"specification_id", "route-spec"}, {"name", "Route"}, {"steps", QJsonArray{step}}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    QJsonObject args{{"specificationId", "route-spec"}, {"expectedRevision", draft.value("revision")}};
+    const auto check = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    const auto frozen = check.value("frozen_steps").toArray().first().toObject().value("compiled_commands").toArray();
+    QCOMPARE(frozen.size(), 1);
+    const auto endpoint = frozen.first().toObject().value("interface_snapshot").toObject();
+    QCOMPARE(endpoint.value("interfaceId").toString(), id);
+    QCOMPARE(endpoint.value("port").toInt(), 50401);
+    configuration["routes"] = QJsonArray{};
+    fixture.scope["interfaceConfigurations"] = configuration;
+    QVERIFY(!call("test.spec.preflight", args).value("preflight").toObject().value("errors").toArray().isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void approvedBinsFollowTheNamedDraft() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject payload{{"command_source", "bin"}, {"bin_resource_id", ResourceScope::id("bin", "")}};
+    const QJsonObject step{{"step_id", "first"}, {"step_kind", "COMMAND"}, {"step_name", "First"}, {"payload", payload}};
+    const QJsonObject spec{{"specification_id", "spec-old"}, {"name", "Example / test"}, {"steps", QJsonArray{step}}};
+    const auto draft = call("test.spec.saveDraft", {{"specification", spec}}).value("specification").toObject();
+    const QDir drafts(fixture.directory.filePath("测试细则"));
+    const QDir old(fixture.directory.filePath(".vtsuite/testing/drafts"));
+    QVERIFY(!old.exists());
+    QVERIFY(QDir().mkpath(old.path()));
+    const auto files = drafts.entryList({"*.vtspec.json"}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    QVERIFY(files.first().startsWith("Example _ test_"));
+    const auto legacy = old.filePath("spec-old.vtspec.json");
+    QVERIFY(QFile::rename(drafts.filePath(files.first()), legacy));
+    QJsonObject args{{"specificationId", "spec-old"}, {"expectedRevision", draft.value("revision")}};
+    QCOMPARE(call("test.spec.get", args).value("specification").toObject(), draft);
+    const auto pending = call("test.spec.submitReview", args).value("specification").toObject();
+    QVERIFY(!QFileInfo::exists(legacy));
+    args["expectedRevision"] = pending.value("revision");
+    const auto check = call("test.spec.preflight", args).value("preflight").toObject();
+    QVERIFY2(check.value("errors").toArray().isEmpty(), QJsonDocument(check).toJson().constData());
+    QVERIFY(!QFileInfo::exists(fixture.directory.filePath("指令")));
+    const auto review = call("test.publish.review", args);
+    args["bindingMessage"] = review.value("bindingMessage");
+    const auto published = call("test.publish.approve", fixture.signedArgs(args)).value("publication").toObject();
+    const auto stem = published.value("bin_directory").toString();
+    QVERIFY(!stem.isEmpty());
+    QCOMPARE(drafts.entryList({"*.vtspec.json"}, QDir::Files), QStringList{stem + ".vtspec.json"});
+    const QDir bins(fixture.directory.filePath("指令/" + stem));
+    const auto binFiles = bins.entryList({"*.bin"}, QDir::Files);
+    QCOMPARE(binFiles.size(), 1);
+    QFile output(bins.filePath(binFiles.first()));
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    QCOMPARE(output.readAll(), QByteArray::fromHex("010203"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void storedProfileRunsGloballyAndInDisjointPhases() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto protocolId = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", protocolId}}));
+    const auto saved = fixture.tm.call("tm.monitor.save", fixture.arguments({{"profile", monitoringProfile(QJsonArray{
+      monitoringRule("global"), monitoringRule("whole"), monitoringRule("disabled", false)})}}));
+    const auto savedProfile = saved.value("profile").toObject();
+    const auto profileId = savedProfile.value("profile_id").toString();
+    QVERIFY(!profileId.isEmpty());
+
+    const auto step = [](const QString& id, int delayMs) {
+      return QJsonObject{{"step_id", id}, {"step_name", id}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "STEP_STARTED"}, {"delay_ms", delayMs}}}};
+    };
+    const QJsonArray steps{step("first", 100), step("first-end", 0), step("gap", 1200), step("second", 100)};
+    const auto guard = [](const QString& start, const QString& end, const QString& rule = "whole") {
+      return QJsonObject{{"start_step_id", start}, {"end_step_id", end}, {"rule_id", rule}, {"violation_action", "ALARM"}};
+    };
+    const auto preflight = [&](const QString& id, const QJsonArray& guards) {
+      const auto draft = QJsonObject{{"specification_id", id}, {"name", id}, {"steps", steps},
+        {"monitoring_snapshot", QJsonObject{{"profile_id", profileId}, {"step_scoped_guards", guards}}}};
+      TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+      const auto save = fixture.arguments({{"specification", draft}});
+      specs.call("test.spec.saveDraft", save, ResourceScope(save));
+      const auto check = fixture.arguments({{"specificationId", id}});
+      return specs.call("test.spec.preflight", check, ResourceScope(check)).value("preflight").toObject();
+    };
+    const auto scopeError = [](const QJsonObject& check) {
+      return check.value("errors").toArray().first().toObject().value("code").toString();
+    };
+    QCOMPARE(scopeError(preflight("overlap", QJsonArray{guard("first", "first-end"), guard("first-end", "second")})),
+      QStringLiteral("TEST_MONITORING_INTERVAL_OVERLAP"));
+    QCOMPARE(scopeError(preflight("disabled-rule", QJsonArray{guard("first", "first-end", "disabled")})),
+      QStringLiteral("TEST_MONITORING_RULE_INVALID"));
+
+    const auto check = preflight("phase-draft", QJsonArray{guard("first", "first-end"), guard("second", "second")});
+    QCOMPARE(check.value("errors").toArray(), QJsonArray{});
+    const auto snapshot = check.value("monitoring_snapshot").toObject();
+    QCOMPARE(snapshot.value("profile").toObject(), savedProfile);
+    fixture.publication["monitoring_snapshot"] = snapshot;
+    fixture.publication["specification"] = QJsonObject{{"name", "Phases"}, {"steps", steps}};
+    const auto arguments = fixture.pubArgs({{"selectedSteps", QJsonArray{"first", "gap", "second"}}});
+    const auto runId = fixture.call("test.judge.start", arguments).value("run").toObject().value("runId").toString();
+    QVERIFY(!runId.isEmpty());
+    const auto phaseEvents = [&](const QString& kind) {
+      QStringList phases;
+      for (const auto& value : fixture.state(runId).value("monitorEvents").toArray()) {
+        const auto event = value.toObject();
+        if (event.value("kind") == kind && event.value("test_monitor_scope") == "PHASE")
+          phases.append(event.value("phase_start_step_id").toString());
+      }
+      return phases;
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("stepId").toString(), QStringLiteral("gap"), 3000);
+    QCOMPARE(phaseEvents("SESSION_STOPPED"), QStringList{"first"});
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    const QStringList expectedPhases{"first", "second"};
+    QCOMPARE(phaseEvents("SESSION_STARTED"), expectedPhases);
+    QCOMPARE(phaseEvents("SESSION_STOPPED"), expectedPhases);
+    int globalStarts = 0;
+    for (const auto& value : fixture.archives.last().toObject().value("monitorEvents").toArray()) {
+      const auto event = value.toObject();
+      if (event.value("kind") == "SESSION_STARTED" && event.value("test_monitor_scope") == "GLOBAL")
+        ++globalStarts;
+    }
+    QCOMPARE(globalStarts, 1);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void multipleJudgesReceiveSameLoopbackMirror() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    QUdpSocket reserve;
+    QVERIFY(reserve.bind(QHostAddress(QHostAddress::LocalHost), 0));
+    const auto port = reserve.localPort();
+    QUdpSocket probe;
+    QCOMPARE(probe.writeDatagram(QByteArray("probe"), QHostAddress::LocalHost, port), 5);
+    if (!reserve.hasPendingDatagrams() && !reserve.waitForReadyRead(500))
+      QSKIP("This environment could bind and send UDP on loopback but did not deliver a plain Qt UDP probe.");
+    reserve.close();
+    QStringList ids;
+    const auto arguments = fixture.pubArgs({{"mirror", QJsonObject{{"address", "127.0.0.1"}, {"port", port}}}});
+    for (int i = 0; i < 3; ++i) ids.append(fixture.call("test.judge.start", arguments).value("run").toObject().value("runId").toString());
+    QUdpSocket writer;
+    QCOMPARE(writer.writeDatagram(QByteArray::fromHex("010203"), QHostAddress::LocalHost, port), 3);
+    for (const auto& id : ids) QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void f0AnchorDefaultsToZeroWithoutPreset() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    steps.replace(1, QJsonObject{{"step_id", "tail"}, {"step_kind", "TEXT"}, {"step_name", "After F0"},
+      {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "ANCHOR_F0"}, {"delay_ms", 1}}}});
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 1);
+  }
+  void missingBaselineBlocksCommandDispatch() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    QUdpSocket reserve;
+    QVERIFY(reserve.bind(QHostAddress::LocalHost, 0));
+    const quint16 tmPort = reserve.localPort();
+    reserve.close();
+    const auto tmResourceId = ResourceScope::id("tm-src", "");
+    QJsonObject tmScope = fixture.scope;
+    tmScope["receiverConfigurations"] = QJsonObject{{"rx1", QJsonObject{
+      {"id", "rx1"}, {"name", "rx1"}, {"listenAddress", "127.0.0.1"}, {"port", int(tmPort)}, {"enabled", true}
+    }}};
+    auto tmOpen = QJsonObject{{"modelId", "test-model"}, {"scope", tmScope}, {"resourceId", tmResourceId}};
+    fixture.tm.call("tm.protocol.open", tmOpen);
+    fixture.tm.call("tm.source.start", QJsonObject{{"modelId", "test-model"}, {"scope", tmScope},
+      {"resourceId", tmResourceId}, {"configurationId", "rx1"}});
+
+    auto specification = fixture.publication.value("specification").toObject();
+    auto steps = specification.value("steps").toArray();
+    auto send = steps.first().toObject();
+    send["expectation"] = QJsonObject{{"atoms", QJsonArray{QJsonObject{
+      {"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "counter_increment"}, {"increment", 1}
+    }}}};
+    steps.replace(0, send);
+    specification["steps"] = steps;
+    fixture.publication["specification"] = specification;
+
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("BASELINE_MISSING"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void offlineSamplesFollowPhaseBoundaries() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    // Each step waits for a unique telemetry value. No sleep or network delivery
+    // is needed to ensure the sample reaches the intended monitoring interval.
+    const auto step = [](const QString& id, int value) {
+      const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"value_source", "ENGINEERING"},
+        {"op", "equal"}, {"value", value}};
+      return QJsonObject{{"step_id", id}, {"step_name", id}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "CONDITION"}, {"criteria_group", QJsonObject{{"atoms", QJsonArray{atom}}}}}}};
+    };
+    const auto guard = [](const QString& id) {
+      return QJsonObject{{"start_step_id", id}, {"end_step_id", id}, {"rule_id", "phase"}, {"violation_action", "ABORT_TEST"}};
+    };
+    fixture.publication["specification"] = QJsonObject{{"name", "Phase boundaries"},
+      {"steps", QJsonArray{step("first", 1), step("gap", 2), step("last", 3)}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    fixture.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile", monitoringProfile(QJsonArray{monitoringRule("global"), monitoringRule("phase"), monitoringRule("disabled", false)})},
+      {"step_scoped_guards", QJsonArray{guard("first"), guard("last")}}};
+    const auto runId = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    const auto inject = [&](const QString& hex) {
+      return fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", resource}, {"apply", true}, {"hex", hex}})).value("decoded").toInt();
+    };
+    const auto alarms = [&](const QString& ruleId) {
+      QStringList result;
+      for (const auto& value : fixture.state(runId).value("monitorEvents").toArray()) {
+        const auto event = value.toObject();
+        if (event.value("kind") != "ALARM_STARTED" || event.value("rule_id") != ruleId) continue;
+        result.append(event.value("test_monitor_scope").toString() + "/" + event.value("phase_start_step_id").toString());
+      }
+      return result;
+    };
+    const QStringList ids{"first", "gap", "last"};
+    for (int i = 0; i < ids.size(); ++i) {
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("stepId").toString(), ids.at(i), 3000);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("currentStep").toObject().value("phase").toString(), QStringLiteral("DISPATCH"), 3000);
+      QCOMPARE(inject("64"), 1);
+      QTRY_COMPARE_WITH_TIMEOUT(alarms("global").size(), i + 1, 3000);
+      QCOMPARE(alarms("phase").size(), i == 2 ? 2 : 1);
+      QCOMPARE(inject(QString("0%1").arg(i + 1)), 1);
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(alarms("global"), (QStringList{"GLOBAL/", "GLOBAL/", "GLOBAL/"}));
+    QCOMPARE(alarms("phase"), (QStringList{"PHASE/first", "PHASE/last"}));
+    QVERIFY(alarms("disabled").isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void cachedViolationAbortsExecution_data() {
+    QTest::addColumn<QString>("requirement");
+    QTest::addColumn<bool>("violation");
+    QTest::newRow("HOLD aborts during execution") << QStringLiteral("HOLD") << true;
+    QTest::newRow("HOLD at limit passes") << QStringLiteral("HOLD") << false;
+    QTest::newRow("REACH aborts at session end") << QStringLiteral("REACH") << true;
+    QTest::newRow("REACH at limit passes") << QStringLiteral("REACH") << false;
+  }
+  void cachedViolationAbortsExecution() {
+    QFETCH(QString, requirement);
+    QFETCH(bool, violation);
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    const auto sample = fixture.tm.call("tm.decode", fixture.arguments({
+      {"resourceId", resource}, {"apply", true}, {"hex", violation ? "64" : "0a"}}));
+    QCOMPARE(sample.value("decoded").toInt(), 1);
+    // Active runs require a live listener. Seed the current value before binding
+    // that listener, so no datagram ever needs to be sent or delivered.
+    QUdpSocket reserve;
+    QVERIFY(reserve.bind(QHostAddress::LocalHost, 0));
+    const int port = reserve.localPort();
+    reserve.close();
+    auto receiverScope = fixture.scope;
+    receiverScope["receiverConfigurations"] = QJsonObject{{"rx", QJsonObject{
+      {"id", "rx"}, {"name", "rx"}, {"listenAddress", "127.0.0.1"}, {"port", port}, {"enabled", true}}}};
+    fixture.tm.call("tm.source.start", QJsonObject{{"modelId", "test-model"}, {"scope", receiverScope},
+      {"resourceId", resource}, {"configurationId", "rx"}});
+    fixture.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile", monitoringProfile(QJsonArray{monitoringRule("global-abort", true, requirement, "ABORT_TEST")})}};
+    const QJsonObject step{{"step_id", "check"}, {"step_kind", "TEXT"}, {"step_name", "Check"},
+      {"require_manual_confirm", violation && requirement == "HOLD"}};
+    fixture.publication["specification"] = QJsonObject{{"name", "Initial telemetry"}, {"steps", QJsonArray{step}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+    const auto expected = violation ? QStringLiteral("FAIL") : QStringLiteral("PASS");
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), expected, 3000);
+    const auto state = fixture.state(runId);
+    QCOMPARE(state.value("failureCode").toString(), violation ? QStringLiteral("PROCESS_MONITOR_ABORT") : QString{});
+    if (requirement == "REACH")
+      QCOMPARE(state.value("steps").toArray().first().toObject().value("status").toString(), QStringLiteral("PASS"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void wholeProfileAbortRuleAbortsExecution_data() {
+    QTest::addColumn<bool>("atSessionEnd");
+    QTest::newRow("holds during execution") << false;
+    QTest::newRow("reach fails at finish") << true;
+  }
+  void wholeProfileAbortRuleAbortsExecution() {
+    QFETCH(bool, atSessionEnd);
+    try {
+      Fixture fixture;
+      QVERIFY(fixture.setup(true));
+      QUdpSocket reserve;
+      QVERIFY(reserve.bind(QHostAddress::LocalHost, 0));
+      const quint16 tmPort = reserve.localPort();
+      reserve.close();
+      const auto tmResourceId = ResourceScope::id("tm-src", "");
+      QJsonObject tmScope = fixture.scope;
+      tmScope["receiverConfigurations"] = QJsonObject{{"rx1", QJsonObject{
+        {"id", "rx1"}, {"name", "rx1"}, {"listenAddress", "127.0.0.1"}, {"port", int(tmPort)}, {"enabled", true}
+      }}};
+      fixture.tm.call("tm.protocol.open", QJsonObject{{"modelId", "test-model"}, {"scope", tmScope}, {"resourceId", tmResourceId}});
+      fixture.tm.call("tm.source.start", QJsonObject{{"modelId", "test-model"}, {"scope", tmScope},
+        {"resourceId", tmResourceId}, {"configurationId", "rx1"}});
+
+      fixture.publication["monitoring_snapshot"] = QJsonObject{
+        {"profile", monitoringProfile(QJsonArray{monitoringRule("r-abort", true, atSessionEnd ? "REACH" : "HOLD", "ABORT_TEST")})}
+      };
+      if (atSessionEnd) {
+        const QJsonObject step{{"step_id", "end-check"}, {"step_kind", "TEXT"}, {"step_name", "End check"},
+          {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "STEP_STARTED"}, {"delay_ms", 700}}}};
+        fixture.publication["specification"] = QJsonObject{{"name", "Reach during run"}, {"steps", QJsonArray{step}}};
+        fixture.publication["frozen_steps"] = QJsonArray{};
+      }
+      const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+      const auto start = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+      const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
+      if (atSessionEnd)
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("currentStep").toObject().value("phase").toString(), QStringLiteral("DISPATCH"), 3000);
+      else
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("WAITING_CONFIRMATION"), 3000);
+      QUdpSocket writer;
+      QCOMPARE(writer.writeDatagram(QByteArray::fromHex("64"), QHostAddress::LocalHost, tmPort), 1);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+      QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("PROCESS_MONITOR_ABORT"));
+      if (atSessionEnd) {
+        const auto rows = fixture.state(runId).value("steps").toArray();
+        QCOMPARE(rows.first().toObject().value("status").toString(), QStringLiteral("PASS"));
+      }
+      QCOMPARE(fixture.sentCount, 0);
+    } catch (const RuntimeError& e) {
+      QFAIL(qPrintable(e.code + ": " + e.message));
+    }
+  }
+};
+QTEST_GUILESS_MAIN(TestingRunnerTest)
+#include "test_testing_runner.moc"

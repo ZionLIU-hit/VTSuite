@@ -41,3 +41,24 @@ test('nested registered resources follow the nearest accessible ancestor without
   const direct = source('直接子项', 'D:/型号/协议/Test_TC.json');
   assert.deepEqual(groupRegisteredFiles([missingFolder, direct]).topLevel, [missingFolder, direct]);
 });
+
+test('command and specification folders follow the actual registered hierarchy', () => {
+  const root = source('指令', 'D:/型号/指令', { type: 'directory', resourceKind: 'command_library', tags: ['测试数据'] });
+  const spec = source('细则', 'D:/型号/指令/细则', { type: 'directory', category: '指令', resourceKind: 'command_library' });
+  const bin = (name: string, createdAt: string) => source(name, 'D:/型号/指令/' + name, {
+    category: '指令', resourceKind: 'command_library', createdAt, tags: ['遥控', 'BIN', 'Runtime 产物'],
+  });
+  const first = bin('first.bin', '2026-12-09T10:00:00');
+  const second = bin('second.bin', '2026-12-09T10:01:00');
+  const other = bin('other.bin', '2026-12-10T10:01:00');
+  const nested = bin('细则/nested.bin', first.createdAt!);
+  const runtime = { ...first, id: 'cached', category: '协议与配置', absolutePath: 'D:/cache/generated/artifact_abc_standard.bin' };
+  const input = [root, spec, first, second, other, runtime, nested];
+  assert.equal(defaultCategoryDirectory(input, 'D:/型号', '指令'), root);
+  const tree = groupRegisteredFiles(input);
+  assert.deepEqual(tree.children.get(spec.id), [nested]);
+  assert.equal(tree.children.get(root.id)?.length, 4);
+  assert.ok(tree.topLevel.includes(runtime));
+  const specRoot = source('测试细则', 'D:/型号/测试细则', { type: 'directory', resourceKind: 'test_specification', category: '测试细则' });
+  assert.equal(defaultCategoryDirectory([specRoot], 'D:/型号', '测试细则'), specRoot);
+});

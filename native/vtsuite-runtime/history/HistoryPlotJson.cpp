@@ -1,5 +1,8 @@
 #include "HistoryPlotJson.h"
 #include "HistoryPlotRuns.h"
+#include "tm/history/simple/StateTransitionCore.h"
+#include <QBitArray>
+#include <span>
 #include "plot/PlotDataSet.h"
 #include "core/TelemetryTypes.h"
 #include "tm/history/simple/SimpleHistory.h"
@@ -137,6 +140,33 @@ struct ViewportEncoder {
   }
 };
 
+// The isolated scatter path must retain real samples, including their exact
+// integer values and packet identities. Use the same representatives for both
+// raw and engineering display, even for non-monotone calibrations.
+template<class Output>
+void isolatedBucket(std::span<const VtmHistory::Observation> rows, Output output) {
+  using namespace VtmHistory;
+  if (rows.size() <= 6) {
+    for (const auto& row : rows) output(row);
+    return;
+  }
+  std::array<size_t, 6> keep{0, rows.size()-1, rows.size(), rows.size(), rows.size(), rows.size()};
+  for (size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].quality != DataQuality::Valid || rows[i].engineering.kind == ValueKind::Null) continue;
+    const auto extrema = [&](auto field, size_t& low, size_t& high) {
+      const auto& value = rows[i].*field;
+      if (!StateTransitionCore::isComparableValue(value)) return;
+      if (low == rows.size() || StateTransitionCore::compareValues(value, rows[low].*field) < 0) low = i;
+      if (high == rows.size() || StateTransitionCore::compareValues(value, rows[high].*field) > 0) high = i;
+    };
+    extrema(&Observation::raw, keep[2], keep[3]);
+    extrema(&Observation::engineering, keep[4], keep[5]);
+  }
+  std::sort(keep.begin(), keep.end());
+  const auto end = std::unique(keep.begin(), keep.end());
+  for (auto it = keep.begin(); it != end && *it < rows.size(); ++it) output(rows[*it]);
+}
+
 QJsonObject encodeViewportSeries(const QVector<TelemetryPlotSample>& samples) {
   ViewportEncoder encoder;
   encoder.records.reserve(samples.size() * ViewportEncoder::stride);
@@ -182,55 +212,96 @@ std::optional<QJsonObject> tryIsolatedHistoryViewport(const QJsonObject& manifes
     if (!variable || variable->state) return {};
     indexes.insert(variable->key, keys.size()); keys.append(variable->key);
   }
-  QHash<qint64, Domain> domains;
-  for (const auto& d : store->domains()) domains.insert(d.key, d);
+  const auto domains = store->domains();
+  QHash<qint64, qsizetype> domainIndex;
+  domainIndex.reserve(domains.size());
+  for (qsizetype i = 0; i < domains.size(); ++i) domainIndex.insert(domains[i].key, i);
   QList<ViewportEncoder> encoders(ids.size());
-  QVector<QSet<qint64>> seen(ids.size());
-  QVector<qsizetype> validCounts(ids.size());
+  QVector<QBitArray> seen(ids.size());
+  for (auto& bits : seen) bits.resize(domains.size());
+  QVector<qsizetype> inputCounts(ids.size()), validCounts(ids.size());
+  QVector<QVector<Observation>> pending(ids.size());
+  const auto append = [&](int index, const Observation& o) {
+    const auto& d = domains[domainIndex.value(o.domain)];
+    TelemetryPlotSample s;
+    s.receiveTimestampNs = o.timeNs; s.originalReceiveTimestampNs = o.receiveNs;
+    s.physicalSequence = o.sequence; s.logicalFrame = o.logical; s.observationOrdinal = o.ordinal;
+    s.recordingSessionId = session; s.source = d.source; s.channel = d.channel; s.clockDomain = d.clock;
+    s.qualityCode = int(o.quality); s.valid = o.quality == DataQuality::Valid && o.engineering.kind != ValueKind::Null;
+    if (o.raw.kind != ValueKind::Null) {
+      s.rawNumericValue = o.raw.number();
+      if (std::abs(*s.rawNumericValue) >= 9007199254740992.) s.rawExactText = o.raw.exactText();
+    }
+    s.engineeringValue = o.engineering.number();
+    if (std::abs(s.engineeringValue) >= 9007199254740992.) s.exactEngineeringText = o.engineering.exactText();
+    s.breakBefore = true;
+    encoders[index].append(s, qint64(d.segment));
+  };
+  // Compact cursors deliver each variable in time order. Do not thin small
+  // series, including a sparse series with many observations at one instant.
+  // For dense series keep only an unfinished pixel between bounded batches.
+  const auto limit = 4 * pixelWidth;
+  const auto flush = [&](int index, bool last) {
+    auto& buffer = pending[index];
+    if (inputCounts[index] <= limit) {
+      for (const auto& row : buffer) append(index, row);
+      return;
+    }
+    const auto pixel = [&](const Observation& o) {
+      return int(static_cast<long double>(o.timeNs - fromNs) * pixelWidth / (toExclusiveNs - fromNs));
+    };
+    QVector<Observation> tail;
+    std::span<const Observation> rows(buffer.constData(), size_t(buffer.size()));
+    while (!rows.empty()) {
+      const int column = pixel(rows.front());
+      size_t count = 1;
+      while (count < rows.size() && pixel(rows[count]) == column) ++count;
+      isolatedBucket(rows.first(count), [&](const Observation& row) {
+        if (!last && count == rows.size()) tail.append(row);
+        else append(index, row);
+      });
+      rows = rows.subspan(count);
+    }
+    buffer.clear();
+    if (!tail.isEmpty()) buffer.append(tail);
+  };
   bool isolated = true;
   store->visit({keys, fromNs, toExclusiveNs - 1, source.value("upper_sequence").toVariant().toLongLong(), false},
     cancel, [&](const Observation& o) {
       const int index = indexes.value(o.variable, -1);
-      const auto d = domains.constFind(o.domain);
-      if (index < 0 || d == domains.cend() || seen[index].contains(o.domain)
+      const qsizetype domain = domainIndex.value(o.domain, -1);
+      if (index < 0 || domain < 0 || seen[index].testBit(domain)
           || o.engineering.kind == ValueKind::Array || o.raw.kind == ValueKind::Array) {
         isolated = false; return false;
       }
-      seen[index].insert(o.domain);
+      seen[index].setBit(domain);
+      ++inputCounts[index];
       if (summaryOnly) {
         if (o.quality == DataQuality::Valid && o.engineering.kind != ValueKind::Null) ++validCounts[index];
         return true;
       }
-      TelemetryPlotSample s;
-      s.receiveTimestampNs = o.timeNs; s.originalReceiveTimestampNs = o.receiveNs;
-      s.physicalSequence = o.sequence; s.logicalFrame = o.logical; s.observationOrdinal = o.ordinal;
-      s.recordingSessionId = session; s.source = d->source; s.channel = d->channel; s.clockDomain = d->clock;
-      s.qualityCode = int(o.quality); s.valid = o.quality == DataQuality::Valid && o.engineering.kind != ValueKind::Null;
-      if (o.raw.kind != ValueKind::Null) {
-        s.rawNumericValue = o.raw.number();
-        if (std::abs(*s.rawNumericValue) >= 9007199254740992.) s.rawExactText = o.raw.exactText();
-      }
-      s.engineeringValue = o.engineering.number();
-      if (std::abs(s.engineeringValue) >= 9007199254740992.) s.exactEngineeringText = o.engineering.exactText();
-      s.breakBefore = true;
-      encoders[index].append(s, qint64(d->segment));
+      auto& rows = pending[index];
+      if (!rows.isEmpty() && o.timeNs < rows.back().timeNs) { isolated = false; return false; }
+      rows.append(o);
+      if (rows.size() > limit) flush(index, false);
       return true;
     });
-  if (!isolated) return {};
+  if (!isolated || cancel.load(std::memory_order_relaxed)) return {};
   QJsonArray series;
   qint64 total = 0;
   for (int i = 0; i < ids.size(); ++i) {
     auto column = columns.value(ids[i]).toObject();
     if (summaryOnly) {
-      const auto n = seen[i].size();
+      const auto n = inputCounts[i];
       series.append(QJsonObject{{"variableId",ids[i]},{"name",column.value("name")},{"unit",column.value("unit")},
         {"sourcePointCount",QString::number(n)},{"returnedPointCount",n},{"breakCount",qMax<qsizetype>(0,validCounts[i]-1)},
         {"isolatedCount",validCounts[i]}});
       total += n;
       continue;
     }
+    flush(i, true);
     series.append(QJsonObject{{"variableId", ids[i]}, {"name", column.value("name").toString(ids[i])},
-      {"unit", column.value("unit").toString()}, {"isolated", true}, {"viewport", encoders[i].finish()}});
+      {"inputPointCount", inputCounts[i]}, {"unit", column.value("unit").toString()}, {"isolated", true}, {"viewport", encoders[i].finish()}});
   }
   if (summaryOnly) {
     auto gaps=manifest.value("plot_gaps").toArray();

@@ -39,14 +39,34 @@ vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& s
 class TcService final {
 public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;
-  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, bool allowReal = false, DatagramWriter writer = {});
+  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer = {});
   QJsonObject call(const QString& method, const QJsonObject& parameters);
+  // In-process test integration. Frozen dispatch is not registered as an RPC.
+  QJsonObject previewForTesting(const QJsonObject& parameters);
+  void checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources);
+  QJsonObject sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
+                                   const QString& runId, const QString& stepId);
 private:
+  struct PreparedDatagram {
+    QByteArray payload, bytes;
+    QString target, semantics, sourcePath, sourceVersion, protocolVersion, commandName, commandId;
+    QJsonObject input, parameters, configuration;
+    QJsonArray datagramSizes;
+    QString bNumber;
+  };
+  PreparedDatagram prepareDatagram(const QJsonObject& parameters, const ResourceScope& scope, TcModel& model);
+  QJsonObject currentTestingInterface(const ResourceScope& scope, const QString& target, const QString& interfaceId) const;
   TcModel& model(const ResourceScope& scope);
   ProtocolDocument& document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload = false);
   void activate(TcModel& model, const ProtocolDocument& document);
   QJsonObject protocol(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  static QJsonObject singleSceneSnapshot(const ProtocolDocument& doc, const QString& commandId,
+                                         const QJsonObject& parameters, const QString& digest);
+  QJsonObject composition(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject command(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  QByteArray workingBin(const QString& modelId, const QString& rid, const QString& file, const QJsonObject& meta, qint64 limit) const;
+  QJsonObject editBin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
+  void validateEditInterface(const QString& model, const QJsonObject& meta, const QByteArray& bytes, const QString& id, const QString& revision) const;
   QJsonObject bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   QJsonObject memory(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
@@ -55,6 +75,8 @@ private:
   QJsonObject send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   vtc::PreviewResult preview(TcModel& model, const ResourceScope& scope, const QJsonObject& p);
   QJsonObject previewJson(const vtc::PreviewResult& result, const ProtocolDocument& document, int offset = 0, int length = 4096) const;
+  QJsonObject generatedIdentity(const ResourceScope& scope, const QJsonObject& requested, const QString& commandId,
+                                const QString& name, const QString& category, const QString& outputPath) const;
   QJsonArray generate(TcModel& model, const QList<vtc::GeneratedMemoryCommand>& commands, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType = {}, const QJsonObject& saveTo = {});
   QJsonObject getState(const QString& modelId, const QString& key) const;
   void putState(const QString& modelId, const QString& key, const QJsonObject& value);
@@ -62,7 +84,6 @@ private:
   QString stateDirectory_;
   EventStore& events_;
   QString operatorSecret_;
-  bool allowReal_;
   DatagramWriter datagramWriter_;
   std::map<QString, std::unique_ptr<TcModel>> models_;
 };

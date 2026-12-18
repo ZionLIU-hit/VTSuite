@@ -32,6 +32,31 @@ QString sourceRowKey(const QJsonObject& definition)
     return QStringLiteral("%1:%2").arg(table).arg(row);
 }
 
+// A manually corrected conversion supersedes the original interchange
+// formula. Retaining both would export the old code on the next round trip.
+bool clearReplacedFormula(const QJsonObject& original, QJsonObject& definition)
+{
+    if (!original.contains("sourceFunction")
+        || original.value("sourceFunction") != definition.value("sourceFunction")
+        || original.value("sourceCoefficient") != definition.value("sourceCoefficient")) return false;
+    auto before = original.value("conversion").toObject();
+    auto after = definition.value("conversion").toObject();
+    before.remove("outputType");
+    after.remove("outputType");
+    if (before == after && original.value("signTelemetryId") == definition.value("signTelemetryId"))
+        return false;
+    definition.remove("sourceFunction");
+    definition.remove("sourceCoefficient");
+    auto attributes = definition.value("satelliteAttributes").toObject();
+    for (const auto& key : attributes.keys())
+        if (key.startsWith("TmFunc")) attributes.remove(key);
+    if (attributes.isEmpty()) definition.remove("satelliteAttributes");
+    else definition.insert("satelliteAttributes", attributes);
+    if (definition.value("availability") == "conversion_unresolved")
+        definition.insert("availability", "available");
+    return true;
+}
+
 QJsonObject resolveUnsupportedConversions(const QJsonObject& previous,
                                           const QJsonObject& edited)
 {
@@ -46,6 +71,8 @@ QJsonObject resolveUnsupportedConversions(const QJsonObject& previous,
     for (qsizetype index = 0; index < telemetry.size(); ++index) {
         QJsonObject definition = telemetry.at(index).toObject();
         const QJsonObject original = previousByRow.value(sourceRowKey(definition));
+        if (clearReplacedFormula(original, definition))
+            telemetry.replace(index, definition);
         const QJsonObject recovery = definition.value(
             QStringLiteral("unsupportedConversion")).toObject();
         const bool carriesUnsupportedState = definition.value(QStringLiteral("availability")).toString()
@@ -762,6 +789,7 @@ bool ProtocolImportDraft::updateTelemetryDefinitions(
         QStringLiteral("enabled"), QStringLiteral("availability"),
         QStringLiteral("enumMapping"), QStringLiteral("bitMapping"),
         QStringLiteral("description"), QStringLiteral("unit"),
+        QStringLiteral("normalRange"), QStringLiteral("displayType"),
         QStringLiteral("endianness"), QStringLiteral("bitNumbering"),
         QStringLiteral("sourceFieldId"), QStringLiteral("sourceFieldName"),
         QStringLiteral("isDerivedBitField"), QStringLiteral("bitFieldSigned"),
@@ -953,6 +981,7 @@ bool ProtocolImportDraft::updateTelemetryDefinitions(
             || changed(QStringLiteral("elementLength"))
             || changed(QStringLiteral("positions"));
         if (floatLayoutChanged) normalizeFloat32PaddingMode(&definition, true);
+        clearReplacedFormula(original, definition);
         if (original.value(QStringLiteral("availability")).toString()
                 == QStringLiteral("conversion_unsupported")
             && changed(QStringLiteral("conversion"))) {
@@ -1218,6 +1247,7 @@ void ProtocolImportDraft::rebuildValidation()
         QStringLiteral("UNSUPPORTED_PROTOCOL_TYPE"), QStringLiteral("ARRAY_LENGTH_CONFLICT"),
         QStringLiteral("DATA_TYPE_BIT_WIDTH_MISMATCH"), QStringLiteral("FLOAT_BIT_WIDTH_INVALID"),
         QStringLiteral("CONVERSION_FUNCTION_SKIPPED"),
+        QStringLiteral("CONVERSION_FUNCTION_UNRESOLVED"),
         QStringLiteral("SCALE_MISSING"), QStringLiteral("SUBSYSTEM_MISSING"),
         QStringLiteral("BIT_MAPPING_MISSING"), QStringLiteral("PLANNED_TELEMETRY"),
         QStringLiteral("DUPLICATE_TELEMETRY_ID"), QStringLiteral("ENUM_MAPPING_MISSING"),
@@ -1379,6 +1409,18 @@ void ProtocolImportDraft::rebuildValidation()
         definition.insert(QStringLiteral("draftRowIndex"), static_cast<int>(definitionRow));
         const QString id = definition.value(QStringLiteral("id")).toString().trimmed();
         const QString type = definition.value(QStringLiteral("dataType")).toString();
+        if (definition.value(QStringLiteral("availability")).toString()
+                == QStringLiteral("conversion_unresolved")) {
+            const auto code = definition.value(QStringLiteral("sourceFunction")).toString();
+            const bool enabled = definition.value(QStringLiteral("enabled")).toBool(true);
+            addIssue(enabled ? QStringLiteral("error") : QStringLiteral("warning"),
+                QStringLiteral("CONVERSION_FUNCTION_UNRESOLVED"), definition, QStringLiteral("conversion"),
+                enabled ? QStringLiteral("遥测 %1 的 %2（无法解析），请修正公式后再启用。").arg(id, code)
+                        : QStringLiteral("遥测 %1 的 %2（无法解析），已保留原始公式和系数，未启用此遥测。").arg(id, code));
+            addIssueContext(QStringLiteral("CONVERSION_FUNCTION_UNRESOLVED"), definition,
+                QJsonObject{{QStringLiteral("functionCode"), code},
+                    {QStringLiteral("originalValue"), definition.value(QStringLiteral("sourceCoefficient"))}});
+        }
         const bool unsupportedConversion = definition.value(QStringLiteral("availability"))
             .toString() == QStringLiteral("conversion_unsupported");
         if (unsupportedConversion) {

@@ -1,0 +1,26 @@
+.vt-test-step-menu {
+  position: fixed;
+  inset: auto;
+  z-index: 100;
+  box-sizing: border-box;
+  margin: 0;
+  width: min(164px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--vt-test-line);
+  border-radius: 7px;
+  background: var(--vt-test-bg);
+  color: var(--vt-test-text);
+  box-shadow: 0 5px 18px #0002;
+}
+.vt-test-main .vt-test-step-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  padding: 5px 12px;
+}
+.vt-test-step-menu [role=separator] { height: 1px; margin: 4px; background: var(--vt-test-line); }
+.vt-test-main .vt-test-step-menu .vt-test-remove-step { color: var(--vt-test-bad); }

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
+import type { DirectoryPicker } from '@deepseek-ai/dsh-host-directory-picker';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
@@ -12,7 +13,35 @@ import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { importProtocolBatch, importWorkbookFolder, exportPacketWorkbooks } from './batch-host.js';
 import { telemetryRemote } from './remote.js';
+
+async function pickWorkbookFolder(ctx: Context, signal: AbortSignal) {
+  const picker = (ctx.get('directoryPicker') as DirectoryPicker | undefined)?.capability();
+  if (picker?.kind === 'native') return picker.pick(signal);
+  if (process.platform !== 'win32') throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件夹选择器不可用。');
+  const script = `
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+    Add-Type -AssemblyName System.Windows.Forms
+    $picker = New-Object System.Windows.Forms.FolderBrowserDialog
+    $picker.Description = '导入所选文件夹中的 XLSX 分包（不含子文件夹）'
+    $picker.ShowNewFolderButton = $false
+    $owner = New-Object System.Windows.Forms.Form
+    $owner.TopMost = $true
+    $owner.ShowInTaskbar = $false
+    $owner.Opacity = 0
+    $owner.Show()
+    try {
+      if ($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Write($picker.SelectedPath)
+      }
+    } finally { $picker.Dispose(); $owner.Dispose() }
+  `;
+  const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script],
+    { windowsHide: true, signal, encoding: 'utf8' });
+  return result.stdout || null;
+}
+
 export const name = 'vtsuite-telemetry-ui';
 export const inject = ['typert', 'vtsuiteLibrary', 'vtsuiteTelemetry'];
 export class TelemetryGateway extends TypertRemoteService {
@@ -26,22 +55,32 @@ export class TelemetryGateway extends TypertRemoteService {
       if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥测服务未启用，请检查插件依赖。');
       if (operation === 'status') return JSON.parse(JSON.stringify(await service.status()));
       if (operation === 'restart') return JSON.parse(JSON.stringify(await service.restartForOperator()));
+      if (operation === 'recover_recordings') return await service.recoverRecordings(args.modelId, signal);
       if (operation === 'synchronize') return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
+      if (operation === 'export_packet_workbooks') return await exportPacketWorkbooks(service, scope, args, signal);
+      if (operation === 'pick_import_protocol' && args.folder === true) {
+        const folder = await pickWorkbookFolder(this.ctx, signal);
+        if (!folder) return { status: 'OK' };
+        return JSON.parse(JSON.stringify(await importWorkbookFolder(service, scope, folder, signal)));
+      }
       if (operation === 'pick_path' || operation === 'pick_import_protocol' || operation === 'pick_protocol_source') {
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '原生文件选择器不可用。');
-        const picked = await picker.request('pick_file', {}, signal) as { status: string; path?: string };
+        const picked = await picker.request('pick_file', operation === 'pick_import_protocol' ? { purpose: args.workbookOnly ? 'tm-packet' : 'tm-import-batch' } : {}, signal) as { status: string; path?: string; paths?: string[] };
         if (operation === 'pick_protocol_source') {
           if (picked.status !== 'OK' || !picked.path) return picked;
           const source = await inspectSourcePath(picked.path, signal);
           if (source.type !== 'file')
-            throw new RuntimeFailure('SOURCE_FORMAT_UNSUPPORTED', '请选择普通遥测协议文件。原始 XML、LZP、DOCX 或 XLS 请先通过导入流程保存为正式协议。');
+            throw new RuntimeFailure('SOURCE_FORMAT_UNSUPPORTED', '请选择普通遥测协议文件。原始 XLSX、XML、LZP、DOCX 或 XLS 请先通过导入流程保存为正式协议。');
           return JSON.parse(JSON.stringify(await service.authorizePickedProtocolSource(scope, source.absolutePath, signal)));
         }
         if (operation === 'pick_path' || picked.status !== 'OK' || !picked.path) return picked;
+        if (!args.workbookOnly && picked.paths && picked.paths.length > 1)
+          return JSON.parse(JSON.stringify(await importProtocolBatch(service, scope, picked.paths, signal)));
         const source = await inspectSourcePath(picked.path, signal);
-        if (source.type !== 'file' || !/\.(json|xml|lzp|docx|xls)$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 JSON、XML、LZP、DOCX 或 XLS 遥测协议文件。');
+        if (args.workbookOnly && !/\.xlsx$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 .xlsx 分包文件。');
+        if (source.type !== 'file' || !/\.(json|xml|lzp|docx|xls|xlsx)$/i.test(source.absolutePath)) throw new RuntimeFailure('FORMAT_UNSUPPORTED', '请选择 JSON、XLSX、XML、LZP、DOCX 或 XLS 遥测协议文件。');
         const result = await service.importPickedProtocol(scope, source.absolutePath, signal);
         return JSON.parse(JSON.stringify({ ...result, sourceName: path.basename(source.absolutePath) }));
       }

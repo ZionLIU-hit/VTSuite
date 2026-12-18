@@ -1,4 +1,6 @@
 #include "CompactObservationData.h"
+#include "ObservationShards.h"
+#include "ShardRead.h"
 #include "ObservationReducer.h"
 #include "ObservationLodStore.h"
 #include "Observation.h"
@@ -17,6 +19,7 @@
 #include <QLibrary>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QScopeGuard>
 #include <QSqlDriver>
 #include <QSqlQuery>
 #include <QVariant>
@@ -568,9 +571,9 @@ public:
         QSqlQuery query_;
     };
 
-    RowSQLiteObservationStore(const QString& path, bool writable, bool compactNew = false)
+    RowSQLiteObservationStore(const QString& path, bool writable, bool compactNew = false,int rotation=0)
         : path_(QFileInfo(path).absoluteFilePath()), writable_(writable),
-          writerPriority_(path_, writable), compact_(compactNew)
+          writerPriority_(path_, writable), compact_(compactNew), sharded_(rotation>0), rotationBatches_(rotation)
     {
         if (writable_ && !QDir().mkpath(QFileInfo(path_).absolutePath()))
             storeFail(QStringLiteral("cannot create row-store directory"));
@@ -601,11 +604,12 @@ public:
         QSqlDatabase& db = connection_->db;
         if (!tableExists(db, QStringLiteral("observation_metadata"))) return false;
         const auto storedSchema=metadataValue(db,QStringLiteral("store_schema"));
-        const bool compact=storedSchema==QString::number(CompactObservationData::schemaVersion);
+        const bool sharded=storedSchema==QString::number(shardedObservationSchema);
+        const bool compact=sharded || storedSchema==QString::number(CompactObservationData::schemaVersion);
         if ((!compact && storedSchema!=QString::number(rowSchemaVersion))
             || !tableExists(db, QStringLiteral("variable_dictionary"))
             || !tableExists(db, QStringLiteral("domain_dictionary"))
-            || !tableExists(db, compact?QStringLiteral("compact_block"):QStringLiteral("observation_row"))
+            || !tableExists(db, sharded?QStringLiteral("hot_shard"):compact?QStringLiteral("compact_block"):QStringLiteral("observation_row"))
             || !tableExists(db, QStringLiteral("variable_coverage"))
             || !tableExists(db, QStringLiteral("global_coverage")))
             storeFail(QStringLiteral("incomplete or unsupported row observation schema"));
@@ -624,10 +628,13 @@ public:
         fingerprint_ = fingerprint;
         QSqlDatabase& db = connection_->db;
         const bool metadataExists = tableExists(db, QStringLiteral("observation_metadata"));
-        if (metadataExists && !writable_)
-            compact_=metadataValue(db,QStringLiteral("store_schema"))==QString::number(CompactObservationData::schemaVersion);
-        const int schemaVersion=compact_?CompactObservationData::schemaVersion:rowSchemaVersion;
-        const QString dataTable=compact_?QStringLiteral("compact_block"):QStringLiteral("observation_row");
+        if (metadataExists && !writable_) {
+            const auto version=metadataValue(db,QStringLiteral("store_schema"));
+            sharded_=version==QString::number(shardedObservationSchema);
+            compact_=sharded_ || version==QString::number(CompactObservationData::schemaVersion);
+        }
+        const int schemaVersion=sharded_?shardedObservationSchema:compact_?CompactObservationData::schemaVersion:rowSchemaVersion;
+        const QString dataTable=sharded_?QStringLiteral("hot_shard"):compact_?QStringLiteral("compact_block"):QStringLiteral("observation_row");
         if (!metadataExists) {
             if (!writable_) storeFail(QStringLiteral("row observation metadata is missing"));
             for (const QString& table : {QStringLiteral("variable_dictionary"),
@@ -647,7 +654,8 @@ public:
                     "CREATE TABLE variable_dictionary(variable_key INTEGER PRIMARY KEY,id TEXT NOT NULL UNIQUE,name TEXT NOT NULL,unit TEXT NOT NULL,type INTEGER NOT NULL,bit_width INTEGER NOT NULL,state INTEGER NOT NULL,enums_json TEXT NOT NULL)"));
                 HistorySql::sql(db, QStringLiteral(
                     "CREATE TABLE domain_dictionary(domain_key INTEGER PRIMARY KEY,source TEXT NOT NULL,channel TEXT NOT NULL,clock TEXT NOT NULL,segment BLOB NOT NULL,UNIQUE(source,channel,clock,segment))"));
-                if (compact_) CompactObservationData::create(db);
+                if (sharded_) ObservationShards::create(db);
+                else if (compact_) CompactObservationData::create(db);
                 else {
                     HistorySql::sql(db, QStringLiteral(
                         "CREATE TABLE observation_row(variable_key INTEGER NOT NULL,time_ns INTEGER NOT NULL,receive_ns INTEGER NOT NULL,sequence INTEGER NOT NULL,logical_frame INTEGER NOT NULL,ordinal INTEGER NOT NULL,production_ns INTEGER,domain_key INTEGER NOT NULL,raw_kind INTEGER NOT NULL,raw_bits BLOB NOT NULL,raw_array BLOB NOT NULL,engineering_kind INTEGER NOT NULL,engineering_bits BLOB NOT NULL,engineering_array BLOB NOT NULL,quality INTEGER NOT NULL,applicability INTEGER NOT NULL,PRIMARY KEY(sequence,logical_frame,variable_key,ordinal),FOREIGN KEY(variable_key) REFERENCES variable_dictionary(variable_key),FOREIGN KEY(domain_key) REFERENCES domain_dictionary(domain_key)) WITHOUT ROWID"));
@@ -701,12 +709,21 @@ public:
             while (states.next()) compactStateVariables_.insert(states.value(0).toLongLong());
             checkQuery(states);
         }
-        if (compact_ && writable_) {
+        checkQuery(indexQuery);
+        indexQuery.finish();
+        if (sharded_) {
+            if (writable_) {
+                shards_=std::make_unique<ObservationShards>(db,compactStateVariables_,rotationBatches_);
+                compactUpper_=shards_->upper();
+            } else {
+                snapshot_=openShardSnapshot(db);
+                if (!snapshot_) storeFail(QStringLiteral("Missing observation shard manifest"));
+            }
+        } else if (compact_ && writable_) {
             auto high=HistorySql::sql(db,QStringLiteral("SELECT ifnull(MAX(last_sequence),0) FROM compact_block"));
             if (high.next()) compactUpper_=high.value(0).toLongLong();
             checkQuery(high);
         }
-        checkQuery(indexQuery);
         initialized_ = true;
     }
 
@@ -760,8 +777,60 @@ public:
         return key;
     }
 
+    void appendSegments(std::span<const std::span<const Observation>> parts,qint64 upper) override
+    {
+        if (!shards_) return ObservationStore::appendSegments(parts,upper);
+        requireWritable();
+        QElapsedTimer timer;
+        timer.start();
+        qint64 low=std::numeric_limits<qint64>::max(),high=0;
+        for (auto rows:parts) for (const auto& row:rows) {
+            if (row.sequence<1 || row.sequence>upper || row.variable<0 || row.domain<0 ||
+                row.logical<0 || row.ordinal<0 || !validValue(row.raw) || !validValue(row.engineering))
+                storeFail(QStringLiteral("Invalid observation or uncommitted raw sequence"));
+            low=qMin(low,row.sequence);
+            high=qMax(high,row.sequence);
+        }
+        if (!high) return;
+        QVector<Observation> retry;
+        std::span<const Observation> remaining;
+        if (low<=compactUpper_) {
+            // Only replay needs a flat copy. An input may straddle a previous
+            // publication boundary on restart or be a split raw packet.
+            for (auto rows:parts) for (const auto& row:rows) retry.append(row);
+            HistorySql::Connection catalog(path_,true);
+            auto view=openShardSnapshot(catalog.db);
+            for (const auto& file:view->files) {
+                if (retry.isEmpty()) return;
+                retry=CompactObservationData::removeCommittedDuplicates(file->db,
+                    {retry.constData(),size_t(retry.size())},compactUpper_);
+            }
+            if (retry.isEmpty()) return;
+            for (const auto& row:std::as_const(retry))
+                if (row.sequence<=shards_->sealedThrough())
+                    storeFail(QStringLiteral("Cannot add a new identity to a sealed observation packet"));
+            remaining={retry.constData(),size_t(retry.size())};
+            parts={&remaining,1};
+        }
+        auto& db=shards_->active();
+        const auto blocks=CompactObservationData::packSegments(parts,compactStateVariables_,512,false);
+        qint64 inserted=0,bytes=0;
+        executeTransaction([&] {
+            inserted=bytes=0;
+            CompactObservationData::write(db,blocks,inserted,bytes);
+        },2,&db);
+        shards_->appended(inserted,bytes,high);
+        compactUpper_=qMax(compactUpper_,high);
+        QMutexLocker lock(&statsMutex_);
+        stats_.observations+=inserted;
+        stats_.bytes+=bytes;
+        ++stats_.batches;
+        stats_.writeNs+=timer.nsecsElapsed();
+    }
+
     void append(std::span<const Observation> rows, qint64 committedRawUpper) override
     {
+        if (shards_) return appendSegments({&rows,1},committedRawUpper);
         requireWritable();
         if (rows.empty()) return;
         for (const Observation& row : rows) {
@@ -826,6 +895,7 @@ public:
         const auto turn = writerPriority_.acquire();
         recordWriterWait(priorityWait.nsecsElapsed());
         executeTransaction([&] { mergeCoverage(QStringLiteral("global_coverage"), 0, scanned); });
+        if (shards_) shards_->finalized(scanned.last);
     }
 
     void setRecoveryGap(qint64 first,qint64 last,const QString& reason) override
@@ -888,6 +958,7 @@ public:
             }
         });
         rejectionTableReady_ = true;
+        if (shards_) shards_->finalized(sequence);
     }
 
     QVector<qint64> rejectedSequences(qint64 lower, qint64 upper) override
@@ -969,6 +1040,41 @@ public:
         return mergeRanges(std::move(result), upperSequence);
     }
 
+    QString archiveError() const override { return shards_?shards_->error():QString{}; }
+    qint64 archiveBacklog() const override { return shards_?shards_->backlog():0; }
+
+    void sealOpenBlocks() override
+    {
+        if (shards_) { shards_->finish(); return; }
+        if (!compact_ || !writable_ || !recent_.batches) return;
+        const auto run=std::exchange(recent_,{});
+        // The append has already committed. A skipped merge (e.g. a busy
+        // database) leaves fully readable small blocks, never pending data.
+        auto& db=connection_->db;
+        try {
+            const auto blocks=run.repack(db,compactStateVariables_);
+            if (blocks.isEmpty()) return;
+            const auto turn=writerPriority_.acquire();
+            // Do not spend the live recorder's lock-recovery budget on an
+            // optional repack. Restore its busy handler even on cancellation.
+            auto timeout=HistorySql::sql(db,QStringLiteral("PRAGMA busy_timeout"));
+            if (!timeout.next()) return;
+            const int previous=timeout.value(0).toInt();
+            timeout.finish();
+            HistorySql::sql(db,QStringLiteral("PRAGMA busy_timeout=0"));
+            const auto restore=qScopeGuard([&] {
+                QSqlQuery reset(db);
+                if (!reset.exec(QStringLiteral("PRAGMA busy_timeout=%1").arg(previous)))
+                    qWarning()<<"Could not restore SQLite busy timeout:"<<reset.lastError();
+            });
+            executeTransaction([&] { run.replace(db,blocks); },0);
+        } catch (const HistorySql::TransientLockError&) {
+            // BEGIN failed or executeTransaction already rolled back. A
+            // failed rollback is a distinct exception and must propagate.
+            return;
+        }
+    }
+
     bool usesCompactBlocks() const override { return compact_; }
     bool supportsSequenceRead() const override { return !compact_; }
 
@@ -1045,7 +1151,8 @@ public:
                     auto scoped=request;
                     scoped.variables={variable};
                     scoped.domains={domain};
-                    auto stream=CompactObservationData::cursor(connection_->db,scoped,PageDirection::Reverse);
+                    auto stream=(snapshot_ ? ShardRead::cursor(snapshot_,scoped,PageDirection::Reverse)
+                    : CompactObservationData::cursor(connection_->db,scoped,PageDirection::Reverse));
                     bool found=false;
                     for (auto rows=stream->next(32);!rows.isEmpty() && !found;rows=stream->next(32)) {
                         for (const auto& row:rows) {
@@ -1215,7 +1322,8 @@ public:
             window.state!=compactStateVariables_.contains(request.variables.first())) return false;
         HistorySqliteCancellation cancellation(connection_->db,cancel);
         try {
-            return CompactObservationData::visitPlot(connection_->db,request,window,cancel,stats,visitor);
+            return (snapshot_ ? ShardRead::visitPlot(snapshot_,request,window,cancel,stats,visitor)
+                    : CompactObservationData::visitPlot(connection_->db,request,window,cancel,stats,visitor));
         } catch (...) {
             if (cancel.load(std::memory_order_relaxed)) return true;
             throw;
@@ -1233,7 +1341,8 @@ public:
             qint64 visited=0;
             {
                 HistorySqliteCancellation cancellation(connection_->db,cancel);
-                auto stream=CompactObservationData::cursor(connection_->db,request,PageDirection::Forward,{},PageBoundary::Exclusive,&cancel);
+                auto stream=(snapshot_ ? ShardRead::cursor(snapshot_,request,PageDirection::Forward,{},PageBoundary::Exclusive,&cancel)
+                    : CompactObservationData::cursor(connection_->db,request,PageDirection::Forward,{},PageBoundary::Exclusive,&cancel));
                 bool keepGoing=true;
                 for (auto rows=stream->next(256);!rows.isEmpty() && keepGoing;rows=stream->next(256)) {
                     for (const auto& row:rows) {
@@ -1354,7 +1463,8 @@ public:
         if (request.fromNs > request.toNs || request.upperSequence < 1 || limit <= 0)
             return result;
         if (compact_)
-            return CompactObservationData::cursor(connection_->db,request,direction,cursor,boundary)->next(qMin(limit,int(maximumPageSize)));
+            return (snapshot_ ? ShardRead::cursor(snapshot_,request,direction,cursor,boundary)
+                    : CompactObservationData::cursor(connection_->db,request,direction,cursor,boundary))->next(qMin(limit,int(maximumPageSize)));
         ReadRequest remaining = request;
         if (cursor && direction == PageDirection::Forward) remaining.fromNs = qMax(remaining.fromNs, cursor->timeNs);
         if (cursor && direction != PageDirection::Forward) remaining.toNs = qMin(remaining.toNs, cursor->timeNs);
@@ -1410,20 +1520,8 @@ public:
         if (request.variables.size() != 1 || request.fromNs > request.toNs
             || request.upperSequence < 1 || identity.sequence < 1
             || identity.sequence > request.upperSequence) return {};
-        if (compact_) {
-            if (identity.timeNs < request.fromNs || identity.timeNs > request.toNs) return {};
-            auto scoped=request;
-            scoped.fromNs=scoped.toNs=identity.timeNs;
-            auto stream=CompactObservationData::cursor(connection_->db,scoped,PageDirection::Forward,
-                identity,PageBoundary::IncludeEqualFrame);
-            for (auto rows=stream->next(32);!rows.isEmpty();rows=stream->next(32)) {
-                for (const auto& row:rows) {
-                    if (row.sequence!=identity.sequence || row.logical!=identity.logical) return {};
-                    if (!identity.ordinal || row.ordinal==*identity.ordinal) return row;
-                }
-            }
-            return {};
-        }
+        if (compact_) return (snapshot_ ? ShardRead::readExact(snapshot_,request,identity)
+                    : CompactObservationData::readExact(connection_->db,request,identity));
         RequestFilter filter = requestFilter(request);
         filter.sql += QStringLiteral(" AND sequence=? AND logical_frame=? AND %1=?")
             .arg(request.productionTime ? QStringLiteral("production_ns")
@@ -1445,7 +1543,8 @@ public:
 
     std::unique_ptr<ObservationCursor> cursor(const ReadRequest& request) override
     {
-        if (compact_) return CompactObservationData::cursor(connection_->db,request);
+        if (compact_) return (snapshot_ ? ShardRead::cursor(snapshot_,request)
+                    : CompactObservationData::cursor(connection_->db,request));
         return std::make_unique<Cursor>(this, request);
     }
 
@@ -1455,7 +1554,8 @@ public:
         if (compact_) {
             std::optional<ObservationPageKey> key;
             if (after) key=ObservationPageKey{after->timeNs,after->sequence,after->logical,after->ordinal};
-            return CompactObservationData::cursor(connection_->db,request,PageDirection::Forward,key);
+            return (snapshot_ ? ShardRead::cursor(snapshot_,request,PageDirection::Forward,key)
+                    : CompactObservationData::cursor(connection_->db,request,PageDirection::Forward,key));
         }
         if (hasSegmentIndex_ || request.productionTime || !request.domains.isEmpty()) return {};
         auto filter = requestFilter(request);
@@ -1476,8 +1576,10 @@ public:
             auto left=request, right=request;
             left.toNs=qMin(left.toNs,targetNs);
             right.fromNs=qMax(right.fromNs,targetNs);
-            const auto before=CompactObservationData::cursor(connection_->db,left,PageDirection::Reverse)->next(1);
-            const auto after=CompactObservationData::cursor(connection_->db,right)->next(1);
+            const auto before=(snapshot_ ? ShardRead::cursor(snapshot_,left,PageDirection::Reverse)
+                    : CompactObservationData::cursor(connection_->db,left,PageDirection::Reverse))->next(1);
+            const auto after=(snapshot_ ? ShardRead::cursor(snapshot_,right)
+                    : CompactObservationData::cursor(connection_->db,right))->next(1);
             if (before.isEmpty() && after.isEmpty()) return {};
             const auto time=[&](const Observation& row){return orderTime(row,request.productionTime);};
             const auto target=before.isEmpty() ? time(after.first()) : after.isEmpty() ||
@@ -1485,7 +1587,8 @@ public:
                 ? time(before.first()) : time(after.first());
             auto group=request;
             group.fromNs=group.toNs=target;
-            auto stream=CompactObservationData::cursor(connection_->db,group);
+            auto stream=(snapshot_ ? ShardRead::cursor(snapshot_,group)
+                    : CompactObservationData::cursor(connection_->db,group));
             for (auto rows=stream->next(64);!rows.isEmpty();rows=stream->next(64)) result+=rows;
             return result;
         }
@@ -1539,7 +1642,8 @@ public:
     {
         if (!compact_) return count(request,cancel)>0;
         HistorySqliteCancellation cancellation(connection_->db,cancel);
-        return CompactObservationData::hasSamples(connection_->db,request,cancel);
+        return (snapshot_ ? ShardRead::hasSamples(snapshot_,request,cancel)
+                    : CompactObservationData::hasSamples(connection_->db,request,cancel));
     }
 
     qint64 count(const ReadRequest& request) override
@@ -1555,7 +1659,8 @@ public:
         if (compact_) {
             HistorySqliteCancellation cancellation(connection_->db,cancel);
             try {
-                return CompactObservationData::count(connection_->db,request,cancel);
+                return (snapshot_ ? ShardRead::count(snapshot_,request,cancel)
+                    : CompactObservationData::count(connection_->db,request,cancel));
             } catch (...) {
                 if (cancel.load(std::memory_order_relaxed)) return {};
                 throw;
@@ -1604,7 +1709,8 @@ public:
         if (compact_) {
             HistorySqliteCancellation cancellation(connection_->db,cancel);
             try {
-                return CompactObservationData::sampleAndFrameCounts(connection_->db,request,cancel);
+                return (snapshot_ ? ShardRead::sampleAndFrameCounts(snapshot_,request,cancel)
+                    : CompactObservationData::sampleAndFrameCounts(connection_->db,request,cancel));
             } catch (...) {
                 if (cancel.load(std::memory_order_relaxed)) return {};
                 throw;
@@ -1859,16 +1965,23 @@ private:
         packing.start();
         const auto blocks=CompactObservationData::pack(rows,compactStateVariables_);
         const auto packingNs=packing.nsecsElapsed();
-        qint64 inserted=0,bytes=0;
-        QElapsedTimer priorityWait;
-        priorityWait.start();
-        const auto turn=writerPriority_.acquire();
-        recordWriterWait(priorityWait.nsecsElapsed());
-        executeTransaction([&] {
-            inserted=bytes=0;
-            CompactObservationData::write(connection_->db,blocks,inserted,bytes);
-        });
+        qint64 inserted=0,bytes=0,lastId=0;
+        {
+            QElapsedTimer priorityWait;
+            priorityWait.start();
+            const auto turn=writerPriority_.acquire();
+            recordWriterWait(priorityWait.nsecsElapsed());
+            executeTransaction([&] {
+                inserted=bytes=0;
+                CompactObservationData::write(connection_->db,blocks,inserted,bytes);
+                auto id=HistorySql::sql(connection_->db,QStringLiteral("SELECT last_insert_rowid()"));
+                if (!id.next()) storeFail(QStringLiteral("Missing compact observation row id"));
+                lastId=id.value(0).toLongLong();
+            });
+        }
         for (const auto& block:blocks) compactUpper_=qMax(compactUpper_,block.lastSequence);
+        recent_.record(lastId,blocks.size(),inserted,bytes);
+        if (recent_.due()) sealOpenBlocks();
         QMutexLocker lock(&statsMutex_);
         stats_.observations+=inserted;
         stats_.bytes+=bytes;
@@ -1909,9 +2022,9 @@ private:
     }
 
     template<class Operation>
-    void executeTransaction(Operation&& operation)
+    void executeTransaction(Operation&& operation,int retries=2,QSqlDatabase* target=nullptr)
     {
-        QSqlDatabase& db = connection_->db;
+        QSqlDatabase& db = target ? *target : connection_->db;
         HistorySql::retryTransientLocks([&] {
             QElapsedTimer writerWait;
             writerWait.start();
@@ -1939,7 +2052,7 @@ private:
         }, [this] {
             QMutexLocker lock(&statsMutex_);
             ++stats_.busyRetryCount;
-        });
+        },retries);
     }
 
     void writeMetadata(QSqlDatabase& db, const QString& key, const QString& value)
@@ -2168,7 +2281,12 @@ private:
     HistorySql::RecordingWriterPriority writerPriority_;
     mutable QMutex statsMutex_;
     bool compact_=false;
+    bool sharded_=false;
+    int rotationBatches_=0;
+    std::unique_ptr<ObservationShards> shards_;
+    std::shared_ptr<ShardSnapshot> snapshot_;
     qint64 compactUpper_=0;
+    CompactObservationData::RecentBlocks recent_;
     QSet<qint64> compactStateVariables_;
     WriteStats stats_;
     ObservationReadStats readStats_;
@@ -2178,6 +2296,11 @@ private:
 std::unique_ptr<ObservationStore> openRowSQLite(const QString& path, bool writable)
 {
     return std::make_unique<RowSQLiteObservationStore>(path, writable);
+}
+
+std::unique_ptr<ObservationStore> createShardedObservationStore(const QString& path,int rotationBatches)
+{
+    return std::make_unique<RowSQLiteObservationStore>(path,true,true,qMax(1,rotationBatches));
 }
 
 std::unique_ptr<ObservationStore> createCompactObservationStore(const QString& path)

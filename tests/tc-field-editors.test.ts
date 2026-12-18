@@ -1,3 +1,4 @@
+import { matchingLookupOptions } from '../packages/vtsuite-telecommand-ui/src/command-value-editor.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -91,4 +92,12 @@ test('seven field types survive native save, reopen, generate and decode in the 
     await assert.rejects(f.call('tc.protocol.update', { ...q, expectedVersion: updated.version, commandChanges: [{ commandId: q.commandId, definition: { ...command, parameters: invalid } }] }), /校验和字段之前/);
     assert.equal(await readFile(f.protocolPath, 'utf8'), saved);
   } finally { await f.dispose(); }
+});
+
+test('lookup search combines label and raw code while preserving the exact option', () => {
+  const choices = [{ label: 'A 断开', value: 0 }, { label: 'A 接通', value: 1 }, { label: 'B 接通', value: 2 }];
+  const result = matchingLookupOptions(choices, '1　接通 a');
+  assert.deepEqual(result, [choices[1]]);
+  assert.equal(result[0], choices[1]);
+  assert.deepEqual(matchingLookupOptions(choices, 'B 断开'), []);
 });

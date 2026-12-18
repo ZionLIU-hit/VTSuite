@@ -28,6 +28,7 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
   require(db_.open(), "EVENT_STORE_ERROR", db_.lastError().text());
   QSqlQuery q(db_);
   require(q.exec("CREATE TABLE IF NOT EXISTS event_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
+  require(q.exec("CREATE TABLE IF NOT EXISTS send_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
   for (const auto& sql : {
       "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA busy_timeout=5000",
       "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,eventId TEXT NOT NULL UNIQUE,modelId TEXT NOT NULL,timestampUtc TEXT NOT NULL,type TEXT NOT NULL,status TEXT NOT NULL,body TEXT NOT NULL)",
@@ -76,9 +77,17 @@ QJsonObject EventStore::append(QJsonObject e) {
   q.addBindValue(QString::fromUtf8(QJsonDocument(e).toJson(QJsonDocument::Compact))); execute(q);
   e["seq"] = q.lastInsertId().toDouble(); return e;
 }
-QJsonObject EventStore::clearDisplay(const QString& modelId) {
+QJsonObject EventStore::clearDisplay(const QString& modelId, bool sendOnly) {
   require(!modelId.isEmpty(), "MODEL_REQUIRED", "清空显示必须指定型号。");
-  QSqlQuery q(db_); q.prepare("INSERT OR REPLACE INTO event_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?");
+  QSqlQuery q(db_);
+  if (!sendOnly) {
+    // Preserve the pre-upgrade cutoff for the independent command log.
+    q.prepare("INSERT OR IGNORE INTO send_display_boundary(modelId,seq) SELECT ?,COALESCE((SELECT seq FROM event_display_boundary WHERE modelId=?),0)");
+    q.addBindValue(modelId); q.addBindValue(modelId); execute(q);
+  }
+  q.prepare(sendOnly
+    ? "INSERT OR REPLACE INTO send_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?"
+    : "INSERT OR REPLACE INTO event_display_boundary(modelId,seq) SELECT ?,COALESCE(MAX(seq),0) FROM events WHERE modelId=?");
   q.addBindValue(modelId); q.addBindValue(modelId); execute(q);
   return {{"status","OK"}};
 }
@@ -86,17 +95,18 @@ static QString categoryCondition(const QString& category) {
   // Classify stored event types at read time, including rows from older builds.
   const auto send = QStringLiteral("type LIKE 'tc.send.%'");
   const auto verdict = QStringLiteral("type LIKE 'tm.verdict.%'");
+  const auto testingAbnormal = QStringLiteral("type='test.run.abnormal'");
   const auto receptionOrRecordingFault = QStringLiteral(
     "type IN ('tm.source.startFailed','tm.source.interrupted','tm.recording.failed')");
-  const auto business = QStringLiteral("(%1 OR %2 OR %3)").arg(send, verdict, receptionOrRecordingFault);
+  const auto business = QStringLiteral("(%1 OR %2 OR %3 OR %4 OR type='report.exported')").arg(send, verdict, receptionOrRecordingFault, testingAbnormal);
   if (category.isEmpty() || category == "all" || category == "business") return business;
   if (category == "send") return send;
   if (category == "verdict") return verdict;
   if (category == "diagnostic") return QStringLiteral("NOT ") + business;
   if (category == "alert") return QStringLiteral(
-    "(%1 OR ((%2 OR %3) AND (json_extract(body,'$.severity') IN ('warning','error') "
+    "(%1 OR %4 OR ((%2 OR %3) AND (json_extract(body,'$.severity') IN ('warning','error') "
     "OR status IN ('STATE_UNCERTAIN','LOCAL_SEND_FAILED') OR type IN ('tc.send.uncertain','tc.send.failed'))))")
-    .arg(receptionOrRecordingFault, send, verdict);
+    .arg(receptionOrRecordingFault, send, verdict, testingAbnormal);
   throw RuntimeError("INVALID_ARGUMENT", "事件分类无效。");
 }
 QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) const {
@@ -107,20 +117,57 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
   QList<QVariant> args{modelId, qint64(f.value("after").toDouble(0))};
   qint64 boundary = 0;
   if (!f.value("includeCleared").toBool()) {
-    QSqlQuery cleared(db_); cleared.prepare("SELECT seq FROM event_display_boundary WHERE modelId=?"); cleared.addBindValue(modelId); execute(cleared);
+    QSqlQuery cleared(db_);
+    if (f.value("sendOnly").toBool() && f.value("category").toString() == "send") {
+      cleared.prepare("SELECT COALESCE((SELECT seq FROM send_display_boundary WHERE modelId=?),(SELECT seq FROM event_display_boundary WHERE modelId=?),0)");
+      cleared.addBindValue(modelId);
+    } else {
+      cleared.prepare("SELECT seq FROM event_display_boundary WHERE modelId=?");
+    }
+    cleared.addBindValue(modelId); execute(cleared);
     if (cleared.next()) boundary = cleared.value(0).toLongLong();
     sql += " AND seq>?"; args << boundary;
   }
   if (f.value("before").toDouble() > 0) { sql += " AND seq<?"; args << qint64(f.value("before").toDouble()); }
   for (const auto& key : {"type", "status"}) if (!f.value(key).toString().isEmpty()) { sql += QString(" AND %1=?").arg(key); args << f.value(key).toString(); }
   sql += QStringLiteral(" AND ") + categoryCondition(f.value("category").toString());
+  // A cancelled, never-authorized request is not a send. Apply before pagination
+  // so query, subscribe and JSONL agree, including requests from earlier releases.
+  sql += QStringLiteral(
+    " AND NOT (type='tc.send.cancelled' AND status='CANCELLED')"
+    " AND NOT (type='tc.send.requested' AND status='PENDING_AUTH' AND EXISTS ("
+    "SELECT 1 FROM send_requests sr WHERE sr.requestId=json_extract(events.body,'$.requestId') "
+    "AND sr.modelId=events.modelId AND sr.state='CANCELLED'))");
   if (!f.value("from").toString().isEmpty()) { sql += " AND timestampUtc>=?"; args << f.value("from").toString(); }
   if (!f.value("to").toString().isEmpty()) { sql += " AND timestampUtc<=?"; args << f.value("to").toString(); }
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;
   QSqlQuery q(db_); q.prepare(sql); for (const auto& a : args) q.addBindValue(a); execute(q);
   QJsonArray result; double cursor = f.value("after").toDouble(0);
-  while (q.next()) { RequestGuard::checkpoint(); auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object(); const auto seq = q.value(0).toDouble(); cursor = qMax(cursor, seq); row["seq"] = seq; auto details = row.value("details").toObject(); if (details.contains("hex") || details.contains("commandHex")) { details.remove("hex"); details.remove("commandHex"); details.remove("parameters"); row["details"] = details; row["detailsDeferred"] = true; } if (latest) result.prepend(row); else result.append(row); }
-  return {{"status", "OK"}, {"events", result}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}, {"displayBoundary", double(boundary)}};
+  while (q.next()) {
+    RequestGuard::checkpoint();
+    auto row = QJsonDocument::fromJson(q.value(1).toByteArray()).object();
+    const auto seq = q.value(0).toDouble();
+    cursor = qMax(cursor, seq);
+    row["seq"] = seq;
+    auto details = row.value("details").toObject();
+    if (details.contains("hex") || details.contains("commandHex")) {
+      // Bound the list payload even for large datagrams. describe/export
+      // always retain the complete immutable send-time record.
+      const auto code = details.value("commandHex").toString().simplified().remove(' ');
+      if (!code.isEmpty()) {
+        details["commandHexPreview"] = QString::fromLatin1(QByteArray::fromHex(code.left(64).toLatin1()).toHex(' ')).toUpper();
+        details["commandHexTruncated"] = code.size() > 64;
+      }
+      details.remove("hex");
+      details.remove("commandHex");
+      details.remove("parameters");
+      row["details"] = details;
+      row["detailsDeferred"] = true;
+    }
+    if (latest) result.prepend(row);
+    else result.append(row);
+  }
+  return {{"status", "OK"}, {"events", result}, {"cancelRevision", double(cancelRevisions_.value(modelId))}, {"cursor", cursor}, {"firstCursor", result.isEmpty() ? QJsonValue(QJsonValue::Null) : result.first().toObject().value("seq")}, {"hasMore", result.size() == limit}, {"displayBoundary", double(boundary)}};
 }
 QJsonObject EventStore::describe(const QString& modelId, const QString& eventId) const {
   QSqlQuery q(db_); q.prepare("SELECT seq,body FROM events WHERE modelId=? AND eventId=?"); q.addBindValue(modelId); q.addBindValue(eventId); execute(q);

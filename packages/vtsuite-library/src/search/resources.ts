@@ -1,7 +1,9 @@
+import { createSearchMatcher } from './matcher.js';
 import path from 'node:path';
 import { lstat, realpath, opendir } from 'node:fs/promises';
 import { type Source, type Resource, fail, checkSignal, errorResult, integer } from '../types.js';
 import { CatalogService } from '../catalog/catalog.js';
+import { isRecordingSidecar } from '../resource-kinds.js';
 
 export function resourceId(sourceId: string, relativePath: string) {
   return 'vts1.' + Buffer.from(JSON.stringify([sourceId, relativePath.replaceAll('\\', '/')])).toString('base64url');
@@ -78,10 +80,10 @@ export class ResourceSearchService {
       if (results.length >= limit) reasons.add('MAX_RESULTS');
       return reasons.has('MAX_ENTRIES') || reasons.has('TIMEOUT') || reasons.has('MAX_RESULTS');
     };
-    const query = args.query.toLocaleLowerCase();
+    const matchesQuery = createSearchMatcher(args.query);
     const add = async (s: Source, rel: string) => {
-      const haystack = [s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)].join('\n').toLocaleLowerCase();
-      if (haystack.includes(query) && matches++ >= offset) results.push(await validateResource(s, rel, signal));
+      if (!matchesQuery([s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)])) return;
+      if (matches++ >= offset) results.push(await validateResource(s, rel, signal));
     };
     const report = (s: Source, error: unknown) => {
       checkSignal(signal); const e = errorResult(error); reasons.add('UNAVAILABLE_ENTRY');
@@ -93,7 +95,7 @@ export class ResourceSearchService {
       for await (const entry of entries) {
         if (stop()) break;
         visited++;
-        if (entry.name === '.git' || entry.name.startsWith('~$') || entry.isSymbolicLink()) continue;
+        if (entry.name === '.git' || entry.name.startsWith('~$') || entry.isSymbolicLink() || isRecordingSidecar(entry.name, entry.isDirectory())) continue;
         const next = rel ? rel + '/' + entry.name : entry.name;
         try {
           if (entry.isDirectory()) {
@@ -107,7 +109,11 @@ export class ResourceSearchService {
     };
     for (const s of sources) {
       if (stop()) break;
-      try { const root = await sourceRoot(s, signal); if (s.type === 'file') { visited++; await add(s, ''); } else await walk(s, root, '', 0); }
+      try {
+        if (isRecordingSidecar(path.basename(s.absolutePath), s.type === 'directory')) continue;
+        const root = await sourceRoot(s, signal);
+        if (s.type === 'file') { visited++; await add(s, ''); } else await walk(s, root, '', 0);
+      }
       catch (e) { report(s, e); }
     }
     checkSignal(signal);

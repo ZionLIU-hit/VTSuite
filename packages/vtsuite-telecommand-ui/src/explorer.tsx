@@ -1,27 +1,110 @@
+import { presetCommands, protocolStructures, structureCategory, protocolSections } from './protocol-structures.js';
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
+import { displayCommandCode } from './bin-identity.js';
+import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { TelecommandController } from './controller.js';
 import { useTc } from './components.js';
-import { resourceMenuItems, type ResourceContext } from './resource-menus.js';
-import { buildBinTree, dispatchBinMenuAction, selectionFromTree, type BinTreeNode } from './resource-tree.js';
+import { newProtocolModal, resourceMenuItems, type ResourceContext } from './resource-menus.js';
+import { catalogTree } from './catalog-folders.js';
+import { CatalogFolders, FolderIcon } from './catalog-view.js';
+import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
+import { SceneProtocols } from './scene-protocol-entry.js';
+import { SceneSidebar } from './scene-page.js';
+import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
-interface MenuState { kind: 'resource-menu'; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
+interface MenuState { kind: 'resource-menu'; edit?(): void; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
 
 export function Explorer({ controller, library, active }: { controller: TelecommandController; library: LibraryController; active: boolean }) {
   const state = useTc(controller), protocolList = useRef<HTMLDivElement>(null), binList = useRef<HTMLDivElement>(null);
+  const protocolPage = state.page === 'edit' || state.page === 'generate';
+  const catalog = state.page === 'catalog';
   const [folderCollapsed, setFolderCollapsed] = useState<Record<string, boolean>>({});
-  const [selectedBinsByModel, setSelectedBinsByModel] = useState<Record<string, string[]>>({});
-  const selectedBins = selectedBinsByModel[state.modelId] ?? [];
+  const folderKey = (key: string) => `${state.modelId}:${state.presetFolder === undefined ? "bin" : "preset"}-folder:${key}`;
+  const isCollapsed = (key: string) => folderCollapsed[folderKey(key)] ?? controller.scrollPositions.get(folderKey(key)) === 1;
+  const index = state.catalogIndex;
+  const filter = state.catalogFilter;
+  const definitions = state.protocolDraft?.commands;
+  const presets = React.useMemo(() => presetCommands(definitions ?? []), [definitions]);
+  const [byCategory, setByCategory] = useState(false);
+  const [expanded, setExpanded] = useState('');
+  const templateLibrary = !!definitions?.some(c => c.metadata?.vtsuite_template_id);
+  const grouped = templateLibrary || !!presets.length;
+  useEffect(() => setExpanded(''), [state.modelId, state.protocol?.resourceId, state.commandQuery]);
+  const presetView = !!presets.length && state.presetFolder !== undefined;
+  const selectedFolder = presetView ? state.presetFolder : filter?.folder;
+  const structures = React.useMemo(() => {
+    if (!grouped || !definitions) return [];
+    const matches = createSearchMatcher(state.commandQuery);
+    return protocolStructures(definitions).flatMap(group => {
+      const folder = structureCategory(group);
+      const choices = group.members.filter(c => matches([folder, group.name, c.name, c.command_id, c.category, c.description,
+        displayCommandCode(c.command_id, c.metadata?.sunwise_control)]));
+      return choices.length ? [{ ...group, choices, folder }] : [];
+    });
+  }, [grouped, definitions, state.commandQuery]);
+  const sections = React.useMemo(() => {
+    if (!grouped) return [];
+    const matches = createSearchMatcher(state.commandQuery);
+    return protocolSections(structures, byCategory, state.protocolDraft?.categories ?? [], definitions ?? [],
+      name => matches([name]));
+  }, [grouped, structures, byCategory, state.protocolDraft?.categories, definitions, state.commandQuery]);
+  const visibleInstances = expanded ? (structures.find(group => group.key === expanded)?.choices ?? [])
+    : sections.flatMap(([folder, groups]) => folder && !state.commandQuery && state.collapsedCategories.includes('template:' + folder)
+      ? [] : groups.filter(group => !group.preset).flatMap(group => group.choices));
+  const presetFolders = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of presets) {
+      const path = row.category || '未分类';
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
+    return catalogTree([...counts].map(([path, count]) => ({ path, count })), [...counts.keys()].map(path => path.split('/')[0]));
+  }, [presets]);
+  const sources = library.getSnapshot().sources;
+  const folders = React.useMemo(() => {
+    const roots = sources.filter(row => row.modelId === state.modelId &&
+      row.type === 'directory' && row.resourceKind === 'command_library').map(row => row.absolutePath);
+    return catalogTree(index?.folders ?? [], roots);
+  }, [sources, state.modelId, index?.folders]);
+  useEffect(() => {
+    if (!catalog || !filter?.folder || !index) return;
+    const selected = filter.folder.toLowerCase();
+    if (!index.folders.some(({ path }) => path.toLowerCase() === selected || path.toLowerCase().startsWith(selected + '/')))
+      controller.patch({ catalogFilter: undefined });
+  }, [controller, catalog, filter, index]);
+  useEffect(() => {
+    const folder = state.presetFolder;
+    if (folder !== undefined && (!presets.length || folder && !presets.some(row =>
+      (row.category || '未分类') === folder || row.category?.startsWith(folder + '/'))))
+      controller.patch({ presetFolder: presets.length ? '' : undefined });
+  }, [controller, presets, state.presetFolder]);
+  const actions = useRef(Promise.resolve());
+  const viewRevision = useRef(0);
+  useEffect(() => () => { viewRevision.current++; }, [active, state.modelId, state.page, state.binQuery]);
   useEffect(() => {
     if (!active) return;
-    void library.refresh(); void controller.refreshStatus();
-    if (state.modelId && state.mode === 'bin') void controller.refreshBins(); else if (state.modelId) void controller.refreshCommands();
-    const timer = setInterval(() => { void controller.refreshStatus(); if (controller.getSnapshot().modelId && !controller.getSnapshot().busy) void controller.refreshBins(); }, 3000);
+    // The panel already synchronizes resources on activation. An unconditional
+    // refresh also invalidates every other plugin's directory cache.
+    if (!state.modelId) void library.refresh();
+    void controller.refreshStatus();
+    const timer = setInterval(() => void controller.refreshStatus(), 3000);
     return () => clearInterval(timer);
-  }, [active, state.modelId]);
-  useEffect(() => { if (!active || !state.protocol) return; const timer = setTimeout(() => void controller.refreshCommands(), 180); return () => clearTimeout(timer); }, [active, state.commandQuery, state.protocol?.resourceId, state.protocolDraft?.commands.length]);
-  useEffect(() => { if (!active || state.mode !== 'bin') return; const timer = setTimeout(() => void controller.refreshBins(), 180); return () => clearTimeout(timer); }, [active, state.binQuery]);
-  useLayoutEffect(() => { const element = state.mode === 'protocol' ? protocolList.current : binList.current; if (element) element.scrollTop = controller.scrollPositions.get(state.modelId + ':explorer:' + state.mode) ?? 0; }, [state.modelId, state.mode]);
+  }, [active, state.modelId, controller, library]);
+  useEffect(() => { if (!active || !protocolPage || !state.protocol) return; const timer = setTimeout(() => void controller.refreshCommands(), 180); return () => clearTimeout(timer); }, [active, protocolPage, state.modelId, state.commandQuery, state.protocol?.resourceId, state.protocolDraft?.commands.length]);
+  useLayoutEffect(() => {
+    const element = protocolPage ? protocolList.current : catalog ? binList.current : null;
+    if (element) element.scrollTop = controller.scrollPositions.get(state.modelId + ':explorer:' + (protocolPage ? 'protocol' : 'bin')) ?? 0;
+  }, [state.modelId, protocolPage, catalog, controller]);
+  useLayoutEffect(() => {
+    if (!active || !protocolPage || !state.revealCategory) return;
+    if (grouped && !byCategory) { setByCategory(true); return; }
+    const target = Array.from(protocolList.current?.querySelectorAll<HTMLButtonElement>('[data-category]') ?? [])
+      .find(button => button.dataset.category === state.revealCategory);
+    target?.scrollIntoView({ block:'nearest' });
+    target?.focus({ preventScroll:true });
+    controller.patch({revealCategory:undefined},state.modelId);
+  }, [active, protocolPage, grouped, byCategory, state.revealCategory, state.modelId, controller]);
   useEffect(() => {
     if (state.modal?.kind !== 'resource-menu') return;
     const close = (event: MouseEvent) => { if (!(event.target instanceof Element) || !event.target.closest('[data-resource-context-menu]')) controller.patch({ modal: null }); };
@@ -30,27 +113,50 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', key); };
   }, [state.modal?.kind]);
 
-  const categories: string[] = state.protocolDraft?.categories ?? state.protocol?.categories ?? [...new Set(state.commands.map((command: any) => String(command.category ?? '未分类')))];
+  const searchingCommands = !!state.commandQuery?.trim();
+  const shownCategories = [...new Set(state.commands.map(command => String(command.category || '未分类')))];
+  const categories: string[] = searchingCommands ? shownCategories
+    : state.protocolDraft?.categories ?? state.protocol?.categories ?? shownCategories;
+  const [collapsedMatches, setCollapsedMatches] = useState<string[]>([]);
+  useEffect(() => setCollapsedMatches([]), [state.modelId, state.protocol?.resourceId, state.commandQuery]);
+  const collapsedCategories = searchingCommands ? collapsedMatches : state.collapsedCategories;
+  const toggleCategory = (name: string) => {
+    const next = collapsedCategories.includes(name) ? collapsedCategories.filter(entry => entry !== name) : [...collapsedCategories, name];
+    if (searchingCommands) setCollapsedMatches(next);
+    else controller.patch({ collapsedCategories: next });
+  };
   const openMenu = (event: React.MouseEvent, context: ResourceContext, extra: Partial<MenuState> = {}) => {
     if (context.startsWith('protocol-') && !state.protocol) return;
     event.preventDefault(); event.stopPropagation();
     controller.patch({ modal: { kind: 'resource-menu', context, x: event.clientX, y: event.clientY, ...extra } });
   };
   const selectCommandRow = (event: React.MouseEvent, commandId: string) => {
-    const ordered = state.commands.map(command => command.command_id), current = state.selectedCommandIds;
+    const ordered = (grouped ? visibleInstances : state.commands).map(command => command.command_id);
+    const current = grouped ? state.selectedCommandIds.filter(id => ordered.includes(id)) : state.selectedCommandIds;
     controller.patch({ selectedCommandIds: selectionFromTree(ordered, current, commandId, event) });
     if (!event.ctrlKey && !event.metaKey && !event.shiftKey) void controller.selectCommand(commandId, true);
   };
   const selectBinFor = async (resourceId: string) => {
     if (controller.getSnapshot().binId !== resourceId) await controller.selectBin(resourceId);
-    if (controller.getSnapshot().binId !== resourceId) return false;
-    controller.patch({ mode: 'bin' }); return true;
+    const current = controller.getSnapshot();
+    return current.modelId === state.modelId && current.page === 'catalog' && current.binId === resourceId;
   };
-  const selectBinRows = (event: React.MouseEvent, resourceId: string) => {
-    const order = state.bins.map(row => String(row.resourceId)), current = selectedBins;
-    setSelectedBinsByModel(value => ({ ...value, [state.modelId]: selectionFromTree(order, current, resourceId, event) }));
-    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
-    void selectBinFor(resourceId);
+  // Serialize tree actions. A slow first click may still be reading when the
+  // double click arrives. The controller otherwise ignores work while busy.
+  const schedule = (action: () => Promise<unknown>) => {
+    const revision = viewRevision.current;
+    actions.current = actions.current.then(async () => {
+      const current = controller.getSnapshot();
+      if (revision !== viewRevision.current || current.modelId !== state.modelId || current.page !== 'catalog' || current.modal) return;
+      if (current.busy) {
+        controller.patch({ error: '当前任务尚未完成，请稍后重试。' });
+        return;
+      }
+      await action();
+    }).catch(error => controller.patch({ error: String(error) }, state.modelId));
+  };
+  const enqueue = (ids: string[]) => {
+    if (ids.length) schedule(() => controller.enqueueBins(ids, state.modelId));
   };
   const invokeMenu = async (menu: MenuState, id: string) => {
     controller.patch({ modal: null });
@@ -65,127 +171,124 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     }
     if (id === 'category-toggle') {
       const value = menu.category ?? '';
-      controller.patch({ collapsedCategories: state.collapsedCategories.includes(value) ? state.collapsedCategories.filter(category => category !== value) : [...state.collapsedCategories, value] }); return;
+      toggleCategory(grouped ? 'template:' + value : value); return;
     }
-    if (id === 'command-new') { controller.patch({ modal: { kind: 'command-new', name: '新指令', commandId: suggestedCommandId(state.commands), category: menu.category ?? '未分类' } }); return; }
+    if (id === 'command-new') { controller.patch({ modal: newProtocolModal(state.protocolDraft?.commands ?? state.commands, menu.category) }); return; }
     if (id === 'category-new') { controller.patch({ modal: { kind: 'create-category', name: '' } }); return; }
     if (id === 'category-rename') { controller.patch({ modal: { kind: 'category', category: menu.category ?? '', newCategory: menu.category ?? '', operation: 'rename' } }); return; }
     if (id === 'category-remove') { controller.patch({ modal: { kind: 'category', category: menu.category ?? '', newCategory: '', operation: 'remove' } }); return; }
     if (id === 'command-edit' && menu.commandId) { await controller.selectCommand(menu.commandId, true, 'edit'); return; }
     if (id === 'command-generate' && menu.commandId) { await controller.selectCommand(menu.commandId, true, 'generate'); return; }
-    if (id === 'command-decode') { controller.patch({ page: 'decode', binTab: 'decode' }); return; }
     if (id === 'command-clone' && menu.commandId) { const source = state.protocolDraft?.commands.find(command => command.command_id === menu.commandId); controller.patch({ modal: { kind: 'command-clone', sourceCommandId: menu.commandId, commandId: suggestCloneId(menu.commandId, state.commands), name: (source?.name ?? menu.name ?? menu.commandId) + ' 副本' } }); return; }
     if (id === 'command-move' && menu.commandId) { controller.patch({ modal: { kind: 'move-category', commandIds: [menu.commandId], category: state.protocolDraft?.commands.find(command => command.command_id === menu.commandId)?.category ?? '' } }); return; }
     if (id === 'command-remove' && menu.commandId) { controller.patch({ modal: { kind: 'command-remove', commandId: menu.commandId, name: menu.name } }); return; }
     if (id === 'command-move-batch') { const commandIds = menu.commandIds ?? state.selectedCommandIds; controller.patch({ modal: { kind: 'move-category', commandIds, category: '' } }); return; }
     if (id === 'command-remove-batch') { const commandIds = menu.commandIds ?? state.selectedCommandIds; controller.patch({ modal: { kind: 'command-remove', commandIds } }); return; }
-    if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open', path: '', candidates: [], registration: false } }); return; }
+    if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-file', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
+    if (id === 'bin-refresh' && menu.context === 'bin-empty') { controller.catalogChanged(state.modelId); return; }
+    if (id === 'bin-enqueue') {
+      if (menu.stage) schedule(menu.stage);
+      else enqueue(menu.resourceIds ?? []);
+      return;
+    }
+    if (id === 'bin-edit') { menu.edit?.(); return; }
+    if (id === 'bin-decode' && menu.resourceId) { void controller.inspectCommand({ resourceId: menu.resourceId! }); return; }
     await dispatchBinMenuAction(menu.context, id, menu.resourceId, menu.resourceIds, menu.name, {
       selectFile: selectBinFor,
       locate: async resourceId => { await controller.work('定位资源', async modelId => { await controller.request('locate', { resourceId }, modelId); controller.patch({ notice: '已向文件管理器发送定位请求。' }, modelId); }); },
       remove: (resourceIds, name) => controller.patch({ modal: { kind: 'remove-bin', resourceId: resourceIds[0], resourceIds, name } }),
-      refreshDirectory: async resourceId => { await controller.work('刷新 BIN 文件夹', async modelId => { await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId); }); await controller.refreshBins(); },
+      refreshDirectory: async resourceId => { await controller.work('刷新 BIN 文件夹', async modelId => { await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId); controller.catalogChanged(modelId); }); },
       runFileAction: async (action, resourceId, name) => {
         if (action === 'bin-verify') { await controller.verifyBin(); return; }
-        if (action === 'bin-decode') { controller.patch({ page: 'decode', binTab: 'decode' }); await controller.decodeBin(); return; }
         if (action === 'bin-settings') { controller.patch({ modal: { kind: 'bin-settings' } }); return; }
-        if (action === 'bin-send') { await controller.prepareSend('bin'); return; }
         if (action === 'bin-export') controller.patch({ modal: { kind: 'export', exportType: 'bin', directory: '', filename: name ?? 'command.bin' } });
       },
     });
   };
 
   const menu = state.modal?.kind === 'resource-menu' ? state.modal as MenuState : undefined;
+  const pendingProtocol = state.dirty || state.protocolDraft?.dirty || state.externalChange;
   const categoryPaths = [...new Set(categories.flatMap(category => { const parts = category.split('/').filter(Boolean); return parts.map((_, index) => parts.slice(0, index + 1).join('/')); }))];
+  const renderCommand = (command: Record<string, any>) => {
+    const category = command.category || '未分类';
+    const multiSelected = state.selectedCommandIds.includes(command.command_id);
+    const selected = command.command_id === state.commandId || multiSelected;
+    return <button className={'vtc-command-row' + (selected ? ' is-selected' : '')} data-command-id={command.command_id} aria-selected={selected} key={command.command_id}
+      {...commandDragProps(!pendingProtocol && state.protocol?.resourceId ? {
+        kind: 'command', modelId: state.modelId, resourceId: state.protocol.resourceId,
+        name: command.name || command.command_id, commandId: command.command_id,
+      } : undefined)}
+      title={[command.name, command.command_id, command.description,
+        pendingProtocol ? '保存或刷新协议后可拖入测试细则' : '可拖入测试细则'].filter(Boolean).join('\n')}
+      onClick={event => selectCommandRow(event, command.command_id)}
+      onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }}
+      onContextMenu={event => {
+        const row = { commandId: command.command_id, category, name: command.name };
+        const selection = grouped ? visibleInstances.map(c => c.command_id).filter(id => state.selectedCommandIds.includes(id)) : state.selectedCommandIds;
+        if (selection.length > 1 && multiSelected) {
+          openMenu(event, 'protocol-commands', { ...row, commandIds: selection });
+        } else {
+          controller.patch({ selectedCommandIds: [command.command_id] });
+          openMenu(event, 'protocol-command', row);
+        }
+      }}>
+      <span className="vtc-command-name">{command.name}</span>
+      <span className="vtc-command-id">{displayCommandCode(command.command_id, command.vtcNode ?? command.metadata?.sunwise_control)}</span>
+    </button>;
+  };
   const renderCategory = (category: string): React.ReactNode => {
     const children = categoryPaths.filter(path => path.includes('/') && path.slice(0, path.lastIndexOf('/')) === category);
-    const direct = state.commands.filter(command => (command.category ?? '未分类') === category);
-    const collapsed = state.collapsedCategories.includes(category);
+    const direct = state.commands.filter(command => (command.category || '未分类') === category);
+    const collapsed = collapsedCategories.includes(category);
     const categoryName = category.split('/').at(-1);
     const depth = category.split('/').length - 1;
     return <section className="vtc-category-node" key={category} role="treeitem" aria-expanded={!collapsed}
       style={{ '--tc-category-depth': depth } as React.CSSProperties}
       onContextMenu={event => openMenu(event, 'protocol-category', { category })}>
-      <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== category) : [...state.collapsedCategories, category] })}>
-        <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+      <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => toggleCategory(category)}>
+        <span className="vtc-tree-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+        <span className="vtc-tree-folder-icon" aria-hidden="true">{FolderIcon}</span>
         <span className="vtc-category-name">{categoryName}</span>
+        <small className="vtc-folder-count">{direct.length}</small>
       </button>
       {!collapsed && <div role="group">
-        {direct.map(command => {
-          const multiSelected = state.selectedCommandIds.includes(command.command_id);
-          const selected = command.command_id === state.commandId || multiSelected;
-          return <button className={'vtc-command-row' + (selected ? ' is-selected' : '')} data-command-id={command.command_id} aria-selected={selected} key={command.command_id}
-            title={[command.name, command.command_id, command.description].filter(Boolean).join('\n')}
-            onClick={event => selectCommandRow(event, command.command_id)}
-            onDoubleClick={() => { controller.patch({ selectedCommandIds: [command.command_id] }); void controller.selectCommand(command.command_id, true, 'generate'); }}
-            onContextMenu={event => {
-              const row = { commandId: command.command_id, category, name: command.name };
-              if (state.selectedCommandIds.length > 1 && multiSelected) {
-                openMenu(event, 'protocol-commands', { ...row, commandIds: state.selectedCommandIds });
-              } else {
-                controller.patch({ selectedCommandIds: [command.command_id] });
-                openMenu(event, 'protocol-command', row);
-              }
-            }}>
-            <span className="vtc-command-name">{command.name}</span>
-            <span className="vtc-command-id">{command.command_id}</span>
-          </button>;
-        })}
+        {direct.map(renderCommand)}
         {children.map(renderCategory)}
       </div>}
     </section>;
   };
-  const binTree = buildBinTree(state.bins, library.getSnapshot().sources);
-  const refreshOpenedBins = async () => {
-    await controller.work('刷新 BIN 工作集', async modelId => {
-      for (const folder of binTree.filter(node => !node.row && node.resourceId)) await controller.api('tc.bin.workset.openDirectory', { resourceId: folder.resourceId }, modelId);
-    });
-    await controller.refreshBins();
-  };
-  const descendants = (node: BinTreeNode): string[] => [...(node.row ? [String(node.row.resourceId)] : []), ...[...node.children.values()].flatMap(descendants)];
-  const renderBinNode = (node: BinTreeNode, depth = 0): React.ReactNode => {
-    if (node.row) { const row = node.row, resourceId = String(row.resourceId), selected = selectedBins.includes(resourceId), menuIds = selected && selectedBins.length > 1 ? selectedBins : [resourceId]; return <div className={'vtc-bin-row ' + (selected || state.binId === resourceId ? 'is-selected' : '')} key={node.key} role="treeitem" aria-selected={selected || state.binId === resourceId} onContextMenu={event => openMenu(event, menuIds.length > 1 ? 'bin-files' : 'bin-file', { resourceId, resourceIds: menuIds, name: row.file?.name })}><button data-bin-resource-id={resourceId} title={row.file?.path ?? row.message} onClick={event => selectBinRows(event, resourceId)} onDoubleClick={async () => { if (!await selectBinFor(resourceId)) return; controller.patch({ page: 'decode', binTab: 'decode' }); await controller.decodeBin(); }}><span>{node.name}</span><small>{row.file ? row.file.size.toLocaleString() + ' 字节' : row.status}</small></button></div>; }
-    const collapsed = folderCollapsed[node.key] ?? controller.scrollPositions.get(`${state.modelId}:bin-folder:${node.key}`) === 1;
-    const toggle = () => { const next = !collapsed; setFolderCollapsed(current => ({ ...current, [node.key]: next })); controller.scrollPositions.set(`${state.modelId}:bin-folder:${node.key}`, next ? 1 : 0); };
-    const resourceIds = descendants(node);
-    return <section className="vtc-bin-directory" key={node.key} role="treeitem" aria-expanded={!collapsed} onContextMenu={event => { const selectedInFolder = selectedBins.filter(id => resourceIds.includes(id)); openMenu(event, 'bin-directory', { resourceId: node.resourceId, resourceIds: selectedInFolder.length > 1 ? selectedInFolder : resourceIds, name: node.name }); }}><button className="vtc-bin-folder" data-folder-key={node.key} style={{ paddingInlineStart: 5 + depth * 13 }} onClick={toggle}><span>{collapsed ? '▸' : '▾'}</span>{node.name}</button>{!collapsed && <div role="group">{[...node.children.values()].map(child => renderBinNode(child, depth + 1))}</div>}</section>;
-  };
+  const catalogFolders = <CatalogFolders folders={presetView ? presetFolders : folders} selected={selectedFolder}
+    isCollapsed={isCollapsed} onToggle={(path, collapsed) => {
+      const key = folderKey(path);
+      setFolderCollapsed(current => ({ ...current, [key]: collapsed }));
+      controller.scrollPositions.set(key, collapsed ? 1 : 0);
+    }} onSelect={path => controller.patch(presetView ? { presetFolder: path } : { catalogFilter: { folder: path, openedOnly: true } })}/>;
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!protocolPage || grouped) return;
     const target = event.target as HTMLElement;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.closest('[data-resource-context-menu]')) return;
-    const commandRow = target.closest<HTMLElement>('.vtc-command-row'), category = target.closest<HTMLButtonElement>('.vtc-category'), binFile = target.closest<HTMLButtonElement>('[data-bin-resource-id]'), binFolder = target.closest<HTMLButtonElement>('.vtc-bin-folder');
+    const commandRow = target.closest<HTMLElement>('.vtc-command-row'), category = target.closest<HTMLButtonElement>('.vtc-category');
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-      if (state.mode === 'protocol') controller.patch({ selectedCommandIds: state.commands.map(command => String(command.command_id)) });
-      else setSelectedBinsByModel(current => ({ ...current, [state.modelId]: state.bins.map(row => String(row.resourceId)) }));
+      if (protocolPage) controller.patch({ selectedCommandIds: state.commands.map(command => String(command.command_id)) });
       event.preventDefault(); return;
     }
     if (category && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       const path = category.dataset.category; if (!path) return;
-      const collapsed = state.collapsedCategories.includes(path), shouldCollapse = event.key === 'ArrowLeft';
-      if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) controller.patch({ collapsedCategories: collapsed ? state.collapsedCategories.filter(value => value !== path) : [...state.collapsedCategories, path] });
+      const collapsed = collapsedCategories.includes(path), shouldCollapse = event.key === 'ArrowLeft';
+      if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) toggleCategory(path);
       event.preventDefault(); return;
     }
-    if (binFolder && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      const collapsed = folderCollapsed[binFolder.dataset.folderKey ?? ''] ?? controller.scrollPositions.get(`${state.modelId}:bin-folder:${binFolder.dataset.folderKey}`) === 1;
-      const shouldCollapse = event.key === 'ArrowLeft';
-      if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) binFolder.click();
-      event.preventDefault(); return;
-    }
-    const commandItem = commandRow ?? category;
-    const binItem = binFile ?? binFolder;
-    if (!commandItem && !binItem) return;
-    const collection = commandItem ? Array.from(protocolList.current?.querySelectorAll<HTMLElement>('.vtc-category, .vtc-command-row') ?? []).filter(item => item.getClientRects().length) : Array.from(binList.current?.querySelectorAll<HTMLElement>('.vtc-bin-folder, [data-bin-resource-id]') ?? []).filter(item => item.getClientRects().length);
-    const current = commandItem ?? binItem!;
+    const current = commandRow ?? category;
+    if (!current) return;
+    const collection = Array.from(protocolList.current?.querySelectorAll<HTMLElement>('.vtc-category, .vtc-command-row') ?? []).filter(item => item.getClientRects().length);
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (step) {
       const at = collection.indexOf(current), next = collection[at + step]; if (!next) return;
       next.focus();
-      if (commandItem && next.matches('.vtc-command-row')) {
+      if (next.matches('.vtc-command-row')) {
         const id = next.dataset.commandId; if (id) controller.patch({ selectedCommandIds: selectionFromTree(state.commands.map(command => String(command.command_id)), state.selectedCommandIds, id, event) });
-      } else if (!commandItem && next.dataset.binResourceId) {
-        setSelectedBinsByModel(currentSelection => ({ ...currentSelection, [state.modelId]: selectionFromTree(state.bins.map(row => String(row.resourceId)), selectedBins, next.dataset.binResourceId!, event) }));
       }
       event.preventDefault(); return;
     }
@@ -194,45 +297,117 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       const commandId = commandRow.dataset.commandId; if (!commandId) return;
       const page = event.shiftKey ? 'generate' : event.ctrlKey || event.metaKey ? 'edit' : state.page === 'edit' ? 'edit' : 'generate';
       controller.patch({ selectedCommandIds: [commandId] }); void controller.selectCommand(commandId, true, page); event.preventDefault();
-    } else if (binFile) {
-      const resourceId = binFile.dataset.binResourceId; if (resourceId) void selectBinFor(resourceId); event.preventDefault();
-    } else if (binFolder) {
-      if (folderCollapsed[binFolder.dataset.folderKey ?? ''] ?? controller.scrollPositions.get(`${state.modelId}:bin-folder:${binFolder.dataset.folderKey}`) === 1) binFolder.click();
-      event.preventDefault();
     }
   };
   return <section className="vtc-explorer" aria-label="遥控资源管理器" onKeyDown={onTreeKeyDown}>
-    <div className="vtc-resource-tabs" role="tablist" aria-label="遥控资源类别">
-      <button role="tab" aria-selected={state.mode === 'protocol'} onClick={() => controller.patch({ mode: 'protocol' })}>协议</button>
-      <button role="tab" aria-selected={state.mode === 'bin'} onClick={() => controller.patch({ mode: 'bin' })}>BIN</button>
-    </div>
-    <div className="vtc-explorer-mode" hidden={state.mode !== 'protocol'}>
-      <input aria-label="遥控指令搜索" placeholder="搜索指令名称或编号" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
-      <div className="vtc-command-tree" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
+    {active && state.page === 'scenes' && <SceneSidebar controller={controller} model={state.modelId}/>}
+    {active && state.page === 'split' && <ZlqSplitSidebar controller={controller}/>}
+    <div className="vtc-explorer-mode" hidden={!protocolPage}>
+      <div className="vtc-tree-heading"><strong>{grouped ? '基础协议' : '遥控协议'} · {grouped ? structures.length : state.commandTotal}</strong>
+        {grouped && <button className="vtc-clear-open" title="跨目录的基础协议只列一次。原分类见指令库中的预设指令" onClick={() => setByCategory(!byCategory)}>
+          {byCategory ? '平铺' : '按分类'}</button>}
+      </div>
+      <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
+      {grouped ? <div className="vtc-command-tree" ref={protocolList} aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
+          onKeyDown={e => {
+            const row = (e.target as HTMLElement).closest('button');
+            if (!row) return;
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && row.matches('.vtc-command-row')) {
+              controller.patch({ selectedCommandIds: visibleInstances.map(c => c.command_id) });
+              e.preventDefault(); return;
+            }
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            const rows = Array.from(e.currentTarget.querySelectorAll('button:not(:disabled)'));
+            const next = rows[rows.indexOf(row) + (e.key === 'ArrowUp' ? -1 : 1)];
+            if (next instanceof HTMLButtonElement) { e.preventDefault(); next.focus(); }
+          }}>
+        {sections.map(([folder, groups]) => {
+          const key = 'template:' + folder;
+          const collapsed = !!folder && collapsedCategories.includes(key);
+          return <section key={folder} className="vtc-category-node" style={{ '--tc-category-depth': 0 } as React.CSSProperties}>
+            {folder && <button className="vtc-category" data-category={folder} title={folder} aria-expanded={!collapsed}
+              onContextMenu={event => {
+                if (!presets.length || !groups.length) openMenu(event, 'protocol-category', {category:folder});
+              }}
+              onClick={() => toggleCategory(key)}>
+              <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>{FolderIcon}
+              <span className="vtc-category-name">{folder}</span><small className="vtc-folder-count">{groups.length}</small>
+            </button>}
+            {!collapsed && groups.map(group => {
+              const selected = group.members.some(row => row.command_id === state.commandId);
+              // Start a new scene from the single-slot definition. Exact instance
+              // searches and an already-selected combination still take precedence.
+              const row = group.choices.find(c => c.command_id === state.commandId)
+                ?? (group.scene ? group.choices.find(c => c.metadata.sunwise_control.unit_id === 1) : undefined)
+                ?? group.choices[0];
+              const code = displayCommandCode(row.command_id, row.metadata?.sunwise_control);
+              if (templateLibrary && !group.preset) return renderCommand(row);
+              const open = expanded === group.key;
+              return <React.Fragment key={group.key}>
+                <div className="vtc-template-line">
+                  <button className="vtc-structure-row" aria-pressed={selected} disabled={!!state.busy}
+                    title={group.name + ' · ' + row.name + ' · ' + code}
+                    onClick={() => {
+                      if (state.commandId === row.command_id && state.definition && !state.reedit) return;
+                      if (group.preset && state.page === 'generate') controller.openPreset(row.command_id);
+                      else {
+                        controller.patch({ selectedCommandIds: [row.command_id] });
+                        void controller.selectCommand(row.command_id, true);
+                      }
+                    }}>
+                    <span>{group.name}</span>
+                  </button>
+                  <button className="vtc-template-instances" aria-expanded={open}
+                    title={group.preset ? '展开匹配的实例，可右键操作或拖入测试细则' : '展开指令操作'}
+                    onClick={() => setExpanded(open ? '' : group.key)}>
+                    {group.preset ? group.members.length + ' 实例' : code} {open ? '▴' : '▾'}
+                  </button>
+                </div>
+                {open && <div role="group" aria-label={group.name + '的实例'}>{group.choices.map(renderCommand)}</div>}
+              </React.Fragment>;
+            })}
+          </section>;
+        })}
+        {!sections.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
+      </div> : <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
-        {!state.commands.length && <p className="vtc-empty-note">{state.protocol ? '当前协议库没有指令。' : '没有可显示的已登记协议。'}</p>}
+        {!state.commands.length && <p className="vtc-empty-note">{state.commandQuery ? '没有匹配的指令。' : state.protocol ? '当前协议库没有指令。' : '请先打开遥控协议库。'}</p>}
         {state.commandOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshCommands(state.commandOffset)}>继续加载指令（{state.commands.length}/{state.commandTotal}）</button>}
-      </div>
+      </div>}
     </div>
-    <div className="vtc-explorer-mode" hidden={state.mode !== 'bin'}><div className="vtc-explorer-actions"><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>打开文件</button><button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>打开目录</button><button aria-label="刷新 BIN 工作集" title="刷新" onClick={() => void refreshOpenedBins()}>↻</button></div>
-      <input aria-label="BIN 文件搜索" placeholder="搜索已打开 BIN" value={state.binQuery} onChange={event => controller.patch({ binQuery: event.target.value })}/>
-      <div className="vtc-bin-workset" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
-        {binTree.map(node => renderBinNode(node))}
-        {!state.bins.length && <p className="vtc-empty-note">没有已打开的 BIN 文件。</p>}
-        {state.binOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshBins(state.binOffset)}>继续加载（{state.bins.length}/{state.binTotal}）</button>}
+    {active && state.modelId && (state.page === 'generate' || state.page === 'scenes') &&
+      <SceneProtocols controller={controller} model={state.modelId} current={state.page === 'scenes'} query={state.page === 'generate' ? state.commandQuery : ''}/>}
+    <div className="vtc-explorer-mode" hidden={!catalog}>
+      <div className="vtc-tree-heading">
+        <strong>指令工作集</strong>
+        {!presetView && <button className="vtc-clear-open" disabled={!!state.busy || !index?.opened}
+          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>}
       </div>
-      <footer><span>{state.binTotal} 个已打开资源</span><button disabled={!state.bins.length || !!state.busy} onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button></footer>
+      {!!presets.length && <div className="vtc-library-switch">
+        <button aria-pressed={!presetView} onClick={() => controller.patch({ presetFolder: undefined })}>BIN{index ? ' · ' + index.opened : ''}</button>
+        <button aria-pressed={presetView} onClick={() => controller.patch({ presetFolder: '' })}>预设指令 · {presets.length}</button>
+      </div>}
+      {!presetView && <div className="vtc-explorer-actions">
+        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>加载文件</button>
+        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>加载目录</button>
+      </div>}
+      {presetView ? <div className="vtc-catalog-filters">
+        <button aria-pressed={!state.presetFolder} onClick={() => controller.patch({ presetFolder: '' })}>
+          全部预设<small>{presets.length}</small></button>
+        <div className="vtc-filter-divider"/>
+        {catalogFolders}
+      </div> : <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
+        onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
+        <button title="仅显示已加载的指令，重启保留。移除不影响原文件" aria-pressed={!filter?.folder}
+          onClick={() => controller.patch({ catalogFilter: undefined })}>全部已加载<small>{index?.opened}</small></button>
+        {!!folders.size && <div className="vtc-filter-divider"/>}
+        {catalogFolders}
+      </div>}
     </div>
-    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
+    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => (!menu.vtcNode || item.id !== 'bin-settings') && (item.id !== 'bin-edit' || menu.edit)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
 }
 
-function suggestedCommandId(commands: Record<string, any>[]) {
-  const used = new Set(commands.map(command => command.command_id));
-  let index = 1;
-  while (used.has('TC_' + String(index).padStart(3, '0'))) index++;
-  return 'TC_' + String(index).padStart(3, '0');
-}
 function suggestCloneId(commandId: string, commands: Record<string, any>[]) {
   const used = new Set(commands.map(command => command.command_id));
   let suffix = 1, candidate = commandId + '_COPY';

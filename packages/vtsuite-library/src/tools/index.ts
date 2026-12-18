@@ -1,3 +1,4 @@
+import { createSearchMatcher } from '../search/matcher.js';
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { CatalogService } from '../catalog/catalog.js';
 import { ProjectService } from '../catalog/project.js';
@@ -15,7 +16,7 @@ const resourceId = string('当前型号上下文、用户提供或搜索结果�
 const metadata = {
   displayName: string('可选显示名称；空字符串清除。'),
   category: string('可选资料分类；空字符串清除。'),
-  resourceKind: { type: 'string' as const, enum: [...RESOURCE_KINDS], description: '资料用途：tc_protocol遥控协议、tm_protocol遥测协议、command_library指令库BIN、unspecified未分类。旧记录不根据扩展名自动分类。' },
+  resourceKind: { type: 'string' as const, enum: [...RESOURCE_KINDS], description: '资料用途：tc_protocol遥控协议、tm_protocol遥测协议、command_library指令库BIN、test_specification测试细则、unspecified未分类。旧记录不根据扩展名自动分类。' },
   tags: { type: 'array' as const, items: { type: 'string' as const }, description: '最多 32 个标签；空数组清除。' },
 };
 const concurrentReads = new Set(['model_list', 'source_list', 'resource_search', 'resource_read']);
@@ -61,8 +62,8 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
       const m = await catalog.create(args, signal); return { status: 'OK', ...m, modelId: m.id };
     }),
     tool('model_list', '列出或按名称、编码、说明查找型号及登记来源数量。', { query: string('可选查询词。') }, async (args, signal) => {
-      const query = text(args.query, 'query').toLocaleLowerCase(), data = await catalog.load(signal);
-      return { status: 'OK', models: data.models.filter(m => [m.name, m.code, m.description].some(v => v.toLocaleLowerCase().includes(query))).map(m => ({ ...m, modelId: m.id, sourceCount: data.sources.filter(s => s.modelId === m.id).length })) };
+      const matches = createSearchMatcher(text(args.query, 'query')), data = await catalog.load(signal);
+      return { status: 'OK', models: data.models.filter(m => matches([m.name, m.code, m.description])).map(m => ({ ...m, modelId: m.id, sourceCount: data.sources.filter(s => s.modelId === m.id).length })) };
     }),
     tool('model_update', '修改型号名称、编码或说明，内部 modelId 保持稳定。', { modelId, name: string('新的型号名称。'), code: string('新的型号编码。'), description: string('新的说明。') }, async (args, signal) => {
       const m = await catalog.updateModel(args, signal); return { status: 'OK', ...m, modelId: m.id };

@@ -1,3 +1,7 @@
+- id: vtsuite-testing-ui
+  disabled: true
+- id: vtsuite-testing
+  disabled: true
 - id: vtsuite-library
   disabled: true
 - id: vtsuite-runtime-host

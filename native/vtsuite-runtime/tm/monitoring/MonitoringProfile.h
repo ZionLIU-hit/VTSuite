@@ -104,6 +104,7 @@ struct MonitoringRule
     QVector<MonitoringCriterion> assertionCriteria;
     MonitoringTiming timing;
     MonitoringBoundaryTiming legacyStartTiming, legacyEndTiming;
+    QJsonObject report; // Presentation preferences only, never consulted by the evaluator.
 };
 
 QString monitoringRuleUsage(const MonitoringRule& rule);

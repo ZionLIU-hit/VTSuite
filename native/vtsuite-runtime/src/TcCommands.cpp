@@ -1,20 +1,31 @@
+#include "core/SearchMatcher.h"
 #include "RpcPageBudget.h"
 #include "TcService.h"
+#include "TcCommandControl.h"
+#include "VtcBinPolicy.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include "presentation/CommandParameterPresentation.h"
 #include <QCryptographicHash>
+#include <QDate>
 #include <QFileInfo>
 #include <QFile>
 #include <QDir>
 #include <QHash>
+#include <QJsonDocument>
+#include <QSet>
 namespace vtsuite {
 namespace {
+void checkBinDirectory(const QString& path) {
+  const QFileInfo info(path);
+  require(!info.isSymLink() && !info.isJunction() && (!info.exists() || info.isDir()),
+      "BIN_SAVE_FAILED", "指令目录不可用或存在重定向。");
+}
 QString generatedPath(const QDir& directory, const QString& name, const QString& digest,
-    const QByteArray& bytes, QHash<QString, QByteArray>& planned) {
+    const QByteArray& bytes, QHash<QString, QByteArray>& planned, const QString& bindingTag) {
   const int filenameBudget = 259 - QDir::toNativeSeparators(directory.absolutePath()).size() - 1;
   for (const int length : {10, 16, 24, 32, 64}) {
-    const auto suffix = "_" + digest.left(length) + ".bin";
+    const auto suffix = bindingTag + "_" + digest.left(length) + ".bin";
     const int stemBudget = qMin(80, filenameBudget - suffix.size());
     if (stemBudget < 2) break;
     const auto file = directory.filePath(vtc::ArtifactService::safeBinaryStem(name, stemBudget) + suffix);
@@ -39,7 +50,21 @@ QJsonObject withProtocolRemarks(QJsonObject decoded, const ProtocolDocument& doc
   for (int i = 0; i < matches.size(); ++i) {
     auto match = matches[i].toObject(); const auto id = match.value("command_id").toString();
     const auto definition = std::find_if(document.commands.begin(), document.commands.end(), [&](const auto& c) { return c.commandId == id; });
-    if (definition != document.commands.end()) match["remark"] = definition->description;
+    if (definition != document.commands.end()) {
+      match["remark"] = definition->description;
+      // Dedicated ZLQ generators share the normal command shape. Carry their
+      // declared identity with each candidate instead of inferring it from HEX.
+      const bool injection = definition->metadata.value("parameter_injection").toBool();
+      const bool replacement = definition->metadata.value("telemetry_replacement").toBool();
+      if (injection || replacement) {
+        match["specialKind"] = injection ? "parameter_injection" : "telemetry_replacement";
+        const bool even = definition->metadata.value("pad_payload_to_even").toBool();
+        if (injection == replacement || definition->packetFormat != "zlq"
+            || definition->fixedLength || (definition->autoReserve && !even))
+          match["specialLayoutUnsupported"] = true;
+        if (even) match["specialPadByte"] = double(definition->fillByte);
+      }
+    }
     auto fields = match.value("fields").toArray(); QJsonArray businessRows; QList<vtc::CommandParameterRow> clipboardRows;
     for (int j = 0; j < fields.size(); ++j) {
       auto field = fields[j].toObject(); const int index = field.value("field_index").toInt(-1);
@@ -104,13 +129,37 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
   require(offset >= 0 && length > 0 && length <= 16384 && offset <= r.encoded.size(), "INVALID_RANGE", "HEX 范围无效。");
   QJsonArray segments;
   for (const auto& s : r.segments) if (s.offset < offset + length && s.offset + s.length > offset) segments.append(QJsonObject{{"name", s.name}, {"role", s.role}, {"fieldIndex", s.fieldIndex}, {"offset", s.offset}, {"length", s.length}});
-  QJsonArray checksums; for (const auto& c : r.fieldChecksums) checksums.append(QJsonObject{{"fieldIndex", c.fieldIndex}, {"algorithm", c.algorithm}, {"value", double(c.value)}, {"valid", true}});
-  return {{"status", "OK"}, {"commandId", r.commandId}, {"protocolResourceId", doc.resourceId}, {"protocolVersion", doc.version}, {"targetType", r.targetType}, {"target", r.target},
+  // Keep lengths independent of HEX pagination without repeating field names or rules.
+  // Above 1024 automatic lengths, return those intersecting the requested page only.
+  QJsonObject lengths;
+  QSet<int> pageFields;
+  if (r.fieldLengths.size() > 1024)
+    for (const auto& s : segments) pageFields.insert(s.toObject().value("fieldIndex").toInt());
+  for (const auto& entry : r.fieldLengths) {
+    const auto item = entry.toObject();
+    const int index = item.value("field_index").toInt(-1);
+    if (index >= 0 && (r.fieldLengths.size() <= 1024 || pageFields.contains(index)))
+      lengths.insert(QString::number(index), item.value("value"));
+  }
+  QJsonArray checksums; for (const auto& c : r.fieldChecksums) checksums.append(QJsonObject{{"fieldIndex", c.fieldIndex}, {"algorithm", c.algorithm}, {"value", double(c.value)}, {"valid", c.algorithm != "unconfigured"}});
+  QJsonObject result{{"status", "OK"}, {"commandId", r.commandId}, {"protocolResourceId", doc.resourceId}, {"protocolVersion", doc.version}, {"targetType", r.targetType}, {"target", r.target},
     {"transport", interfaceConfiguration(doc.modelId, r.targetType)}, {"payloadSemantics", "command_payload"}, {"hex", vtc::CommandEncoder::hex(r.encoded.mid(offset, length))}, {"byteOffset", offset}, {"bytesReturned", qMin(length, int(r.encoded.size()) - offset)}, {"totalBytes", r.encoded.size()},
     {"payloadHash", QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex())}, {"checksumKnown", r.checksumKnown}, {"checksumValid", r.checksumValid},
     {"sendabilityKnown", r.sendabilityKnown}, {"sendable", r.sendable},
     {"sendabilityMessage", r.sendabilityMessage},
-    {"fieldChecksums", checksums}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
+    {"fieldChecksums", checksums}, {"fieldLengths", lengths}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
+  for (const auto& command : doc.commands) {
+    if (command.commandId != r.commandId) continue;
+    const auto control = command.metadata.value("sunwise_control").toObject();
+    if (!control.isEmpty()) {
+      result["vtcControl"] = control;
+      result["vtcNode"] = control.value("node");
+      result["target"] = control.value("node");
+      result.remove("transport"); // The ordinary standard endpoint is not the node's route.
+    }
+    break;
+  }
+  return result;
 }
 QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryCommand>& generated, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType, const QJsonObject& saveTo) {
   const bool namedSave = !saveTo.isEmpty();
@@ -123,10 +172,16 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
   activate(m, doc); QList<vtc::ArtifactService::BinaryInput> inputs;
   const auto& context = m.catalog.binaryContext();
   const bool modelOutput = !namedSave && !scope.rootPath.isEmpty();
-  require(!modelOutput || (!context.modelCommands().isEmpty() && QFileInfo(scope.rootPath).isDir() && !QFileInfo(scope.rootPath).isSymLink()),
+  require(!modelOutput || (!context.modelCommands().isEmpty() && QFileInfo(scope.rootPath).isDir() && !QFileInfo(scope.rootPath).isSymLink() && !QFileInfo(scope.rootPath).isJunction()),
       "BIN_SAVE_FAILED", "型号主目录不可用，请在型号库检查主文件夹。");
-  const QDir outputDirectory(modelOutput ? context.modelCommands() : QDir(context.binRoot()).filePath("指令"));
-  if (!namedSave) require(!QFileInfo(outputDirectory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
+  QDir outputDirectory(modelOutput ? context.modelCommands() : QDir(context.binRoot()).filePath("指令"));
+  if (!namedSave) checkBinDirectory(outputDirectory.absolutePath());
+  if (modelOutput) {
+    outputDirectory.setPath(outputDirectory.filePath("独立指令"));
+    checkBinDirectory(outputDirectory.absolutePath());
+    outputDirectory.setPath(outputDirectory.filePath(QDate::currentDate().toString(Qt::ISODate)));
+    checkBinDirectory(outputDirectory.absolutePath());
+  }
   QHash<QString, QByteArray> planned;
   for (const auto& g : generated) {
     vtc::PreviewResult encoded;
@@ -142,18 +197,72 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     require(!r.sendabilityKnown || r.sendable, "COMMAND_NOT_SENDABLE",
         r.sendabilityMessage.isEmpty() ? QStringLiteral("Native 校验未证明此包可发送。") : r.sendabilityMessage);
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
+    // Bind an interface by model-local ID, never by address or by packet bytes.
+    const auto defaultId = c->metadata.value("default_interface_id").toString().trimmed();
     if (!namedSave) {
       input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
       const QDir directory(c->targetType == "dynamics" ? outputDirectory.filePath("动力学") : outputDirectory.absolutePath());
-      require(!QFileInfo(directory.absolutePath()).isSymLink(), "BIN_SAVE_FAILED", "指令目录不能重定向。");
-      input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned);
+      checkBinDirectory(directory.absolutePath());
+      // A shared filename would also share the workset binding when different
+      // controls happen to have identical data and display names.
+      QString bindingTag;
+      if (c->metadata.contains("sunwise_control")) {
+        const auto key = QJsonDocument(c->metadata.value("sunwise_control").toObject()).toJson(QJsonDocument::Compact);
+        bindingTag = "_" + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(10));
+      }
+      // Equal bytes generated for two interfaces must remain separate workset entries.
+      if (!defaultId.isEmpty())
+        bindingTag += "_i" + QString::fromLatin1(QCryptographicHash::hash(defaultId.toUtf8(), QCryptographicHash::Sha256).toHex().left(12));
+      input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned, bindingTag);
       input.saveInModelCommands = modelOutput;
     }
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};
+    if (c->metadata.contains("sunwise_control"))
+      input.metadata["sunwise_control"] = c->metadata.value("sunwise_control");
+    if (!defaultId.isEmpty()) input.metadata["default_interface_id"] = defaultId;
     inputs.append(input);
   }
   require(!inputs.isEmpty(), "NOTHING_TO_GENERATE", "没有可生成的物理指令。");
   vtc::ArtifactService artifacts(&m.catalog, m.catalogPath); QJsonArray result; QString error;
+  const bool single = namedSave && sourceType == "command";
+  QJsonObject identity;
+  auto bindGeneratedBin = [&](const vtc::ArtifactService::BinaryInput& input) {
+    const auto control = input.metadata.value("sunwise_control").toObject();
+    const auto defaultId = input.metadata.value("default_interface_id").toString();
+    if (!single && control.isEmpty() && defaultId.isEmpty()) return;
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex());
+    QJsonObject metadata{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"},
+        {"catalogHash", hash},
+        {"sourceCommandId", input.sourceCommandId}, {"commandCode", input.sourceCommandId},
+        {"commandName", input.name}, {"category", input.category}};
+    if (single) {
+      metadata["sourceProtocolResourceId"] = doc.resourceId;
+      metadata["sourceProtocolVersion"] = doc.version;
+      for (auto it = identity.constBegin(); it != identity.constEnd(); ++it) metadata[it.key()] = it.value();
+    }
+    if (!control.isEmpty()) {
+      metadata["vtcControl"] = control;
+      metadata["vtcNode"] = control.value("node");
+    }
+    if (!defaultId.isEmpty()) metadata["defaultInterfaceId"] = defaultId;
+    // Retain parameter provenance for ordinary single-scene generation as
+    // well as the dedicated composer, never deriving it from the raw bytes.
+    QJsonObject snapshot;
+    if (control.value("unit_id").toInt() == 1 && input.bytes.size() == 276)
+      snapshot = singleSceneSnapshot(doc, input.sourceCommandId, input.metadata.value("parameters").toObject(), hash);
+    // Workset IDs are relative to a source. Index all registered aliases for
+    // this output so the generated data cannot lose its binding on reopen.
+    for (const auto& value : scope.sources) {
+      const auto source = value.toObject();
+      if (source.value("type") != "directory" || (source.value("resourceKind") != "command_library"
+          && (!namedSave || source.value("id") != outputSource))) continue;
+      const auto path = QDir(source.value("absolutePath").toString()).relativeFilePath(input.outputPath);
+      if (path == ".." || path.startsWith("../") || QDir::isAbsolutePath(path)) continue;
+      const auto rid = ResourceScope::id(source.value("id").toString(), path);
+      putState(m.id, "bin-meta:" + rid, metadata);
+      if (!snapshot.isEmpty()) putState(m.id, "scene-snapshot:" + rid, snapshot);
+    }
+  };
   if (namedSave) {
     const QFileInfo chosen(relative); const auto parent = chosen.path();
     for (int i = 0; i < inputs.size(); ++i) {
@@ -161,12 +270,62 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       inputs[i].outputPath = scope.destination(outputSource, parent == "." ? filename : parent + "/" + filename);
       require(!QFileInfo::exists(inputs[i].outputPath), "RESOURCE_EXISTS", "同名 BIN 已存在，请修改文件名；不会覆盖原文件。");
     }
+    // Validate the finished command before committing any bytes. A per-instance
+    // interface is applied to the copy only, never to the source definition.
+    if (single) {
+      require(inputs.size() == 1 && (!saveTo.contains("catalog") || saveTo.value("catalog").isObject()),
+              "INVALID_BIN_CATALOG", "单条指令的成品设置无效。");
+      auto& input = inputs.first();
+      const auto patch = saveTo.value("catalog").toObject();
+      identity = generatedIdentity(scope, patch, input.sourceCommandId, input.name, input.category, input.outputPath);
+      const auto control = input.metadata.value("sunwise_control").toObject();
+      QJsonObject meta{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"}};
+      if (!control.isEmpty()) {
+        meta["vtcNode"] = control.value("node");
+        meta["vtcControl"] = control;
+      }
+      assignCommandControl(meta, patch);
+      if (meta.contains("vtcControlOverride")) identity["vtcControlOverride"] = meta.value("vtcControlOverride");
+      else if (control.isEmpty() && meta.contains("vtcControl")) identity["vtcControl"] = meta.value("vtcControl");
+      if (patch.contains("defaultInterfaceId")) {
+        require(patch.value("defaultInterfaceId").isString(), "INVALID_INTERFACE", "默认接口标识无效。");
+        const auto route = patch.value("defaultInterfaceId").toString();
+        if (route.isEmpty()) input.metadata.remove("default_interface_id");
+        else {
+          validateEditInterface(m.id, meta, input.bytes, route, patch.value("interfaceRevision").toString());
+          input.metadata["default_interface_id"] = route;
+        }
+      }
+    }
     RequestGuard::checkpoint(); require(artifacts.exportBinaryCopies(inputs, &error), "BIN_SAVE_FAILED", error);
-    for (const auto& input : inputs) result.append(QJsonObject{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath}, {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version}, {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")}, {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()}, {"saved", true}});
+    for (const auto& input : inputs) bindGeneratedBin(input);
+    for (const auto& input : inputs) {
+      QJsonObject row{{"name", QFileInfo(input.outputPath).fileName()}, {"path", input.outputPath},
+          {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version},
+          {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")},
+          {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()},
+          {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex())}, {"saved", true}};
+      if (single) {
+        row["commandCode"] = identity.value("commandCode");
+        row["generatedSourceId"] = outputSource;
+        row["generatedRelativePath"] = QDir::fromNativeSeparators(relative);
+      }
+      if (input.metadata.contains("default_interface_id")) row["default_interface_id"] = input.metadata.value("default_interface_id");
+      result.append(row);
+    }
     event(scope, "tc.bin.saved", "OK", "BIN 已按指定名称保存，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
     return result;
   }
   RequestGuard::checkpoint(); require(artifacts.createBinaryBatch(inputs, &result, &error), "ARTIFACT_CREATE_FAILED", error);
+  for (const auto& input : inputs) bindGeneratedBin(input);
+  for (int i = 0; i < result.size(); ++i) {
+    auto row = result.at(i).toObject();
+    const auto metadata = row.value("metadata").toObject();
+    if (metadata.contains("default_interface_id")) {
+      row["default_interface_id"] = metadata.value("default_interface_id");
+      result[i] = row;
+    }
+  }
   event(scope, "tc.command.generated", "OK", "已生成独立 BIN 产物，尚未发送。", {{"count", result.size()}, {"resourceRef", doc.resourceId}});
   return result;
 }
@@ -214,11 +373,24 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     return {{"status", "OK"}, {"protocolResourceId", doc.resourceId}, {"commandId", commandId}, {"values", values}, {"bindings", valueBindings(values)}};
   }
   if (method == "tc.command.list" || method == "tc.command.search") {
-    const auto query = p.value("query").toString(); const auto category = p.value("category").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
+    const SearchMatcher matches(p.value("query").toString()); const auto category = p.value("category").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
     require(offset >= 0 && limit >= 1 && limit <= 200, "INVALID_ARGUMENT", "指令分页参数无效。");
     QJsonArray items; int total = 0;
     const auto generator = p.value("generatorType").toString();
-    for (const auto& c : doc.commands) if ((query.isEmpty() || (c.commandId + c.name + c.description).contains(query, Qt::CaseInsensitive)) && (category.isEmpty() || category == c.category) && (generator.isEmpty() || generator == c.generatorType)) { if (total >= offset && items.size() < limit) items.append(vtc::ProtocolService::summary(c)); ++total; }
+    for (const auto& c : doc.commands) {
+      if ((!category.isEmpty() && category != c.category) || (!generator.isEmpty() && generator != c.generatorType)) continue;
+      const auto node = c.metadata.value("sunwise_control").toObject().value("node");
+      if (!matches({c.commandId, c.name, c.description, c.category.isEmpty() ? QStringLiteral("未分类") : c.category,
+                    node.isString() ? vtcSearchAlias(c.commandId, true) : QString(),
+                    node.isString() ? vtcSearchAlias(c.commandId) : QString()})) continue;
+      if (total++ >= offset && items.size() < limit) {
+        auto summary = vtc::ProtocolService::summary(c);
+        if (node.isString()) summary["vtcNode"] = node;
+        const auto defaultId = c.metadata.value("default_interface_id").toString().trimmed();
+        if (!defaultId.isEmpty()) summary["defaultInterfaceId"] = defaultId;
+        items.append(summary);
+      }
+    }
     return {{"status", "OK"}, {"commands", items}, {"total", total}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"protocolVersion", doc.version}};
   }
   if (method == "tc.command.describe") {
@@ -229,12 +401,15 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
     QJsonObject result{{"status","OK"},{"definition",definition},{"fieldIndices",QJsonArray{}},{"initialValues",QJsonObject{}},
       {"fieldOffset",offset},{"fieldCount",fields.size()},{"protocolVersion",doc.version},{"protocolResourceId",doc.resourceId}};
     RpcPageBudget budget(result);QJsonArray page,indices,counted;QJsonObject initialValues;
-    int matched=0;bool full=false;const auto query=p.value("fieldQuery").toString();
+    int matched=0;bool full=false;const SearchMatcher matches(p.value("fieldQuery").toString());
     for(int i=0;i<fields.size();++i){
       const auto field=fields[i].toObject();
-      if(!query.isEmpty()&&!(field.value("name").toString()+field.value("remark").toString()+field.value("unit").toString()+QString::number(i+1)).contains(query,Qt::CaseInsensitive))continue;
+      if (!matches.empty() && !matches({field.value("name").toString(), field.value("remark").toString(),
+                                        field.value("unit").toString(), QString::number(i + 1)})) continue;
       if(matched++<offset||full||page.size()>=limit)continue;
-      const auto value=vtc::resolvedInputValue(c->fields[i]);
+      auto value=vtc::resolvedInputValue(c->fields[i]);
+      if (c->packetFormat == "sunwise_control" && (value.isNull() || value.isUndefined() || (value.isString() && value.toString().isEmpty())))
+        value = c->fields[i].metadata.value("xlsx_initial_value");
       QJsonObject row{{"field",field},{"index",i}};
       if(!value.isUndefined())row["initial"]=QJsonObject{{c->fields[i].name,value}};
       if(!budget.append(counted,row)){full=true;continue;}

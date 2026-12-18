@@ -1,26 +1,534 @@
+#include "core/SearchMatcher.h"
 #include "RpcPageBudget.h"
 #include "TcService.h"
+#include "RequestGuard.h"
+#include "VtcBinPolicy.h"
 #include "RuntimeError.h"
 #include "core/BinSettingsStore.h"
 #include "core/CommandSetService.h"
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QUuid>
 #include <QJsonDocument>
+#include <QMap>
+#include <QRegularExpression>
+#include <QSqlQuery>
+#include <QSqlError>
+#include <algorithm>
+#include <utility>
+#include <tuple>
 namespace vtsuite {
+namespace {
+using BinIndex = QHash<QString, QJsonObject>;
+const QSet<QString> controlNodes{"VXWORK", "VXWORKBB", "VXWORKB", "VXWORKC"};
+
+// Legacy VTC libraries used numbered folders and a shortened resource id.
+// Project both versions into the same folder without moving existing BINs.
+QString bFolder(QString path, const QJsonObject& meta = {}) {
+  static const QRegularExpression old(QStringLiteral("/下拉框指令(?:/[0-9]+[-–—][0-9]+)?$"));
+  if (meta.value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_") || isVtcControlBinPath(path)) path.replace(old, QStringLiteral("/B令"));
+  return path;
+}
+// The first workbook column is a stable row key. The user-facing code can
+// repeat across rows, so never use it for ordering or resource identity.
+QString bSerial(const QJsonObject& meta) {
+  if (!meta.contains("vtcNode") || meta.contains("sourceProtocolResourceId")) return {};
+  static const QRegularExpression pattern(QStringLiteral("^SW_XLSX_MENU_([0-9]+)$"));
+  const auto match = pattern.match(meta.value("sourceCommandId").toString());
+  return match.hasMatch() ? meta.value("bNumber").toString(match.captured(1)) : QString{};
+}
+
+QString bCommandCode(const QString& description, const QString& serial) {
+  static const QRegularExpression pattern(QStringLiteral("(?<![A-Za-z0-9_])([A-Za-z][Zz][0-9]{1,12})(?![A-Za-z0-9_])"));
+  const auto text = description.trimmed();
+  auto matches = pattern.globalMatch(text);
+  if (!matches.hasNext()) return serial;
+  const auto match = matches.next();
+  if (matches.hasNext() || (match.capturedStart() != 0 && match.capturedEnd() != text.size())) return serial;
+  return match.captured(1).toUpper();
+}
+
+QJsonObject bMetadata(QJsonObject meta) {
+  const auto serial = bSerial(meta);
+  const auto id = meta.value("sourceCommandId").toString();
+  if (!meta.contains("vtcNode") || meta.contains("sourceProtocolResourceId") || !id.startsWith("SW_")) return meta;
+  // A workbook serial and a legacy SW_ key are source identities, not display codes.
+  // Keep the original name for subsequent reads/edits and import conflict detection.
+  const auto name = meta.value("commandName").toString().trimmed();
+  const auto original = meta.value("vtcOriginalName").toString(meta.value("editBaseName").toString(name));
+  static const QRegularExpression prefix(QStringLiteral("^([Bb][Zz][0-9]{1,12})(?![0-9])[\\s_—–－-]*"));
+  const auto match = prefix.match(original);
+  const auto named = match.captured(1).toUpper();
+  auto code = named;
+  if (!serial.isEmpty()) {
+    meta["category"] = "B令";
+    const auto explicitCode = bCommandCode(meta.value("bDescription").toString(), {});
+    code = explicitCode.isEmpty() ? (named.isEmpty() ? serial : named) : explicitCode;
+  }
+  if (!code.isEmpty()) meta["commandCode"] = code;
+  if (match.hasMatch() && code == named) {
+    meta["vtcOriginalName"] = original;
+    const auto remainder = name.mid(match.capturedEnd()).trimmed();
+    if (name == original && !remainder.isEmpty()) meta["commandName"] = remainder;
+  }
+  return meta;
+}
+
+// Metadata is scoped to the model. Only rows resolved against the current
+// resource scope may be exposed to the client.
+BinIndex binIndex(QSqlDatabase db, const QString& modelId) {
+  QSqlQuery records(db);
+  records.prepare("SELECT key,body FROM tc_state WHERE modelId=? AND key GLOB 'bin-meta:*'");
+  records.addBindValue(modelId);
+  require(records.exec(), "STATE_STORE_ERROR", records.lastError().text());
+  BinIndex index;
+  while (records.next()) index.insert(records.value(0).toString().mid(9),
+      bMetadata(QJsonDocument::fromJson(records.value(1).toByteArray()).object()));
+  // A generated BIN may have both a directory-relative ID and an explicit
+  // file registration. Prefer the current file record when checking numbers.
+  QHash<QString, QJsonObject> registered;
+  for (auto it = index.cbegin(); it != index.cend(); ++it) {
+    const auto tag = it->value("generatedIdentityId").toString();
+    if (!tag.isEmpty() && it->value("registeredCopy").toBool()) registered.insert(tag, it.value());
+  }
+  if (!registered.isEmpty()) for (auto it = index.begin(); it != index.end(); ++it) {
+    const auto tag = it->value("generatedIdentityId").toString();
+    const auto found = registered.constFind(tag);
+    if (found != registered.cend() && !it->value("registeredCopy").toBool())
+      for (const auto key : {"commandCode", "commandName", "category", "defaultInterfaceId"})
+        (*it)[key] = found->value(key);
+  }
+  return index;
+}
+
+
+QJsonObject vtcBinding(const QString& key, const QJsonObject& entry, QSet<QString>& seen, bool workbook) {
+  static const QRegularExpression sha256(QStringLiteral("^[a-fA-F0-9]{64}$"));
+  static const QRegularExpression identifier(QStringLiteral("^[A-Za-z0-9_-]{1,160}$"));
+  const auto binding = entry.value("main_control_binding").toObject();
+  const auto control = binding.value("sunwise_control").toObject();
+  const auto node = control.value("node").toString();
+  const auto id = entry.value("resource_id").toString();
+  const auto hash = binding.value("sha256").toString().toLower();
+  const auto name = binding.value("name").toString().trimmed();
+  require(entry.value("target_type") == "standard" && entry.value("binary_payload_semantics") == "command_payload"
+          && identifier.match(id).hasMatch() && !seen.contains(id) && !name.isEmpty() && name.size() <= 160
+          && sha256.match(hash).hasMatch() && controlNodes.contains(node)
+          && control.value("function_id").toInt(-1) >= 0 && control.value("interface_id").toInt(-1) >= 0
+          && control.value("unit_id").toInt(-1) >= 0,
+          "VTC_INDEX_INVALID", "请核对 VTC 主控索引、源编号及绑定信息：" + key);
+  seen.insert(id);
+  auto category = QFileInfo(key).path();
+  if (category == ".") category.clear();
+  const auto code = id.size() > 17 ? "SW_" + id.right(8) : id;
+  QJsonObject meta{
+    {"commandName", name}, {"commandCode", code}, {"sourceCommandId", id},
+    {"category", category}, {"catalogHash", hash}, {"targetType", "standard"},
+    {"payloadSemantics", "command_payload"}, {"vtcNode", node}, {"vtcControl", control}};
+  if (id.startsWith("SW_XLSX_MENU_")) {
+    const auto number = binding.value("b_number").toString();
+    if (!number.isEmpty()) {
+      static const QRegularExpression digits(QStringLiteral("^[0-9]{1,12}$"));
+      require(digits.match(number).hasMatch() && id == "SW_XLSX_MENU_" + number.rightJustified(4, '0'),
+              "VTC_INDEX_INVALID", "B 令编号与索引不一致。");
+      meta["bNumber"] = number;
+    }
+    meta["bDescription"] = binding.value("description").toString().left(256);
+    if (workbook) meta["bWorkbook"] = true;
+  }
+  return bMetadata(meta);
+}
+
+// The Host has verified each original BIN against the manifest before publishing
+// the directory. Opening it reads only the sidecar and the registered file list.
+// Bind via actual enumerated paths, never by following a path from the JSON.
+BinIndex vtcControlMetadata(const ResourceScope& scope, const QString& directory,
+                            const QString& source, const QString& relative, const QJsonArray& files) {
+  if (!isVtcControlBinPath(QFileInfo(directory).fileName())) return {};
+  const auto settingsId = ResourceScope::id(source, relative.isEmpty() ? "bin-settings.json" : relative + "/bin-settings.json");
+  const auto manifest = QJsonDocument::fromJson(readBounded(scope.resolveKind(settingsId, "command_library"),
+                                                           32LL * 1024 * 1024)).object();
+  const auto bins = manifest.value("bins").toObject();
+  require(manifest.value("schema_version") == "1.0" && !bins.isEmpty() && bins.size() == files.size(),
+          "VTC_INDEX_INVALID", "VTC 指令索引版本或文件数量不匹配。");
+  const QDir root(directory);
+  BinIndex index;
+  QSet<QString> seen;
+  for (const auto& value : files) {
+    RequestGuard::checkpoint();
+    const auto row = value.toObject();
+    const auto key = root.relativeFilePath(row.value("path").toString());
+    const auto entry = bins.value(key).toObject();
+    index.insert(row.value("resourceId").toString(), vtcBinding(key, entry, seen, manifest.value("b_commands").toBool()));
+  }
+  return index;
+}
+
+
+// Reopening an unchanged import must not overwrite a working copy.
+QJsonObject mergedBinding(const QJsonObject& saved, const QJsonObject& imported) {
+  if (!saved.contains("editRevision") && !saved.contains("controlRevision")) return imported;
+  if (imported.isEmpty()) return saved;
+  auto result = saved;
+  if (saved.value("editBaseHash") != imported.value("catalogHash") ||
+      saved.value("sourceCommandId") != imported.value("sourceCommandId") ||
+      (saved.contains("editBinding") && saved.value("editBinding") != imported.value("vtcControl")) ||
+      (saved.contains("editBaseName") && saved.value("editBaseName") != imported.value("commandName")
+       && saved.value("editBaseName") != imported.value("vtcOriginalName")))
+    result["editConflict"] = true;
+  return result;
+}
+
+// Original VTC trees are registered in place, without the managed VTC-SW-*
+// prefix. Read each applicable sidecar at most once per call. Never open a
+// filename supplied by the manifest: only compare it with scoped BIN paths.
+class RegisteredVtc {
+public:
+  explicit RegisteredVtc(const ResourceScope& scope) : scope_(scope) {}
+
+  QJsonObject lookup(const QString& file) {
+    if (isVtcControlBinPath(file)) return {};
+    const auto leaf = QFileInfo(file).path();
+    if (!checked_.contains(leaf)) {
+      QJsonObject owner;
+      QString root;
+      for (const auto& v : scope_.sources) {
+        const auto source = v.toObject();
+        if (source.value("resourceKind") != "command_library" || source.value("type") != "directory") continue;
+        const auto candidate = QDir::cleanPath(QDir::fromNativeSeparators(source.value("absolutePath").toString()));
+        if ((root.isEmpty() || candidate.size() < root.size()) && file.startsWith(candidate + '/', Qt::CaseInsensitive)) {
+          owner = source;
+          root = candidate;
+        }
+      }
+      if (!root.isEmpty()) {
+        QString dir = leaf;
+        while (dir.size() >= root.size() && !checked_.contains(dir)) {
+          checked_.insert(dir);
+          const auto settings = dir + "/bin-settings.json";
+          if (QFileInfo::exists(settings)) {
+            const auto id = ResourceScope::id(owner.value("id").toString(), QDir(root).relativeFilePath(settings));
+            load(dir, scope_.resolveKind(id, "command_library"));
+          }
+          if (dir.size() == root.size()) break;
+          dir = QFileInfo(dir).path();
+        }
+      }
+    }
+    const auto key = file.toCaseFolded();
+    if (bindings_.contains(key)) return bindings_.value(key);
+    for (const auto& root : roots_)
+      if (key.startsWith(root)) return {{"vtcNode", "未绑定"}, {"vtcUnindexed", true}};
+    return {};
+  }
+
+  void apply(const QJsonArray& files, BinIndex& index) {
+    for (const auto& item : files) {
+      const auto row = item.toObject();
+      const auto fresh = lookup(row.value("path").toString());
+      if (!fresh.isEmpty()) {
+        const auto id = row.value("resourceId").toString();
+        index.insert(id, mergedBinding(index.value(id), fresh));
+      }
+    }
+  }
+
+private:
+  void load(const QString& dir, const QString& file) {
+    const auto bytes = readBounded(file, 32LL * 1024 * 1024);
+    const auto manifest = QJsonDocument::fromJson(bytes).object();
+    const auto bins = manifest.value("bins").toObject();
+    bool control = false;
+    for (auto it = bins.begin(); it != bins.end(); ++it)
+      if (it.value().toObject().value("main_control_binding").toObject().contains("sunwise_control")) {
+        control = true;
+        break;
+      }
+    if (!control) {
+      require(!bytes.contains("\"sunwise_control\""), "VTC_INDEX_INVALID", "无法识别 VTC 主控索引。");
+      return;
+    }
+    require(manifest.value("schema_version") == "1.0", "VTC_INDEX_INVALID", "VTC 主控索引版本不匹配。");
+    const auto prefix = dir.toCaseFolded() + '/';
+    roots_.append(prefix);
+    QSet<QString> seen;
+    for (auto it = bins.begin(); it != bins.end(); ++it) {
+      RequestGuard::checkpoint();
+      const auto key = QDir::fromNativeSeparators(it.key());
+      const auto entry = it.value().toObject();
+      if (!entry.contains("main_control_binding")) continue;
+      const auto path = prefix + key.toCaseFolded();
+      require(!key.isEmpty() && key == QDir::cleanPath(key) && !QDir::isAbsolutePath(key)
+          && !key.startsWith("../") && !key.contains(':') && !bindings_.contains(path),
+          "VTC_INDEX_INVALID", "主控索引中的相对路径无效或重复：" + key);
+      bindings_.insert(path, vtcBinding(key, entry, seen, false));
+    }
+  }
+
+  const ResourceScope& scope_;
+  QSet<QString> checked_;
+  QStringList roots_;
+  BinIndex bindings_;
+};
+
+QJsonObject withVtcPolicy(const QString& path, QJsonObject metadata) {
+  if (isVtcControlBinPath(path)) {
+    if (!metadata.contains("vtcNode")) metadata.insert("vtcNode", "未绑定");
+    metadata.insert("targetType", "standard");
+    metadata.insert("payloadSemantics", "command_payload");
+  }
+  return bMetadata(metadata);
+}
+
+bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatcher& matches) {
+  if (matches.empty()) return true;
+  const auto category = meta.value("category").toString();
+  const auto code = meta.value("commandCode").toString();
+  const auto source = meta.value("sourceCommandId").toString();
+  const bool indexed = meta.contains("vtcNode");
+  return matches({name, code, meta.value("commandName").toString(),
+                  category.isEmpty() ? QStringLiteral("未分类") : category, source, meta.value("bNumber").toString(),
+                  meta.value("bDescription").toString(), indexed ? vtcSearchAlias(code, true) : QString(),
+                  indexed ? vtcSearchAlias(source) : QString(), indexed ? vtcSearchAlias(source, true) : QString(),
+                  meta.value("vtcOriginalName").toString()});
+}
+
+// Workset ids are persisted across restarts. They are not proof of a current
+// registration. Ignore stale entries without dropping temporarily offline ids
+// or modifying the workset during a paged read.
+QString openedBin(const ResourceScope& scope, const QString& id) {
+  try {
+    const auto file = scope.resolveKind(id, "command_library");
+    return file.endsWith(".bin", Qt::CaseInsensitive) ? file : QString{};
+  } catch (const RuntimeError& error) {
+    if (error.code == "REQUEST_CANCELLED" || error.code == "REQUEST_TIMEOUT") throw;
+    return {};
+  }
+}
+
+void applyCatalogFields(QJsonObject& meta, const QJsonObject& patch) {
+  for (const auto key : {"commandCode", "commandName", "category"}) {
+    if (!patch.contains(key)) continue;
+    QString value = patch.value(key).toString().trimmed();
+    const bool code = QString::fromLatin1(key) == "commandCode";
+    if (code) value = value.toUpper();
+    const int maxLength = code ? 48 : QString::fromLatin1(key) == "category" ? 64 : 160;
+    require(patch.value(key).isString() && value.size() <= maxLength
+        && !value.contains(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")))
+        && (!code || !value.contains(QRegularExpression(QStringLiteral("\\s")))),
+        "INVALID_BIN_CATALOG", "成品编号不得含空格，编号、分类和名称分别最多 48、64、160 字符。");
+    if (value.isEmpty()) meta.remove(key);
+    else meta.insert(key, value);
+  }
+}
+
+void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& rid,
+                  const QString& file, const BinIndex& index, const ResourceScope& scope) {
+  applyCatalogFields(meta, patch);
+  const auto code = meta.value("commandCode").toString();
+  if (!code.isEmpty()) {
+    for (auto it = index.constBegin(); it != index.constEnd(); ++it) {
+      if (it.key() == rid || it.value().value("commandCode").toString().compare(code, Qt::CaseInsensitive) != 0) continue;
+      QString existing;
+      try { existing = scope.resolveKind(it.key(), "command_library"); }
+      catch (const RuntimeError&) { continue; } // Removed / unregistered.
+      if (existing.compare(file, Qt::CaseInsensitive) == 0) continue;
+      throw RuntimeError("BIN_CODE_CONFLICT", QStringLiteral("编号 %1 已用于 %2，请改用其他编号。")
+                          .arg(code, QFileInfo(existing).fileName()));
+    }
+  }
+  if (code.isEmpty() && !meta.contains("commandName") && !meta.contains("category") && !meta.contains("vtcControl")) {
+    meta.remove("catalogHash");
+    return;
+  }
+  const auto hash = meta.contains("editRevision") ? meta.value("catalogHash").toString() : fileVersion(file, 512LL * 1024 * 1024);
+  require(patch.value("reviewedHash").toString() == hash,
+      "RESOURCE_CHANGED", "请校验当前 BIN 并核对内容后再保存成品信息。");
+  meta["catalogHash"] = hash;
+  meta["lastVerifiedHash"] = hash;
+  meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+}
+}
+QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJsonObject& requested,
+    const QString& commandId, const QString& name, const QString& category, const QString& outputPath) const {
+  RegisteredVtc registered(scope);
+  requireOrdinaryBin(outputPath, registered.lookup(outputPath));
+  QJsonObject fields{{"commandName", name.left(160)}, {"category", category.left(64)}};
+  applyCatalogFields(fields, requested);
+  require(!fields.value("commandName").toString().isEmpty(), "INVALID_BIN_CATALOG", "请填写成品指令名称。");
+  const auto index = binIndex(events_.database(), scope.modelId);
+  const auto requestedCode = fields.value("commandCode").toString();
+  auto stem = commandId.toUpper().left(36).replace(QRegularExpression(QStringLiteral("[\\s\\x00-\\x1f\\x7f]+")), "_");
+  if (stem.isEmpty() || stem.startsWith("SW_")) stem = "TC";
+  QSet<QString> reserved;
+  for (auto it = index.cbegin(); it != index.cend(); ++it) {
+    const auto code = it->value("commandCode").toString().toUpper();
+    if (requestedCode.isEmpty()) {
+      if (code.startsWith(stem + '-')) reserved.insert(code);
+    } else if (code == requestedCode) {
+      QString existing;
+      try { existing = scope.resolveKind(it.key(), "command_library"); }
+      catch (const RuntimeError&) { continue; }
+      throw RuntimeError("BIN_CODE_CONFLICT", QStringLiteral("编号 %1 已用于 %2，请改用其他编号。")
+                         .arg(code, QFileInfo(existing).fileName()));
+    }
+  }
+  if (requestedCode.isEmpty()) {
+    int ordinal = 0;
+    QString candidate;
+    do { candidate = stem + '-' + QString::number(++ordinal).rightJustified(3, '0'); } while (reserved.contains(candidate));
+    fields["commandCode"] = candidate;
+  }
+  fields["generatedIdentityId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  return fields;
+}
+
 QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+  if (method.startsWith("tc.bin.edit.")) return editBin(method,p,scope,m);
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
   const auto rid = p.value("resourceId").toString();
+  RegisteredVtc registered(scope);
   if (method == "tc.bin.list") {
-    const auto all = scope.enumerate({"bin"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble()), {}, "command_library"); const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。"); QJsonArray result; int total = 0;
-    for (const auto& value : all) { auto row = value.toObject(); if (!query.isEmpty() && !row.value("name").toString().contains(query, Qt::CaseInsensitive)) continue; if (items.contains(row.value("resourceId"))) row["state"] = "OPENED"; if (total++ >= offset && result.size() < limit) result.append(row); }
-    return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
+    // folder is a display filter only. Never enumerate or stat the supplied path.
+    auto folder = p.value("folder").toString().replace('\\', '/');
+    const int folderOffset = p.value("folderOffset").toInt(0);
+    require((!p.contains("folder") || p.value("folder").isString())
+        && (folder.isEmpty() || QDir::isAbsolutePath(folder)) && folderOffset >= 0,
+        "INVALID_ARGUMENT", "指令目录筛选需要绝对路径及有效的分页位置。");
+    if (!folder.isEmpty() && !folder.endsWith('/')) folder.append('/');
+    const bool openedOnly = p.value("openedOnly").toBool();
+    const auto sourceId = p.value("sourceId").toString();
+    const auto deadline = qint64(p.value("deadlineUtcMs").toDouble());
+    auto all = openedOnly
+        ? scope.registeredFiles(items, {"bin"}, sourceId, deadline, "command_library")
+        : scope.enumerate({"bin"}, sourceId, deadline, {}, "command_library");
+    const SearchMatcher query(p.value("query").toString());
+    const auto category = p.value("category").toString();
+    const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
+    require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
+    auto index = binIndex(events_.database(), m.id);
+    registered.apply(all, index);
+    QHash<QString, int> hashes;
+    QSet<QString> groups;
+    QMap<QString, int> folders;
+    QMap<std::tuple<QString, QString, QString, bool>, int> routeCounts;
+    QSet<QString> opened, unmatched;
+    if (!openedOnly) for (const auto& item : items) unmatched.insert(item.toString());
+    for (const auto& value : all) {
+      const auto row = value.toObject();
+      const auto id = row.value("resourceId").toString();
+      if (openedOnly || unmatched.remove(id)) opened.insert(id);
+      ++folders[bFolder(QFileInfo(row.value("path").toString()).path(), index.value(id))];
+      const auto meta = index.value(id);
+      const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
+      if (!hash.isEmpty()) ++hashes[hash];
+      groups.insert(meta.value("category").toString());
+      // Count available route groups across the entire workset, before applying
+      // the folder, page and search filters. Never read payloads for this.
+      if (openedOnly && !meta.value("vtcUnindexed").toBool()) {
+        const auto target = meta.value("targetType").toString("standard");
+        const auto semantics = meta.value("payloadSemantics").toString("command_payload");
+        const auto node = meta.value("vtcNode").toString();
+        if ((target == "standard" || target == "dynamics")
+            && (semantics == "command_payload" || semantics == "full_datagram")
+            && (controlNodes.contains(node) || (!meta.contains("vtcNode") && !isVtcControlBinPath(row.value("path").toString()))))
+          ++routeCounts[{target, semantics, node, node.isEmpty() && target == "standard" && semantics == "command_payload"
+              && (meta.contains("vtcControl") || meta.contains("vtcControlOverride"))}];
+      }
+    }
+    // A later, more specific registration can change the id of an opened
+    // file. Match its resolved path only against the authorized enumeration.
+    if (!unmatched.isEmpty()) {
+      QSet<QString> paths;
+      for (const auto& id : std::as_const(unmatched)) {
+        const auto path = openedBin(scope, id);
+        if (!path.isEmpty()) paths.insert(path.toCaseFolded());
+      }
+      for (const auto& value : all) {
+        const auto row = value.toObject();
+        if (paths.contains(row.value("path").toString().toCaseFolded()))
+          opened.insert(row.value("resourceId").toString());
+      }
+    }
+    QStringList categories = groups.values(); categories.sort();
+    QJsonObject response{{"status", "OK"}, {"payloadsRead", 0}, {"categories", QJsonArray::fromStringList(categories)}};
+    response["openedTotal"] = opened.size();
+    response["catalogTotal"] = all.size();
+    if (openedOnly) {
+      QJsonArray routeGroups;
+      for (auto it = routeCounts.cbegin(); it != routeCounts.cend(); ++it) {
+        const auto& [target, semantics, node, hasControl] = it.key();
+        QJsonObject group{{"targetType", target}, {"payloadSemantics", semantics},
+                          {"node", node}, {"count", it.value()}};
+        if (hasControl) group["hasControl"] = true;
+        routeGroups.append(group);
+      }
+      response["routeGroups"] = routeGroups;
+    }
+    QJsonArray folderPage;
+    RpcPageBudget folderBudget({}, 160 * 1024);
+    int folderIndex = 0;
+    for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+      if (folderIndex++ < folderOffset) continue;
+      if (folderPage.size() >= 200 || !folderBudget.append(folderPage,
+          QJsonObject{{"path", it.key()}, {"count", it.value()}})) break;
+    }
+    response["folders"] = folderPage;
+    response["folderNextOffset"] = folderOffset < folders.size() - folderPage.size()
+      ? QJsonValue(folderOffset + folderPage.size()) : QJsonValue(QJsonValue::Null);
+    RpcPageBudget budget(response);
+    QJsonArray result;
+    int total = 0;
+    bool full = false;
+    if (folder.endsWith("/B令/") && (isVtcControlBinPath(folder) || std::any_of(all.constBegin(), all.constEnd(), [&](const auto& value) {
+      const auto row = value.toObject();
+      const auto meta = index.value(row.value("resourceId").toString());
+      return meta.value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_")
+          && bFolder(QFileInfo(row.value("path").toString()).path(), meta).compare(folder.chopped(1), Qt::CaseInsensitive) == 0;
+    }))) {
+      QMultiMap<qulonglong,QJsonValue> ordered;
+      for (const auto& v : std::as_const(all)) {
+        const auto row = v.toObject();
+        const auto id = row.value("resourceId").toString();
+        const auto meta = index.value(id);
+        if (bFolder(QFileInfo(row.value("path").toString()).path(), meta).compare(folder.chopped(1), Qt::CaseInsensitive) != 0) continue;
+        const auto serial = bSerial(meta);
+        ordered.insert((serial.isEmpty() ? meta.value("commandCode").toString() : serial).toULongLong(), v);
+      }
+      all = {};
+      for (const auto& v : std::as_const(ordered)) all.append(v);
+    }
+    for (const auto& value : all) {
+      auto row = value.toObject();
+      const auto id = row.value("resourceId").toString();
+      if (!folder.isEmpty() && !row.value("path").toString().startsWith(folder, Qt::CaseInsensitive)
+          && !(bFolder(QFileInfo(row.value("path").toString()).path(), index.value(id)) + "/").startsWith(folder, Qt::CaseInsensitive)) continue;
+      const auto meta = index.value(id);
+      if (!matchesBin(row.value("name").toString(), meta, query)) continue;
+      if (p.contains("category") && category != meta.value("category").toString()) continue;
+      const auto hash = meta.value("lastVerifiedHash").toString(meta.value("catalogHash").toString());
+      const int matches = hashes.value(hash);
+      if (p.value("duplicatesOnly").toBool() && matches < 2) continue;
+      if (total++ < offset || full || result.size() >= limit) continue;
+      if (opened.contains(id)) row["state"] = "OPENED";
+      if (meta.contains("editedSize")) row["size"] = meta.value("editedSize");
+      row["metadata"] = withVtcPolicy(row.value("path").toString(), meta);
+      row["sameContentCount"] = matches;
+      if (!budget.append(result, row)) full = true;
+    }
+    response["items"] = result;
+    response["total"] = total;
+    response["nextOffset"] = offset < total - result.size() ? QJsonValue(offset + result.size()) : QJsonValue(QJsonValue::Null);
+    return response;
   }
   if (method == "tc.bin.import") {
     const auto file = scope.resolveKind(rid, "command_library", true); const bool directory = QFileInfo(file).isDir();
+    requireOrdinaryBin(file, directory ? QJsonObject{} : registered.lookup(file));
     vtc::CommandSetService service; service.configure(&m.catalog, m.catalogPath, m.catalog.binaryContext().binRoot(), m.directory);
     vtc::CommandSetImportResult prepared; QString sourceVersion; bool container = false;
     if (directory) {
@@ -30,7 +538,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       require(total <= 64LL * 1024 * 1024, "IMPORT_SIZE_LIMIT", "一次复制导入的 BIN 总量不能超过 64 MiB；按需打开目录不受此复制限制。");
       QJsonObject versions; QStringList selectedFiles;
       for (const auto& value : files) {
-        const auto entry = value.toObject(); const auto fileId = entry.value("resourceId").toString(), actual = scope.resolve(fileId); const auto version = fileVersion(actual);
+        const auto entry = value.toObject(); const auto fileId = entry.value("resourceId").toString(), actual = scope.resolve(fileId); requireOrdinaryBin(actual, registered.lookup(actual));
+        const auto version = fileVersion(actual);
         versions[fileId] = version; selectedFiles.append(actual);
       }
       prepared = service.prepareImport(file, {}, selectedFiles); require(prepared.failed == 0, "BIN_IMPORT_FAILED", prepared.errors.join('\n'));
@@ -62,13 +571,16 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   }
   if(method=="tc.bin.workset.openBatch"){
     const auto rows=p.value("rows").toArray();
-    require(!rows.isEmpty()&&rows.size()<=100,"INVALID_ARGUMENT","批量加入工作集需要 1–100 个 BIN。");
+    const bool scene=p.value("scene").toBool();
+    require(!rows.isEmpty() && rows.size() <= (scene ? 1000 : 100),"INVALID_ARGUMENT","批量加入工作集数量无效。");
+    if(scene)require(scope.actor.value("kind")=="ui","MODEL_SCOPE_DENIED","请从动力学场景页面登记完整帧。");
     QList<QPair<QString,QJsonObject>> metadata;
     for(const auto& value:rows){
       const auto row=value.toObject();
       const auto id=row.value("resourceId").toString();
       const auto file=scope.resolveKind(id,"command_library");
       require(QFileInfo(file).suffix().compare("bin",Qt::CaseInsensitive)==0,"BIN_EXTENSION_REQUIRED","需要 BIN 文件。");
+      requireOrdinaryBin(file, registered.lookup(file));
       const auto target=row.value("targetType").toString();
       const auto semantics=row.value("payloadSemantics").toString();
       require(target.isEmpty()||target=="standard"||target=="dynamics","INVALID_TARGET_TYPE","BIN 目标无效。");
@@ -76,7 +588,41 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       if(!items.contains(id))items.append(id);
       const auto key="bin-meta:"+id;
       auto meta=getState(m.id,key);
+      if (row.contains("generatedAlias")) {
+        // Only trust the native record of the very same file. The host supplies
+        // the alias, not editable catalog fields or a transport binding.
+        const auto alias = row.value("generatedAlias").toString();
+        const auto original = getState(m.id, "bin-meta:" + alias);
+        require(!scene && !original.value("generatedIdentityId").toString().isEmpty() &&
+                scope.resolve(alias).compare(file, Qt::CaseInsensitive) == 0 &&
+                original.value("sourceCommandId") == row.value("sourceCommandId") &&
+                original.value("catalogHash") == fileVersion(file, 512LL * 1024 * 1024),
+                "RESOURCE_CHANGED", "成品指令或来源记录已变化，请重新核对。");
+        if (meta.value("generatedIdentityId") != original.value("generatedIdentityId")) {
+          meta = original;
+          meta["registeredCopy"] = true;
+          const auto snapshot = getState(m.id, "scene-snapshot:" + alias);
+          if (!snapshot.isEmpty()) metadata.append({"scene-snapshot:" + id, snapshot});
+        }
+      }
+      if(scene){
+        const auto name=row.value("name").toString();
+        require(semantics=="full_datagram" && !target.isEmpty() && !name.trimmed().isEmpty() && name.size()<=160,
+                "INVALID_SCENE","场景帧缺少指令名称或接口。");
+        const auto hash=fileVersion(file,65507);
+        require(hash==row.value("hash").toString() && QFileInfo(file).size()==row.value("size").toInt(),
+                "RESOURCE_CHANGED","场景帧已变化，请重新生成。");
+        require(meta.isEmpty() || (meta.value("catalogHash")==hash && meta.value("targetType")==target &&
+                meta.value("payloadSemantics")==semantics && meta.value("commandName")==name &&
+                meta.value("commandCode").toString().isEmpty() && meta.value("sourceCommandId").toString().isEmpty()),
+                "RESOURCE_CHANGED","已有场景帧的接口或元数据已变化，请另存场景。");
+        meta["sceneFrame"]=QJsonObject{{"number",int(metadata.size()+1)},{"total",int(rows.size())}};
+        meta["commandName"]=name;
+        meta["catalogHash"]=hash;
+        meta["category"]=target=="dynamics"?"动力学场景":"模拟源场景";
+      }
       if(!meta.contains("targetType")&&!target.isEmpty())meta["targetType"]=target;
+      if(!row.value("sourceCommandId").toString().isEmpty())meta["sourceCommandId"]=row.value("sourceCommandId").toString().left(160);
       if(!meta.contains("payloadSemantics"))meta["payloadSemantics"]=semantics;
       metadata.append({key,meta});
     }
@@ -91,6 +637,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   }
   if (method == "tc.bin.workset.openFile") {
     const auto file = scope.resolveKind(rid, "command_library"); require(QFileInfo(file).suffix().compare("bin", Qt::CaseInsensitive) == 0, "BIN_EXTENSION_REQUIRED", "需要 BIN 文件。");
+    const auto binding = registered.lookup(file);
+    require(!binding.contains("vtcUnindexed"), "VTC_INDEX_INVALID", "BIN 未在主控索引中登记。");
+    if (!binding.isEmpty()) putState(m.id, "bin-meta:" + rid, mergedBinding(getState(m.id, "bin-meta:" + rid),binding));
     if (!items.contains(rid)) items.append(rid); state["items"] = items; putState(m.id, "bin-workset", state);
     event(scope, "tc.bin.opened", "OPENED", "BIN 已加入工作集，尚未读取报文字节。", {{"resourceRef", rid}});
     return {{"status", "OK"}, {"resourceId", rid}, {"state", "OPENED"}, {"file", fileMetadata(file)}};
@@ -98,30 +647,127 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   if (method == "tc.bin.workset.openDirectory") {
     const auto directory = scope.resolveKind(rid, "command_library", true); require(QFileInfo(directory).isDir(), "DIRECTORY_REQUIRED", "需要目录来源。"); const auto [sid, relative] = ResourceScope::decode(rid);
     const auto files = scope.enumerate({"bin"}, sid, qint64(p.value("deadlineUtcMs").toDouble()), relative, "command_library"); int count = 0;
-    for (const auto& file : files) { const auto id = file.toObject().value("resourceId"); if (!items.contains(id)) items.append(id); ++count; }
-    state["items"] = items; putState(m.id, "bin-workset", state); event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
-    return {{"status", "OK"}, {"openedCount", count}, {"payloadsRead", 0}};
+    auto index = vtcControlMetadata(scope, directory, sid, relative, files);
+    registered.apply(files, index);
+    int skipped = 0;
+    QSet<QString> known;
+    for (const auto& item : std::as_const(items)) known.insert(item.toString());
+    for (const auto& file : files) {
+      const auto id = file.toObject().value("resourceId").toString();
+      if (index.value(id).contains("vtcUnindexed")) {
+        index.remove(id);
+        ++skipped;
+        continue;
+      }
+      if (!known.contains(id)) { items.append(id); known.insert(id); }
+      ++count;
+    }
+    state["items"] = items;
+    if (index.isEmpty()) {
+      putState(m.id, "bin-workset", state);
+    } else {
+      // A complete B workbook replaces only B references. Reopening a full VTC
+      // catalog must not bring back rows removed in the selected workbook.
+      bool incomingWorkbook = true, hasB = false;
+      for (auto it = index.cbegin(); it != index.cend(); ++it) {
+        incomingWorkbook &= it.value().value("bWorkbook").toBool();
+        hasB |= it.value().value("category") == "B令";
+      }
+      auto db = events_.database();
+      const auto previous = binIndex(db, m.id);
+      if (hasB) {
+        bool activeWorkbook = false;
+        for (const auto& v : std::as_const(items))
+          if (previous.value(v.toString()).value("bWorkbook").toBool()) { activeWorkbook = true; break; }
+        QJsonArray retained;
+        for (const auto& v : std::as_const(items)) {
+          const auto key = v.toString();
+          const auto old = previous.value(key);
+          if (incomingWorkbook && !index.contains(key) && old.contains("vtcNode")
+              && old.value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_")) continue;
+          if (!incomingWorkbook && activeWorkbook && index.value(key).value("sourceCommandId").toString().startsWith("SW_XLSX_MENU_")) {
+            --count;
+            continue;
+          }
+          retained.append(v);
+        }
+        state["items"] = retained;
+      }
+      const bool replaceWorkbook = incomingWorkbook && p.value("replaceWorkbook").toBool()
+          && scope.actor.value("kind") == "ui";
+      bool cleared = false;
+      require(db.transaction(), "STATE_STORE_ERROR", "无法开始 VTC 工作集登记。");
+      try {
+        for (auto it = index.cbegin(); it != index.cend(); ++it) {
+          RequestGuard::checkpoint();
+          const auto saved = previous.value(it.key());
+          if (replaceWorkbook && saved.contains("editRevision")) {
+            QSqlQuery remove(db);
+            remove.prepare("DELETE FROM tc_state WHERE modelId=? AND key=?");
+            remove.addBindValue(m.id);
+            remove.addBindValue("bin-edit:" + it.key());
+            require(remove.exec(), "STATE_STORE_ERROR", remove.lastError().text());
+            cleared = true;
+          }
+          putState(m.id, "bin-meta:" + it.key(), replaceWorkbook ? it.value() : mergedBinding(saved, it.value()));
+        }
+        if (cleared) putState(m.id, "bin-edit-version", {{"revision",QUuid::createUuid().toString(QUuid::WithoutBraces)}});
+        putState(m.id, "bin-workset", state);
+        require(db.commit(), "STATE_STORE_ERROR", "无法保存 VTC 工作集。");
+      } catch (...) { db.rollback(); throw; }
+    }
+    event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
+    return {{"status", "OK"}, {"openedCount", count}, {"skippedB", files.size() - count - skipped}, {"skippedUnindexed", skipped}, {"payloadsRead", 0}};
   }
   if (method == "tc.bin.workset.remove" || method == "tc.bin.workset.clear") {
     QJsonArray retained;
-    if (method.endsWith("remove")) { scope.resolve(rid); for (const auto& id : items) if (id != rid) retained.append(id); }
+    if (method.endsWith("remove")) {
+      const auto target = scope.resolveKind(rid, "command_library");
+      for (const auto& id : std::as_const(items))
+        if (id != rid && openedBin(scope, id.toString()).compare(target, Qt::CaseInsensitive) != 0)
+          retained.append(id);
+    }
     state["items"] = retained; putState(m.id, "bin-workset", state); return {{"status", "OK"}, {"sourceFilesDeleted", false}};
   }
   if (method == "tc.bin.workset.list" || method == "tc.bin.workset.refresh") {
-    const auto query = p.value("query").toString(); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
+    const SearchMatcher query(p.value("query").toString()); const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
     QJsonArray result; int total = 0;
-    for (const auto& value : items) {
-      QJsonObject row{{"resourceId", value}, {"state", "OPENED"}};
-      try { const auto file = scope.resolve(value.toString()); if (!query.isEmpty() && !file.contains(query, Qt::CaseInsensitive)) continue; row["file"] = fileMetadata(file); row["metadata"] = getState(m.id, "bin-meta:" + value.toString()); }
-      catch (const RuntimeError& e) { row["status"] = e.code; row["message"] = e.message; }
-      if (total++ >= offset && result.size() < limit) result.append(row);
+    auto index = binIndex(events_.database(), m.id);
+    const auto files = scope.registeredFiles(items, {"bin"}, p.value("sourceId").toString(),
+        qint64(p.value("deadlineUtcMs").toDouble()), "command_library");
+    registered.apply(files, index);
+    for (const auto& value : files) {
+      auto row = value.toObject();
+      const auto id = row.take("resourceId").toString();
+      const auto info = index.value(id);
+      if (!matchesBin(row.value("name").toString(), info, query)) continue;
+      if (total++ < offset || result.size() >= limit) continue;
+      if (info.contains("editedSize")) row["size"] = info.value("editedSize");
+      row.remove("sourceId");
+      row.remove("resourceKind");
+      row.remove("state");
+      result.append(QJsonObject{{"resourceId", id}, {"state", "OPENED"}, {"file", row},
+                                {"metadata", withVtcPolicy(row.value("path").toString(), info)}});
     }
     return {{"status", "OK"}, {"items", result}, {"total", total}, {"payloadsRead", 0}, {"nextOffset", offset + limit < total ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}};
   }
-  const auto file = scope.resolve(rid); auto meta = getState(m.id, "bin-meta:" + rid);
+  const auto file = scope.resolve(rid);
+  const auto current = registered.lookup(file);
+  const auto saved = getState(m.id, "bin-meta:" + rid);
+  auto meta = withVtcPolicy(file, current.isEmpty() ? saved : mergedBinding(saved,current));
+  const bool edited = meta.contains("editRevision");
+  require(!meta.contains("editConflict"), "RESOURCE_CHANGED", "工作集对应的主控索引已变化，请重新导入并核对。");
+  auto describeFile = [&]() {
+    auto info = fileMetadata(file);
+    if (edited) info["size"] = meta.value("editedSize");
+    return info;
+  };
+  auto editBytes = [&]() { return workingBin(m.id,rid,file,meta,65535); };
+  if (method == "tc.bin.metadata.update" || method == "tc.bin.export" || method == "tc.bin.decode")
+    requireOrdinaryBin(file, meta);
   QString managedArtifactId;
   for (const auto& artifact : m.catalog.generatedArtifacts()) {
-    QString error; const auto managed = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error);
+    QString error; const auto managed = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error, artifact.resourceSha256);
     if (!managed.isEmpty() && QFileInfo(managed).canonicalFilePath().compare(file, Qt::CaseInsensitive) == 0) { managedArtifactId = artifact.commandId; if (!meta.contains("targetType")) meta["targetType"] = artifact.targetType; if (!meta.contains("payloadSemantics")) meta["payloadSemantics"] = vtc::effectiveBinaryPayloadSemantics(artifact); break; }
   }
   if (!meta.contains("targetType")) meta["targetType"] = vtc::defaultBinTargetType(QFileInfo(file).fileName());
@@ -130,23 +776,42 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const auto patch = p.value("metadata").toObject();
     if (patch.contains("targetType")) { const auto target = patch.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); meta["targetType"] = target; }
     if (patch.contains("payloadSemantics")) { const auto semantics = patch.value("payloadSemantics").toString(); require(semantics == "command_payload" || semantics == "full_datagram" || semantics == "unknown", "INVALID_PAYLOAD_SEMANTICS", "BIN 内容语义无效。"); meta["payloadSemantics"] = semantics; }
+    require(!meta.contains("vtcControl") || (meta.value("targetType") == "standard" &&
+            meta.value("payloadSemantics") == "command_payload"), "INVALID_CONTROL_BINDING",
+            "请先在编辑指令中取消主控封装参数，再修改发送目标或内容语义。");
+    if (patch.contains("commandCode") || patch.contains("category") || patch.contains("commandName")) {
+      scope.resolveKind(rid, "command_library");
+      patchCatalog(meta, patch, rid, file, binIndex(events_.database(), m.id), scope);
+    }
     putState(m.id, "bin-meta:" + rid, meta);
     if (!managedArtifactId.isEmpty()) { auto artifact = *m.catalog.findBinaryByResourceId(managedArtifactId); artifact.targetType = meta.value("targetType").toString(); artifact.metadata["binary_payload_semantics"] = meta.value("payloadSemantics"); m.catalog.upsert(artifact); QString error; require(m.catalog.saveMetadata(m.catalogPath, &error), "ARTIFACT_METADATA_SAVE_FAILED", error); }
   }
   if (method == "tc.bin.verify") {
-    const auto hash = fileVersion(file, 512LL * 1024 * 1024); const auto expected = p.value("expectedVersion").toString(); require(expected.isEmpty() || expected == hash, "RESOURCE_CHANGED", "BIN 字节已变化，旧预览或授权不可继续使用。");
+    const auto hash = edited ? QString::fromLatin1(QCryptographicHash::hash(editBytes(),QCryptographicHash::Sha256).toHex()) : fileVersion(file, 512LL * 1024 * 1024); const auto expected = p.value("expectedVersion").toString(); require(expected.isEmpty() || expected == hash, "RESOURCE_CHANGED", "BIN 字节已变化，旧预览或授权不可继续使用。");
+    if ((meta.contains("defaultInterfaceId") || meta.contains("vtcControl")) && meta.contains("catalogHash"))
+      require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "BIN 内容已变化，请重新生成或另存后再指定接口。");
+    if (meta.contains("vtcNode") && meta.contains("catalogHash"))
+      require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "VTC 主控源包与导入时的索引不一致，请重新核对。");
     meta["lastVerifiedHash"] = hash; meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); putState(m.id, "bin-meta:" + rid, meta);
     event(scope, "tc.bin.verified", "OK", "BIN 实际字节已读取并校验内容身份。", {{"resourceRef", rid}, {"payloadHash", hash}});
-    return {{"status", "OK"}, {"resourceId", rid}, {"payloadHash", hash}, {"file", fileMetadata(file)}, {"checksumStatus", "UNKNOWN_UNTIL_PROTOCOL_DECODE"}, {"metadata", meta}};
+    return {{"status", "OK"}, {"resourceId", rid}, {"payloadHash", hash}, {"file", describeFile()}, {"checksumStatus", "UNKNOWN_UNTIL_PROTOCOL_DECODE"}, {"metadata", meta}};
   }
   if (method == "tc.bin.read") {
-    const auto expected = p.value("expectedVersion").toString(); if (!expected.isEmpty()) require(fileVersion(file, 512LL * 1024 * 1024) == expected, "RESOURCE_CHANGED", "BIN 已变化。");
+    const auto expected = p.value("expectedVersion").toString(); if (!expected.isEmpty()) require((edited ? meta.value("catalogHash").toString() : fileVersion(file, 512LL * 1024 * 1024)) == expected, "RESOURCE_CHANGED", "BIN 已变化。");
     const auto offset = qint64(p.value("offset").toDouble()); const int length = p.value("length").toInt(4096); require(offset >= 0 && length > 0 && length <= 16384, "INVALID_RANGE", "BIN 按范围读取长度必须为 1–16384。");
+    if (edited) {
+      const auto bytes = editBytes();
+      require(offset <= bytes.size(), "RESOURCE_READ_FAILED", "偏移超出码字长度。");
+      const auto data = bytes.mid(offset,length);
+      return {{"status", "OK"}, {"resourceId",rid}, {"hex",vtc::CommandEncoder::hex(data)}, {"offset",double(offset)},
+              {"length",data.size()}, {"totalBytes",bytes.size()}, {"file",describeFile()},
+              {"nextOffset",offset+data.size()<bytes.size() ? QJsonValue(double(offset+data.size())) : QJsonValue(QJsonValue::Null)}};
+    }
     QFile input(file); require(input.open(QIODevice::ReadOnly) && offset <= input.size() && input.seek(offset), "RESOURCE_READ_FAILED", "无法读取 BIN 指定范围。"); const auto data = input.read(length); require(input.error() == QFileDevice::NoError, "RESOURCE_READ_FAILED", input.errorString());
-    return {{"status", "OK"}, {"resourceId", rid}, {"hex", vtc::CommandEncoder::hex(data)}, {"offset", double(offset)}, {"length", data.size()}, {"totalBytes", double(input.size())}, {"file", fileMetadata(file)}, {"nextOffset", offset + data.size() < input.size() ? QJsonValue(double(offset + data.size())) : QJsonValue(QJsonValue::Null)}};
+    return {{"status", "OK"}, {"resourceId", rid}, {"hex", vtc::CommandEncoder::hex(data)}, {"offset", double(offset)}, {"length", data.size()}, {"totalBytes", double(input.size())}, {"file", describeFile()}, {"nextOffset", offset + data.size() < input.size() ? QJsonValue(double(offset + data.size())) : QJsonValue(QJsonValue::Null)}};
   }
   if (method == "tc.bin.decode") {
-    auto& doc = document(m, scope, p.value("protocolResourceId").toString()); const auto bytes = readBounded(file, 1024 * 1024);
+    auto& doc = document(m, scope, p.value("protocolResourceId").toString()); const auto bytes = edited ? editBytes() : readBounded(file, 1024 * 1024);
     if (bytes.startsWith("VTCBIN01")) {
       vtc::CommandSetService sets;sets.configure(&m.catalog,m.catalogPath,m.catalog.binaryContext().binRoot(),m.directory);
       const auto parsed=sets.prepareImport(file);
@@ -168,11 +833,14 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   if (method == "tc.bin.export") {
     const auto destination = scope.destination(p.value("sourceId").toString(), p.value("relativePath").toString()); require(!QFileInfo::exists(destination), "RESOURCE_EXISTS", "导出目标已存在，不会覆盖。");
     QFile input(file); require(input.open(QIODevice::ReadOnly), "RESOURCE_READ_FAILED", input.errorString()); QSaveFile out(destination); require(out.open(QIODevice::WriteOnly), "EXPORT_FAILED", out.errorString());
-    while (!input.atEnd()) { const auto bytes = input.read(1024 * 1024); require(input.error() == QFileDevice::NoError && out.write(bytes) == bytes.size(), "EXPORT_FAILED", "导出读取或写入失败。"); }
+    if (edited) {
+      const auto bytes = editBytes();
+      require(out.write(bytes)==bytes.size(),"EXPORT_FAILED",out.errorString());
+    } else while (!input.atEnd()) { const auto bytes = input.read(1024 * 1024); require(input.error() == QFileDevice::NoError && out.write(bytes) == bytes.size(), "EXPORT_FAILED", "导出读取或写入失败。"); }
     require(out.commit(), "EXPORT_FAILED", out.errorString()); return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(destination)}};
   }
   if (method != "tc.bin.describe" && method != "tc.bin.metadata.get" && method != "tc.bin.metadata.update") throw RuntimeError("METHOD_NOT_FOUND", "未知 BIN API。");
-  return {{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"}, {"file", fileMetadata(file)}, {"metadata", meta}};
+  return {{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"}, {"file", describeFile()}, {"metadata", meta}};
 }
 QJsonObject TcService::artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method == "tc.artifact.create") { auto q = p; return command("tc.command.generate", q, scope, m); }

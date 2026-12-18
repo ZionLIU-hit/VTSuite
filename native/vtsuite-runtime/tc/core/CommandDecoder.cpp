@@ -494,6 +494,14 @@ bool extractEnvelope(const CommandDefinition &command, const QByteArray &bytes,
     *staticPrefixMatched = false;
     if (command.packetFormat == QLatin1String(CcsdsPusPacketFormat))
         return extractCcsdsEnvelope(command, bytes, envelope, error, staticPrefixMatched);
+    if (command.packetFormat == QStringLiteral("custom")) {
+        // There is no implicit trailer or identifying wire prefix. Rejecting
+        // this candidate must not turn unrelated data into a malformed frame.
+        if (bytes.isEmpty() || command.fields.isEmpty()
+            || (command.fixedLength && bytes.size() != command.fixedLengthBytes)) return false;
+        envelope->body = bytes;
+        return true;
+    }
     if (command.includeHeader) {
         if (bytes.size() < 9) return false;
         if (bytes.left(2) != command.packetId || bytes.mid(2, 2) != command.packetControl
@@ -771,8 +779,9 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
             if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum)) {
                 byteOffset = bytes.size() - 2;
                 physicalBytes = bytes.mid(byteOffset, 2);
-                raw = unsignedValue(physicalBytes,
-                    field.checksum.byteOrder.compare(QStringLiteral("little"), Qt::CaseInsensitive) == 0);
+                const bool little = field.checksum.algorithm.trimmed().compare(QStringLiteral("sum"), Qt::CaseInsensitive) == 0
+                    && field.checksum.byteOrder.trimmed().compare(QStringLiteral("little"), Qt::CaseInsensitive) == 0;
+                raw = unsignedValue(physicalBytes, little);
             } else {
                 if (!readPacketFieldBits(bytes, field.packetBitOffset, field.packetBitWidth, &raw, error))
                     return false;
@@ -796,11 +805,46 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
                     .arg(decoded.businessValue.toVariant().toString());
             if (field.packetRole == QLatin1String(CcsdsPusPacketRole::PacketChecksum)) {
                 decoded.businessParameter = false;
-                decoded.byteOrder = field.checksum.byteOrder.trimmed().isEmpty()
-                    ? QStringLiteral("big") : field.checksum.byteOrder.trimmed().toLower();
+                decoded.byteOrder = field.checksum.algorithm.trimmed().compare(QStringLiteral("ck1_ck2"), Qt::CaseInsensitive) == 0
+                    || field.checksum.byteOrder.trimmed().isEmpty() ? QStringLiteral("big") : field.checksum.byteOrder.trimmed().toLower();
                 decoded.displayValue = QStringLiteral("0x%1（校验规则未配置，无法验证）")
                     .arg(raw, 4, 16, QLatin1Char('0')).toUpper();
             }
+        }
+    }
+
+    if (command.usesZlqMemoryLayout()) {
+        if (command.generatorType == "memory_dump") {
+            if (envelope.body.size() < 8 || quint8(envelope.body.front()) != 0xE1) {
+                if (error) *error = QStringLiteral("ZLQ 下卸缺少 E1 标识或正文不完整");
+                return false;
+            }
+            offset = 1;
+        } else {
+            const int count = envelope.body.isEmpty() ? 0 : quint8(envelope.body.front());
+            if (!count) {
+                if (error) *error = QStringLiteral("ZLQ 内存块数不能为零");
+                return false;
+            }
+            offset = 1;
+            QJsonArray blocks;
+            for (int index = 0; index < count; ++index) {
+                if (envelope.body.size() - offset < 8) {
+                    if (error) *error = QStringLiteral("第 %1 块内存块头不完整").arg(index + 1);
+                    return false;
+                }
+                const auto address = envelope.body.mid(offset, 4).toHex();
+                const auto length = qFromBigEndian<quint32>(envelope.body.constData() + offset + 4);
+                offset += 8;
+                if (!length || length > quint64(envelope.body.size() - offset)) {
+                    if (error) *error = QStringLiteral("第 %1 块数据长度无效").arg(index + 1);
+                    return false;
+                }
+                blocks.append(QJsonObject{{"address", QString::fromLatin1(address)},
+                    {"data", QString::fromLatin1(envelope.body.mid(offset, length).toHex())}});
+                offset += int(length);
+            }
+            candidate->parameters["__vtc_memory_blocks"] = blocks;
         }
     }
 
@@ -904,6 +948,13 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
                 : QStringLiteral("反解参数重新编码后与原 BIN 不一致");
             return false;
         }
+        if (command.packetFormat == QStringLiteral("custom")) {
+            candidate->checksumKnown = !preview.fieldChecksums.isEmpty();
+            candidate->checksumValid = candidate->checksumKnown;
+            candidate->sendabilityKnown = preview.sendabilityKnown;
+            candidate->sendable = preview.sendable;
+            candidate->sendabilityMessage = preview.sendabilityMessage;
+        }
         if (envelope.ccsdsPus) {
             candidate->checksumKnown = preview.checksumKnown;
             candidate->checksumValid = preview.checksumKnown && preview.checksumValid;
@@ -912,13 +963,30 @@ bool decodeCandidate(const CommandDefinition &command, const QByteArray &bytes,
             candidate->sendabilityMessage = preview.sendabilityMessage;
             for (auto &field : candidate->fields) {
                 if (field.role != QLatin1String(CcsdsPusPacketRole::PacketChecksum)) continue;
-                const quint16 checksum = quint16(quint8(field.bytes.at(0)) << 8)
-                    | quint8(field.bytes.at(1));
+                const quint16 checksum = quint16(unsignedValue(field.bytes, field.byteOrder == QStringLiteral("little")));
                 field.displayValue = QStringLiteral("0x%1（checksum 校验通过）")
                     .arg(checksum, 4, 16, QLatin1Char('0')).toUpper();
             }
         }
         candidate->reencodedExact = true;
+    }
+    if (command.usesZlqMemoryLayout()) {
+        for (const auto &segment : preview.segments) {
+            if (!segment.role.startsWith("memory_block_") && segment.role != "memory_dump_prefix") continue;
+            DecodedCommandField field;
+            field.role = segment.role;
+            field.name = segment.name;
+            field.offset = segment.offset;
+            field.length = segment.length;
+            field.bitWidth = segment.length * 8;
+            field.bytes = segment.bytes;
+            field.byteOrder = "big";
+            field.wireType = "raw";
+            field.displayValue = CommandEncoder::hex(segment.bytes);
+            field.rawValue = field.businessValue = field.displayValue;
+            field.businessParameter = false;
+            candidate->fields.append(field);
+        }
     }
     candidate->commandId = command.commandId;
     candidate->commandName = command.name;

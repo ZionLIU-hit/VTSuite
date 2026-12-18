@@ -1,0 +1,54 @@
+/* Also usable when the telecommand workspace has not mounted its styles. */
+.vtc-picker-catalog {
+  --tc-border: var(--vt-test-line);
+  --tc-accent: var(--vt-test-accent);
+  --tc-muted: var(--vt-test-muted);
+  --tc-layer2: var(--vt-test-panel);
+  display: grid;
+  grid-template-columns: clamp(150px, 24%, 290px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1; min-width: 0; min-height: 0; height: 100%;
+  border: 1px solid var(--tc-border); border-radius: 5px; overflow: hidden;
+}
+.vtc-picker-catalog .vtc-catalog-filters { min-width: 0; padding: 6px; overflow: auto; border-right: 1px solid var(--tc-border); }
+.vtc-picker-catalog .vtc-catalog-filters button {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; width: 100%;
+  border: 0; padding: 5px 6px; background: transparent; text-align: left;
+}
+.vtc-picker-catalog .vtc-filter-row { display: flex; align-items: center; border-radius: 4px; }
+.vtc-picker-catalog .vtc-filter-branch .vtc-filter-branch { margin-left: 14px; }
+.vtc-picker-catalog .vtc-filter-row > i, .vtc-picker-catalog button.vtc-filter-toggle { flex: 0 0 18px; padding: 0; justify-content: center; }
+.vtc-picker-catalog .vtc-filter-row svg { flex: none; color: var(--tc-accent); }
+.vtc-picker-catalog .vtc-filter-row span, .vtc-picker-catalog .vtc-catalog > header strong {
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.vtc-picker-catalog .vtc-catalog-filters small { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--tc-muted); }
+.vtc-picker-catalog .vtc-catalog-filters > button[aria-pressed=true], .vtc-picker-catalog .vtc-filter-row[data-active=true] {
+  color: var(--tc-accent); background: var(--vt-test-selection);
+}
+.vtc-picker-catalog .vtc-catalog { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 0; }
+.vtc-picker-catalog .vtc-catalog > :is(header, footer) {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px;
+}
+.vtc-picker-catalog .vtc-catalog > header strong { max-width: 34%; }
+.vtc-picker-catalog .vtc-catalog > header input { flex: 1 1 170px; min-width: 0; }
+.vtc-picker-catalog .vtc-catalog-list { overflow: auto; flex: 1; min-height: 0; border-block: 1px solid var(--tc-border); }
+.vtc-picker-catalog .vtc-catalog-list p { margin: 12px; color: var(--tc-muted); }
+.vtc-picker-catalog .vtc-catalog-list table { width: 100%; text-align: left; border-collapse: separate; white-space: nowrap; }
+.vtc-picker-catalog .vtc-catalog-list :is(th, td) {
+  box-sizing: border-box; padding: 7px 9px; border-bottom: 1px solid var(--tc-border); max-width: none;
+  text-overflow: ellipsis; overflow: hidden;
+}
+.vtc-picker-catalog .vtc-catalog-list :is(th, td):first-child { padding-inline: 0; text-align: center; }
+.vtc-picker-catalog .vtc-catalog-list th {
+  position: sticky; top: 0; z-index: 1; color: var(--tc-muted);
+  background: var(--tc-layer2); font-weight: 500; user-select: none;
+}
+.vtc-picker-catalog .vtc-width-handle { position: absolute; inset: 0 0 0 auto; width: 9px; cursor: col-resize; touch-action: none; }
+.vtc-picker-catalog .vtc-width-handle::after { content: ''; position: absolute; inset: 20% 1px 20% auto; width: 1px; background: var(--tc-border); }
+.vtc-picker-catalog .vtc-width-handle:is(:hover, :focus-visible, [data-dragging])::after { inset-block: 0; width: 2px; background: var(--tc-accent); }
+.vtc-picker-catalog tbody tr { cursor: pointer; user-select: none; }
+.vtc-picker-catalog tbody tr:hover { background: var(--tc-layer2); }
+.vtc-picker-catalog tbody tr[aria-selected=true] { background: var(--vt-test-selection); }
+.vtc-picker-catalog .vtc-catalog > footer span { color: var(--tc-muted); font-variant-numeric: tabular-nums; margin-right: auto; }
+.vtc-picker-catalog .vtc-catalog-gap { display: none; }

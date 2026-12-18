@@ -1,5 +1,6 @@
 import type { VTSuiteEvent } from './types.js';
 const states: Record<string, string> = {
+  ALARM: '告警',
   TELEMETRY_VALUE_CHANGED:'遥测值变化',TELEMETRY_STATE_CHANGED:'状态变化',PROMPT_STARTED:'提示开始',PROMPT_RECOVERED:'提示恢复',PROMPT_OCCURRED:'一次性提示',EVENT_STARTED:'条件记录开始',EVENT_ENDED:'条件记录结束',RULE_COMPLETED:'规则完成',VIOLATION_LOGGED:'异常记录',VIOLATION_ENDED:'异常恢复',SESSION_COMPLETED:'监视完成',ALARM_OCCURRED:'一次性告警',SESSION_STARTED:'监视开始',SESSION_PAUSED:'监视暂停',SESSION_RESUMED:'监视继续',SESSION_STOPPED:'监视停止',ALARM_STARTED:'告警触发',ALARM_RECOVERED:'告警恢复',ALARM_ACKNOWLEDGED:'告警已确认',RULE_PASSED:'判读通过',RULE_FAILED:'判读失败',VALUE_CHANGED:'值变化',COUNTER_INCREASED:'计数增加',JUDGEMENT_CYCLE_STARTED:'判读区间开始',JUDGEMENT_CYCLE_ENDED:'判读区间结束',
 
   PENDING_AUTH: '等待人工审核', AUTH_CONFIRMED: '人工审核已确认', AUTH_REJECTED: '人工拒绝发送',
@@ -55,4 +56,96 @@ export function businessValue(value: unknown): string {
   if (Array.isArray(value)) return value.map(businessValue).join('、');
   if (typeof value === 'object') return Object.entries(value as Record<string, unknown>).map(([key, v]) => `${key}：${businessValue(v)}`).join('；');
   return String(value);
+}
+
+export function mergeEventPage(current: VTSuiteEvent[], page: VTSuiteEvent[], boundary: number) {
+  if (!page.length && (!current.length || current[0].seq > boundary)) return current;
+  const rows = new Map<string, VTSuiteEvent>();
+  for (const event of [...current, ...page]) {
+    if (event.seq > boundary) rows.set(event.eventId, event);
+  }
+  return [...rows.values()].sort((a, b) => a.seq - b.seq);
+}
+
+export function isSend(event: VTSuiteEvent) {
+  return event.type.startsWith('tc.send.');
+}
+
+// The event type identifies its origin. A failed send stays a send even
+// when also returned by the runtime's cross-category alert filter.
+export function eventKind({ type }: Pick<VTSuiteEvent, 'type'>) {
+  if (type.startsWith('tc.send.')) return 'send';
+  if (type.startsWith('tm.verdict.alarm') || type === 'tm.source.startFailed'
+      || type === 'tm.source.interrupted' || type === 'tm.recording.failed') return 'alert';
+  if (type.startsWith('tm.verdict.')) return 'verdict';
+  if (type.startsWith('test.run.')) return 'test';
+  if (type === 'report.exported') return 'report';
+  return 'diagnostic';
+}
+
+// Group only send phases. Other events (especially alarms) may carry the same
+// correlation id. Retain the original ordered phases for inspection and export.
+export function eventGroups(events: VTSuiteEvent[]) {
+  const groups = new Map<string, VTSuiteEvent[]>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    const id = event.requestId || event.details?.requestId;
+    const key = isSend(event) && id ? JSON.stringify([event.modelId, id]) : event.eventId;
+    const phases = groups.get(key);
+    if (phases) phases.push(event);
+    else groups.set(key, [event]);
+  }
+  return [...groups.values()].map(phases => {
+    const latest = phases[0];
+    if (phases.length === 1) return { latest, phases };
+    // Recovery records may carry only the request id. Recover identity from
+    // that request's own archive, never its status, timestamps or wire result.
+    const details = { ...latest.details };
+    for (const key of ['commandId', 'commandName', 'target', 'targetType', 'commandHexPreview', 'commandHexTruncated', 'bNumber', 'semantics']) {
+      if (details[key] == null) details[key] = phases.find(item => item.details?.[key] != null)?.details?.[key];
+    }
+    return { latest: { ...latest, details }, phases };
+  });
+}
+
+export function latestSendEvents(events: VTSuiteEvent[]) {
+  return eventGroups(events).map(group => group.latest).filter(isSend);
+}
+
+const localDate = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
+const localTime = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
+});
+export function rowTimestamp(event: VTSuiteEvent) {
+  const ns = String(event.details?.sentAtNs ?? '');
+  const timestamp = new Date(isSend(event) && /^\d{16,19}$/.test(ns) ? Number(ns.slice(0, -6)) : event.timestampUtc);
+  return Number.isFinite(timestamp.getTime())
+    ? { date: localDate.format(timestamp), time: localTime.format(timestamp), utc: timestamp.toISOString() }
+    : { date: '时间无效', time: '—', utc: undefined };
+}
+
+export function bCommandContent(d: Record<string, unknown>, source: string) {
+  if (d.semantics === 'full_datagram' || typeof d.bNumber !== 'string' || !/^\d+$/.test(d.bNumber)) return '';
+  const hex = source.replace(/\s/g, '').toUpperCase();
+  return /^001101(?:[A-F0-9]{2})+$/.test(hex) ? hex.slice(6) : '';
+}
+
+export function sendEventRow(event: VTSuiteEvent) {
+  const d = event.details ?? {};
+  const target = (d.target ?? event.target ?? {}) as Record<string, unknown>;
+  const type = d.targetType ?? target.targetType;
+  const fallback = type === 'standard' ? '标准' : type === 'dynamics' ? '动力学' : '—';
+  const preview = String(d.commandHexPreview || d.commandHex || '—');
+  const raw = bCommandContent(d, preview);
+  const written = event.status === 'LOCAL_UDP_WRITTEN';
+  return {
+    ...rowTimestamp(event),
+    code: String(d.commandId || '—'), name: String(d.commandName || (d.commandId ? '—' : event.summary)),
+    endpoint: String(target.interfaceName || fallback),
+    address: target.host && target.port ? target.host + ':' + target.port : '',
+    layer: raw ? '原码' : d.semantics === 'full_datagram' ? '报文' : '源包',
+    hex: (raw ? raw.match(/../g)!.join(' ') : preview) + (d.commandHexTruncated ? ' …' : ''),
+    status: written ? '本机已写入' : eventStatus(event.status),
+    reason: String(d.error || d.reason || eventStatus(event.status)),
+  };
 }

@@ -1,0 +1,146 @@
+.vt-test-inspector .vt-test-inspector-body {
+  --canvas: color-mix(in srgb, var(--vt-test-panel) 86%, var(--vt-test-line));
+  --control: color-mix(in srgb, var(--vt-test-bg) 65%, var(--vt-test-line));
+  flex: 1;
+  background: var(--canvas);
+  gap: 9px;
+  padding: 10px;
+}
+.vt-test-inspector-body :is(.vt-card-content, .vt-time-fields)[hidden] { display: none; }
+.vt-test-inspector-body :is(.vt-test-block, .vt-test-step-options),
+.vt-test-inspector-body > :is(.vt-test-step-identity, fieldset) {
+  min-width: 0; border-radius: 8px; background: var(--vt-test-bg); padding: 8px 12px; border: 0;
+}
+.vt-test-inspector-body .vt-test-block.vt-test-action { --vt-block-color: #3579e6; }
+.vt-test-inspector-body .vt-test-block.vt-test-trigger { --vt-block-color: #e8a338; }
+.vt-test-inspector-body .vt-test-block.vt-test-verdict { --vt-block-color: #159d80; }
+.vt-test-inspector-body .vt-test-block:is(.vt-test-action,.vt-test-trigger,.vt-test-verdict) {
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--vt-block-color) 65%, var(--vt-test-bg));
+}
+.vt-test-inspector-body > .vt-test-step-identity { max-width: none; }
+.vt-test-inspector-body .vt-test-atom { padding: 5px; background: var(--canvas); border-color: transparent; }
+.vt-test-inspector-body .vt-test-atom > .vt-test-block { margin-top: 7px; }
+.vt-test-inspector-body .vt-test-block > header,
+.vt-test-inspector-body .vt-card-tools {
+  display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; min-width: 0;
+}
+.vt-test-inspector-body .vt-test-block > header > small { overflow-wrap: anywhere; color: var(--vt-test-muted); }
+.vt-test-inspector-body .vt-card-tools { margin-left: auto; justify-content: end; }
+.vt-test-inspector-body .vt-test-block button[data-fold] {
+  display: inline-flex; gap: 8px; align-items: center; padding: 0;
+  font-weight: 650; text-align: start; background: none; border: 0;
+}
+.vt-test-block button[data-fold]::before {
+  content: ''; width: 6px; height: 6px; border: solid var(--vt-test-muted); border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg); margin-left: 2px;
+}
+.vt-test-block button[data-fold][aria-expanded=true]::before { transform: rotate(45deg); margin-top: -3px; }
+.vt-test-block .vt-card-content:not(:empty) { padding-top: 4px; }
+.vt-test-inspector-body :is(.vt-test-block, .vt-test-step-identity, .vt-test-step-options) :is(input:not([type=checkbox],[type=radio]), select, textarea) {
+  min-width: 0; max-width: 100%; background-color: var(--control); border: 1px solid transparent; border-radius: 5px;
+}
+.vt-test-inspector-body :is(.vt-test-block, .vt-test-step-identity, .vt-test-step-options) :is(input:not([type=checkbox],[type=radio]), select, textarea):is(:hover, :focus) {
+  border-color: var(--vt-test-accent); background-color: var(--vt-test-bg);
+}
+.vt-test-inspector-body .vt-test-block :is(input, select, textarea)[aria-invalid=true] { border-color: var(--vt-test-bad); }
+.vt-card-tools > .vt-test-field > span {
+  position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+}
+.vt-test-inspector-body .vt-test-block .vt-card-tools > :is(select,.vt-test-field) select,
+.vt-test-inspector-body .vt-test-block .vt-card-tools > select,
+.vt-test-inspector-body .vt-card-time > button {
+  background-color: var(--control); border: 1px solid transparent; border-radius: 16px; min-height: 25px;
+  width: auto; max-width: 100%; padding: 2px 8px; color: var(--vt-test-text); font-size: .9em; cursor: pointer;
+}
+.vt-test-inspector-body .vt-test-block .vt-card-tools :is(select, button):is(:hover,:focus-visible,[aria-expanded=true]) {
+  border-color: var(--vt-test-accent); color: var(--vt-test-accent); background-color: var(--vt-test-selection);
+}
+.vt-card-time { position: relative; max-width: 100%; }
+.vt-card-time > button { white-space: normal; font-variant-numeric: tabular-nums; }
+.vt-card-time .vt-time-fields {
+  position: absolute; z-index: 5; display: grid; gap: 8px; overflow: auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr)); padding: 10px;
+  border: 1px solid var(--vt-test-line); border-radius: 7px; background: var(--vt-test-bg);
+  box-shadow: 0 5px 18px #15294b20;
+}
+.vt-test-inspector-body :is(.vt-test-expectation, .vt-test-command-value-list) {
+  container: step-fields / inline-size;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 1350px;
+  gap: 0 32px;
+}
+.vt-test-inspector-body :is(.vt-test-expectation, .vt-test-command-value-list) > * { grid-column: 1 / -1; }
+/* Draw a divider only where there are two fields in the same row. */
+@container step-fields (min-width: 560px) {
+  .vt-test-inspector-body .vt-test-command-value-list > div { grid-column: auto; }
+  .vt-test-inspector-body .vt-test-command-value-list > div:nth-child(even) {
+    margin-inline-start: -16px; padding-inline-start: 15px; border-inline-start: 1px solid var(--vt-test-line);
+  }
+}
+@container step-fields (min-width: 942px) {
+  .vt-test-inspector-body .vt-test-expectation > .vt-test-criterion:not([data-column=full]) { grid-column: auto; }
+  .vt-test-inspector-body .vt-test-expectation > .vt-test-criterion[data-column=right] {
+    margin-inline-start: -16px; padding-inline-start: 15px; border-inline-start: 1px solid var(--vt-test-line);
+  }
+}
+.vt-test-inspector-body .vt-test-criterion {
+  grid-template-columns: minmax(0,1fr) 3em 26px; align-items: center; padding-block: 4px;
+  gap: 3px; border-bottom: 1px solid var(--control);
+}
+.vt-test-inspector-body .vt-test-criterion > .vt-test-icon { grid-row: 1; grid-column: 3; }
+.vt-test-inspector-body .vt-test-criterion > button, .vt-test-inspector-body .vt-rule-add button {
+  border: 1px solid transparent; background: transparent; color: var(--vt-test-muted); padding: 2px 5px;
+}
+.vt-test-inspector-body .vt-rule-add { gap: 5px; margin-top: 3px; }
+.vt-test-inspector-body .vt-rule-add button,
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-done { color: var(--vt-test-accent); font-size: .91em; }
+/* The summary and controls use identical tracks. Keep the Done slot even when reading. */
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-read,
+.vt-test-inspector-body .vt-test-criterion-fields {
+  display: grid; grid-template-columns: minmax(0,1.45fr) 5.6em 5em minmax(0,1fr); align-items: center;
+  min-height: 30px; gap: 5px; min-width: 0; text-align: left; border: 0; padding: 0;
+  color: var(--vt-test-text); font-variant-numeric: tabular-nums;
+}
+.vt-test-inspector-body .vt-test-criterion-fields :is(input,select),
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > * {
+  height: 30px; min-width: 0; box-sizing: border-box; padding-inline: 6px;
+}
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > * {
+  line-height: 30px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.vt-rule-read .vt-rule-name { font-weight: 550; }
+.vt-rule-read .vt-rule-op { color: var(--vt-test-accent); font-weight: 600; }
+.vt-rule-read small { color: var(--vt-test-muted); font-size: .92em; }
+.vt-rule-read .vt-rule-source { margin-left: 5px; font-weight: 400; }
+.vt-rule-read .vt-rule-expression { font-family: var(--vt-test-code); }
+.vt-test-inspector-body .vt-test-criterion[data-kind=FORMULA] > button.vt-rule-read {
+  grid-template-columns: auto minmax(0,1fr);
+}
+.vt-test-inspector-body .vt-test-criterion > button:is(:hover,:focus-visible),
+.vt-test-inspector-body .vt-rule-add button:is(:hover,:focus-visible) { background: var(--vt-test-selection); }
+.vt-test-inspector-body .vt-test-criterion > .vt-test-icon:hover { color: var(--vt-test-bad); }
+.vt-test-inspector-body .vt-test-payload { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); }
+.vt-test-inspector-body .vt-test-payload > .vt-test-field { max-width: 520px; }
+.vt-test-inspector-body .vt-test-command-value-list > div {
+  display: grid; grid-template-columns: minmax(0, 32%) minmax(0, 1fr); align-items: center;
+  gap: 8px; padding-block: 4px; border-bottom: 1px solid var(--control);
+}
+.vt-test-inspector-body .vt-test-command-value-list > div > span,
+.vt-test-payload > .vt-test-field > span { color: var(--vt-test-muted); font-size: .94em; }
+.vt-test-command-value-list output { min-height: 29px; display: flex; align-items: center; }
+.vt-test-inspector-body > .vt-test-step-options { padding: 8px 12px; }
+@container criterion (min-width: 575px) {
+  .vt-test-inspector-body .vt-test-criterion:is([data-op=between],[data-op=outside]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
+    grid-template-columns: minmax(0, 1fr) 5.6em 5em 210px;
+  }
+  .vt-test-inspector-body .vt-test-range { grid-column: auto; }
+}
+@container criterion (min-width: 730px) {
+  .vt-test-inspector-body .vt-test-criterion[data-op=approximately_equal] > :is(button.vt-rule-read,.vt-test-criterion-fields) {
+    grid-template-columns: minmax(0, 1fr) 5.6em 5em 90px 220px;
+  }
+  .vt-test-inspector-body .vt-test-criterion[data-op=approximately_equal] .vt-rule-read > span:last-child { grid-column: 4 / -1; }
+}
+@container criterion (max-width: 425px) {
+  .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read,
+  .vt-test-inspector-body .vt-test-criterion-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

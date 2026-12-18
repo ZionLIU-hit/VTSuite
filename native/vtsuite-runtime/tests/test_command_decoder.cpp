@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include "core/CommandDecoder.h"
+#include "core/ProtocolService.h"
 
 using namespace vtc;
 
@@ -72,6 +73,8 @@ class CommandDecoderTest final : public QObject {
 private slots:
     void decodesStandardEnvelopeLookupScaleUnit();
     void decodesHeaderlessPacket();
+    void customPayloadRoundTripsWithoutAnImplicitTrailer();
+    void validatesFieldChecksumsAcrossSerializationAndDecode();
     void decodesDynamicMemoryCellsWithoutGuessingSymbols();
     void usesVerifiedProvenanceWithoutFirstMatchGuessing();
     void reportsNoMatchAmbiguousAndDecodeError();
@@ -96,6 +99,121 @@ void CommandDecoderTest::decodesStandardEnvelopeLookupScaleUnit() {
     QCOMPARE(match.fields.at(1).businessValue.toDouble(), 2.5);
     QCOMPARE(match.fields.at(1).unit, QStringLiteral("dB"));
     QCOMPARE(bytes, original);
+}
+
+void CommandDecoderTest::customPayloadRoundTripsWithoutAnImplicitTrailer() {
+    auto command = headerlessCommand();
+    command.packetFormat = "custom";
+    command.checksumBytes = 0;
+    command.autoReserve = false;
+    const QJsonObject params{{"Value", 0x0102}};
+    const auto raw = encode(command, params);
+    QCOMPARE(raw.toHex(), QByteArray("0102"));
+    const auto plain = CommandDecoder().decode(raw, {command});
+    QCOMPARE(plain.status, CommandDecodeStatus::UniqueMatch);
+    QVERIFY(plain.candidates.first().reencodedExact);
+    QVERIFY(!plain.candidates.first().checksumKnown);
+
+    FieldDefinition check;
+    check.name = "Check";
+    check.inputType = QStringLiteral("校验和");
+    check.outputType = "uint16";
+    check.required = false;
+    check.checksum = {"sum", "Value", "Value", "uint16", "big"};
+    command.fields.append(check);
+    command.fixedLength = true;
+    command.fixedLengthBytes = 6;
+    command.fillByte = 0xAA;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath("custom.xml");
+    ProtocolService service;
+    QString error;
+    QByteArray content;
+    QVERIFY(!service.exportCatalog({command}, "legacy_xml", path, &content, &error));
+    QVERIFY(!QFile::exists(path));
+    QVERIFY2(service.exportCatalog({command}, "xml", path, &content, &error), qPrintable(error));
+    QList<CommandDefinition> parsed;
+    QStringList warnings;
+    QVERIFY2(service.parse({{"path", path}}, &parsed, &warnings, &error), qPrintable(error));
+    QCOMPARE(parsed.size(), 1);
+    QCOMPARE(parsed.first().packetFormat, QStringLiteral("custom"));
+    QCOMPARE(parsed.first().checksumBytes, 0);
+    QVERIFY(!parsed.first().fields.last().required);
+    auto bytes = encode(parsed.first(), params);
+    QCOMPARE(bytes.toHex(), QByteArray("01020003aaaa"));
+    const auto result = CommandDecoder().decode(bytes, parsed);
+    QCOMPARE(result.status, CommandDecodeStatus::UniqueMatch);
+    QVERIFY(result.candidates.first().reencodedExact);
+    QVERIFY(result.candidates.first().checksumValid);
+    bytes[3] = 4;
+    QVERIFY(CommandDecoder().decode(bytes, parsed).candidates.isEmpty());
+    bytes[3] = 3;
+    bytes[5] = 0;
+    QVERIFY(CommandDecoder().decode(bytes, parsed).candidates.isEmpty());
+}
+
+void CommandDecoderTest::validatesFieldChecksumsAcrossSerializationAndDecode() {
+    auto command = standardCommand();
+    FieldDefinition checksum;
+    checksum.name = "Check";
+    checksum.inputType = QStringLiteral("校验和");
+    checksum.outputType = "uint16";
+    checksum.required = false;
+    checksum.checksum = {"sum", "High", "Low", "uint16", "big"};
+    command.fields = {numericField("High", "uint08"), numericField("Low", "uint08"), checksum};
+    const QJsonObject input{{"High", 0xab}, {"Low", 0xcd}};
+    struct Case { QString algorithm; QString resultType; QString order; QByteArray expected; };
+    const QList<Case> cases{
+        {"sum", "uint16", "big", "0178"},
+        {"sum_not", "uint8", "big", "87"},
+        {"word_sum_be", "uint8", "big", "cd"},
+        {"word_sum_be_not", "uint8", "big", "32"},
+        {"word_sum_be_not", "uint16", "little", "3254"},
+        {"ck1_ck2", "uint16", "big", "6125"},
+        {"ck1_ck2_not", "uint16", "big", "9eda"},
+    };
+    for (const auto &sample : cases) {
+        auto &rule = command.fields.last().checksum;
+        rule.algorithm = sample.algorithm;
+        rule.resultType = sample.resultType;
+        rule.byteOrder = sample.order;
+        CommandDefinition reopened;
+        QString error;
+        QVERIFY2(CommandCatalog::fromJson(CommandCatalog::toJson(command), &reopened, &error), qPrintable(error));
+        QCOMPARE(reopened.fields.last().checksum.algorithm, sample.algorithm);
+        const auto preview = CommandEncoder().preview(reopened, input, AppConfig{});
+        QVERIFY2(preview.ok, qPrintable(preview.errorMessage));
+        QCOMPARE(preview.fieldChecksums.size(), 1);
+        QCOMPARE(preview.fieldChecksums.first().bytes.toHex(), sample.expected);
+        const auto decoded = CommandDecoder().decode(preview.encoded, {reopened});
+        QCOMPARE(commandDecodeStatusName(decoded.status), QStringLiteral("UNIQUE_MATCH"));
+        QVERIFY(decoded.candidates.first().reencodedExact);
+        auto mismatched = reopened;
+        mismatched.fields.last().checksum.algorithm = sample.algorithm.endsWith("_not")
+            ? sample.algorithm.chopped(4) : sample.algorithm + "_not";
+        const auto wrong = CommandDecoder().decode(preview.encoded, {mismatched});
+        QVERIFY(commandDecodeStatusName(wrong.status) != QStringLiteral("UNIQUE_MATCH"));
+    }
+    auto &rule = command.fields.last().checksum;
+    rule.algorithm = "word_sum_be";
+    rule.startField = "Low";
+    const auto odd = CommandEncoder().preview(command, input, AppConfig{});
+    QVERIFY(!odd.ok);
+    QVERIFY(odd.errorMessage.contains(QStringLiteral("偶数")));
+    rule.algorithm = "sum_not_not";
+    QVERIFY(!CommandEncoder().preview(command, input, AppConfig{}).ok);
+    rule.startField = "High";
+    rule.algorithm = "ck1_ck2";
+    const auto zero = CommandEncoder().preview(command, {{"High", 0}, {"Low", 0}}, AppConfig{});
+    QVERIFY2(zero.ok, qPrintable(zero.errorMessage));
+    QCOMPARE(zero.fieldChecksums.first().bytes.toHex(), QByteArray("ffff"));
+    rule.algorithm = "word_sum_be";
+    command.fields[0] = numericField("High", "uint16");
+    command.fields[1] = numericField("Low", "uint16");
+    const auto wrap = CommandEncoder().preview(command, {{"High", 65535}, {"Low", 2}}, AppConfig{});
+    QVERIFY2(wrap.ok, qPrintable(wrap.errorMessage));
+    QCOMPARE(wrap.fieldChecksums.first().bytes.toHex(), QByteArray("0001"));
 }
 
 void CommandDecoderTest::decodesHeaderlessPacket() {

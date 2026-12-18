@@ -87,7 +87,7 @@ export class TelemetryDocumentKinds {
     const extension = path.extname(file).toLowerCase();
     try {
       const { size, mtimeMs, ctimeMs } = await stat(file);
-      const externalExtension = ['.xml', '.lzp', '.docx', '.xls'].includes(extension);
+      const externalExtension = ['.xml', '.lzp', '.docx', '.xls', '.xlsx'].includes(extension);
       if (!Number.isFinite(size)) return undefined;
       if (size > 64 * 1024 * 1024) return extension === '.json'
         ? { valid: false, kind: 'invalid', reason: 'JSON 协议文件超过 64 MiB。' }

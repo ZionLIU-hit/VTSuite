@@ -1,6 +1,7 @@
 #include "core/CommandCore.h"
 #include "core/CommandDecoder.h"
 #include "core/ProtocolService.h"
+#include "core/ProtocolTemplates.h"
 #include "io/BlockTemplateXmlImporter.h"
 #include <QFile>
 #include <QTemporaryDir>
@@ -19,6 +20,8 @@ private slots:
     void fixedRawPaddingSurvivesPersistence();
     void nestedPacketUsesExistingLengthsAndChecksumFields();
     void actualTw2File();
+    void presetInstancesKeepIdsRoutesAndFixedBytes();
+    void sceneSlotsAndEnumProfilesRoundTrip();
 };
 
 namespace {
@@ -283,6 +286,113 @@ void BlockTemplateImportTest::actualTw2File() {
         report.write(QJsonDocument(QJsonObject{{"schema_version", "1.0"}, {"commands", definitions},
             {"import_warnings", QJsonArray::fromStringList(warnings)}}).toJson());
     }
+}
+
+void BlockTemplateImportTest::presetInstancesKeepIdsRoutesAndFixedBytes() {
+    auto makePreset = [](QString id, int unit, QString value, QString fixed) {
+        QJsonObject field{{"input_mode", "parameter"}, {"input_type", "uint32"},
+            {"name", "mode"}, {"metadata", QJsonObject{{"xlsx_initial_value", value}, {"sunwise_byte_offset", 0}}}};
+        QJsonObject tail{{"input_mode", "fixed"}, {"fixed_value", fixed}};
+        QJsonObject control{{"node", "VXWORK"}, {"unit_id", unit}, {"interface_id", 4}, {"function_id", 221}};
+        return QJsonObject{{"command_id", id}, {"name", "mode " + id}, {"category", "folder/" + id},
+            {"packet_format", "sunwise_control"}, {"parameters", QJsonArray{field, tail}},
+            {"metadata", QJsonObject{{"sunwise_control", control}, {"default_interface_id", "route-" + id},
+                {"sunwise_source", id}, {"sunwise_aliases", QJsonArray{id}}}}};
+    };
+    const QJsonArray presets{makePreset("A", 1, "0001", "00"), makePreset("B", 1, "0002", "00"),
+        makePreset("C", 2, "0001", "00"), makePreset("D", 1, "0001", "01")};
+    QJsonObject root;
+    QJsonArray output;
+    QString error;
+    QVERIFY2(protocol_templates::write(presets, &root, &error), qPrintable(error));
+    QCOMPARE(root.value("schema_version").toString(), QString("1.2"));
+    QVERIFY(!root.contains("commands"));
+    QCOMPARE(root.value("templates").toObject().size(), 3);
+    QCOMPARE(root.value("instances").toArray().size(), 4);
+    QVERIFY(protocol_templates::unpack(root, output, &error));
+    QCOMPARE(output, presets);
+    auto instances = root.value("instances").toArray();
+    auto first = instances.first().toObject();
+    first["template_id"] = "missing";
+    instances[0] = first;
+    root["instances"] = instances;
+    QVERIFY(!protocol_templates::unpack(root, output, &error));
+    QCOMPARE(output, presets);
+    QVERIFY(protocol_templates::write({}, &root, &error));
+    QCOMPARE(root.value("schema_version").toString(), QString("1.1"));
+    QVERIFY(root.value("commands").isArray());
+}
+
+void BlockTemplateImportTest::sceneSlotsAndEnumProfilesRoundTrip() {
+    using namespace protocol_templates;
+    auto makeScene = [](QString id, int before, int after, int count, bool extended) {
+        QJsonArray fields;
+        if (before) fields.append(reserve(0, before * sceneBytes));
+        int offset = before * sceneBytes;
+        for (int s = 0; s < count; ++s) {
+            for (int j = 0; j < sceneFields; ++j) {
+                auto name = j ? "field-" + QString::number(j) : QStringLiteral("场景编号");
+                if (j == 2) name = QStringLiteral("注入四元数坐标系选择");
+                if (j == 3) name = QStringLiteral("注入角速度坐标系选择");
+                if (s) name += suffix(offset);
+                const QString type = j < 7 ? "sint32" : "float64";
+                QJsonObject field{{"name", name}, {"input_type", type}, {"output_type", type + "Inv"},
+                    {"byte_order", "little"}, {"input_mode", "parameter"},
+                    {"metadata", QJsonObject{{"xlsx_initial_value", j ? "0" : "7"}}}};
+                if (j == 2 || j == 3) {
+                    QJsonArray choices{QJsonObject{{"label", "A"}, {"value", 1}}, QJsonObject{{"label", "B"}, {"value", 2}}};
+                    if (extended) choices.prepend(QJsonObject{{"label", QStringLiteral("不更新")}, {"value", 0}});
+                    field["input_options"] = choices;
+                }
+                fields.append(field);
+                offset += j < 7 ? 4 : 8;
+            }
+        }
+        if (after) fields.append(reserve(offset, after * sceneBytes));
+        QJsonObject binding{{"node", "VXWORK"}, {"unit_id", before + count + after},
+                            {"function_id", 221}, {"interface_id", 91}, {"split_994", true}};
+        return QJsonObject{{"command_id", id}, {"name", id}, {"packet_format", "sunwise_control"},
+                           {"target_type", "standard"}, {"generator_type", "normal"},
+                           {"parameters", fields}, {"metadata", QJsonObject{{"sunwise_control", binding}}}};
+    };
+    QJsonArray defs{makeScene("single",0,0,1,false), makeScene("tail",0,2,5,false),
+                    makeScene("head",5,0,3,false), makeScene("extended",0,0,9,true)};
+    QJsonObject root;
+    QJsonArray output;
+    QString error;
+    QVERIFY2(protocol_templates::write(defs, &root, &error), qPrintable(error));
+    QVERIFY2(unpack(QJsonDocument::fromJson(QJsonDocument(root).toJson()).object(), output, &error), qPrintable(error));
+    QCOMPARE(output, defs);
+    QCOMPARE(root.value("templates").toObject().size(), 1);
+    const auto scene = root.value("templates").toObject().value("T01").toObject();
+    QCOMPARE(scene.value("enum_profiles").toArray().size(), 2);
+    QCOMPARE(scene.value("definition").toObject().value("parameters").toArray().size(), sceneFields);
+    QCOMPARE(root.value("scene_snapshots").toObject().size(), 2);
+    auto records = root.value("instances").toArray();
+    auto tail = records.at(1).toObject();
+    auto sequence = tail.value("scene_slots").toArray();
+    QCOMPARE(sequence.size(), 7);
+    QVERIFY(sequence.at(5).isNull() && sequence.at(6).isNull());
+    QCOMPARE(records.at(2).toObject().value("scene_slots").toArray().first().isNull(), true);
+    for (auto key : {QString("missing"), QString("S02")}) {
+        sequence[1] = key;
+        tail["scene_slots"] = sequence;
+        records[1] = tail;
+        root["instances"] = records;
+        QVERIFY(!unpack(root, output, &error));
+    }
+    // Never interpret non-zero bytes as reserved zeros.
+    auto modified = defs.at(1).toObject();
+    auto fields = modified["parameters"].toArray();
+    auto last = fields.last().toObject();
+    last["fixed_value"] = "01";
+    fields[fields.size()-1] = last;
+    modified["parameters"] = fields;
+    defs[1] = modified;
+    QVERIFY2(protocol_templates::write(defs, &root, &error), qPrintable(error));
+    QCOMPARE(root.value("templates").toObject().size(), 2);
+    QVERIFY(unpack(root, output, &error));
+    QCOMPARE(output, defs);
 }
 
 QTEST_GUILESS_MAIN(BlockTemplateImportTest)

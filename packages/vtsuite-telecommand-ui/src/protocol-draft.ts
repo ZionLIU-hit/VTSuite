@@ -1,3 +1,5 @@
+import { displayCommandCode } from './bin-identity.js';
+import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 export type CommandDefinition = Record<string, any> & { command_id: string; name: string; category?: string };
 
 export interface ProtocolDraft {
@@ -33,14 +35,20 @@ export function discardProtocolDraft(draft: ProtocolDraft): ProtocolDraft {
 }
 
 export function draftSummary(commands: CommandDefinition[], query = '') {
-  const normalized = query.trim().toLocaleLowerCase();
-  return commands.filter(c => !normalized || [c.command_id, c.name, c.description, c.category].some(v => String(v ?? '').toLocaleLowerCase().includes(normalized)))
-    .map(c => ({ command_id: c.command_id, name: c.name, description: c.description ?? '', category: c.category || '未分类', generator_type: c.generator_type, target_type: c.target_type }));
+  const matches = createSearchMatcher(query);
+  return commands.flatMap(c => {
+    const node = c.metadata?.sunwise_control?.node;
+    if (!matches([c.command_id, c.name, c.description, c.category || '未分类',
+      displayCommandCode(c.command_id, node), displayCommandCode(c.command_id, node, false)])) return [];
+    return [{ command_id: c.command_id, name: c.name, description: c.description ?? '', category: c.category || '未分类',
+      generator_type: c.generator_type, target_type: c.target_type, ...(node && { vtcNode: node }),
+      ...(c.metadata?.default_interface_id && { defaultInterfaceId:c.metadata.default_interface_id }) }];
+  });
 }
 
 export function addCommand(draft: ProtocolDraft, definition: CommandDefinition): ProtocolDraft {
   const commandId = String(definition.command_id ?? '').trim();
-  if (!commandId || draft.commands.some(c => c.command_id.toLocaleLowerCase() === commandId.toLocaleLowerCase())) throw new Error('指令 ID 不能为空或重复。');
+  if (!commandId || draft.commands.some(c => c.command_id.trim().toLowerCase() === commandId.toLowerCase())) throw new Error('指令 ID 不能为空或重复。');
   const next = structuredClone(draft), copy = structuredClone(definition);
   copy.command_id = commandId;
   copy.category = String(copy.category ?? '').trim() || '未分类';
@@ -78,7 +86,7 @@ export function cloneCommand(draft: ProtocolDraft, commandId: string, newCommand
   const source = draft.commands.find(c => c.command_id === commandId);
   if (!source) throw new Error(`找不到指令 ${commandId}。`);
   const name = newCommandId.trim();
-  if (!name || draft.commands.some(c => c.command_id.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new Error('复制指令需要一个未使用的指令 ID。');
+  if (!name || draft.commands.some(c => c.command_id.trim().toLowerCase() === name.toLowerCase())) throw new Error('复制指令需要一个未使用的指令 ID。');
   return addCommand(draft, { ...structuredClone(source), command_id: name, name: newName.trim() || `${source.name} 副本` });
 }
 

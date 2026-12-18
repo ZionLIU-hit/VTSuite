@@ -11,3 +11,9 @@ test('Native sendability follows the actual format-specific gate for TW2 and zlq
   assert.equal(unconfigured.blocked, true); assert.equal(unconfigured.message, '校验算法未配置');
   assert.deepEqual(nativePreviewSendability('zlq', { sendable: true, sendabilityKnown: true }), { blocked: false, message: '' });
 });
+
+test('custom payloads require explicit Native approval even without an implicit checksum', () => {
+  assert.equal(nativePreviewSendability('custom', { sendable: true, sendabilityKnown: false }).blocked, true);
+  assert.equal(nativePreviewSendability('custom', { sendable: false, sendabilityKnown: true }).blocked, true);
+  assert.equal(nativePreviewSendability('custom', { sendable: true, sendabilityKnown: true, checksumKnown: false }).blocked, false);
+});

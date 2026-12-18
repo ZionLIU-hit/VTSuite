@@ -1,7 +1,11 @@
 #include "protocol/ProtocolIssueQuery.h"
+#include "protocol/XmlProtocolCodec.h"
 #include "protocol/ProtocolImportDraft.h"
+#include "protocol/ProtocolJsonCodec.h"
+#include "protocol/LegacyFrameDecoder.h"
 #include "ResourceScope.h"
 #include "TmService.h"
+#include "RuntimeError.h"
 
 #include <QFile>
 #include <QHash>
@@ -19,6 +23,265 @@ class ProtocolIssueQueryTest final : public QObject
     Q_OBJECT
 
 private slots:
+    void workbookFieldsSurviveDraftSaveAndDriveDecoding()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        // Same row shape as the XLSX bridge, including a symbol distinct from its ID.
+        const auto document = QJsonDocument::fromJson(R"({
+            "schema_version":"1.0","draft_id":"eds","source_document":"eds.xlsx",
+            "issues":[],"statistics":{},
+            "protocol":{"schemaVersion":"2.0","protocolId":"EDS","protocolName":"EDS",
+                "telemetry":[
+                    {"id":"TM001","name":"Mode","sourceSymbol":"mode","dataType":"UInt8",
+                     "streamPosition":0,"declaredLength":1},
+                    {"id":"TM002","name":"Value","sourceSymbol":"channel_1","dataType":"UInt16",
+                     "streamPosition":1,"declaredLength":2,"endianness":"LittleEndian",
+                     "payloadByteOrderOverride":"little",
+                     "decodeCondition":{"kind":"criterion","telemetryId":"TM001","operator":"=","value":"1"}}
+                ]}
+        })").object();
+        QString error;
+        ProtocolImportDraft draft;
+        QVERIFY2(draft.loadFromJson(document, &error), qPrintable(error));
+        QVERIFY2(draft.replaceProtocol(draft.protocol(), &error), qPrintable(error));
+        QVERIFY2(draft.confirm(&error), qPrintable(error));
+        const auto path = directory.filePath("eds.json");
+        QVERIFY2(draft.writeProtocolFile(path, &error), qPrintable(error));
+        QVector<TelemetryDefinition> fields;
+        QVERIFY2(ProtocolJsonCodec::loadFromFile(path, &fields, &error), qPrintable(error));
+        QCOMPARE(fields.size(), 2);
+        QCOMPARE(fields[1].sourceSymbol, QString("channel_1"));
+        QCOMPARE(fields[1].decodeCondition.value("telemetryId").toString(), QString("TM001"));
+        QVERIFY(fields[1].payloadByteOrderOverride == Endianness::LittleEndian);
+
+        LegacyFrameDecoder decoder;
+        QVERIFY2(decoder.configure(fields, &error), qPrintable(error));
+        TelemetryBatch enabled, disabled;
+        QVERIFY2(decoder.decodePacket(QByteArray::fromHex("013412"), 1, &enabled, &error), qPrintable(error));
+        QCOMPARE(enabled.updates.size(), 2);
+        QCOMPARE(enabled.updates.last().rawInteger, QString("4660"));
+        QVERIFY2(decoder.decodePacket(QByteArray::fromHex("003412"), 2, &disabled, &error), qPrintable(error));
+        QCOMPARE(disabled.updates.size(), 1);
+        QCOMPARE(disabled.updates.first().telemetryIndex, 0);
+    }
+
+    void singlePacketExportUsesSavedVersionAndRestrictsBindings()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("main.json");
+        const auto write = [&](const QString& title) {
+            QSaveFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const auto protocol = QStringLiteral(R"({
+                "schemaVersion":"2.0","protocolId":"T","protocolName":"%1","edsByteOffset":2,
+                "telemetryModel":{"schemaVersion":"1.0","offsetBase":"packet_start",
+                    "templates":[],"packets":[{"id":"A","name":"Alpha"},{"id":"B","name":"Beta"}]},
+                "telemetryIdPacketSequences":{"Alpha":1,"Beta":2},
+                "packetOrder":["Alpha","Beta"],
+                "telemetry":[
+                    {"id":"SHARED","name":"status","dataType":"UInt8","streamPosition":2,
+                     "declaredLength":1,"packetBindings":[{"packetId":"A"},{"packetId":"B"}]},
+                    {"id":"ONE","name":"only one","dataType":"UInt8","streamPosition":3,
+                     "declaredLength":1,"packetBindings":[{"packetId":"A"}]},
+                    {"id":"TWO","name":"only two","dataType":"UInt8","streamPosition":3,
+                     "declaredLength":1,"packetBindings":[{"packetId":"B"}]}]
+            })").arg(title).toUtf8();
+            QCOMPARE(file.write(protocol), protocol.size());
+            QVERIFY(file.commit());
+        };
+        write("old");
+        TmService service(directory.filePath("runtime"));
+        const QJsonObject source{{"id","folder"},{"modelId","model"},{"type","directory"},
+                                 {"absolutePath",directory.path()},{"resourceKind","tm_protocol"}};
+        const QJsonObject scope{{"modelId","model"},{"rootPath",directory.path()},
+                                {"sources",QJsonArray{source}}};
+        QJsonObject args{{"modelId","model"},{"scope",scope},
+                         {"resourceId",ResourceScope::id("folder","main.json")}};
+        const auto old = service.call("tm.protocol.snapshot",args);
+        write("new");
+        args["saved"]=true;
+        args["packetId"]="A";
+        args["saveTo"]=QJsonObject{{"sourceId","folder"},{"relativePath","single.json"}};
+        args["version"]=old.value("version");
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        const auto current = service.call("tm.protocol.describe",args);
+        args["version"]=current.value("version");
+        QCOMPARE(service.call("tm.protocol.export",args).value("status").toString(),QString("OK"));
+        QFile output(directory.filePath("single.json"));
+        QVERIFY(output.open(QIODevice::ReadOnly));
+        const auto packet = QJsonDocument::fromJson(output.readAll()).object();
+        QCOMPARE(packet.value("protocolName").toString(),QString("new"));
+        QCOMPARE(packet.value("edsByteOffset").toInt(),2);
+        QCOMPARE(packet.value("packetOrder").toArray(),QJsonArray{"Alpha"});
+        QCOMPARE(packet.value("telemetryIdPacketSequences").toObject().size(),1);
+        QCOMPARE(packet.value("telemetryModel").toObject().value("packets").toArray().size(),1);
+        const auto rows = packet.value("telemetry").toArray();
+        QCOMPARE(rows.size(),2);
+        QCOMPARE(rows[1].toObject().value("id").toString(),QString("ONE"));
+        QCOMPARE(rows[0].toObject().value("packetBindings").toArray().size(),1);
+        args["overwrite"]=true;
+        args["saveTo"]=QJsonObject{{"sourceId","folder"},{"relativePath","main.json"}};
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        QCOMPARE(service.call("tm.protocol.describe",args).value("total").toInt(),3);
+    }
+
+    void exportRelativeToSavedJsonAndLegacyEdsOffsetsLeaveSourceIntact()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TmService service(directory.filePath("runtime"));
+        const QJsonObject source{{"id","folder"},{"modelId","model"},{"type","directory"},
+                                 {"absolutePath",directory.path()},{"resourceKind","tm_protocol"}};
+        const QJsonObject scope{{"modelId","model"},{"rootPath",directory.path()},
+                                {"sources",QJsonArray{source}}};
+        const auto saveTo = [](const QString& name) {
+            return QJsonObject{{"sourceId","folder"},{"relativePath",name}};
+        };
+        const auto original = QByteArray(R"({
+            "schemaVersion":"2.0","protocolId":"T","protocolName":"Offset","edsByteOffset":10,
+            "telemetry":[{"id":"A","name":"Status","dataType":"UInt8","streamPosition":22,
+              "streamBit":5,"bitWidth":1,"declaredLength":1,"positions":[{"byteOffset":22,"bit":5}]}]
+        })");
+        QFile input(directory.filePath("source.json"));
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write(original), original.size());
+        input.close();
+        QJsonObject args{{"modelId","model"},{"scope",scope},{"saved",true},
+            {"resourceId",ResourceScope::id("folder","source.json")}};
+        for (const int offset : {-10, 0, 10}) {
+            const QString name = QString("result%1.json").arg(offset);
+            args["saveTo"] = saveTo(name);
+            args["exportEdsByteOffset"] = offset;
+            QCOMPARE(service.call("tm.protocol.export",args).value("status").toString(),QString("OK"));
+            QFile result(directory.filePath(name));
+            QVERIFY(result.open(QIODevice::ReadOnly));
+            const auto root = QJsonDocument::fromJson(result.readAll()).object();
+            QCOMPARE(root.value("edsByteOffset").toInt(-999),offset);
+            const auto row = root.value("telemetry").toArray().first().toObject();
+            QCOMPARE(row.value("streamPosition").toInt(),12 + offset);
+            const auto pos = row.value("positions").toArray().first().toObject();
+            QCOMPARE(pos.value("byteOffset").toInt(),12 + offset);
+            QCOMPARE(pos.value("bit").toInt(),5);
+        }
+        args["saveTo"] = saveTo("invalid.json");
+        args["exportByteDelta"] = 5;
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        args.remove("exportEdsByteOffset");
+        for (const int delta : {-10, 0, 10, -10}) {
+            const QString name = QString("shift%1.json").arg(delta);
+            args["saveTo"] = saveTo(name);
+            args["overwrite"] = true;
+            args["exportByteDelta"] = delta;
+            QCOMPARE(service.call("tm.protocol.export",args).value("status").toString(),QString("OK"));
+            QFile result(directory.filePath(name));
+            QVERIFY(result.open(QIODevice::ReadOnly));
+            const auto root = QJsonDocument::fromJson(result.readAll()).object();
+            QCOMPARE(root.value("edsByteOffset").toInt(-999),10 + delta);
+            const auto row = root.value("telemetry").toArray().first().toObject();
+            QCOMPARE(row.value("streamPosition").toInt(),22 + delta);
+            const auto pos = row.value("positions").toArray().first().toObject();
+            QCOMPARE(pos.value("byteOffset").toInt(),22 + delta);
+            QCOMPARE(pos.value("bit").toInt(),5);
+        }
+        args["saveTo"] = saveTo("invalid.json");
+        for (const auto invalid : {-23., 0.125, 65535., 65536.}) {
+            args["exportByteDelta"] = invalid;
+            QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+            QVERIFY(!QFile::exists(directory.filePath("invalid.json")));
+        }
+        args["exportByteDelta"] = 0;
+        args["saveTo"] = saveTo("source.json");
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        args.remove("exportByteDelta");
+        args["saveTo"] = saveTo("invalid.json");
+        for (const auto invalid : {-13., 0.125, 65535.}) {
+            args["exportEdsByteOffset"] = invalid;
+            QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+            QVERIFY(!QFile::exists(directory.filePath("invalid.json")));
+        }
+        args["exportEdsByteOffset"] = 0;
+        args["overwrite"] = true;
+        args["saveTo"] = saveTo("source.json");
+        QVERIFY_EXCEPTION_THROWN(service.call("tm.protocol.export",args), RuntimeError);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QCOMPARE(input.readAll(), original);
+    }
+
+    void satelliteXmlHonorsVisibleEditsAndWorksWithoutExtension()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("satellite.xml");
+        TelemetryDefinition status;
+        status.id = "STATE";
+        status.name = QStringLiteral("供电状态");
+        status.dataType = TelemetryDataType::UInt8;
+        status.declaredLength = status.elementLength = 1;
+        status.streamPosition = 0;
+        status.streamBit = status.bitLsb = 4;
+        status.bitWidth = 1;
+        status.bitNumbering = BitNumbering::LSB0;
+        status.enumMapping = {{0, QStringLiteral("未加电")}, {1, QStringLiteral("已加电")}};
+        status.displayType = QStringLiteral("显示物理意义");
+        status.normalRange = "0~1";
+        status.sourceFunction = "func15";
+        status.sourceCoefficient = "10000,255,-4.83";
+        status.enabled = false;
+        status.availability = "conversion_unresolved";
+        TelemetryDefinition number;
+        number.id = "AMOUNT";
+        number.name = "A & B";
+        number.dataType = TelemetryDataType::Int32;
+        number.streamPosition = 1;
+        number.declaredLength = number.elementLength = 3;
+        number.bitWidth = 24;
+        number.bitFieldSigned = true;
+        number.unit = "m/s";
+        number.sourceFunction = "Func007";
+        number.sourceCoefficient = "0.125";
+        number.scale = 0.125;
+        QString error;
+        QVERIFY2(XmlProtocolCodec::saveSatelliteToFile(path, {status, number}, "PROTO", "Example",
+                                                       &error), qPrintable(error));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto original = file.readAll();
+        file.close();
+        const auto marker = original.indexOf("<?vtsuite-protocol-v1 ");
+        QVERIFY(marker > 0);
+        const auto visible = original.left(marker);
+        QVERIFY(visible.contains("<Satellite "));
+        QVERIFY(visible.contains("<GetData>0.4</GetData>"));
+        QVERIFY(visible.contains("<Signbit>23</Signbit>"));
+        QVERIFY(visible.contains("A &amp; B"));
+        for (int variant = 0; variant < 3; ++variant) {
+            auto xml = variant == 1 ? visible : original;
+            if (variant == 2) xml.replace("A &amp; B", "new name");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(xml), xml.size());
+            file.close();
+            QVector<TelemetryDefinition> result;
+            QVERIFY2(XmlProtocolCodec::loadFromFile(path, &result, &error), qPrintable(error));
+            QCOMPARE(result.size(), 2);
+            QCOMPARE(result[0].streamBit, 4);
+            QCOMPARE(result[0].bitWidth, 1);
+            QCOMPARE(result[0].sourceFunction, status.sourceFunction);
+            QCOMPARE(result[0].sourceCoefficient, status.sourceCoefficient);
+            QVERIFY(!result[0].enabled);
+            QCOMPARE(result[0].availability, status.availability);
+            QCOMPARE(result[0].enumMapping, status.enumMapping);
+            QCOMPARE(result[0].displayType, status.displayType);
+            QCOMPARE(result[0].normalRange, status.normalRange);
+            QCOMPARE(result[1].name, variant == 2 ? QStringLiteral("new name") : number.name);
+            QCOMPARE(result[1].unit, number.unit);
+            QCOMPARE(result[1].dataType, number.dataType);
+            QCOMPARE(result[1].declaredLength, 3);
+            QCOMPARE(result[1].scale.value_or(1), 0.125);
+        }
+    }
+
     void unsupportedConversionIsAFieldErrorAndClearsAfterEitherEditPath()
     {
         const auto makeDraft = [](bool enabledBeforeUnsupported) {
@@ -401,6 +664,8 @@ private slots:
         const auto nameSearch = filterProtocolIssues(
             issues, QStringLiteral("all"), QStringLiteral("LATE_ERROR"));
         QCOMPARE(nameSearch.size(), 1);
+        QCOMPARE(filterProtocolIssues(issues, QStringLiteral("all"), QStringLiteral("  late_error  tm10 ")), nameSearch);
+        QVERIFY(filterProtocolIssues(issues, QStringLiteral("all"), QStringLiteral("late_error absent")).isEmpty());
     }
 
     void oneOversizeIssueStillHonorsResponseByteLimit()

@@ -15,6 +15,9 @@ function validatePurpose(source: Pick<Source, 'type' | 'absolutePath'>, kind: So
   const extension = path.extname(source.absolutePath).toLowerCase();
   if (kind === 'tc_protocol' && !['.json', '.xml'].includes(extension)) fail('INVALID_ARGUMENT', '遥控协议请选择 JSON/XML 文件，或登记专用协议目录。');
   if (kind === 'command_library' && extension !== '.bin') fail('INVALID_ARGUMENT', '指令库请选择 BIN 文件，或登记 BIN 目录。');
+  if (kind === 'test_specification' && !source.absolutePath.toLowerCase().endsWith('.vtspec.json')) {
+    fail('INVALID_ARGUMENT', '测试细则请选择 .vtspec.json 文件，或登记专用目录。');
+  }
 }
 export async function inspectSourcePath(value: unknown, signal: AbortSignal): Promise<{ absolutePath: string; type: Source['type'] }> {
   checkSignal(signal);
@@ -163,6 +166,7 @@ export class CatalogService {
       const source = data.sources.find(s => s.id === id) || fail('NOT_FOUND', '资料来源不存在。');
       if (patch.absolutePath && patch.absolutePath.toLocaleLowerCase() !== source.absolutePath.toLocaleLowerCase() && data.sources.some(other => other.id !== id && other.modelId === source.modelId && other.absolutePath.toLocaleLowerCase() === patch.absolutePath!.toLocaleLowerCase())) fail('SOURCE_ALREADY_REGISTERED', '目标路径已有登记，请修改该登记，不能创建重复来源。');
       validatePurpose({ ...source, ...patch }, patch.resourceKind ?? sourceResourceKind(source));
+      if (patch.absolutePath && patch.absolutePath !== source.absolutePath) delete source.previousBinPath;
       Object.assign(source, patch, { updatedAt: new Date().toISOString() }); return source;
     });
   }

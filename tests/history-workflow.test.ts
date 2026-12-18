@@ -104,6 +104,7 @@ test('two frozen results keep their own identity, input range and continuation c
     await controller.loadMore('query-1');
     assert.equal(requests.at(-1)?.args.queryId, 'query-1');
     assert.equal(requests.at(-1)?.args.afterCursor, '1');
+    assert.equal(requests.at(-1)?.args.deferTotal, true);
     const [older, newer] = controller.getSnapshot().tabs;
     assert.deepEqual(older?.sourceIds, ['record1']);
     assert.deepEqual(newer?.sourceIds, ['record2']);
@@ -117,4 +118,61 @@ test('two frozen results keep their own identity, input range and continuation c
     assert.equal(requests.at(-1)?.args.variableId, 'A');
     assert.deepEqual(requests.at(-1)?.args.sampleIdentity, identity);
   } finally { controller.dispose(); }
+});
+
+test('interactive paging derives the total only after the final page and resets it on sampling changes', async () => {
+  const calls: Record<string, unknown>[] = [];
+  const controller = new HistoryController(async (operation, args) => {
+    if (operation === 'query.open') return { status: 'OK', queryId: 'paged', columns: args.columns, hasMore: true };
+    if (operation !== 'query.page') return { status: 'OK' };
+    calls.push(args);
+    return args.afterCursor
+      ? { status: 'OK', rows: [{ timeNs: '2000000000' }], hasMore: false }
+      : { status: 'OK', rows: [{ timeNs: '1000000000' }], hasMore: true, nextCursor: 's:next' };
+  });
+  try {
+    controller.patch({ selectedSourceIds: ['run'], selectedVariables: [{ id: 'V1', name: 'V1', sourceId: 'run' }],
+      sampling: 'second' });
+    await controller.openQuery();
+    assert.equal(controller.getSnapshot().tabs[0]?.totalRows, undefined);
+    await controller.loadMore('paged');
+    assert.equal(controller.getSnapshot().tabs[0]?.totalRows, '2');
+    assert.equal(calls[1]?.afterCursor, 's:next');
+    await controller.setSampling('paged', 'raw');
+    assert.equal(controller.getSnapshot().tabs[0]?.totalRows, undefined);
+    assert.equal(calls[2]?.afterCursor, undefined);
+    assert.equal(calls[2]?.sampling, 'raw');
+    assert.ok(calls.every(call => call.deferTotal === true));
+  } finally { controller.dispose(); }
+});
+
+test('window handoff keeps history figures and templates but not raw pages or plots', async () => {
+  const closed: string[] = [];
+  const call: HistoryCall = async (operation, args) => {
+    if (operation === 'query.open') return { status: 'OK', queryId: 'Q1', columns: args.columns };
+    if (operation === 'query.close') closed.push(String(args.queryId));
+    return { status: 'OK', sources: [], variables: [] };
+  };
+  const first = new HistoryController(call, 'M');
+  const second = new HistoryController(call, 'M');
+  const variables = [{ id: 'speed', name: '速度', sourceId: 'run' }];
+  first.patch({ selectedSourceIds: ['run'], selectedVariables: variables,
+    templates: [{ name: '速度曲线', variables, sampling: 'raw' }] });
+  await first.openQuery('plot');
+  first.updateTab('Q1', { figure: { layout: '1×1', panels: [{ type: 'time', ids: ['speed'] }] },
+    rawPacket: { hex: 'AA' }, plotSeries: [{ values: [100] }], pages: [[{ timeNs: '0', values: {} }]] });
+  const snapshot = JSON.parse(JSON.stringify(first.windowSnapshot()));
+  first.releaseWindow();
+  first.selectModel('other');
+  assert.deepEqual(closed, []);
+  second.restoreWindow(snapshot);
+  const state = second.getSnapshot();
+  assert.equal(state.activeTabId, 'Q1');
+  assert.equal(state.templates[0]?.name, '速度曲线');
+  assert.deepEqual(state.tabs[0]?.figure?.panels[0]?.ids, ['speed']);
+  assert.deepEqual(state.tabs[0]?.pages, []);
+  assert.equal(state.tabs[0]?.rawPacket, undefined);
+  assert.equal(state.tabs[0]?.plotSeries, undefined);
+  second.selectModel('other');
+  assert.deepEqual(closed, ['Q1']);
 });

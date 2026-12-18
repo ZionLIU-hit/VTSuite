@@ -1,8 +1,10 @@
 #include "FormulaEngine.h"
 
 #include "TelemetryStore.h"
+#include "core/TelemetryRawComparison.h"
 
 #include <QtMath>
+#include <QCache>
 #include <QPointF>
 #include <QRegularExpression>
 #include <algorithm>
@@ -23,12 +25,14 @@ struct Node
     double number = 0.0;
     QString text;
     QVector<std::shared_ptr<Node>> children;
+    std::optional<quint64> exactInteger;
 };
 
 class Parser
 {
 public:
-    explicit Parser(QString expression) : expression_(std::move(expression)) {}
+    explicit Parser(QString expression, bool testing = false)
+        : expression_(std::move(expression)), testing_(testing) {}
 
     std::shared_ptr<Node> parse(QString* error)
     {
@@ -51,7 +55,39 @@ private:
     {
         while (position_ < expression_.size() && expression_.at(position_).isSpace()) ++position_;
         if (position_ >= expression_.size()) { token_ = {}; return; }
+        if (testing_ && ++tokenCount_ > 256) {
+            token_ = {Token::Operator, QStringLiteral("公式过长"), 0.0};
+            position_ = expression_.size();
+            return;
+        }
         const QChar ch = expression_.at(position_);
+        const QChar quote(0x60);
+        if (testing_ && ch == quote) {
+            const int start = position_++;
+            const qsizetype end = expression_.indexOf(quote, position_);
+            if (end < 0) {
+                token_ = {Token::Operator, QStringLiteral("遥测引用缺少右引号"), 0.0};
+                position_ = expression_.size();
+                return;
+            }
+            position_ = static_cast<int>(end) + 1;
+            consumeTestingReferenceSuffix();
+            token_ = {Token::Identifier, expression_.mid(start, position_ - start), 0.0};
+            return;
+        }
+        if (testing_ && (expression_.mid(position_, 2).compare(
+                QStringLiteral("0x"), Qt::CaseInsensitive) == 0)) {
+            const int start = position_;
+            position_ += 2;
+            while (position_ < expression_.size() && expression_.at(position_).isLetterOrNumber())
+                ++position_;
+            const QString text = expression_.mid(start, position_ - start);
+            quint64 raw = 0;
+            token_ = parseTelemetryRawLiteral(text, &raw)
+                ? Token{Token::Number, text, static_cast<double>(raw)}
+                : Token{Token::Operator, text, 0.0};
+            return;
+        }
         if (ch.isDigit() || ch == QLatin1Char('.')) {
             const int start = position_++;
             while (position_ < expression_.size()) {
@@ -78,6 +114,7 @@ private:
                     && current != QLatin1Char('.')) break;
                 ++position_;
             }
+            if (testing_) consumeTestingReferenceSuffix();
             token_ = {Token::Identifier, expression_.mid(start, position_ - start), 0.0};
             return;
         }
@@ -90,12 +127,32 @@ private:
             if (position_ < expression_.size()) {
                 const QString pair = op + expression_.at(position_);
                 if (pair == QStringLiteral("==") || pair == QStringLiteral("!=")
-                    || pair == QStringLiteral(">=") || pair == QStringLiteral("<=")) {
+                    || pair == QStringLiteral(">=") || pair == QStringLiteral("<=")
+                    || (testing_ && (pair == QStringLiteral("&&") || pair == QStringLiteral("||")))) {
                     op = pair;
                     ++position_;
                 }
             }
             token_ = {Token::Operator, op, 0.0};
+        }
+    }
+
+    void consumeTestingReferenceSuffix()
+    {
+        if (position_ < expression_.size() && expression_.at(position_) == QLatin1Char('[')) {
+            const int start = position_++;
+            while (position_ < expression_.size() && expression_.at(position_).isDigit())
+                ++position_;
+            if (position_ >= expression_.size() || expression_.at(position_) != QLatin1Char(']')) {
+                position_ = start;
+                return;
+            }
+            ++position_;
+        }
+        if (position_ < expression_.size() && expression_.at(position_) == QLatin1Char('.')) {
+            ++position_;
+            while (position_ < expression_.size() && expression_.at(position_).isLetterOrNumber())
+                ++position_;
         }
     }
 
@@ -108,13 +165,28 @@ private:
         return node;
     }
     std::shared_ptr<Node> parseOr(QString* error) {
-        auto left = parseAnd(error); while (left && accept(QStringLiteral("OR"))) left = binary(left, QStringLiteral("OR"), parseAnd(error)); return left;
+        auto left = parseAnd(error);
+        while (left && (accept(QStringLiteral("OR")) || accept(QStringLiteral("||"))
+                        || (testing_ && accept(QStringLiteral("或")))))
+            left = binary(left, QStringLiteral("OR"), parseAnd(error));
+        return left;
     }
     std::shared_ptr<Node> parseAnd(QString* error) {
-        auto left = parseEquality(error); while (left && accept(QStringLiteral("AND"))) left = binary(left, QStringLiteral("AND"), parseEquality(error)); return left;
+        auto left = parseEquality(error);
+        while (left && (accept(QStringLiteral("AND")) || accept(QStringLiteral("&&"))
+                        || (testing_ && accept(QStringLiteral("与")))))
+            left = binary(left, QStringLiteral("AND"), parseEquality(error));
+        return left;
     }
     std::shared_ptr<Node> parseEquality(QString* error) {
-        auto left = parseRelational(error); while (left && (token_.text == QStringLiteral("==") || token_.text == QStringLiteral("!="))) { const QString op = token_.text; next(); left = binary(left, op, parseRelational(error)); } return left;
+        auto left = parseRelational(error);
+        while (left && (token_.text == QStringLiteral("==") || token_.text == QStringLiteral("!=")
+                        || (testing_ && token_.text == QStringLiteral("=")))) {
+            const QString op = token_.text == QStringLiteral("=") ? QStringLiteral("==") : token_.text;
+            next();
+            left = binary(left, op, parseRelational(error));
+        }
+        return left;
     }
     std::shared_ptr<Node> parseRelational(QString* error) {
         auto left = parseAdd(error); while (left && (token_.text == QStringLiteral(">") || token_.text == QStringLiteral(">=") || token_.text == QStringLiteral("<") || token_.text == QStringLiteral("<="))) { const QString op = token_.text; next(); left = binary(left, op, parseAdd(error)); } return left;
@@ -129,17 +201,36 @@ private:
         auto left = parseUnary(error); if (left && accept(QStringLiteral("^"))) left = binary(left, QStringLiteral("^"), parsePower(error)); return left;
     }
     std::shared_ptr<Node> parseUnary(QString* error) {
-        if (token_.text == QStringLiteral("-") || token_.text.compare(QStringLiteral("NOT"), Qt::CaseInsensitive) == 0) {
-            const QString op = token_.text.toUpper(); next(); auto node = std::make_shared<Node>(); node->kind = Node::Kind::Unary; node->text = op; node->children = {parseUnary(error)}; return node;
+        if (token_.text == QStringLiteral("-")
+            || (testing_ && (token_.text == QStringLiteral("!") || token_.text == QStringLiteral("非")))
+            || token_.text.compare(QStringLiteral("NOT"), Qt::CaseInsensitive) == 0) {
+            const QString op = token_.text == QStringLiteral("非") ? QStringLiteral("NOT") : token_.text.toUpper();
+            next(); auto node = std::make_shared<Node>(); node->kind = Node::Kind::Unary; node->text = op; node->children = {parseUnary(error)}; return node;
         }
         return parsePrimary(error);
     }
     std::shared_ptr<Node> parsePrimary(QString* error)
     {
-        if (token_.kind == Token::Number) { auto node = std::make_shared<Node>(); node->number = token_.number; next(); return node; }
+        if (token_.kind == Token::Number) {
+            auto node = std::make_shared<Node>();
+            node->number = token_.number;
+            quint64 exact = 0;
+            if (testing_ && parseTelemetryRawLiteral(token_.text, &exact)) node->exactInteger = exact;
+            next();
+            return node;
+        }
         if (token_.kind == Token::Identifier) {
             const QString name = token_.text; next();
-            if (token_.kind != Token::LeftParen) { auto node = std::make_shared<Node>(); node->kind = Node::Kind::Variable; node->text = name; return node; }
+            if (token_.kind != Token::LeftParen) {
+                if (testing_ && (name.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0
+                                 || name.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0)) {
+                    auto node = std::make_shared<Node>();
+                    node->kind = Node::Kind::Number;
+                    node->number = name.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 ? 1.0 : 0.0;
+                    return node;
+                }
+                auto node = std::make_shared<Node>(); node->kind = Node::Kind::Variable; node->text = name; return node;
+            }
             next(); auto node = std::make_shared<Node>(); node->kind = Node::Kind::Function; node->text = name.toLower();
             if (token_.kind != Token::RightParen) {
                 do { node->children.append(parseOr(error)); } while (accept(QStringLiteral(",")));
@@ -154,6 +245,8 @@ private:
     QString expression_;
     int position_ = 0;
     Token token_;
+    bool testing_ = false;
+    int tokenCount_ = 0;
 };
 
 void collectVariables(const std::shared_ptr<Node>& node, QSet<QString>* variables)
@@ -163,10 +256,21 @@ void collectVariables(const std::shared_ptr<Node>& node, QSet<QString>* variable
     for (const auto& child : node->children) collectVariables(child, variables);
 }
 
-bool validateFunctions(const std::shared_ptr<Node>& node, QString* error)
+bool validateFunctions(const std::shared_ptr<Node>& node, QString* error,
+                       QSet<QString>* enumReferences = nullptr)
 {
     if (!node) return false;
     if (node->kind == Node::Kind::Function) {
+        if (enumReferences && node->text == QStringLiteral("inenum")) {
+            if (node->children.size() != 1
+                || !node->children.first()
+                || node->children.first()->kind != Node::Kind::Variable) {
+                if (error) *error = QStringLiteral("INENUM 必须引用一项遥测。");
+                return false;
+            }
+            enumReferences->insert(node->children.first()->text);
+            return true;
+        }
         static const QHash<QString, int> fixedArity{
             {QStringLiteral("abs"), 1}, {QStringLiteral("sqrt"), 1},
             {QStringLiteral("pow"), 2}, {QStringLiteral("round"), 1},
@@ -191,13 +295,13 @@ bool validateFunctions(const std::shared_ptr<Node>& node, QString* error)
         }
         if (fixed == fixedArity.cend() && node->text != QStringLiteral("min")
             && node->text != QStringLiteral("max")
-            && !registeredFunctions().contains(node->text)) {
+            && (enumReferences || !registeredFunctions().contains(node->text))) {
             if (error) *error = QStringLiteral("FORMULA_UNKNOWN_FUNCTION: %1").arg(node->text);
             return false;
         }
     }
     for (const auto& child : node->children)
-        if (!validateFunctions(child, error)) return false;
+        if (!validateFunctions(child, error, enumReferences)) return false;
     return true;
 }
 
@@ -209,6 +313,9 @@ bool numericParameter(const QVariantMap& parameters, const QString& name)
     iterator.value().toDouble(&ok);
     return ok;
 }
+
+bool applyOperation(const Node& operation, const QVector<double>& values,
+                    double* result, QString* error);
 
 bool evaluateNode(const std::shared_ptr<Node>& node,
                   const std::function<bool(const QString&, double*)>& variable,
@@ -247,9 +354,15 @@ bool evaluateNode(const std::shared_ptr<Node>& node,
         if (!evaluateNode(child, variable, &value, error)) return false;
         values.append(value);
     }
-    if (node->kind == Node::Kind::Unary) *result = node->text == QStringLiteral("-") ? -values[0] : (values[0] == 0.0 ? 1.0 : 0.0);
-    else if (node->kind == Node::Kind::Binary) {
-        const double a = values[0], b = values[1]; const QString& op = node->text;
+    return applyOperation(*node, values, result, error);
+}
+
+bool applyOperation(const Node& operation, const QVector<double>& values,
+                    double* result, QString* error)
+{
+    if (operation.kind == Node::Kind::Unary) *result = operation.text == QStringLiteral("-") ? -values[0] : (values[0] == 0.0 ? 1.0 : 0.0);
+    else if (operation.kind == Node::Kind::Binary) {
+        const double a = values[0], b = values[1]; const QString& op = operation.text;
         if (op == QStringLiteral("+")) *result = a + b; else if (op == QStringLiteral("-")) *result = a - b;
         else if (op == QStringLiteral("*")) *result = a * b;
         else if (op == QStringLiteral("/") || op == QStringLiteral("%")) {
@@ -263,7 +376,7 @@ bool evaluateNode(const std::shared_ptr<Node>& node,
         else if (op == QStringLiteral("OR")) *result = a != 0.0 || b != 0.0;
         else return false;
     } else {
-        const QString& fn = node->text;
+        const QString& fn = operation.text;
         auto arity = [&](int count) { if (values.size() == count) return true; if (error) *error = QStringLiteral("FORMULA_INVALID_PARAMETER: %1").arg(fn); return false; };
         if (fn == QStringLiteral("abs") && arity(1)) *result = std::abs(values[0]);
         else if (fn == QStringLiteral("sqrt") && arity(1)) { if (values[0] < 0) { if (error) *error = QStringLiteral("FORMULA_DOMAIN_ERROR"); return false; } *result = std::sqrt(values[0]); }
@@ -282,11 +395,12 @@ bool evaluateNode(const std::shared_ptr<Node>& node,
         else if (fn == QStringLiteral("log") && arity(1)) { if (values[0] <= 0) { if (error) *error = QStringLiteral("FORMULA_DOMAIN_ERROR"); return false; } *result = std::log(values[0]); }
         else if (fn == QStringLiteral("log10") && arity(1)) { if (values[0] <= 0) { if (error) *error = QStringLiteral("FORMULA_DOMAIN_ERROR"); return false; } *result = std::log10(values[0]); }
         else if (fn == QStringLiteral("signed_bits") && arity(2)) {
-            const int width = static_cast<int>(std::round(values[1]));
-            if (width < 1 || width > 64 || std::abs(values[1] - width) > 1e-9) {
+            const double rounded = std::round(values[1]);
+            if (!(rounded >= 1.0 && rounded <= 64.0) || std::abs(values[1] - rounded) > 1e-9) {
                 if (error) *error = QStringLiteral("FORMULA_INVALID_PARAMETER: signed_bits");
                 return false;
             }
+            const int width = static_cast<int>(rounded);
             const double modulus = std::ldexp(1.0, width);
             const double signThreshold = std::ldexp(1.0, width - 1);
             double normalized = std::fmod(values[0], modulus);
@@ -304,6 +418,148 @@ bool evaluateNode(const std::shared_ptr<Node>& node,
     if (std::isnan(*result)) { if (error) *error = QStringLiteral("FORMULA_RESULT_NAN"); return false; }
     if (!std::isfinite(*result)) { if (error) *error = QStringLiteral("FORMULA_RESULT_INFINITY"); return false; }
     return true;
+}
+
+struct CompiledTestingFormula {
+    std::shared_ptr<Node> ast;
+    QStringList dependencies;
+    QStringList enumDependencies;
+};
+
+const CompiledTestingFormula* compileTestingFormula(const QString& expression, QString* error)
+{
+    thread_local QCache<QString, CompiledTestingFormula> cache(256);
+    if (error) error->clear();
+    if (const auto* cached = cache.object(expression)) return cached;
+    if (expression.size() > 4096) {
+        if (error) *error = QStringLiteral("公式过长。");
+        return nullptr;
+    }
+
+    QString parseError;
+    auto ast = Parser(expression, true).parse(&parseError);
+    QSet<QString> enums;
+    if (!ast || !validateFunctions(ast, &parseError, &enums)) {
+        if (error) *error = parseError;
+        return nullptr;
+    }
+    QSet<QString> references;
+    collectVariables(ast, &references);
+    auto* compiled = new CompiledTestingFormula{
+        std::move(ast), references.values(), enums.values()};
+    compiled->dependencies.sort();
+    compiled->enumDependencies.sort();
+    cache.insert(expression, compiled);
+    return compiled;
+}
+
+QJsonObject testingAstJson(const Node& node)
+{
+    switch (node.kind) {
+    case Node::Kind::Number: {
+        QJsonObject number{{"kind", "number"}, {"value", node.number}};
+        if (node.exactInteger) number.insert("exact_integer", QString::number(*node.exactInteger));
+        return number;
+    }
+    case Node::Kind::Variable:
+        return {{"kind", "reference"}, {"name", node.text}};
+    case Node::Kind::Unary:
+    case Node::Kind::Binary:
+    case Node::Kind::Function: {
+        QJsonArray operands;
+        for (const auto& child : node.children) operands.append(testingAstJson(*child));
+        return {{"kind", node.kind == Node::Kind::Function ? "function" : "operator"},
+                {"name", node.text}, {"operands", operands}};
+    }
+    }
+    return {};
+}
+
+int compareUnsignedWithDouble(quint64 left, double right)
+{
+    if (right < 0.0) return 1;
+    if (right >= std::ldexp(1.0, 64)) return -1;
+    const auto integral = static_cast<quint64>(right);
+    if (left != integral) return left < integral ? -1 : 1;
+    return right == static_cast<double>(integral) ? 0 : -1;
+}
+
+int compareTestingValues(const FormulaEngine::TestingValue& left,
+                         const FormulaEngine::TestingValue& right)
+{
+    if (left.exactInteger && right.exactInteger) {
+        if (*left.exactInteger == *right.exactInteger) return 0;
+        return *left.exactInteger < *right.exactInteger ? -1 : 1;
+    }
+    if (left.exactInteger) return compareUnsignedWithDouble(*left.exactInteger, right.value);
+    if (right.exactInteger) return -compareUnsignedWithDouble(*right.exactInteger, left.value);
+    if (left.value == right.value) return 0;
+    return left.value < right.value ? -1 : 1;
+}
+
+using TestingValue = FormulaEngine::TestingValue;
+using TestingVariable = FormulaEngine::TestingVariable;
+
+std::optional<TestingValue> evaluateTestingNode(const Node& node, bool partialLogic,
+                                                const TestingVariable& variable, QString* error)
+{
+    if (node.kind == Node::Kind::Number) return TestingValue{node.number, node.exactInteger};
+    if (node.kind == Node::Kind::Variable) return variable(node.text, false);
+    if (node.kind == Node::Kind::Function && node.text == QStringLiteral("inenum"))
+        return variable(node.children.first()->text, true);
+
+    const auto evaluateChild = [&](qsizetype index, QString* childError) {
+        return evaluateTestingNode(*node.children.at(index), partialLogic, variable, childError);
+    };
+    if (node.kind == Node::Kind::Function && node.text == QStringLiteral("ifelse")) {
+        const auto condition = evaluateChild(0, error);
+        if (!condition) return {};
+        return evaluateChild(condition->value != 0.0 ? 1 : 2, error);
+    }
+    if (node.kind == Node::Kind::Binary
+        && (node.text == QStringLiteral("AND") || node.text == QStringLiteral("OR"))) {
+        const bool decisive = node.text == QStringLiteral("OR");
+        QString leftError;
+        const auto left = evaluateChild(0, &leftError);
+        if (partialLogic && left && (left->value != 0.0) == decisive)
+            return TestingValue{decisive ? 1.0 : 0.0, {}};
+        const auto right = evaluateChild(1, error);
+        if (partialLogic && right && (right->value != 0.0) == decisive)
+            return TestingValue{decisive ? 1.0 : 0.0, {}};
+        if (!left || !right) {
+            if (error && error->isEmpty()) *error = leftError;
+            return {};
+        }
+        const bool matched = decisive ? left->value != 0.0 || right->value != 0.0
+                                      : left->value != 0.0 && right->value != 0.0;
+        return TestingValue{matched ? 1.0 : 0.0, {}};
+    }
+
+    QVector<TestingValue> operands;
+    QVector<double> values;
+    for (qsizetype i = 0; i < node.children.size(); ++i) {
+        const auto operand = evaluateChild(i, error);
+        if (!operand) return {};
+        operands.append(*operand);
+        values.append(operand->value);
+    }
+    if (node.kind == Node::Kind::Binary) {
+        const auto& op = node.text;
+        if (op == QStringLiteral("==") || op == QStringLiteral("!=")
+            || op == QStringLiteral(">") || op == QStringLiteral(">=")
+            || op == QStringLiteral("<") || op == QStringLiteral("<=")) {
+            const int order = compareTestingValues(operands.at(0), operands.at(1));
+            const bool matched = op == QStringLiteral("==") ? order == 0
+                : op == QStringLiteral("!=") ? order != 0
+                : op == QStringLiteral(">") ? order > 0
+                : op == QStringLiteral(">=") ? order >= 0
+                : op == QStringLiteral("<") ? order < 0 : order <= 0;
+            return TestingValue{matched ? 1.0 : 0.0, {}};
+        }
+    }
+    double computed = 0.0;
+    if (!applyOperation(node, values, &computed, error)) return {};
+    return TestingValue{computed, {}};
 }
 }
 
@@ -381,6 +637,39 @@ bool FormulaEngine::evaluatePreview(const QString& expression, const QHash<QStri
     return ast && evaluateNode(ast, [&](const QString& name, double* value) {
         const auto it = variables.constFind(name); if (it == variables.cend()) return false; *value = it.value(); return true;
     }, result, error);
+}
+
+bool FormulaEngine::inspectTestingFormula(const QString& expression, QStringList* references,
+                                         QStringList* enumReferences, QString* error,
+                                         QJsonObject* compiledAst)
+{
+    const auto* compiled = compileTestingFormula(expression, error);
+    if (!compiled) return false;
+    if (references) *references = compiled->dependencies;
+    if (enumReferences) *enumReferences = compiled->enumDependencies;
+    if (compiledAst) *compiledAst = testingAstJson(*compiled->ast);
+    return true;
+}
+
+bool FormulaEngine::evaluateTestingFormula(const QString& expression, bool partialLogic,
+                                          const TestingVariable& variable, double* result,
+                                          QString* error)
+{
+    if (!result || !variable) return false;
+    const auto* compiled = compileTestingFormula(expression, error);
+    if (!compiled) return false;
+    // Keep ownership across user callbacks, even if a callback compiles a
+    // second formula whose cache insertion evicts this entry.
+    const auto ast = compiled->ast;
+    const auto value = evaluateTestingNode(*ast, partialLogic, variable, error);
+    if (!value) return false;
+    if (!std::isfinite(value->value)) {
+        if (error) *error = QStringLiteral("FORMULA_RESULT_NOT_FINITE");
+        return false;
+    }
+    if (error) error->clear();
+    *result = value->value;
+    return true;
 }
 
 bool FormulaEngine::configure(const QVector<TelemetryDefinition>& definitions, QStringList* errors)

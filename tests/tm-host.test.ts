@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
 import { createTelemetryTools } from '../packages/vtsuite-telemetry/src/tools.js';
@@ -237,4 +237,35 @@ test('Telemetry exposes model categories without changing Catalog registration',
   await assert.rejects(f.call('library.resource.remove', { resourceId: resourceId(folder.id, 'a.json') }), { code: 'MODEL_LIBRARY_REQUIRED' });
   assert.deepEqual(await f.library.catalog.load(f.signal), before);
   assert.equal(await readFile(path.join(directory, 'a.json'), 'utf8'), '{}');
+});
+
+test('automatic and manual recordings use database even when the legacy data root is remembered', async () => {
+  const f = await fixture();
+  const folder = path.join(f.root, '数据');
+  await mkdir(folder);
+  const data = await f.library.catalog.register({ modelId: f.model.id, path: folder, category: '试验数据' }, f.signal);
+  const destinations: unknown[] = [];
+  Object.assign(f.manager, {
+    async acquire() { return async () => {}; },
+    status: () => ({ state: 'READY' }),
+    async call(method: string, input: Record<string, unknown>) {
+      assert.ok(method === 'tm.source.start' || method === 'tm.recording.start');
+      destinations.push(method === 'tm.source.start' ? input.automaticRecordingTo : input.saveTo);
+      return { status: 'OK' };
+    },
+  });
+  try {
+    const saveTo = { sourceId: data.id, relativePath: 'recording.sqlite' };
+    await f.call('recording.start', { saveTo });
+    assert.ok((await stat(path.join(folder, 'database'))).isDirectory());
+    await f.call('recording.start', { saveTo: { ...saveTo, relativePath: 'database/recording.sqlite' } });
+    await f.call('recording.start', { saveTo: { ...saveTo, relativePath: 'manual/recording.sqlite' } });
+    await f.call('source.start');
+    for (const relativeDirectory of ['', '.', 'custom']) {
+      await f.call('preferences.update', { preferences: { saveLocations: { record: { sourceId: data.id, relativeDirectory } } } });
+      await f.call('source.start');
+    }
+    assert.deepEqual(destinations, ['database', 'database', 'manual', 'database', 'database', 'database', 'custom'].map(folder =>
+      ({ sourceId: data.id, relativePath: folder + '/recording.sqlite' })));
+  } finally { await f.service.dispose(); }
 });
