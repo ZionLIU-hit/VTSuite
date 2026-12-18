@@ -455,7 +455,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
-      protocol={protocol} selectProtocol={chooseProtocol} close={closeLibrary} insert={assign}
+      protocol={protocol} selectProtocol={chooseProtocol} close={closeLibrary}
+      insertStep={item => insertCommands([item])} fill={assign}
       pinned={pinned} togglePin={() => { setDrawer('library'); setLibraryPin(!pinned); }}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>

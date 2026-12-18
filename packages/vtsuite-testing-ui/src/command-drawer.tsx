@@ -136,9 +136,10 @@ function Directory({ root, paths, setPaths, render }: {
   </>;
 }
 
-export function CommandDrawer({ modelId, resources, protocol, selectProtocol, busy, close, insert, pinned = false, togglePin }: {
+export function CommandDrawer({ modelId, resources, protocol, selectProtocol, busy, close, insertStep, fill, pinned = false, togglePin }: {
   modelId: string; resources: EditorResources; protocol?: ResourceChoice;
-  selectProtocol(id: string): void; busy: boolean; close(): void; insert(item: PickerItem): void;
+  selectProtocol(id: string): void; busy: boolean; close(): void;
+  insertStep(item: PickerItem): void; fill(item: PickerItem): void;
   pinned?: boolean; togglePin?(): void;
 }) {
   const [source, setSource] = useState<boolean>();
@@ -173,13 +174,13 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
     return <div key={item.key} className="vt-command-row" data-tooltip={info} aria-disabled={blocked}
       {...commandDragProps(blocked ? undefined : drag)}
       onDoubleClick={event => {
-        if (!blocked && !(event.target as Element).closest('button')) insert(item);
+        if (!blocked && !(event.target as Element).closest('button')) insertStep(item);
       }}>
       <div className="vt-drawer-line">
         <span>{highlight(item.name)}</span>
         <code>{highlight(item.code)}</code>
         <button className="vt-drawer-insert" aria-label={'插入 ' + item.name} disabled={blocked}
-          onClick={event => { if (event.detail < 2) insert(item); }}>+ 插入</button>
+          onClick={event => { if (event.detail < 2) fill(item); }}>+ 插入</button>
       </div>
       {query && <small>{highlight(path)}</small>}
     </div>;
