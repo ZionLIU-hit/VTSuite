@@ -27,15 +27,17 @@ test('command-level function, port and unit are optional together and independen
 });
 
 test('a command with its own control receives its own group, and parameter changes invalidate staged commands', async () => {
-  const meta = { targetType: 'standard', payloadSemantics: 'command_payload', vtcControl: numbers, catalogHash: 'a'.repeat(64) };
+  const meta = { targetType: 'dynamics', payloadSemantics: 'command_payload', vtcControl: numbers, catalogHash: 'a'.repeat(64) };
   const verified = { status:'OK', resourceId:'b', metadata: meta, payloadHash: meta.catalogHash, file:{name:'x.bin',size:2} };
   const row = pendingBin('m','b',verified);
-  const rule = groupRule({ node:'', targetType:'standard', payloadSemantics:'command_payload', hasControl:true }, 'choice');
+  const rule = groupRule({ node:'', targetType:'dynamics', payloadSemantics:'command_payload', hasControl:true }, 'choice');
   assert.equal(binRoute([route],[rule],meta).route, route);
   assert.equal(binRoute([route],[rule],{ ...meta, vtcControl: undefined }).route, undefined);
   const builtin = { ...route, standardEnvelope:'eb65', interfaceId:undefined, controlNode:undefined };
   assert.equal(binRoute([builtin],[],meta).route,undefined);
-  assert.equal(binRoute([builtin],[],meta,routeKey(builtin)).route,builtin);
+  assert.equal(binRoute([builtin],[],meta,routeKey(builtin)).route,undefined);
+  const named = { ...builtin, interfaceId:'direct' };
+  assert.equal(binRoute([named],[],meta,routeKey(named)).route,named);
   assert.ok(requiresRoute(applyInitialRoute(row,[builtin],[])));
   const pending = applyInitialRoute(row,[route],[rule]);
   assert.equal(pending.interfaceId, 'choice');

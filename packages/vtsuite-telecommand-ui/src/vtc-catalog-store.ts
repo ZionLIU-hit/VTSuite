@@ -63,7 +63,8 @@ function indexRows(data: Buffer) {
       invalid('主控 BIN 标识或绑定无效 ' + key);
     if (typeof item?.resource_id !== 'string' || !item.resource_id.trim() || ids.has(item.resource_id)
       || !/^[a-f0-9]{64}$/i.test(binding?.sha256 ?? '') || !binding?.sunwise_control?.node || !binding?.name
-      || item.target_type !== 'standard' || item.binary_payload_semantics !== 'command_payload')
+      || (item.target_type !== undefined && !['standard','dynamics'].includes(item.target_type))
+      || item.binary_payload_semantics !== 'command_payload')
       invalid('主控 BIN 绑定缺失、重复或不受支持 ' + key);
     paths.add(key.toLowerCase()); ids.add(item.resource_id);
   }

@@ -7,6 +7,7 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
+  legacyTarget?: 'standard' | 'dynamics';
   endpointId?: string; endpointName?: string; envelopeId?: string; envelopeName?: string; isEndpointDefault?: boolean;
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   controlSplit994?: boolean; controlPrefixHex?: string; controlSuffixHex?: string;
@@ -37,7 +38,7 @@ const within = (value: number, max: number) => Number.isInteger(value) && value 
 // catalog binding identifies the latter, never its label, hash alone or path.
 function bindingSignature(meta: Record<string, any>, id: string, hash: string) {
   const c = meta.vtcControl;
-  if (meta.targetType !== 'standard' || meta.payloadSemantics !== 'command_payload' ||
+  if (meta.payloadSemantics !== 'command_payload' ||
       !controlNodes.has(meta.vtcNode) || c?.node !== meta.vtcNode ||
       typeof hash !== 'string' || !/^[a-f0-9]{64}$/i.test(hash) || typeof id !== 'string' || !id.trim() ||
       !within(c.function_id, 65535) || !within(c.interface_id, 65535) || !within(c.unit_id, 255) ||
@@ -53,7 +54,7 @@ export function controlSignature(meta: Record<string, any>) {
   if (!('vtcNode' in meta)) {
     const c = meta.vtcControl;
     if (!validControl(c) || 'vtcControlOverride' in meta || 'node' in c || 'split_994' in c ||
-        meta.targetType !== 'standard' || meta.payloadSemantics !== 'command_payload' ||
+        meta.payloadSemantics !== 'command_payload' ||
         !/^[a-f0-9]{64}$/i.test(meta.catalogHash)) return;
     return JSON.stringify(['command', meta.sourceCommandId ?? '', c.function_id, c.interface_id, c.unit_id]);
   }
@@ -67,7 +68,7 @@ export function previewControlSignature(preview: TcResult) {
   return bindingSignature({ payloadSemantics: 'command_payload', ...preview }, preview.commandId, preview.payloadHash);
 }
 export function isFileInjection(route: PendingRoute) {
-  if (route.targetType !== 'standard' || !route.wrapStandard) return false;
+  if (!route.wrapStandard) return false;
   if (route.standardEnvelope === 'zlq_eb90') return true;
   const d = route.controlDefaults;
   return route.standardEnvelope === 'sunwise_control' && d?.function_id === 5459 && d.interface_id === 32 &&
@@ -82,19 +83,19 @@ export function acceptsContent(route: PendingRoute, semantics: unknown, node?: s
     const c = route.controlDefaults;
     const defaults = validControl(c) && (typeof route.controlSplit994 === 'boolean' || typeof c?.split_994 === 'boolean');
     return !!(node || defaults || hasControl) && !!route.interfaceId && controlNodes.has(route.controlNode ?? '') &&
-      route.targetType === 'standard' && route.wrapStandard === true &&
+      route.wrapStandard === true &&
       !route.completeDatagramOnly && semantics === 'command_payload';
   }
   return !route.completeDatagramOnly || semantics === 'full_datagram';
 }
 
-export function routeOptions(routes: PendingRoute[], target: string) {
-  return routes.filter(route => !route.deleted && route.targetType === target);
+export function routeOptions(routes: PendingRoute[]) {
+  return routes.filter(route => !route.deleted && !!route.interfaceId);
 }
 export function routeLabel(route: PendingRoute, semantics: unknown) {
   if (route.endpointName && route.envelopeName) return (route.enabled ? '' : '停用 · ') +
     route.endpointName + ' · ' + envelopeLabel(route, String(semantics));
-  const name = route.interfaceName || (route.targetType === 'standard' ? '标准' : '动力学');
+  const name = route.interfaceName || route.host + ':' + route.port;
   if (semantics !== 'full_datagram' && route.wrapStandard &&
       (route.standardEnvelope === 'sunwise_control' || route.standardEnvelope === 'zlq_eb90')) {
     const node = route.standardEnvelope === 'sunwise_control' && route.controlNode ? ' · ' + route.controlNode : '';
@@ -113,16 +114,15 @@ export function routeKey(route: PendingRoute) {
 }
 
 // The imported node recommends the initial route. An explicit operator choice
-// always wins, including the built-in route which has no interface ID.
+// always wins. No transport is implied by the legacy source target.
 export function catalogRoute(options: PendingRoute[], choice?: string, node?: string) {
-  if (choice) return options.find(r => routeKey(r) === choice);
+  if (choice) return options.find(r => r.interfaceId && !r.deleted && routeKey(r) === choice);
   if (node) {
     const matching = options.filter(r => r.enabled && r.controlNode === node && r.standardEnvelope === 'sunwise_control' &&
       acceptsContent(r, 'command_payload', node));
     const defaults = matching.filter(r => r.isEndpointDefault);
     return defaults.length === 1 ? defaults[0] : matching.length === 1 ? matching[0] : undefined;
   }
-  return options.find(r => !r.interfaceId);
 }
 export function requiresRoute(row: PendingItem) {
   return !!row.needsInterface || !!(row.controlNode || row.controlSignature || row.defaultInterfaceId) && !row.interfaceRevision;
@@ -153,7 +153,8 @@ export function pendingBin(model: string, resourceId: string, result: TcResult):
   if (('vtcNode' in meta || 'vtcControl' in meta || 'vtcControlOverride' in meta) && !signature) throw Error('主控索引绑定无效，请重新加载指令库。');
   if (meta.catalogHash && meta.catalogHash !== hash) throw Error('文件内容与登记时不一致，请重新核对。');
   if (!['command_payload', 'full_datagram'].includes(meta.payloadSemantics)) throw Error('请先在指令设置中确认报文类型。');
-  if (!['standard', 'dynamics'].includes(meta.targetType)) throw Error('请确认指令目标接口。');
+  const target = meta.targetType ?? 'standard';
+  if (!['standard', 'dynamics'].includes(target)) throw Error('指令来源记录无效，请重新加载指令库。');
   const frame = meta.sceneFrame;
   if (frame && (meta.payloadSemantics !== 'full_datagram' || meta.catalogHash !== hash ||
       !Number.isSafeInteger(frame.number) || !Number.isSafeInteger(frame.total) || frame.number < 1 || frame.number > frame.total))
@@ -162,7 +163,7 @@ export function pendingBin(model: string, resourceId: string, result: TcResult):
     ...(signature && { controlNode: meta.vtcNode, controlSignature: signature }),
     ...(meta.defaultInterfaceId && {defaultInterfaceId: meta.defaultInterfaceId}),
     ...(frame && { sceneFrame: {number: frame.number, total: frame.total} }),
-    target: meta.targetType, semantics: meta.payloadSemantics, hash, size: file.size, source: { kind: 'bin', resourceId } };
+    target, semantics: meta.payloadSemantics, hash, size: file.size, source: { kind: 'bin', resourceId } };
 }
 // openBatch verifies the files and their bindings in the host. Consume its
 // complete receipt in order, without 52 more verification round trips.
@@ -200,10 +201,11 @@ export async function validatePending(row: PendingItem, model: string,
     api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {
   if (row.model !== model) throw Error('型号已切换，请返回原型号。');
   if (requiresRoute(row)) throw Error('请选择发送接口。');
-  if (row.interfaceId || row.interfaceRevision) {
-    const route = (await api('tc.interface.describe', { ...(row.interfaceId && { interfaceId: row.interfaceId }), targetType: row.target }, model)).configuration;
+  if (row.interfaceRevision && !row.interfaceId) throw Error('请选择发送接口。');
+  if (row.interfaceId) {
+    const route = (await api('tc.interface.describe', { interfaceId: row.interfaceId }, model)).configuration;
     if (!route?.enabled || !acceptsContent(route, row.semantics, row.controlNode, !!row.controlSignature) ||
-        (row.selectedRouteKey && routeKey(route) !== row.selectedRouteKey) || route.interfaceId !== row.interfaceId || route.targetType !== row.target ||
+        (row.selectedRouteKey && routeKey(route) !== row.selectedRouteKey) || route.interfaceId !== row.interfaceId ||
         !row.interfaceRevision || route.revision !== row.interfaceRevision || route.interfaceName !== row.interfaceName)
       throw Error('接口已变化或停用，请重新选择。');
   }

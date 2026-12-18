@@ -1,6 +1,6 @@
 import { RouteSelectors } from '../../vtsuite-telecommand-ui/src/route-selectors.js';
-import type { PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
-import { controlRouteLabel } from '../../vtsuite-library-ui/src/control-labels.js';
+import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
+import { availableBindings, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
 import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorCard, GroupOptions, Timing } from './editor-card.js';
@@ -19,7 +19,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
-export type ResourceChoice = { defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
+export type ResourceChoice = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
 export type EditorResources = { commandActions?: CommandActions; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
@@ -231,9 +231,15 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     else apply({ value, label });
   };
   // A step-specific choice takes priority over the selected resource's default.
-  const routeFor = (row: ResourceChoice) => payload.interface_id
-    ? { target_type: payload.target_type, interface_id: payload.interface_id, interface_name: payload.interface_name }
+  const boundId = payload.interface_id ?? (typeof payload.interfaceId === 'string' ? payload.interfaceId : undefined);
+  const legacy = payload.target_type ?? (typeof payload.targetType === 'string' ? payload.targetType : undefined);
+  const boundName = payload.interface_name ?? (typeof payload.interfaceName === 'string' ? payload.interfaceName : undefined);
+  const routeFor = (row: ResourceChoice) => boundId
+    ? { target_type: row.targetType, interface_id: boundId, interface_name: boundName }
     : initialCommandRoute(row, resources.interfaces);
+  // When changing the resource remove stale route metadata, including
+  // camelCase keys from imported drafts. Preserve the operator's named ID.
+  const { interfaceId, interfaceName, targetType, interface_name, target_type, ...unchanged } = payload;
   // Both pickers commit through the same replacement guard. Never copy protocol
   // fields onto BIN payloads or replace a manually chosen route on same-type edits.
   const chooseCommand = (item: PickerItem) => {
@@ -242,7 +248,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     if (item.kind === 'bin') {
       if (source === 'bin') {
         if (row.id === payload.bin_resource_id) return;
-        apply({ value: { ...payload, bin_resource_id: row.id, scene_frame: undefined, ...routeFor(row) },
+        apply({ value: { ...unchanged, bin_resource_id: row.id, scene_frame: undefined, ...routeFor(row) },
           label });
       } else {
         replace({ command_source: 'bin', dispatch_mode: 'FIXED', bin_resource_id: row.id,
@@ -253,7 +259,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     if (source !== 'bin' && item.key === currentKey) return;
     const route = source === 'bin' ? initialCommandRoute(row, resources.interfaces) : routeFor(row);
     const binding = { protocol_resource_id: item.protocolResourceId, command_id: row.id, ...route };
-    if (memory && !row.specialKind) replace({ ...payload, ...binding, header_parameters: {} });
+    if (memory && !row.specialKind) replace({ ...unchanged, ...binding, header_parameters: {} });
     else replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
       ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) }, label);
   };
@@ -298,36 +304,15 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   const node = source === 'bin' ? selectedBin?.vtcNode
     : selected?.vtcNode
       ?? (description?.key === currentKey ? description.node : undefined);
-  const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false && !row.deleted &&
-    (row.interfaceId !== payload.interface_id || !payload.target_type || row.targetType === payload.target_type) &&
-    (row.standardEnvelope !== 'sunwise_control' || !!node || (source === 'bin' && !!row.controlDefaults)) &&
-    (!node || (row.targetType === 'standard' && !row.controlPrefixHex && !row.controlSuffixHex &&
-      !(row.wrapStandard && (row.standardEnvelope === 'zlq_eb90' || row.standardEnvelope === 'dms_eb90')))) &&
-    (!row.completeDatagramOnly || source === 'bin') &&
-    (row.targetType === 'standard' || row.targetType === 'dynamics'));
-  const split = resources.interfaces?.some(r => r.endpointId && r.envelopeId);
-  const bindings = split ? [...routes, ...(resources.interfaces ?? []).filter(r =>
-    !r.interfaceId && r.enabled && !r.deleted && (!node || (r.targetType === 'standard' &&
-      !(r.wrapStandard && (r.standardEnvelope === 'zlq_eb90' || r.standardEnvelope === 'dms_eb90')))))] as unknown as PendingRoute[] : [];
-  const activeBinding = bindings.find(r => (r.interfaceId || r.targetType) === (payload.interface_id || payload.target_type || 'standard'));
-  const channels: [string, string, boolean?][] = [];
-  for (const [key, label] of [['standard', '标准通道'], ['dynamics', '动力学通道']]) {
-    if (node && key === 'dynamics') {
-      if (!payload.interface_id && payload.target_type === key) channels.push([key, label + '（不可用）', true]);
-      continue;
-    }
-    const builtin = resources.interfaces?.find(row => !row.interfaceId && row.targetType === key);
-    if (!resources.interfaces || (builtin && builtin.enabled !== false && !builtin.deleted)) channels.push([key, String(builtin?.interfaceName || label)]);
-    else if (!payload.interface_id && (payload.target_type ?? 'standard') === key) channels.push([key, label + '（不可用）', true]);
-  }
-  for (const route of routes) {
-    const hint = route.standardEnvelope === 'sunwise_control'
-      ? ' · ' + route.controlNode + (route.controlNode === node ? '（推荐）' : '')
-      : route.completeDatagramOnly ? ' · 仅完整报文' : '';
-    channels.push([String(route.interfaceId), controlRouteLabel(String(route.interfaceName), route) + hint]);
-  }
-  if (payload.interface_id && !routes.some(row => row.interfaceId === payload.interface_id))
-    channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）', true]);
+  const semantics = source === 'bin'
+    ? (payload.scene_frame ? 'full_datagram' : selectedBin?.payloadSemantics ?? 'command_payload')
+    : 'command_payload';
+  const bindings = availableBindings((resources.interfaces ?? []) as unknown as PendingRoute[])
+    .filter(r => r.interfaceId && acceptsContent(r, semantics, node, !!prior?.hasControl));
+  // Legacy payloads could inherit their target from the protocol or BIN.
+  // Only an omitted ID allows that lookup. New steps persist '' until assigned.
+  const key = boundId ?? legacy ?? prior?.targetType;
+  const activeBinding = resolveBinding(bindings, key);
   return <>
     {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>
       <button onClick={() => setNext(undefined)}>取消</button>
@@ -342,21 +327,10 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
         ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
         : { command_source, dispatch_mode: 'FIXED' }, '')}/>
-    {split ? <RouteSelectors options={bindings} active={activeBinding} recommendedNode={node}
-      placeholder={payload.interface_id ? '原组合不可用' : undefined}
-      onChange={r => patch({ target_type:r.targetType, interface_id:r.interfaceId,
-        interface_name:r.interfaceId ? r.interfaceName : undefined })}/> :
-    <label className="vt-test-field"><span>目标通道</span>
-      <select value={payload.interface_id ?? payload.target_type ?? 'standard'}
-        onChange={event => {
-          const key = event.target.value;
-          const route = routes.find(row => row.interfaceId === key);
-          if (route) patch({ target_type: String(route.targetType), interface_id: key, interface_name: String(route.interfaceName) });
-          else if (key === 'standard' || key === 'dynamics') patch({ target_type: key, interface_id: undefined, interface_name: undefined });
-        }}>
-        {channels.map(([id, text, unavailable]) => <option key={id} value={id} disabled={unavailable}>{text}</option>)}
-      </select>
-    </label>}
+    <RouteSelectors options={bindings} active={activeBinding} recommendedNode={node} semantics={semantics}
+      placeholder={key && !activeBinding ? (boundName || boundId || '原接口') + '（不可用）' : undefined}
+      onChange={r => patch({ interface_id: r.interfaceId, interface_name: r.interfaceName,
+        interfaceId: undefined, interfaceName: undefined })}/>
     </>}>
     <div className="vt-test-step-row vt-test-payload">
     {(source === 'protocol_command' || memory) && <>

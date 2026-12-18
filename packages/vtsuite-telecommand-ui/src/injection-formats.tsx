@@ -27,7 +27,7 @@ function describe(data: FormatData) {
     pairs.push(['包尾校验',checksum.algorithm==='sum'?'16 位字节和':'CK1/CK2'],
       ['校验起点',checksum.start_field==='packet[6]'?'副导头':'包首']);
   } else if (data.packet_format==='tw2') {
-    if (format.include_header===false) pairs.push(['标准指令头','不生成']);
+    if (format.include_header===false) pairs.push(['TW2 帧头','不生成']);
     else pairs.push(['包识别',format.packet_id],['包序列控制',format.packet_control],['块类型',format.packet_type]);
     pairs.push(['校验长度',format.checksum_bytes+' B']);
   }

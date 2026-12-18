@@ -1,39 +1,48 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
-import { compatibleProfile, legacyPairs, validateCatalog, type Pair, type SplitCatalog } from './split-settings.js';
+import { compatibleProfile, compatibleV2, legacyPairs, validateCatalog, type Pair, type SplitCatalog } from './split-settings.js';
 import type { CommunicationEndpoint, CommunicationRoute, ModelCommunicationSettings } from './communication-settings.js';
 
-export type SplitFile = SplitCatalog & {schemaVersion:2; revision:string; pairs:Pair[]};
+export type SplitFile = SplitCatalog & {schemaVersion:3; revision:string; pairs:Pair[]};
 function invalid(message: string): never {
   throw Object.assign(Error(message), {status:'CONFIGURATION_INVALID'});
 }
 // Keep opaque binding IDs stable across edits and moves. No IP, name or bytes in the key.
-function bindingId(endpoint: string, envelope: string) {
+export function bindingId(endpoint: string, envelope: string) {
   const hex = createHash('sha256').update('vtsuite.bind.v2/' + endpoint + '/' + envelope).digest('hex');
   return [hex.slice(0,8),hex.slice(8,12),'8'+hex.slice(13,16),'a'+hex.slice(17,20),hex.slice(20,32)].join('-');
 }
 export function splitFile(input: unknown, current: ModelCommunicationSettings): SplitFile {
   const catalog = validateCatalog(input);
+  const endpoints = catalog.endpoints.map(({targetType: _legacy, ...e}) => e);
+  const previous = current.split ?? legacyPairs(current).catalog;
+  for (const row of endpoints) {
+    if ((row.id === 'standard' || row.id === 'dynamics') && !previous.endpoints.some(item => item.id === row.id))
+      invalid('不能新增或复用旧的默认通道标识。');
+  }
   const prior = current.pairs ?? legacyPairs(current).pairs;
   const saved = new Map(prior.map(p => [p.endpointId + '/' + p.envelopeId, p.interfaceId]));
   const pairs: Pair[] = [];
-  for (const e of catalog.endpoints) {
+  for (const e of endpoints) {
     for (const p of catalog.envelopes) {
       if (!compatibleProfile(e,p)) continue;
-      const isBuiltin = e.id === 'standard' || e.id === 'dynamics';
       const prev = saved.get(e.id+'/'+p.id);
-      const id = isBuiltin && e.defaultEnvelopeId === p.id ? e.id :
-        prev && prev !== 'standard' && prev !== 'dynamics' ? prev : bindingId(e.id,p.id);
+      const id = prev && prev !== 'standard' && prev !== 'dynamics' ? prev : bindingId(e.id,p.id);
       pairs.push({ endpointId:e.id, envelopeId:p.id, interfaceId:id });
     }
   }
-  return {schemaVersion:2, revision:current.revision, endpoints:catalog.endpoints, envelopes:catalog.envelopes, pairs};
+  return {schemaVersion:3, revision:current.revision, endpoints, envelopes:catalog.envelopes, pairs};
 }
 
 // Expand only at the native boundary. Stored settings contain each address and profile once.
 export function expandSplit(raw: unknown, validate: (v:unknown)=>ModelCommunicationSettings): ModelCommunicationSettings {
   const { endpoints, envelopes } = validateCatalog(raw);
   const { revision, pairs } = raw as SplitFile;
+  const legacy = (raw as {schemaVersion:number}).schemaVersion === 2;
+  const allowed = legacy ? compatibleV2 : compatibleProfile;
+  if (legacy && endpoints.some(e => !e.targetType || ((e.id === 'standard' || e.id === 'dynamics') &&
+      (e.targetType !== e.id || e.controlNode)))) invalid('旧版接口绑定不完整。');
+  if (!legacy && endpoints.some(e => 'targetType' in e)) invalid('新版接口不应包含旧通道类别。');
   if (!Array.isArray(pairs) || pairs.length > 130) invalid('接口与封装的有效组合超过 130 项或索引缺失。');
   const split = { endpoints, envelopes };
   const routes:CommunicationRoute[] = [];
@@ -46,15 +55,16 @@ export function expandSplit(raw: unknown, validate: (v:unknown)=>ModelCommunicat
   for (const pair of pairs) {
     const e = endpoints.find(row => row.id === pair?.endpointId);
     const p = envelopes.find(row => row.id === pair?.envelopeId);
-    if (!e || !p || !compatibleProfile(e,p)) invalid('接口与封装引用无效。');
+    if (!e || !p || !allowed(e,p)) invalid('接口与封装引用无效。');
     const key = e.id + '/' + p.id;
     if (seen.has(key) || ids.has(pair.interfaceId)) invalid('接口封装组合重复。');
     seen.add(key); ids.add(pair.interfaceId);
     const {id,name,defaultEnvelopeId,...endpoint} = e;
     const {id:profileId,name:profileName,...layout} = p;
     if (!isIP(e.host)) invalid('接口 IP 地址无效。');
-    const cfg:CommunicationEndpoint = { ...endpoint, ...layout };
-    if (e.targetType === 'standard') {
+    const cfg:CommunicationEndpoint = { ...endpoint, ...layout, targetType:legacy ? e.targetType! : 'standard' };
+    if (cfg.standardEnvelope !== 'sunwise_control') delete cfg.controlNode;
+    if (cfg.targetType === 'standard') {
       cfg.standardPrefix ??= 'EB65EB65';
       cfg.standardPrefixEncoding ??= 'hex';
       if (cfg.wrapStandard) cfg.standardEnvelope ??= 'eb65';
@@ -63,7 +73,7 @@ export function expandSplit(raw: unknown, validate: (v:unknown)=>ModelCommunicat
       delete cfg.standardPrefixEncoding;
       delete cfg.standardEnvelope;
     }
-    if ((id === 'standard' || id === 'dynamics') && defaultEnvelopeId === profileId) {
+    if (legacy && (id === 'standard' || id === 'dynamics') && defaultEnvelopeId === profileId) {
       if (pair.interfaceId !== id) invalid('内建接口绑定无效。');
       builtins[id] = { ...cfg, interfaceName:name };
     } else {
@@ -75,6 +85,7 @@ export function expandSplit(raw: unknown, validate: (v:unknown)=>ModelCommunicat
     }
   }
   for (const e of endpoints) for (const p of envelopes)
-    if (compatibleProfile(e,p) && !seen.has(e.id + '/' + p.id)) invalid('缺少接口封装组合，请重新核对配置。');
-  return { ...validate({schemaVersion:1, revision, ...builtins, routes}), split, pairs };
+    if (allowed(e,p) && !seen.has(e.id + '/' + p.id)) invalid('缺少接口封装组合，请重新核对配置。');
+  return { ...validate({schemaVersion:1, revision, ...builtins, routes}), split, pairs,
+    storageVersion: legacy ? 2 : 3 };
 }

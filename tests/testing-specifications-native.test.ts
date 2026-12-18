@@ -5,6 +5,7 @@ import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { randomUUID } from 'node:crypto';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import { nativeCommunicationSettings, parseSaved } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
 import { tcFixture } from './tc-fixtures.js';
 
 const textStep = (step_id: string) => ({ step_id, step_kind: 'TEXT', step_name: step_id });
@@ -17,7 +18,18 @@ const callStep = (step_id: string, specification_id: string, publication_revisio
 async function fixture() {
   const native = await tcFixture();
   await native.manager.acquire('testing-specifications', ['test']);
-  const scope = { ...native.scope, actor: { kind: 'ui' } };
+  const privateDir = path.join(native.resources, '.vtsuite');
+  await mkdir(privateDir, { recursive:true });
+  const file = path.join(privateDir, 'communications.json');
+  const endpoint = { host:'127.0.0.1', port:50321, mode:'simulation', enabled:true, wrapStandard:false };
+  const scope = { ...native.scope, actor: { kind: 'ui' }, interfaceConfigurations:nativeCommunicationSettings(undefined) };
+  const configure = async (settings: object) => {
+    const bytes = Buffer.from(JSON.stringify(settings));
+    scope.interfaceConfigurations = nativeCommunicationSettings(parseSaved(bytes));
+    await writeFile(file, bytes);
+  };
+  await configure({ schemaVersion:1, revision:'legacy', dynamics:{...endpoint,port:50322},
+    standard:{...endpoint,standardPrefix:'EB65EB65',standardPrefixEncoding:'hex'} });
   const call = (method: string, args: Record<string, unknown> = {}) =>
     native.manager.call(method, { ...args, scope, modelId: scope.modelId });
   const save = async (id: string, steps: unknown[], expectedRevision?: string) =>
@@ -32,7 +44,7 @@ async function fixture() {
       ...args, bindingMessage: review.bindingMessage, scope, modelId: scope.modelId,
     })).publication as Record<string, any>;
   };
-  return { ...native, call, save, publish };
+  return { ...native, scope, call, save, publish, configure, file };
 }
 
 test('draft names follow the VTP format and approved BINs share the draft basename', { timeout: 30_000 }, async () => {
@@ -283,5 +295,38 @@ test('DMS 7 and 11 columns and flight imports preserve timing, missing commands,
     const savedLarge = await f.call('test.spec.saveDraft', { testPayloadId: transferId });
     assert.equal(savedLarge.status, 'OK');
     assert.equal((savedLarge.specification as Record<string, any>).steps.length, 120);
+  } finally { await f.dispose(); }
+});
+
+test('unassigned steps stay blocked, old bindings are not guessed and projected routes require an unchanged file', async () => {
+  const f = await fixture();
+  try {
+    const step = { ...textStep('cmd'), step_kind:'COMMAND' };
+    const payload = { command_source:'protocol_command', protocol_resource_id:f.protocolResourceId,
+      command_id:'TC-DEMO', parameters:{Mode:1,Value:513}, target_type:'standard' };
+    const check = async (specificationId:string) =>
+      (await f.call('test.spec.preflight',{specificationId})).preflight as Record<string,any>;
+    await f.save('unassigned', [{ ...step, payload:{ ...payload, interface_id:'' } }]);
+    assert.equal((await check('unassigned')).errors[0].code, 'INVALID_INTERFACE');
+    await f.save('old-route', [{ ...step, payload }]);
+    const old = await check('old-route');
+    assert.deepEqual(old.errors, []);
+    const original = old.frozen_steps[0].compiled_commands[0];
+    assert.equal(original.interface_snapshot.port,50321);
+    const endpointId=randomUUID(), envelopeId=randomUUID(), interfaceId=randomUUID();
+    const split = { schemaVersion:3, revision:'new',
+      endpoints:[{id:endpointId,name:'台架',host:'127.0.0.1',port:50323,mode:'simulation',enabled:true,defaultEnvelopeId:envelopeId}],
+      envelopes:[{id:envelopeId,name:'原样',wrapStandard:false}],
+      pairs:[{endpointId,envelopeId,interfaceId}] };
+    await f.configure(split);
+    assert.ok((await check('old-route')).errors.length);
+    await f.save('named', [{ ...step, payload:{ ...payload, interface_id:interfaceId } }]);
+    const named = await check('named');
+    assert.deepEqual(named.errors, []);
+    const current = named.frozen_steps[0].compiled_commands[0];
+    assert.equal(current.interface_snapshot.interfaceId,interfaceId);
+    assert.equal(current.wire_hex,original.wire_hex);
+    await writeFile(f.file, JSON.stringify(split,null,2));
+    assert.equal((await check('named')).errors[0].code, 'INTERFACE_CHANGED');
   } finally { await f.dispose(); }
 });

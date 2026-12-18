@@ -20,11 +20,11 @@ function pendingStep(row: Json, modelId: string): Step {
   if (!row || row.model_id !== modelId) throw new Error('型号不一致。');
   const id = (value: unknown) => typeof value === 'string' ? value.trim() : '';
   const target = row.target_type;
-  if (target !== undefined && target !== 'standard' && target !== 'dynamics') throw new Error('目标通道无效。');
-  const payload: Payload = { dispatch_mode: 'FIXED', target_type: target ?? 'standard' };
+  if (target !== undefined && target !== 'standard' && target !== 'dynamics') throw new Error('指令来源元数据无效。');
+  const payload: Payload = { dispatch_mode: 'FIXED', interface_id: '', ...(target && { target_type: target }) };
   if (row.interface_id !== undefined || row.interface_name !== undefined) {
     const route = id(row.interface_id);
-    if (!target || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(route)) throw new Error('待发项接口标识无效。');
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(route)) throw new Error('待发项接口标识无效。');
     payload.interface_id = route;
     payload.interface_name = id(row.interface_name) || route;
   }
@@ -34,7 +34,7 @@ function pendingStep(row: Json, modelId: string): Step {
     if (!payload.bin_resource_id) throw new Error('缺少 BIN 资源。');
     if (row.scene_frame !== undefined) {
       const frame = row.scene_frame as Payload['scene_frame'];
-      if (!target || !frame || !Number.isSafeInteger(frame.number) || !Number.isSafeInteger(frame.total)
+      if ((!target && !payload.interface_id) || !frame || !Number.isSafeInteger(frame.number) || !Number.isSafeInteger(frame.total)
           || frame.number <= 0 || frame.number > frame.total || !/^[a-f0-9]{64}$/.test(frame.sha256))
         throw new Error('场景帧标识或校验值无效。');
       payload.scene_frame = { number: frame.number, total: frame.total, sha256: frame.sha256 };
@@ -50,7 +50,7 @@ function pendingStep(row: Json, modelId: string): Step {
     if (row.special_snapshot) payload.special_command = fromSpecialSnapshot(row.special_snapshot, payload.parameters);
   } else throw new Error('指令来源无效。');
   const step = makeStep('COMMAND');
-  if (target === 'dynamics' && payload.scene_frame && payload.scene_frame.number > 1)
+  if (payload.scene_frame && payload.scene_frame.number > 1)
     step.dispatch = { mode: 'DELAY', anchor: 'PREVIOUS_STEP', delay_ms: 5 };
   return { ...step, step_name: id(row.display_name) || payload.command_id || payload.bin_resource_id!, payload };
 }

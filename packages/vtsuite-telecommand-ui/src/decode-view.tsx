@@ -92,7 +92,7 @@ export function InspectionPanel({ controller, state }: { controller: Telecommand
   const title = [name, !generated && state.binInfo?.file?.path, hash && 'SHA-256 ' + hash].filter(Boolean).join(' · ');
   const heading = <>
       <strong title={title}>{row ? '待发区' : '指令工作集'} · {generated ? name : displayBinName(name)}</strong>
-      <span>{node ? node + ' · ' + (row?.interfaceName || '主控源包') : row?.interfaceName || ((row?.target ?? state.binSettings.targetType) === 'dynamics' ? '动力学指令' : '标准指令')} · {row?.size ?? data?.totalBytes ?? state.binInfo?.file?.size} 字节</span>
+      <span>{[node, row?.interfaceName, (row?.size ?? data?.totalBytes ?? state.binInfo?.file?.size ?? '—') + ' 字节'].filter(Boolean).join(' · ')}</span>
   </>;
   const ready = !!state.decoded && !invalid && !stale;
   return <section className="vtc-inspection" data-origin={row ? 'pending' : 'catalog'} aria-label="指令解析" key={state.inspectedPending ?? state.binId}>

@@ -284,10 +284,9 @@ QByteArray BinSettingsStore::serialize() const {
         {QStringLiteral("bins"), bins}}).toJson(QJsonDocument::Indented);
 }
 
-QString defaultBinTargetType(const QString &fileName) {
-    const QString baseName = QFileInfo(fileName).completeBaseName();
-    return baseName.contains(QStringLiteral("DYN"), Qt::CaseSensitive)
-        ? QStringLiteral("dynamics") : QStringLiteral("standard");
+QString defaultBinTargetType(const QString &) {
+    // Compatibility value for callers of the legacy ABI. Filenames carry no routing authority.
+    return QStringLiteral("standard");
 }
 
 } // namespace vtc

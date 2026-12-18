@@ -43,7 +43,7 @@ export function structuralFieldChange(before: Command | undefined, after: Comman
 }
 
 function signature(command: Command) {
-  const { command_id, category, name, description, parameters, metadata, ...structure } = command;
+  const { command_id, category, name, description, parameters, metadata, target_type, send_interface_profile, ...structure } = command;
   // A local endpoint preference does not change the preset's layout.
   const { sunwise_source, sunwise_aliases, default_interface_id, ...control } = metadata;
   const fields = parameters.map(fieldStructure);

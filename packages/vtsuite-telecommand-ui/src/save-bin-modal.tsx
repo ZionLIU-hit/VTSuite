@@ -2,7 +2,7 @@ import { commandControl, CommandControl, controlDraft } from './command-control.
 import { ProtocolInterface, ProtocolRoutes } from './protocol-interface.js';
 import React, { useContext, useState } from 'react';
 import { acceptsContent, routeOptions } from './pending.js';
-import { endpointId } from './route-defaults.js';
+import { resolveBinding } from './route-pairs.js';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
 import { useTc } from './components.js';
 
@@ -22,9 +22,9 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
     ? [code.trim().toUpperCase(), name.trim()].filter(Boolean).join('_').replace(/[<>:"/\\|?*]/g, '_') +
       (state.reedit ? '_副本' : '') + '.bin' : String(modal.filename ?? '');
   const [endpoint, setEndpoint] = useState<string>(definition?.metadata?.default_interface_id || '');
-  const selected = single && endpoint ? routeOptions(routes, definition?.target_type ?? 'standard').find(route =>
-    endpointId(route) === endpoint && route.enabled && route.revision &&
-    acceptsContent(route, 'command_payload', definition?.metadata?.sunwise_control?.node, !!draft)) : undefined;
+  const selected = single && endpoint ? resolveBinding(routeOptions(routes).filter(route =>
+    route.enabled && route.revision && acceptsContent(route, 'command_payload',
+      definition?.metadata?.sunwise_control?.node, !!draft)), endpoint) : undefined;
   const directories = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.exists);
   const submit = () => void controller.work('保存 BIN', async modelId => {
     const leaf = suggested.trim();
@@ -43,7 +43,7 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
       sourceId: destination.sourceId, relativePath: [destination.relativePath, filename].filter(Boolean).join('/'),
       protocolVersion: modal.protocolVersion,
       ...(single && { catalog: { commandCode: code.trim(), commandName: name.trim(), category: category.trim() || '未分类',
-        ...(control && { vtcControl: control }), defaultInterfaceId: endpoint, interfaceRevision: selected?.revision ?? '' } }),
+        ...(control && { vtcControl: control }), defaultInterfaceId: selected?.interfaceId ?? '', interfaceRevision: selected?.revision ?? '' } }),
     } }, modelId);
     await library.refresh(); controller.catalogChanged(modelId); if (controller.getSnapshot().modelId === modelId) await controller.refreshBins();
     modal.onSaved?.(result);
@@ -57,13 +57,12 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
       <label>指令名称<input aria-label="成品指令名称" maxLength={160} value={name} onChange={event => setName(event.target.value)}/></label>
       <label>分类<input aria-label="成品指令分类" list="vtc-bin-save-categories" maxLength={64} value={category} onChange={event => setCategory(event.target.value)}/>
         <datalist id="vtc-bin-save-categories">{state.protocolDraft?.categories.map(c => <option key={c} value={c}/>)}</datalist></label>
-      {(definition?.target_type ?? 'standard') === 'standard' &&
-        <CommandControl draft={draft} change={setDraft} inherited={inherited} disabled={!!state.busy}/>}
+      <CommandControl draft={draft} change={setDraft} inherited={inherited} disabled={!!state.busy}/>
       {issue && <div className="vtc-form-error" role="alert">{issue}</div>}
       <ProtocolInterface hasControl={!!draft} metadata={{ ...definition?.metadata, default_interface_id: endpoint }}
-        target={definition?.target_type} disabled={!!state.busy} onChange={setEndpoint}/>
+        disabled={!!state.busy} onChange={setEndpoint}/>
     </> : state.definition?.metadata?.default_interface_id &&
-      <label>默认接口<ProtocolInterface metadata={state.definition.metadata} target={state.definition.target_type}/></label>}
+      <label>默认接口<ProtocolInterface metadata={state.definition.metadata}/></label>}
     <label>保存目录<div className="vtc-path-input"><input aria-label="BIN 保存目录" list="vtc-bin-save-directories" value={modal.directory ?? ''} onChange={event => controller.modal({ directory: event.target.value })}/><button disabled={!!state.busy} onClick={() => void pickDirectory().then(directory => { if (directory) controller.modal({ directory }); }).catch(error => controller.patch({ error: String(error) }))}>选择目录…</button></div><datalist id="vtc-bin-save-directories">{directories.map(directory => <option key={directory.id} value={directory.absolutePath}>{directory.displayName}</option>)}</datalist></label>
     <label>{modal.method.startsWith('tc.memory.') ? '文件名（多条按序编号）' : '文件名'}<input autoFocus aria-label="BIN 文件名" value={suggested} onChange={event => {
       setCustomFilename(true);

@@ -116,7 +116,9 @@ QJsonObject vtcBinding(const QString& key, const QJsonObject& entry, QSet<QStrin
   const auto id = entry.value("resource_id").toString();
   const auto hash = binding.value("sha256").toString().toLower();
   const auto name = binding.value("name").toString().trimmed();
-  require(entry.value("target_type") == "standard" && entry.value("binary_payload_semantics") == "command_payload"
+  const auto target = entry.value("target_type").toString();
+  require((!entry.contains("target_type") || target == "standard" || target == "dynamics")
+          && entry.value("binary_payload_semantics") == "command_payload"
           && identifier.match(id).hasMatch() && !seen.contains(id) && !name.isEmpty() && name.size() <= 160
           && sha256.match(hash).hasMatch() && controlNodes.contains(node)
           && control.value("function_id").toInt(-1) >= 0 && control.value("interface_id").toInt(-1) >= 0
@@ -128,7 +130,7 @@ QJsonObject vtcBinding(const QString& key, const QJsonObject& entry, QSet<QStrin
   const auto code = id.size() > 17 ? "SW_" + id.right(8) : id;
   QJsonObject meta{
     {"commandName", name}, {"commandCode", code}, {"sourceCommandId", id},
-    {"category", category}, {"catalogHash", hash}, {"targetType", "standard"},
+    {"category", category}, {"catalogHash", hash}, {"targetType", target.isEmpty() ? QStringLiteral("standard") : target},
     {"payloadSemantics", "command_payload"}, {"vtcNode", node}, {"vtcControl", control}};
   if (id.startsWith("SW_XLSX_MENU_")) {
     const auto number = binding.value("b_number").toString();
@@ -279,7 +281,7 @@ private:
 QJsonObject withVtcPolicy(const QString& path, QJsonObject metadata) {
   if (isVtcControlBinPath(path)) {
     if (!metadata.contains("vtcNode")) metadata.insert("vtcNode", "未绑定");
-    metadata.insert("targetType", "standard");
+    if (!metadata.contains("targetType")) metadata.insert("targetType", "standard");
     metadata.insert("payloadSemantics", "command_payload");
   }
   return bMetadata(metadata);
@@ -297,13 +299,7 @@ struct BatchBindings {
   BatchBindings(const QJsonObject& settings, const QJsonObject& params)
       : groups(params.value("groupRules").toArray()) {
     for (const auto key : {"standard", "dynamics"}) {
-      auto entry = settings.value(key).toObject();
-      if (entry.isEmpty()) { // Keep the native built-in defaults (standard uses ZLQ).
-        entry["enabled"] = true;
-        entry["wrapStandard"] = QString::fromLatin1(key) == "standard";
-      }
-      entry["targetType"] = key;
-      routes.insert(key, entry);
+      routes.insert(key, settings.value(key).toObject());
     }
     QSet<QString> defaults;
     const auto defaultIds = params.value("defaultRouteIds").toArray();
@@ -315,7 +311,7 @@ struct BatchBindings {
       const auto id = item.value("interfaceId").toString();
       require(!id.isEmpty() && !routes.contains(id), "INTERFACE_CHANGED", "当前型号的接口标识无效或重复。");
       routes.insert(id, item);
-      if (!unprefixedControl(item) || !enabled(id, "standard")) continue;
+      if (!unprefixedControl(item) || !enabled(id)) continue;
       const auto node = item.value("controlNode").toString();
       candidates[node].append(id);
       if (defaults.contains(id)) preferred[node].append(id);
@@ -335,9 +331,9 @@ struct BatchBindings {
     }
   }
 
-  bool enabled(const QString& route, const QString& family) const {
+  bool enabled(const QString& route) const {
     const auto item = routes.value(route);
-    return item.value("enabled").toBool() && !item.value("deleted").toBool() && item.value("targetType") == family;
+    return item.value("enabled").toBool() && !item.value("deleted").toBool();
   }
 
   static bool unprefixedControl(const QJsonObject& item) {
@@ -353,7 +349,7 @@ struct BatchBindings {
     const bool bound = node.isEmpty() && (meta.contains("vtcControl") || meta.contains("vtcControlOverride"));
     for (const auto& value : groups) {
       const auto group = value.toObject();
-      if (group.value("targetType") == family && group.value("payloadSemantics") == semantics &&
+      if (group.value("targetType").toString(family) == family && group.value("payloadSemantics") == semantics &&
           group.value("node").toString() == node && group.value("hasControl").toBool() == bound)
         return group.value("interfaceId").toString();
     }
@@ -515,7 +511,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
         && (!p.contains("splitAssignment") || p.value("splitAssignment").isBool())
         && (!p.contains("groupRules") || p.value("groupRules").isArray())
         && (!p.contains("defaultRouteIds") || p.value("defaultRouteIds").isArray())
-        && !revision.isEmpty() && (target == "standard" || target == "dynamics" || (partial && target.isEmpty()))
+        && !revision.isEmpty() && (target == "standard" || target == "dynamics" || (split && target.isEmpty()))
         && (!inject || (target == "standard" && !split)) && p.value("injection").isBool()
         && p.value("replaceExisting").isBool() && (ids.isEmpty() != folder.isEmpty()),
         "INVALID_ARGUMENT", "请选择接口与一个目录或一组指令。");
@@ -567,14 +563,14 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       const auto family = meta.value("targetType").toString(vtc::defaultBinTargetType(QFileInfo(path).fileName()));
       const auto semantics = meta.value("payloadSemantics").toString("command_payload");
       const bool complete = split && !control && semantics == "full_datagram";
-      if ((!target.isEmpty() && family != target) || (!complete && semantics != "command_payload")) {
+      if ((!split && !target.isEmpty() && family != target) || (!complete && semantics != "command_payload")) {
         skip("完整报文、未确认或类型不符"); continue;
       }
       auto route = requestedRoute;
       if (partial) {
         const auto prior = bindings.original(meta, family);
         route = bindings.remap.value(prior);
-        if (!bindings.enabled(prior, family) || route.isEmpty() || !bindings.enabled(route, family)) {
+        if (!bindings.enabled(prior) || route.isEmpty() || !bindings.enabled(route)) {
           skip("原接口或封装缺失、停用或无匹配组合"); continue;
         }
       }
@@ -727,7 +723,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
         if ((target == "standard" || target == "dynamics")
             && (semantics == "command_payload" || semantics == "full_datagram")
             && (controlNodes.contains(node) || (!meta.contains("vtcNode") && !isVtcControlBinPath(row.value("path").toString()))))
-          ++routeCounts[{target, semantics, node, node.isEmpty() && target == "standard" && semantics == "command_payload"
+          ++routeCounts[{target, semantics, node, node.isEmpty() && semantics == "command_payload"
               && (meta.contains("vtcControl") || meta.contains("vtcControlOverride"))}];
       }
     }
@@ -897,19 +893,21 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       }
       if(scene){
         const auto name=row.value("name").toString();
-        require(semantics=="full_datagram" && !target.isEmpty() && !name.trimmed().isEmpty() && name.size()<=160,
+        const auto sceneKind=p.value("sceneKind").toString(target=="dynamics"?"dynamics":"obd");
+        require((sceneKind=="dynamics" || sceneKind=="obd") && semantics=="full_datagram" && !target.isEmpty() && !name.trimmed().isEmpty() && name.size()<=160,
                 "INVALID_SCENE","场景帧缺少指令名称或接口。");
         const auto hash=fileVersion(file,65507);
         require(hash==row.value("hash").toString() && QFileInfo(file).size()==row.value("size").toInt(),
                 "RESOURCE_CHANGED","场景帧已变化，请重新生成。");
-        require(meta.isEmpty() || (meta.value("catalogHash")==hash && meta.value("targetType")==target &&
+        require(meta.isEmpty() || (meta.value("catalogHash")==hash &&
+                (meta.value("targetType")==target || (sceneKind=="dynamics" && meta.value("targetType")=="dynamics" && target=="standard")) &&
                 meta.value("payloadSemantics")==semantics && meta.value("commandName")==name &&
                 meta.value("commandCode").toString().isEmpty() && meta.value("sourceCommandId").toString().isEmpty()),
                 "RESOURCE_CHANGED","已有场景帧的接口或元数据已变化，请另存场景。");
         meta["sceneFrame"]=QJsonObject{{"number",int(metadata.size()+1)},{"total",int(rows.size())}};
         meta["commandName"]=name;
         meta["catalogHash"]=hash;
-        meta["category"]=target=="dynamics"?"动力学场景":"模拟源场景";
+        meta["category"]=sceneKind=="dynamics"?"动力学场景":"模拟源场景";
       }
       if(!meta.contains("targetType")&&!target.isEmpty())meta["targetType"]=target;
       if(!row.value("sourceCommandId").toString().isEmpty())meta["sourceCommandId"]=row.value("sourceCommandId").toString().left(160);
@@ -1115,15 +1113,19 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     QString error; const auto managed = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error, artifact.resourceSha256);
     if (!managed.isEmpty() && QFileInfo(managed).canonicalFilePath().compare(file, Qt::CaseInsensitive) == 0) { managedArtifactId = artifact.commandId; if (!meta.contains("targetType")) meta["targetType"] = artifact.targetType; if (!meta.contains("payloadSemantics")) meta["payloadSemantics"] = vtc::effectiveBinaryPayloadSemantics(artifact); break; }
   }
-  if (!meta.contains("targetType")) meta["targetType"] = vtc::defaultBinTargetType(QFileInfo(file).fileName());
+  const bool targetStored = meta.contains("targetType");
+  if (!targetStored) {
+    // A legacy step can have an explicit binding even if its BIN has no stored metadata.
+    const bool oldDynamics = method == "tc.bin.metadata.get" && p.value("targetType") == "dynamics";
+    meta["targetType"] = oldDynamics ? "dynamics" : "standard";
+  }
   if (!meta.contains("payloadSemantics")) meta["payloadSemantics"] = "command_payload";
   if (method == "tc.bin.metadata.update") {
     const auto patch = p.value("metadata").toObject();
     if (patch.contains("targetType")) { const auto target = patch.value("targetType").toString(); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。"); meta["targetType"] = target; }
     if (patch.contains("payloadSemantics")) { const auto semantics = patch.value("payloadSemantics").toString(); require(semantics == "command_payload" || semantics == "full_datagram" || semantics == "unknown", "INVALID_PAYLOAD_SEMANTICS", "BIN 内容语义无效。"); meta["payloadSemantics"] = semantics; }
-    require(!meta.contains("vtcControl") || (meta.value("targetType") == "standard" &&
-            meta.value("payloadSemantics") == "command_payload"), "INVALID_CONTROL_BINDING",
-            "请先在编辑指令中取消主控封装参数，再修改发送目标或内容语义。");
+    require(!meta.contains("vtcControl") || meta.value("payloadSemantics") == "command_payload", "INVALID_CONTROL_BINDING",
+            "请先在编辑指令中取消主控封装参数，再修改内容语义。");
     if (patch.contains("commandCode") || patch.contains("category") || patch.contains("commandName")) {
       scope.resolveKind(rid, "command_library");
       patchCatalog(meta, patch, rid, file, binIndex(events_.database(), m.id), scope);
@@ -1187,6 +1189,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   if (method != "tc.bin.describe" && method != "tc.bin.metadata.get" && method != "tc.bin.metadata.update") throw RuntimeError("METHOD_NOT_FOUND", "未知 BIN API。");
   QJsonObject result{{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"},
                      {"file", describeFile()}, {"metadata", meta}};
+  if (method == "tc.bin.metadata.get") result["targetStored"] = targetStored;
   if (!managedArtifactId.isEmpty()) result["managedArtifact"] = true;
   return result;
 }

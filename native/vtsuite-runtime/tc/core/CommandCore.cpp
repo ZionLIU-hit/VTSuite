@@ -1733,9 +1733,9 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         return false;
     }
     if (!out.binaryPassthrough && (controlFormat || out.metadata.contains("sunwise_control"))
-        && ((!controlFormat && !custom) || out.targetType != "standard" || out.generatorType != "normal"
+        && ((!controlFormat && !custom) || out.generatorType != "normal"
             || !validSunwiseControl(out.metadata.value("sunwise_control").toObject()))) {
-        if (error) *error = QStringLiteral("主控协议的目标、生成器或封装绑定无效。");
+        if (error) *error = QStringLiteral("主控协议的生成器或封装绑定无效。");
         return false;
     }
     ok = false;
@@ -1771,7 +1771,7 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         if (out.commandTemplateId.isEmpty()) out.commandTemplateId = "custom";
         if (out.commandTemplateName.isEmpty()) out.commandTemplateName = QStringLiteral("自定义协议");
     } else if ((out.includeHeader && out.checksumBytes != 1) || (!out.includeHeader && out.checksumBytes != 4)) {
-        if (error) *error = out.includeHeader ? "标准指令 checksum_bytes 必须为 1" : "动力学指令 checksum_bytes 必须为 4";
+        if (error) *error = out.includeHeader ? "含包头的协议 checksum_bytes 必须为 1" : "无包头的协议 checksum_bytes 必须为 4";
         return false;
     }
     if (out.commandTemplateId.isEmpty())
@@ -3792,7 +3792,7 @@ PreviewResult CommandEncoder::preview(const CommandDefinition &command, const QJ
         }
         // VTC stores the inner data only. The selected node frames it at send time.
         if ((sunwise || command.metadata.contains("sunwise_control")) &&
-            (body.isEmpty() || command.targetType != "standard" ||
+            (body.isEmpty() ||
              !validSunwiseControl(command.metadata.value("sunwise_control").toObject()))) {
             result.errorCode = "LEGACY_MAIN_CONTROL_INVALID";
             result.errorMessage = QStringLiteral("主控数据区为空或接口绑定无效。");

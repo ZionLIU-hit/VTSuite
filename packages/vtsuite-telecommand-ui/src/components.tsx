@@ -51,7 +51,7 @@ export function CommandView({ controller, state }: { controller: TelecommandCont
 }
 
 function inputKey(s: TcState) {
-  return JSON.stringify([s.modelId, s.protocol?.resourceId, s.protocol?.version, s.commandId, s.definition?.target_type,
+  return JSON.stringify([s.modelId, s.protocol?.resourceId, s.protocol?.version, s.commandId,
     // A control payload has no transport. Discovering its initial interface
     // revision must not clear the reviewed bytes or reset the HEX page.
     s.valuesRevision, isControlProtocol(s.definition) ? undefined : s.communicationRevision]);
@@ -72,7 +72,7 @@ export function scheduleGenerationPreview(controller: TelecommandController, sta
     try {
       const result = await controller.api('tc.command.preview', {
         protocolResourceId: state.protocol?.resourceId, commandId: state.commandId, parameters: state.values,
-        targetType: state.definition?.target_type, byteOffset, byteLength: 4096,
+        byteOffset, byteLength: 4096,
       }, state.modelId, abort.signal);
       if (!current()) return;
       if (result.status !== 'OK' || !result.hex) throw new Error(result.message || '未生成源包。');
@@ -225,7 +225,6 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
   }, [controller, id, blocked, preview, error, state.busy, state.communicationRevision]);
   const sendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, preview);
   const disabled = !!state.busy || !preview || sendability.blocked || !!(preview.checksumKnown && !preview.checksumValid);
-  const target = String(state.definition?.target_type ?? 'standard');
   const node = preview?.vtcNode ?? state.definition?.metadata?.sunwise_control?.node;
   const editValue = ({ field, index }: typeof editable[number]) => {
     const value = generationValues[field.name];
@@ -239,9 +238,9 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
   };
   return <div className="vtc-command-view vtc-generation-view" data-special={special || undefined}>
     <div className="vtc-command-heading"><div title={state.definition?.name}>{picker ? <div className="vtc-preset-choice"><strong>{state.definition?.name}</strong>{picker}</div>
-      : <PresetChoice controller={controller} state={state} name={state.definition?.name}/>}<small title={state.commandId}>{displayCommandCode(state.commandId, node)} · {state.definition?.metadata?.default_interface_id
-        ? <ProtocolInterface metadata={state.definition.metadata} target={target}/>
-        : node ? '主控 · ' + node : target === 'dynamics' ? '动力学接口' : '标准接口'}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
+      : <PresetChoice controller={controller} state={state} name={state.definition?.name}/>}<small title={state.commandId}>{displayCommandCode(state.commandId, node)}{state.definition?.metadata?.default_interface_id
+        ? <> · <ProtocolInterface metadata={state.definition.metadata}/></>
+        : node ? ' · 主控 · ' + node : null}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
       {headerInputs.length > 0 && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
         {headerInputs.map(row => <label key={row.fieldId}>{packetRoleLabel(row.field)}{editValue(row)}</label>)}
       </fieldset>}

@@ -64,6 +64,18 @@ test('command directories preserve BIN bindings without importing protocols or r
   assert.equal(f.opened.length,3);
   assert.equal(f.registered.length,0);
 });
+test('command directories accept old dynamics and absent target hints without rewriting bindings',async t=>{
+  const f=await fixture(t); await f.prepare();
+  const settings=JSON.parse(await readFile(f.settings,'utf8'));
+  settings.bins['甲/a.bin'].target_type='dynamics';
+  delete settings.bins['甲/b.bin'].target_type;
+  await writeFile(f.settings,JSON.stringify(settings));
+  const {id,bins}=(await f.req('pick_commands')).preview;
+  assert.equal(bins,2);
+  await f.req('install',id);
+  assert.deepEqual(JSON.parse(await readFile(path.join(f.dir,id,'bin-settings.json'),'utf8')),settings);
+});
+
 test('legacy VTC names expose business numbers and keep distinct resources and original names for search', async t=>{
   const f = await fixture(t,3);
   await f.prepare();

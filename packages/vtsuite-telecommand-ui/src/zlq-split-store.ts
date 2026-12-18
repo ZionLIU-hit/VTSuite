@@ -75,7 +75,7 @@ export async function storeSplitRange(scope: NativeModelScope, args: Record<stri
   const plan = planSplit(new Blob([bytes]), asHex(destination, 4), asHex(address + offset));
   const packets = await splitPage(plan, 1, plan.count);
   const { output } = result.data;
-  // The native default uses the literal token DYN to infer a dynamics BIN.
+  // Keep the historical filename normalization so re-splitting preserves resource paths.
   const stem = Array.from(path.parse(source).name.replaceAll('DYN', 'dyn').replace(/[^\p{L}\p{N}_-]/gu, '_')).slice(0, 28).join('') || '文件';
   const directory = await outputDirectory(scope, output, stem, signal);
   const ids: string[] = [], hashes: string[] = [];

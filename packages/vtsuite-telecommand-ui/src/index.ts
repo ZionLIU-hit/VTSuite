@@ -62,7 +62,7 @@ export class TelecommandGateway extends TypertRemoteService {
           const fresh = await access.forModel(scope.modelId, signal);
           const rows = parts.map(part => ({ ...part, targetType, payloadSemantics:'full_datagram' }));
           const result = await service.runtime.call('tc.bin.workset.openBatch',
-            access.nativeArguments(fresh, {modelId:scope.modelId, scene:true, rows}), signal);
+            access.nativeArguments(fresh, {modelId:scope.modelId, scene:true, sceneKind:args.kind, rows}), signal);
           if (result.status !== 'OK' || result.count !== rows.length)
             throw new RuntimeFailure('SCENE_BATCH_FAILED','场景帧未完整登记，请检查工作集。');
         });

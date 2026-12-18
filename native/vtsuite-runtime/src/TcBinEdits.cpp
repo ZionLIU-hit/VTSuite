@@ -150,9 +150,8 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
            described.value("metadata").toObject().value("payloadSemantics")),
           "INVALID_BIN_CATALOG", "受管生成文件的类别和内容类型由生成结果确定。");
   assignCommandControl(meta, p);
-  require(!meta.contains("vtcControl") || (meta.value("targetType") == "standard" &&
-          meta.value("payloadSemantics") == "command_payload"), "INVALID_CONTROL_BINDING",
-          "请先取消主控封装参数，再修改发送目标或内容语义。");
+  require(!meta.contains("vtcControl") || meta.value("payloadSemantics") == "command_payload", "INVALID_CONTROL_BINDING",
+          "请先取消主控封装参数，再修改内容语义。");
   require(p.value("defaultInterfaceId").isString(), "INVALID_ARGUMENT", "缺少默认接口设置。");
   const auto route = p.value("defaultInterfaceId").toString();
   if (!metadataOnly) meta["commandName"] = name;

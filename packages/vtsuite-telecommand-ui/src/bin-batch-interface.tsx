@@ -17,11 +17,10 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
 }) {
   const state = useTc(controller);
   const { routes, loadError, interfaceRevision, preferences } = useContext(ProtocolRoutes);
-  const [target, setTarget] = useState('standard');
   const [pair, setPair] = useState<RoutePair>(pairOf());
   const [replaceExisting, setReplace] = useState(false);
   const [preview, setPreview] = useState<Preview>();
-  const options = availableBindings(routes).filter(r => r.targetType === target && r.revision === interfaceRevision);
+  const options = availableBindings(routes).filter(r => r.revision === interfaceRevision);
   const assignment = batchAssignment(options, pair);
   const args = { ...(folder ? { folder } : { resourceIds }), injection: false, splitAssignment: true,
     replaceExisting, ...assignment, interfaceRevision };
@@ -56,13 +55,6 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
     <div className="vtc-batch-scope" title={folder}>
       {folder ? '含已加载子目录 · ' + folder : '已勾选 ' + resourceIds?.length + ' 条指令'}
     </div>
-    <div className="vtc-batch-target" role="group" aria-label="指令类别">
-      {['standard', 'dynamics'].map(type =>
-        <button type="button" key={type} disabled={busy} aria-pressed={target === type}
-          onClick={() => { if (target !== type) { reset(); setTarget(type); setPair(pairOf()); } }}>
-          {type === 'standard' ? '标准指令' : '动力学指令'}
-        </button>)}
-    </div>
     <label>发送接口<select disabled={busy || !options.length} value={pair.endpoint}
       onChange={e => { reset(); setPair({ ...pair, endpoint: e.target.value }); }}>
       <option value="">保留各条指令的接口</option>
@@ -78,7 +70,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
       </option>)}
     </select></label>
     {loadError ? <p role="alert">{loadError}</p> : !options.length && interfaceRevision ?
-      <p className="vtc-warning">此类别没有已启用的可用接口。</p> :
+      <p className="vtc-warning">暂无可用接口，请先配置并启用发送接口与封装。</p> :
       (pair.endpoint || pair.envelope) && !assignment &&
       <p className="vtc-warning">所选接口与封装不兼容或已变更，请重新选择。</p>}
     <label className="vtc-checkbox"><input type="checkbox" disabled={busy} checked={replaceExisting}

@@ -6,7 +6,7 @@ import { hasCommandDrag, readCommandDrag } from '../../vtsuite-library-ui/src/co
 import { applyInitialRoute, type RoutePreferences } from './route-defaults.js';
 import { Frame } from './modal-frame.js';
 import type { TcState, TelecommandController } from './controller.js';
-import { acceptsContent, canSendPending, requiresRoute, routeKey, routeLabel, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
+import { acceptsContent, canSendPending, requiresRoute, routeKey, routeOptions, type TestBridge, type PendingItem, type PendingRoute } from './pending.js';
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
@@ -82,8 +82,8 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   const sendRoute = (row: PendingItem) => {
     if (blocked || !canSendPending(row) || (row.source.kind === 'bin' && s.binSettingsDirty) ||
       requiresRoute(row)) return;
-    const route = routes.find(item => item.targetType === row.target && item.interfaceId === row.interfaceId);
-    if (!route?.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, !!row.controlSignature) ||
+    const route = row.interfaceId && routes.find(item => item.interfaceId === row.interfaceId);
+    if (!route || !route.enabled || !route.revision || !acceptsContent(route, row.semantics, row.controlNode, !!row.controlSignature) ||
       (row.selectedRouteKey && row.selectedRouteKey !== routeKey(route)) ||
       (row.interfaceRevision && route.revision !== row.interfaceRevision)) return;
     return route;
@@ -110,18 +110,16 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     </button>;
   };
   const routeEditor = (row: PendingItem, index: number) => {
-    const options = routeOptions(routes, row.target);
+    const options = routeOptions(routes);
     const active = requiresRoute(row) ? undefined : options.find(item => item.interfaceId === row.interfaceId);
     const stale = !active || (!!row.selectedRouteKey && row.selectedRouteKey !== routeKey(active)) ||
       (!!row.interfaceRevision && active.revision !== row.interfaceRevision);
-    const builtin = row.target === 'standard' ? '标准' : '动力学';
     if (!options.length) return row.controlNode ? row.controlNode + ' · 无接口' : '无接口';
-    if (options.length === 1 && active && !row.interfaceId && !stale) return routeLabel(active, row.semantics);
     return <RouteSelectors options={options.filter(item => item.enabled &&
       acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature))}
       label={'第 ' + (index + 1) + ' 条'} active={stale ? undefined : active}
       recommendedNode={row.controlNode} semantics={row.semantics}
-      placeholder={stale && !requiresRoute(row) ? (row.interfaceName || builtin) + ' · 需重选' : '选择接口'}
+      placeholder={stale && row.interfaceId ? (row.interfaceName || '原接口') + ' · 需重选' : undefined}
       disabled={blocked || !canSendPending(row)} onChange={choice => c.setPendingInterface(row.key, choice)}/>;
   };
   useEffect(() => { focusRow.current?.scrollIntoView?.({ block: 'nearest' }); }, [key, index, s.page]);
@@ -196,7 +194,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     </>}>
       <p>{transfer.destination.newDraft ? '新建草稿' : '追加到'}「{transfer.destination.name}」 · 从第 {transfer.destination.stepCount + 1} 步开始</p>
       <ol start={transfer.destination.stepCount + 1} className="vtc-transfer-steps">{list.filter(row => transfer.keys.includes(row.key)).map(row =>
-        <li key={row.key}>{row.name} · {row.interfaceName ?? (row.target === 'standard' ? '标准' : '动力学')}</li>)}</ol>
+        <li key={row.key}>{row.name} · {row.interfaceName ?? '未选择接口'}</li>)}</ol>
       <p>每条指令生成一个步骤，保留待发区原顺序。仅修改草稿，不会执行。</p>
     </Frame>}
   </section>;

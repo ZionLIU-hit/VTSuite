@@ -10,14 +10,14 @@ import { validateLaunchGrant, startQueuedItem } from '../packages/vtsuite-testin
 const item = { queueItemId: 'queue-1', specificationId: 'a', publicationRevision: 2, name: '模式测试', selectedSteps: ['a', 'b'], t0PresetSeconds: 0 };
 const commands = [
   { command_id: 'TC_1', target_type: 'standard', interface_snapshot: { host: '127.0.0.1', port: 50006, mode: 'simulation' }, wire_hex: '1234' },
-  { command_id: 'TC_2', target_type: 'dynamics', interface_snapshot: { host: '127.0.0.2', port: 50007, mode: 'simulation' }, wire_hex: 'AB12' },
+  { command_id: 'TC_2', target_type: 'dynamics', interface_snapshot: { host: '127.0.0.2', port: 50007, interfaceName: '台架 B', mode: 'simulation' }, wire_hex: 'AB12' },
 ];
 
 test('each command owns its channel, address, and collapsed bytes even if multiple commands share one interface', () => {
   const html = renderToStaticMarkup(React.createElement(CommandBytes, { commands: [...commands, commands[0]] }));
   const rows = html.split('</li>');
-  assert.match(rows[0], /TC_1.*标准通道.*127\.0\.0\.1:50006.*<details>.*1234/);
-  assert.match(rows[1], /TC_2.*动力学通道.*127\.0\.0\.2:50007.*<details>.*AB12/);
+  assert.match(rows[0], /TC_1.*已固化接口.*127\.0\.0\.1:50006.*<details>.*1234/);
+  assert.match(rows[1], /TC_2.*台架 B.*127\.0\.0\.2:50007.*<details>.*AB12/);
   assert.match(rows[2], /TC_1.*127\.0\.0\.1:50006/);
   assert.doesNotMatch(html, /<details open|发送目标/);
   const same = renderToStaticMarkup(React.createElement(CommandBytes, { commands: [commands[0], commands[0]] }));

@@ -8,17 +8,22 @@ test('header, checksum and padding share the packet editor without a separate se
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { ProfessionalEditor } from './packages/vtsuite-telecommand-ui/src/professional-editor';
+      import { ProtocolRoutes } from './packages/vtsuite-telecommand-ui/src/protocol-interface';
       export function render(packet_format, busy = false) {
         const controller = { scrollPositions: new Map(), currentField: row => row.field };
         const state = {
           modelId: 'example', commandId: 'example', fields: [], removed: [], added: [], edits: {},
           fieldIdsByCommand: {}, commandPatch: {}, busy,
-          definition: { packet_format, parameters: [
+          definition: { packet_format, target_type: 'dynamics', parameters: [
             { packet_role: 'primary_apid', packet_bit_width: 11, fixed_value: 1, packet_fixed_value_configured: true },
             { packet_role: 'packet_data_length', packet_bit_width: 16, packet_field_automatic: true },
           ] },
         };
-        return renderToStaticMarkup(<ProfessionalEditor controller={controller} state={state}/>);
+        return renderToStaticMarkup(
+          <ProtocolRoutes.Provider value={{ routes: [], interfaceRevision: 'empty', loadError: '' }}>
+            <ProfessionalEditor controller={controller} state={state}/>
+          </ProtocolRoutes.Provider>
+        );
       }` },
     bundle: true, write: false, platform: 'node', format: 'esm', loader: { '.css': 'text' },
     define: { 'process.env.NODE_ENV': '"production"' },
@@ -26,6 +31,10 @@ test('header, checksum and padding share the packet editor without a separate se
   });
   const { render } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
   const markup = render('zlq');
+  assert.doesNotMatch(markup, /发送目标|标准接口|动力学接口|读取接口中/);
+  assert.match(markup, /<select disabled="" aria-label="发送接口"/);
+  assert.match(markup, /<select disabled="" aria-label="封装"/);
+  assert.match(markup, /<input aria-label="指令版本" value=""/);
   const card = markup.split('<legend>报文设置</legend>')[1].split('</section>')[0];
   assert.match(card, /<details class="vtc-zlq-advanced"><summary>固定包头<\/summary>/);
   assert.match(card, /包识别 HEX.*包数据长度<output>自动计算<\/output>.*<\/details>.*填充规则/);

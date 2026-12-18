@@ -1273,7 +1273,7 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 .vt-communication-dialog .vt-form-help{margin:0 0 14px;color:var(--vt-muted);font-size:var(--vtsuite-font-detail,13px)}
 .vt-comm-grid{display:grid;gap:10px 12px}
 .vt-communication-dialog .vt-comm-grid label{min-width:0;gap:4px;margin:0}
-.vt-communication-dialog .vt-comm-grid label.vt-checkbox{gap:7px;min-height:28px;font-weight:400}
+.vt-communication-dialog .vt-comm-grid label.vt-checkbox{align-self:end;gap:7px;min-height:32px;font-weight:400}
 .vt-comm-grid :is(input:not([type=checkbox]),select){min-width:0;min-height:32px;padding:5px 8px;box-sizing:border-box}
 .vt-comm-review{margin:14px 0;padding:14px;border:1px solid var(--vt-warning);border-radius:7px;background:var(--vt-warning-bg)}
 .vt-comm-review p{margin:0 0 10px;font-size:var(--vtsuite-font-detail,13px)}

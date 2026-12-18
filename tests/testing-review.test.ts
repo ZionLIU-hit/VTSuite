@@ -115,7 +115,7 @@ test('review summary offers expand-all and compact criterion tags without empty 
     issues: [], checked: true, showTargets:true, resources:{protocols:[{id:'r',label:'Test_TC.json'}],bins:[],firmware:[]} }));
   assert.doesNotMatch(html,/步骤触发|立即执行|结果判读|未设置/);
   assert.equal(html.match(/采样间隔/g)?.length,1);
-  assert.match(html,/<footer[^>]*>.*Test_TC.json.*标准通道.*127\.0\.0\.1:50006.*查看指令字节.*<\/footer>/);
+  assert.match(html,/<footer[^>]*>.*Test_TC.json.*已固化接口.*127\.0\.0\.1:50006.*查看指令字节.*<\/footer>/);
   const many = {...verdict, expectation:{...verdict.expectation,atoms:Array(4).fill(verdict.expectation.atoms[0])}};
   const summary = render({specification:withSteps(draft,[step,many]),preflight});
   assert.match(summary,/全部展开/);

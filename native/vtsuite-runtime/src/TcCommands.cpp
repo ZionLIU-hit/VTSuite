@@ -119,8 +119,8 @@ vtc::PreviewResult TcService::preview(TcModel& m, const ResourceScope& scope, co
     }
   }
   vtc::AppConfig config; const auto cfg = getState(m.id, "interfaces");
-  config.soft.standardHost = cfg.value("standard").toObject().value("host").toString("127.0.0.1"); config.soft.standardPort = quint16(cfg.value("standard").toObject().value("port").toInt(50006));
-  config.soft.dynamicsHost = cfg.value("dynamics").toObject().value("host").toString("127.0.0.1"); config.soft.dynamicsPort = quint16(cfg.value("dynamics").toObject().value("port").toInt(50007));
+  config.soft.standardHost = cfg.value("standard").toObject().value("host").toString(); config.soft.standardPort = quint16(cfg.value("standard").toObject().value("port").toInt());
+  config.soft.dynamicsHost = cfg.value("dynamics").toObject().value("host").toString(); config.soft.dynamicsPort = quint16(cfg.value("dynamics").toObject().value("port").toInt());
   const auto result = vtc::CommandEncoder().preview(selected, supplied, config);
   require(result.ok, result.errorCode.isEmpty() ? "ENCODE_FAILED" : result.errorCode, result.errorMessage);
   return result;
@@ -148,6 +148,10 @@ QJsonObject TcService::previewJson(const vtc::PreviewResult& r, const ProtocolDo
     {"sendabilityKnown", r.sendabilityKnown}, {"sendable", r.sendable},
     {"sendabilityMessage", r.sendabilityMessage},
     {"fieldChecksums", checksums}, {"fieldLengths", lengths}, {"fieldMap", segments}, {"nextOffset", offset + length < r.encoded.size() ? QJsonValue(offset + length) : QJsonValue(QJsonValue::Null)}};
+  if (result.value("transport").toObject().value("deleted").toBool()) {
+    result.remove("transport");
+    result.remove("target");
+  }
   for (const auto& command : doc.commands) {
     if (command.commandId != r.commandId) continue;
     const auto control = command.metadata.value("sunwise_control").toObject();
@@ -201,8 +205,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     const auto defaultId = c->metadata.value("default_interface_id").toString().trimmed();
     if (!namedSave) {
       input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
-      const QDir directory(c->targetType == "dynamics" ? outputDirectory.filePath("动力学") : outputDirectory.absolutePath());
-      checkBinDirectory(directory.absolutePath());
+      checkBinDirectory(outputDirectory.absolutePath());
       // A shared filename would also share the workset binding when different
       // controls happen to have identical data and display names.
       QString bindingTag;
@@ -213,7 +216,10 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       // Equal bytes generated for two interfaces must remain separate workset entries.
       if (!defaultId.isEmpty())
         bindingTag += "_i" + QString::fromLatin1(QCryptographicHash::hash(defaultId.toUtf8(), QCryptographicHash::Sha256).toHex().left(12));
-      input.outputPath = generatedPath(directory, c->name, input.verifiedContentSha256, r.encoded, planned, bindingTag);
+      // Historical no-ID bindings can share the bytes/name but not the old destination.
+      else if (c->targetType == "dynamics")
+        bindingTag += "_i" + QString::fromLatin1(QCryptographicHash::hash(c->targetType.toUtf8(), QCryptographicHash::Sha256).toHex().left(12));
+      input.outputPath = generatedPath(outputDirectory, c->name, input.verifiedContentSha256, r.encoded, planned, bindingTag);
       input.saveInModelCommands = modelOutput;
     }
     input.metadata = {{"target_type", c->targetType}, {"binary_payload_semantics", "command_payload"}, {"protocol_resource_id", doc.resourceId}, {"protocol_version", doc.version}, {"parameters", g.parameters}, {"model_id", scope.modelId}};

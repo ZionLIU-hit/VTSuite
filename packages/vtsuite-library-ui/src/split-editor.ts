@@ -1,7 +1,11 @@
 import { controlHex, controlHexKeys, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
-import { compatibleProfile, importSplitFile, type SplitCatalog, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
+import { compatibleProfile, importSplitFile, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
 import type { CommunicationSettingsCall } from './communication-settings.js';
 import type { UiResult } from './remote.js';
+
+export function createEndpoint(id: string): SplitEndpoint {
+  return { id, name: '', host: '', port: 0, enabled: false, mode: 'simulation', defaultEnvelopeId: '' };
+}
 
 export type ImportPreview = SplitCatalog & { messages: string[] };
 
@@ -49,7 +53,8 @@ function checkedDraft(catalog: SplitCatalog): SplitCatalog {
       throw Error('请核对「' + item.name + '」的目标 IP 和 UDP 端口（1–65535）。');
     if (!envelopes.some(p => p.id === item.defaultEnvelopeId && compatibleProfile(item, p)))
       throw Error('请为接口「' + item.name + '」选择兼容的默认封装。');
-    return { ...item, name: item.name.trim() };
+    const { targetType: _legacyType, ...endpoint } = item;
+    return { ...endpoint, name: item.name.trim() };
   });
   return { endpoints, envelopes };
 }

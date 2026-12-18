@@ -78,7 +78,7 @@ export function BinCatalog({ controller, state, interfaces }: {
       const meta = page.rows.find(r => r.resourceId === key)?.metadata;
       if (!choice && !meta) continue;
       const routes = interfaces?.routes ?? [];
-      const {route, rule} = binRoute(meta ? routeOptions(routes, meta.targetType || 'standard') : routes,
+      const {route, rule} = binRoute(routeOptions(routes),
         interfaces?.preferences?.rules ?? [], meta ?? {}, choice);
       if (!choice && !rule && !meta?.vtcNode) continue;
       if ((choice || rule) && !route?.enabled) { controller.patch({ error: '接口已变化，请重新选择后加入待发区。' }); return; }
@@ -162,6 +162,9 @@ export function BinCatalog({ controller, state, interfaces }: {
     </>}
     notices={<>
       {interfaces?.loadError && <p className="vtc-form-error" role="alert">读取接口失败 · {interfaces.loadError}</p>}
+      {!!id && !!page.rows.length && !!interfaces?.interfaceRevision && !interfaces.loadError &&
+        !interfaces.routes.some(r => r.interfaceId && r.enabled && !r.deleted && r.revision) &&
+        <p className="vtc-warning" role="status">暂无可用发送接口，请在型号的「接口与封装」中添加或启用接口。</p>}
       {issue ? <p role="alert" className="vtc-form-error">{issue}</p> : !page.rows.length && (!pending || !id) &&
         <p>{!id ? '请先选择型号。' :
           query || filter?.folder ? '没有匹配的指令。' : '工作集为空，请加载文件或目录。'}</p>}
@@ -181,7 +184,7 @@ export function BinCatalog({ controller, state, interfaces }: {
           const meta = row.metadata, label = meta.commandName || row.name;
           const code = displayCommandCode(meta.commandCode || meta.sourceCommandId || '—', meta.vtcNode);
           const node = meta.vtcNode, invalid = invalidBinding(meta);
-          const options = routeOptions(interfaces?.routes ?? [], meta.targetType || 'standard');
+          const options = routeOptions(interfaces?.routes ?? []);
           const compatible = options.filter(r => r.enabled && acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl));
           const unavailable = !compatible.length && node && options.some(r => r.enabled && (r.controlPrefixHex ||
             r.controlSuffixHex || r.standardEnvelope === 'zlq_eb90' || r.standardEnvelope === 'dms_eb90'))
@@ -292,7 +295,7 @@ export function BinSettings({ controller }: { controller: TelecommandController 
   const indexed = !!original.vtcNode;
   const changed = review && original.catalogHash && original.catalogHash !== review.hash;
   const interfaces = React.useContext(ProtocolRoutes);
-  const { route, rule } = binRoute(routeOptions(interfaces.routes, meta.targetType ?? 'standard'),
+  const { route, rule } = binRoute(routeOptions(interfaces.routes),
     interfaces.preferences?.rules ?? [], meta);
   const routeName = interfaces.loadError ? '接口读取失败'
     : !interfaces.interfaceRevision && !interfaces.routes.length ? '读取接口中…'
@@ -318,7 +321,6 @@ export function BinSettings({ controller }: { controller: TelecommandController 
     <label>指令名称<input value={meta.commandName ?? ''} maxLength={160} placeholder={state.binInfo?.file?.name} onChange={e => update({ commandName: e.target.value })}/></label>
     <label>标签<input value={meta.category ?? ''} maxLength={64} list="vtc-bin-groups" placeholder="可选，用于搜索" onChange={e => update({ category: e.target.value })}/></label>
     <datalist id="vtc-bin-groups">{Array.from(new Set<string>(state.modal?.categories ?? [])).filter(Boolean).map(name => <option key={name} value={name}/>)}</datalist>
-    <label>指令类别<select aria-label="BIN 指令类别" value={meta.targetType ?? 'standard'} onChange={e => update({ targetType: e.target.value })}><option value="standard">标准指令</option><option value="dynamics">动力学指令</option></select></label>
     <label>内容语义<select aria-label="BIN 内容语义" value={meta.payloadSemantics ?? 'unknown'} onChange={e => update({ payloadSemantics: e.target.value })}><option value="command_payload">指令内容（按接口封装）</option><option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option></select></label>
     </fieldset>}
     <div className="vtc-bin-route">

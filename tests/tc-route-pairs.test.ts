@@ -12,7 +12,7 @@ const base: PendingRoute = { targetType: 'standard', wrapStandard: true, standar
   mode: 'simulation', enabled: true, host: '127.0.0.1', port: 50006, revision: 'rev1' };
 const routes: PendingRoute[] = ['A','B'].flatMap(endpointId =>
   ['own','bin','file'].map(envelopeId => ({
-    ...base, interfaceId: endpointId + '-' + envelopeId,
+    ...base, targetType: endpointId === 'B' ? 'dynamics' as const : 'standard' as const, interfaceId: endpointId + '-' + envelopeId,
     endpointId, endpointName: '终端' + endpointId, envelopeId,
     envelopeName: { own: '指令自带地址（不补前缀）', bin: 'B 令裸码', file: '闭环文件注入' }[envelopeId],
     controlNode: endpointId === 'A' ? 'VXWORK' : 'VXWORKBB',
@@ -40,7 +40,7 @@ test('BIN routing presents independent endpoints and envelopes and does not infe
 
 test('bulk assignment preserves every other axis and never falls back to a default on missing pairs', () => {
   assert.equal(batchAssignment(routes, pairOf()), undefined);
-  assert.deepEqual(batchAssignment(routes, pairOf(routes[4])), { targetType: 'standard', defaultInterfaceId:'B-bin' });
+  assert.deepEqual(batchAssignment(routes, pairOf(routes[4])), { defaultInterfaceId:'B-bin' });
   assert.deepEqual(batchAssignment(routes,{endpoint:'B',envelope:''})?.routeMap, routes.map(r =>
     ({ from: r.interfaceId, to: 'B-' + r.envelopeId })));
   assert.deepEqual(batchAssignment(routes,{endpoint:'',envelope:'file'})?.routeMap, routes.map(r =>
@@ -50,7 +50,7 @@ test('bulk assignment preserves every other axis and never falls back to a defau
     ({ from: r.interfaceId, to: 'A-file' })));
   assert.equal(batchAssignment(missing, pairOf(routes[5])), undefined);
   const builtIn = { ...base, endpointId:'standard', envelopeId:'file' };
-  assert.deepEqual(batchAssignment([builtIn],pairOf(builtIn)),{targetType:'standard',defaultInterfaceId:'standard'});
+  assert.equal(batchAssignment([builtIn],pairOf(builtIn)), undefined);
 });
 
 test('single-edit selected pair is exactly the binding saved and previewed, with no extra fields on the command', () => {

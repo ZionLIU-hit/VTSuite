@@ -6,7 +6,7 @@ import { COMMAND_CATEGORY } from '../../vtsuite-library/src/resource-kinds.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { ModelCommunicationSettingsService } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { ModelCommunicationSettingsService, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { TestingAgentContext } from './agent-context.js';
 import { ReportService } from './report-service.js';
 
@@ -63,11 +63,7 @@ export class TestingService {
 
   private async nativeArgs(scope: NativeModelScope, args: Args, signal: AbortSignal) {
     const settings = await this.communications.snapshot(scope.modelId, signal);
-    const interfaceConfigurations = settings ? {
-      standard: { ...settings.standard, revision: settings.revision },
-      dynamics: { ...settings.dynamics, revision: settings.revision },
-      ...(settings.routes?.length ? { routes: settings.routes } : {}),
-    } : undefined;
+    const interfaceConfigurations = nativeCommunicationSettings(settings);
     return this.access.nativeArguments({ ...scope, interfaceConfigurations }, args);
   }
 

@@ -9,9 +9,9 @@ import {binRoute,applyInitialRoute,type RouteRule} from '../packages/vtsuite-tel
 import {createProtocolDraft} from '../packages/vtsuite-telecommand-ui/src/protocol-draft.js';
 import {protocolStructures} from '../packages/vtsuite-telecommand-ui/src/protocol-structures.js';
 
-const builtin: PendingRoute={targetType:'standard',enabled:true,revision:'1',host:'test.invalid',port:1234};
-const selected={...builtin,interfaceId:'opt',interfaceName:'示例接口'};
-const fallback={...builtin,interfaceId:'group',interfaceName:'按组分配'};
+const builtin: PendingRoute={interfaceId:'migrated',legacyTarget:'standard',targetType:'standard',enabled:true,revision:'1',host:'test.invalid',port:1234};
+const selected={...builtin,legacyTarget:undefined,interfaceId:'opt',interfaceName:'示例接口'};
+const fallback={...builtin,legacyTarget:undefined,interfaceId:'group',interfaceName:'按组分配'};
 const routes=[builtin,fallback,selected];
 const rules: RouteRule[]=[{targetType:'standard',node:'',payloadSemantics:'command_payload',interfaceId:'group'}];
 const metadata={targetType:'standard',payloadSemantics:'command_payload',defaultInterfaceId:'opt'};
@@ -38,7 +38,7 @@ test('a saved BIN inherits its protocol preference before group defaults, and a 
 });
 
 test('missing, disabled, removed and incompatible defaults never fall back to an unrelated endpoint',async ()=>{
-  for (const patch of [{interfaceId:'renamed'}, {enabled:false}, {deleted:true}, {completeDatagramOnly:true}, {targetType:'dynamics' as const}]) {
+  for (const patch of [{interfaceId:'renamed'}, {enabled:false}, {deleted:true}, {completeDatagramOnly:true}]) {
     const changed=[builtin,fallback,{...selected,...patch}];
     assert.equal(binRoute(changed,rules,metadata).route,undefined);
     const blocked=applyInitialRoute(row,changed,rules);
@@ -76,10 +76,11 @@ test('protocol edits preserve other metadata, direct generation inherits the id 
 
 test('editor lists compatible routes, marks stale choices, and defaults do not split preset groups',()=>{
   const view=(id:string)=>renderToStaticMarkup(React.createElement(ProtocolRoutes.Provider,
-    {value:{routes:[...routes,{...selected,interfaceName:'不兼容',interfaceId:'other',targetType:'dynamics'}],loadError:''}},
+    {value:{routes:[...routes,{...selected,interfaceName:'原命名接口',interfaceId:'other',targetType:'dynamics'}],loadError:''}},
     React.createElement(ProtocolInterface,{metadata:{default_interface_id:id},onChange:()=>{}})));
   assert.match(view('opt'),/value="opt"[^>]* selected="">示例接口/);
-  assert.doesNotMatch(view('opt'),/不兼容/);
+  assert.match(view('opt'),/原命名接口/);
+  assert.match(view('standard'),/value="migrated"[^>]* selected=""/);
   assert.match(view('removed'),/默认接口不可用，需重选/);
   const commands=['one','two'].map(id=>({name:'演示',command_id:id,packet_format:'sunwise_control',
     metadata:{sunwise_control:{node:'VXWORK'},default_interface_id:id},

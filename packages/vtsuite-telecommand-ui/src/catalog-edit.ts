@@ -2,12 +2,13 @@ import { commandControl, controlDraft, type ControlDraft } from './command-contr
 import type { TcResult } from './remote.js';
 import type { TelecommandController } from './controller.js';
 import { acceptsContent, routeOptions, type PendingRoute } from './pending.js';
+import { resolveBinding } from './route-pairs.js';
 import { binRoute, endpointId, type RouteRule } from './route-defaults.js';
 
 export const bDestinations = {
   VXWORK: '前置站 VX', VXWORKBB: '系统管理单元', VXWORKB: '综1模拟器', VXWORKC: '高通模拟器',
 };
-type Metadata = { commandCode: string; category: string; targetType: string; payloadSemantics: string };
+type Metadata = { commandCode: string; category: string; payloadSemantics: string };
 export type CatalogValues = Partial<Metadata> & { control?: ControlDraft; name: string; hex: string; node: string; defaultInterfaceId: string };
 export type CatalogCommand = CatalogValues & {
   resourceId: string; revision: string; commandCode: string; isB: boolean;
@@ -33,28 +34,25 @@ export function catalogDraft(edit: CatalogEdit, values: CatalogValues, routes = 
     if (category !== (original.category ?? '').trim()) metadata.category = category;
     if (!original.managedArtifact && values.payloadSemantics !== undefined && values.payloadSemantics !== original.payloadSemantics)
       metadata.payloadSemantics = values.payloadSemantics;
-    if (!original.managedArtifact && values.targetType !== undefined && values.targetType !== original.targetType)
-      metadata.targetType = values.targetType;
   }
-  const targetType = metadata.targetType ?? original.targetType;
+  const targetType = original.targetType ?? 'standard';
   const payloadSemantics = metadata.payloadSemantics ?? original.payloadSemantics;
   const { control, issue: controlIssue } = commandControl(values.control);
   const controlChanged = JSON.stringify(control) !== JSON.stringify(commandControl(original.control).control);
   // A main-control endpoint with no defaults can be selected for editing.
   // Recheck the actual binding before save. Other incompatibilities stay hidden.
-  const options = routeOptions(routes, targetType).filter(r =>
+  const options = routeOptions(routes).filter(r =>
     r.enabled && r.revision && acceptsContent(r, payloadSemantics, node || undefined, true));
-  const selected = options.find(r => endpointId(r) === values.defaultInterfaceId);
+  const selected = resolveBinding(options, values.defaultInterfaceId);
   const needsControl = selected && !acceptsContent(selected, payloadSemantics, node || undefined, !!values.control);
   const issue = !name || name.length > 160 || /[\x00-\x1f\x7f]/.test(name) ? '请输入 1 至 160 个字符的指令名称。'
     : metadata.commandCode && (metadata.commandCode.length > 48 || /[\s\x00-\x1f\x7f]/.test(metadata.commandCode))
       ? '编号最多 48 个字符，不能包含空格或控制字符。'
     : metadata.category && (metadata.category.length > 64 || /[\x00-\x1f\x7f]/.test(metadata.category))
       ? '分类最多 64 个字符，不能包含控制字符。'
-    : !['standard', 'dynamics'].includes(targetType) ? '请选择指令类别。'
     : !['command_payload', 'full_datagram', 'unknown'].includes(payloadSemantics) ? '请选择内容语义。'
-    : values.control && (targetType !== 'standard' || payloadSemantics !== 'command_payload')
-      ? '仅标准指令内容可指定主控封装参数，请先取消本条覆盖。'
+    : values.control && payloadSemantics !== 'command_payload'
+      ? '仅指令内容可指定主控封装参数，请先取消本条覆盖。'
     : !hex ? '请输入码字。'
     : /[^0-9A-F]/.test(hex) ? '码字只接受十六进制字符和空白。'
     : hex.length % 2 ? '码字需要每两位组成一个字节。'
@@ -70,7 +68,7 @@ export function catalogDraft(edit: CatalogEdit, values: CatalogValues, routes = 
 export function catalogEditRoute(draft: ReturnType<typeof catalogDraft>, routes: PendingRoute[], rules: RouteRule[]) {
   if (draft.defaultInterfaceId) return { route: draft.selected, assignment: '指定' };
   const { targetType, payloadSemantics, node, control } = draft;
-  const { route, rule } = binRoute(routeOptions(routes, targetType), rules,
+  const { route, rule } = binRoute(routeOptions(routes), rules,
     { targetType, payloadSemantics, vtcNode: node, vtcControl: control });
   return { route: route && draft.options.includes(route) ? route : undefined, assignment: rule ? '分组' : '自动' };
 }

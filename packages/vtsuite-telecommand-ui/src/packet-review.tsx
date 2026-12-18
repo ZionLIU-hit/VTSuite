@@ -12,7 +12,7 @@ type Request = {
 export function packetReviewInfo(request: Request) {
   const target = request.target ?? {};
   const complete = request.semantics === 'full_datagram';
-  const wrapped = !complete && request.targetType === 'standard' && target.wrapStandard;
+  const wrapped = !complete && target.wrapStandard;
   const format = !wrapped ? (complete ? '完整报文直发' : '直发')
     : target.standardEnvelope === 'sunwise_control' ? '主控 EB90 · ' + prefixAction(target) + ' · ' + target.controlNode +
       ((request.datagramCount ?? 1) > 1 ? ' · ' + request.datagramCount + ' 帧' : '')

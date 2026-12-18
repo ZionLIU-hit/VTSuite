@@ -37,6 +37,16 @@ test('same structure retains every original preset, including identical defaults
   assert.equal(presetCommands(commands), presetCommands(commands));
 });
 
+test('legacy send profiles are retained per preset without splitting protocol structures', () => {
+  const rows = [preset('A'), ...['standard','dynamics'].map(target_type => ({
+    ...preset(target_type), target_type, send_interface_profile: { target_type, profile_id:target_type }
+  }))];
+  const original = structuredClone(rows);
+  const groups = protocolStructures(rows);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].members, original);
+});
+
 test('plain protocols, fixed-only and uninitialized commands stay independent', () => {
   const base = preset('A');
   const rows = [

@@ -33,7 +33,7 @@ struct SceneTemplate {
 
 SceneTemplate loadTemplate(const vtc::CommandDefinition& source) {
   Scene scene;
-  require(source.enabled && !source.binaryPassthrough && source.targetType == "standard"
+  require(source.enabled && !source.binaryPassthrough
           && source.generatorType == "normal" && identifyScene(vtc::CommandCatalog::toJson(source), scene),
           "INVALID_SCENE_TEMPLATE", "请选择已保存的兼容动力学场景协议。");
   auto unit = source;
@@ -46,6 +46,7 @@ SceneTemplate loadTemplate(const vtc::CommandDefinition& source) {
   // The preset changes the editor, not the 276-byte scene layout. Keep
   // existing snapshot signatures for the exact legacy-compatible layout.
   auto signatureUnit = unit;
+  signatureUnit.targetType = "standard"; // Preserve existing signatures across legacy source tags.
   if (signatureUnit.packetFormat == "custom") {
     signatureUnit.packetFormat = "sunwise_control";
     signatureUnit.checksumBytes = 4;

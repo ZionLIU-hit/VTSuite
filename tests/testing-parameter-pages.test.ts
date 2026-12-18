@@ -63,16 +63,36 @@ test('new protocol and BIN steps resolve named defaults once; unavailable inputs
   assert.equal(item.payload?.interface_id,id);
   assert.equal(item.payload?.interface_name,'示例接口');
   assert.equal(bin.payload?.interface_id,id);
-  assert.deepEqual(initialCommandRoute({defaultInterfaceId:'dynamics'}),{target_type:'dynamics'});
+  assert.deepEqual(initialCommandRoute({defaultInterfaceId:'dynamics'}),{interface_id:''});
+  const alias = { ...interfaces[0], legacyTarget: 'dynamics' };
+  assert.deepEqual(initialCommandRoute({defaultInterfaceId:'dynamics'}, [alias]),
+    { interface_id:id, interface_name:'示例接口' });
+  assert.equal(initialCommandRoute({targetType:'dynamics'}, [alias]).interface_id,'');
   const automatic = { interfaceId:'generic', interfaceName:'系统管理单元', enabled:true, isEndpointDefault:true,
-    controlNode:'VXWORKBB', standardEnvelope:'sunwise_control' };
+    controlNode:'VXWORKBB', wrapStandard:true, standardEnvelope:'sunwise_control' };
   const prefixed = { ...automatic, interfaceId:'raw', controlPrefixHex:'001101' };
   const incoming = {vtcNode:'VXWORKBB'};
   assert.equal(initialCommandRoute(incoming,[prefixed,automatic]).interface_id,'generic');
-  assert.equal(initialCommandRoute(incoming,[prefixed]).interface_id,undefined);
+  assert.equal(initialCommandRoute(incoming,[prefixed]).interface_id,'');
   assert.equal(initialCommandRoute({...incoming,defaultInterfaceId:'prior'},[automatic]).interface_id,'prior');
   const html=renderToStaticMarkup(React.createElement(StepEditor, {step:item,definitions:[],update(){},
     resources:{...files,firmware:[],interfaces:[{...interfaces[0],enabled:false}]}}));
   assert.match(html,/disabled="" selected="">示例接口（不可用）/);
   assert.equal(item.payload?.interface_id,id);
+});
+
+test('legacy drafts display only their original alias without mutating the old payload', () => {
+  const route = {interfaceId:'e57cebfe-fa55-4882-bb8d-664216e5558d', interfaceName:'原工位', targetType:'standard',
+    enabled:true, revision:'r1', legacyTarget:'dynamics', host:'127.0.0.1', port:6000};
+  const step = {...makeStep('COMMAND'), payload:{command_source:'bin', bin_resource_id:'b', target_type:'dynamics'}};
+  const render = (legacyTarget: string, extra = {}) => renderToStaticMarkup(React.createElement(StepEditor, {
+    step: {...step, payload: {...step.payload, ...extra}}, definitions:[], update(){assert.fail('display must not mutate the draft');},
+    resources: {protocols:[], bins:[{id:'b',label:'旧文件',targetType:'dynamics'}], firmware:[], interfaces:[{...route, legacyTarget}]}
+  }));
+  assert.match(render('dynamics'), /selected="">原工位/);
+  assert.match(render('dynamics',{target_type:undefined}), /selected="">原工位/);
+  assert.match(render('standard'), /原接口（不可用）/);
+  assert.match(render('dynamics',{interface_id:'removed'}), /removed（不可用）/);
+  assert.doesNotMatch(render('dynamics',{interface_id:''}), /selected="">原工位/);
+  assert.doesNotMatch(render('standard'), /标准通道|动力学通道/);
 });

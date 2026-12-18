@@ -4,7 +4,7 @@ import { batchRoutes } from '../packages/vtsuite-telecommand-ui/src/route-defaul
 import { acceptsContent, catalogRoute, routeLabel, routeKey, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
 test('closed-loop injection requires the ZLQ envelope, independent of endpoint name', () => {
-  const z: PendingRoute = { targetType: 'standard', enabled: true, revision: 'r1', host: '127.0.0.1',
+  const z: PendingRoute = { interfaceId:'z', targetType: 'dynamics', enabled: true, revision: 'r1', host: '127.0.0.1',
     port: 1, wrapStandard: true, standardEnvelope: 'zlq_eb90' };
   const vx = { ...z, interfaceId: 'vx', controlNode: 'VXWORKBB', standardEnvelope: 'sunwise_control' };
   const configured = { ...vx, interfaceId: 'configured', controlSplit994: true,

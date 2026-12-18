@@ -81,7 +81,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
   return <section className="vt-scenes" aria-label="动力学场景">
     <fieldset disabled={!!d.busy} aria-busy={!!d.busy}>
       <div className="vs-bar vs-top">
-        <strong>{d.kind==='dynamics'?'动力学':'模拟源'}场景协议</strong>
+        <strong>{d.kind==='dynamics'?'动力学':'模拟源'}场景协议模板</strong>
         {protocols.length>0&&<select aria-label="打开主控场景协议" value="" disabled={!!tc.busy||!!d.preview}
           onChange={event=>{
             const id=event.target.value;
@@ -104,7 +104,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
       </div>:<>
         {d.preview?<div className="vs-bar vs-summary">
           <button onClick={()=>set({preview:undefined,cursor:0,notice:''})}>‹ 返回编辑</button>
-          <strong>{label}</strong><span>{d.kind==='dynamics'?'动力学':'标准'}接口 · 完整报文</span>
+          <strong>{label}</strong><span>完整报文</span>
           <b>{d.preview.count} 帧</b><span>{d.preview.bytes.toLocaleString()} 字节</span>
           <code title={d.preview.hash}>{d.preview.hash.slice(0,8).toUpperCase()}</code>
         </div>:<>

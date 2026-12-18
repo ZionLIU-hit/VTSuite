@@ -1,8 +1,10 @@
 import type { CommunicationEndpoint, ControlNode, ModelCommunicationSettings } from './communication-settings.js';
 import { controlHex, controlHexKeys, validControlDefaults } from './control-envelope.js';
 
-export type SplitEndpoint = Pick<CommunicationEndpoint, 'targetType' | 'host' | 'port' | 'enabled' | 'mode' | 'controlNode'> &
-  { id: string; name: string; defaultEnvelopeId: string };
+export type SplitEndpoint = Pick<CommunicationEndpoint, 'host' | 'port' | 'enabled' | 'mode' | 'controlNode'> &
+  { id: string; name: string; defaultEnvelopeId: string;
+    /** Read-only v2 migration input, omitted from new endpoint records. */
+    targetType?: CommunicationEndpoint['targetType'] };
 export type EnvelopeProfile = Pick<CommunicationEndpoint, 'wrapStandard' | 'standardEnvelope' | 'standardPrefix' |
   'standardPrefixEncoding' | 'completeDatagramOnly' | 'controlSplit994' | 'controlPrefixHex' | 'controlSuffixHex' |
   'controlDefaults'> & { id: string; name: string };
@@ -34,6 +36,13 @@ function unique(name: string, rows: {name:string}[]) {
 }
 
 export function compatibleProfile(endpoint: SplitEndpoint, profile: EnvelopeProfile) {
+  // The presence of a main-control node, not the old command category,
+  // determines which envelope editor can supply the required fields.
+  return profile.standardEnvelope !== 'sunwise_control' || !!endpoint.controlNode;
+}
+
+// V2 stored only these pairs. Check its original matrix before projection.
+export function compatibleV2(endpoint: SplitEndpoint, profile: EnvelopeProfile) {
   if (endpoint.targetType === 'dynamics') return !profile.wrapStandard && !profile.completeDatagramOnly;
   if (endpoint.controlNode) return profile.standardEnvelope === 'sunwise_control' && !builtin(endpoint.id);
   return profile.standardEnvelope !== 'sunwise_control' && (!builtin(endpoint.id) || !profile.completeDatagramOnly);
@@ -48,6 +57,11 @@ export function legacyPairs(s: ModelCommunicationSettings) {
     if (row.deleted) continue;
     const { targetType, host, port, mode, enabled, controlNode, interfaceId, interfaceName, deleted, ...layout } = row;
     const id = interfaceId ?? targetType;
+    if (targetType === 'dynamics') {
+      delete layout.standardPrefix;
+      delete layout.standardPrefixEncoding;
+      delete layout.standardEnvelope;
+    }
     const p = { ...layout, ...(targetType === 'dynamics' && {wrapStandard:false}), id: builtin(id) ? 'default-' + id : id, name: unique(profileName(row), envelopes) };
     let profile = envelopes.find(item => profileKey(item) === profileKey(p));
     if (!profile) { profile = p; envelopes.push(p); }
@@ -55,9 +69,9 @@ export function legacyPairs(s: ModelCommunicationSettings) {
     let endpoint = controlNode && endpoints.find(item => address(item) === address(row) &&
       !pairs.some(pair => pair.endpointId === item.id && pair.envelopeId === envelopeId));
     if (!endpoint) {
-      const label = interfaceName || (id === 'standard' ? '标准接口' : '动力学接口');
+      const label = interfaceName || (host + ':' + port);
       const standardName = controlNode && / · (指令自带参数|RT\d+ SA\d+)$/.test(label) ? nodes[controlNode] : label;
-      endpoint = { id, name: unique(standardName, endpoints), targetType, host, port, mode, enabled,
+      endpoint = { id, name: unique(standardName, endpoints), host, port, mode, enabled,
         ...(controlNode && {controlNode}), defaultEnvelopeId: envelopeId };
       endpoints.push(endpoint);
     } else if (generic(row)) endpoint.defaultEnvelopeId = envelopeId;
@@ -107,8 +121,8 @@ export function validateCatalog(input: unknown): SplitCatalog {
   }
   for (const e of c.endpoints) {
     if (Object.keys(e).some(k => !['name','id','targetType','host','port','mode','enabled','controlNode','defaultEnvelopeId'].includes(k)) ||
-        !['standard','dynamics'].includes(e.targetType) || (builtin(e.id) && (e.targetType !== e.id || e.controlNode)) ||
-        (e.controlNode !== undefined && (e.targetType !== 'standard' || !Object.hasOwn(nodes,e.controlNode))) ||
+        (e.targetType !== undefined && !['standard','dynamics'].includes(e.targetType)) ||
+        (e.controlNode !== undefined && !Object.hasOwn(nodes,e.controlNode)) ||
         typeof e.host !== 'string' || !e.host.trim() || !Number.isInteger(e.port) || e.port < 1 || e.port > 65535 ||
         !['simulation','real'].includes(e.mode) || typeof e.enabled !== 'boolean') fail('通信地址、端口或终端配置无效。');
     if (!c.envelopes.some(p => p.id === e.defaultEnvelopeId && compatibleProfile(e,p))) fail(e.name + ' 缺少兼容的默认封装。');
@@ -150,7 +164,13 @@ function readLegacyFile(doc: Record<string, any>) {
 export function importSplitFile(text: string, catalog: SplitCatalog) {
   const doc = JSON.parse(text.replace(/^\uFEFF/,''));
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) fail('请选择接口与封装配置文件。');
-  const incoming = validateCatalog(doc.schemaVersion === 2 ? doc : readLegacyFile(doc));
+  const incoming = validateCatalog(doc.schemaVersion === 2 || doc.schemaVersion === 3 ? doc : readLegacyFile(doc));
+  // Reserved endpoint IDs identify old local bindings only. A portable import
+  // must not reactivate another model's implicit legacy destinations.
+  for (const e of incoming.endpoints) {
+    delete e.targetType;
+    if (builtin(e.id)) e.id = newRouteId();
+  }
   const next = structuredClone(catalog), messages:string[] = [];
   const ids = new Map<string,string>();
   for (const p of incoming.envelopes) {

@@ -15,11 +15,11 @@ test('only one catalog entry is editable, with compatible routes and complete sp
   assert.ok(resourceMenuItems('bin-file').some(r => r.id === 'bin-edit'));
   assert.ok(!resourceMenuItems('bin-files').some(r => r.id === 'bin-edit'));
   const edit: CatalogEdit = { model: 'm', original, saved: () => {}, routes: [
-    route, { ...route, enabled: false }, { ...route, deleted: true }, { ...route, targetType: 'dynamics' },
+    route, { ...route, enabled: false }, { ...route, deleted: true }, { ...route, targetType: 'dynamics', interfaceId: 'd' },
     { ...route, completeDatagramOnly: true }, { ...route, revision: '' },
   ] };
   const draft = (patch: Partial<typeof original>) => catalogDraft(edit, { ...original, ...patch });
-  assert.deepEqual(draft({}).options, [route]);
+  assert.deepEqual(draft({}).options, [route, edit.routes[3]]);
   assert.equal(draft({ hex: '00 02' }).dirty, false);
   assert.equal(draft({ hex: ' 00 aB\n  09' }).hex, '00AB09');
   assert.equal(draft({ hex: 'a0'.repeat(16383) }).issue, '');
@@ -127,28 +127,28 @@ test('a missing main-control binding never reaches a save request', async t => {
   assert.equal(c.getSnapshot().error, '');
 });
 
-test('merged BIN editor preserves protected fields, changes only edited values and filters interfaces', () => {
+test('merged BIN editor preserves source metadata and allows cross-target interfaces', () => {
   const edit: CatalogEdit = { model: 'm', saved() {}, original: { ...original, node: '', isB: false, editableMetadata: true,
     category: 'old' }, routes: [route, { ...route, targetType: 'dynamics', interfaceId: 'd' }] };
   const draft = (patch: Partial<typeof edit.original>) => catalogDraft(edit, { ...edit.original, ...patch });
   assert.equal(draft({ commandCode: ' 7 ', category: ' old ' }).dirty, false);
   assert.deepEqual(draft({ commandCode: ' bz2001 ', category: ' ' }).metadata, { commandCode: 'BZ2001', category: '' });
   for (const patch of [{ commandCode: 'X Y' }, { commandCode: 'x'.repeat(49) }, { category: 'x'.repeat(65) },
-    { category: 'x\ny' }, { targetType: 'x' }, { payloadSemantics: 'x' }]) assert.ok(draft(patch).issue);
-  assert.match(draft({ targetType: 'dynamics', defaultInterfaceId: 'i' }).issue, /不可用/);
+    { category: 'x\ny' }, { payloadSemantics: 'x' }]) assert.ok(draft(patch).issue);
+  assert.equal(draft({ targetType: 'dynamics', defaultInterfaceId: 'i' }).issue, '');
   const changed = draft({ targetType: 'dynamics', payloadSemantics: 'full_datagram', defaultInterfaceId: 'd' });
   assert.equal(changed.issue, '');
-  assert.deepEqual(changed.options, [edit.routes[1]]);
+  assert.deepEqual(changed.options, edit.routes);
   assert.deepEqual(catalogEditArgs(edit, changed), { resourceId: 'bin', revision: 'v1', name: 'sample', hex: '0002',
-    node: '', targetType: 'dynamics', payloadSemantics: 'full_datagram', defaultInterfaceId: 'd', interfaceRevision: 'r' });
+    node: '', payloadSemantics: 'full_datagram', defaultInterfaceId: 'd', interfaceRevision: 'r' });
   const controlled = draft({ payloadSemantics: 'full_datagram', control: { function_id: '0', interface_id: '0', unit_id: '0' } });
   assert.match(controlled.issue, /取消本条覆盖/);
   const locked = catalogDraft({ ...edit, original }, { ...original, commandCode: 'xxx', category: 'changed',
-    targetType: 'dynamics', payloadSemantics: 'full_datagram' });
+    payloadSemantics: 'full_datagram' });
   assert.deepEqual(locked.metadata, {});
   assert.equal(locked.dirty, false);
   const managed = catalogDraft({ ...edit, original: { ...edit.original, managedArtifact: true } },
-    { ...edit.original, commandCode: 'G1', category: 'new', targetType: 'dynamics', payloadSemantics: 'full_datagram' });
+    { ...edit.original, commandCode: 'G1', category: 'new', payloadSemantics: 'full_datagram' });
   assert.deepEqual(managed.metadata, { commandCode: 'G1', category: 'new' });
   assert.equal(managed.targetType, 'standard');
   assert.equal(managed.payloadSemantics, 'command_payload');

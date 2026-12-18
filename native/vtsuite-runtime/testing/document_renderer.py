@@ -90,7 +90,13 @@ def command_rows(publication):
         groups = [step] + records(step, "compiled_branches", "compiledBranches")
         for group in groups:
             for command in records(group, "compiled_commands", "compiledCommands", "commands"):
-                interface = pick(command, "target_type", "targetType", "interface_snapshot", "interfaceSnapshot")
+                snapshot = pick(command, "interface_snapshot", "interfaceSnapshot")
+                if isinstance(snapshot, dict):
+                    name = snapshot.get("interfaceName") or snapshot.get("endpointName") or "已固化接口"
+                    address = ":".join(str(snapshot[k]) for k in ("host", "port") if snapshot.get(k))
+                    interface = " · ".join(filter(None, (str(name), address)))
+                else:
+                    interface = "未记录接口"
                 yield (step_id, pick(command, "command_id", "commandId"), interface,
                        pick(command, "command_payload_hex", "commandPayloadHex", "payloadHex"),
                        pick(command, "wire_hex", "wireHex"), pick(command, "payload_sha256", "payloadSha256", "sha256"))

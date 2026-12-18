@@ -111,7 +111,7 @@ export function SimpleModal({ controller, library, pickDirectory }: ModalProps) 
           request.state === 'LOCAL_SEND_FAILED' ? '本机写入失败，请核对发令记录。不会自动重发。' :
           pending ? '尚未发送。请核对型号、报文与发送目标。' : `请求状态：${request.state}；设备执行结果未知。`}
       </p>
-      <dl className="vtc-review-list"><dt>型号</dt><dd>{model?.name ?? request.modelId}</dd><dt>目标接口</dt><dd>{target.interfaceName || (request.targetType === 'standard' ? '标准接口' : '动力学接口')} · {target.mode === 'simulation' ? '仿真' : '真实设备'}</dd><dt>目标</dt><dd>{target.host}:{target.port}</dd><dt>有效期</dt><dd>{new Date(request.binding?.expiresUtcMs).toLocaleString()}</dd></dl>
+      <dl className="vtc-review-list"><dt>型号</dt><dd>{model?.name ?? request.modelId}</dd><dt>目标接口</dt><dd>{target.interfaceName || target.interfaceId || '未命名接口'} · {target.mode === 'simulation' ? '仿真' : '真实设备'}</dd><dt>目标</dt><dd>{target.host}:{target.port}</dd><dt>有效期</dt><dd>{new Date(request.binding?.expiresUtcMs).toLocaleString()}</dd></dl>
       <PacketReview key={request.requestId} request={request} onCopy={hex => void controller.copy(hex)}/>
       {reviewing && !modal.routeReview && <label className="vtc-checkbox"><input aria-label="已核对本次具体发送" type="checkbox" checked={!!modal.checked} onChange={e => controller.modal({ checked: e.target.checked })}/>我已核对本次型号、报文字节与发送目标</label>}{request.error && <p className="vtc-form-error">{request.errorCode}：{request.error}</p>}
     </Frame>;

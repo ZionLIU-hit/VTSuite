@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyInitialRoute, binRoute, groupRule, listGroups, type RouteGroup } from '../packages/vtsuite-telecommand-ui/src/route-defaults.js';
+import { applyInitialRoute, binRoute, groupRule, groupSelection, groupKey, updateGroupRules, listGroups, type RouteGroup } from '../packages/vtsuite-telecommand-ui/src/route-defaults.js';
 import { routeKey, routeLabel, validatePending, type PendingItem, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
 const node = 'VXWORK', group: RouteGroup = {node,targetType:'standard',payloadSemantics:'command_payload',count:509};
@@ -42,7 +42,7 @@ test('a missing destination is never silently replaced, and obsolete groups can 
   assert.deepEqual(listGroups([group],rules),[group]);
 });
 
-test('ordinary sources use independent target and content groups, preserving full datagrams', () => {
+test('legacy source-specific rules still resolve as saved without affecting full datagrams', () => {
   const plain = {...row,controlNode:undefined};
   const ordinaryRules = [groupRule({...group,node:''},'b')];
   assert.equal(applyInitialRoute(plain,options,ordinaryRules).interfaceId,'b');
@@ -50,4 +50,41 @@ test('ordinary sources use independent target and content groups, preserving ful
   assert.equal(applyInitialRoute(datagram,options,ordinaryRules),datagram);
   const dynamics = {...plain,target:'dynamics' as const};
   assert.equal(applyInitialRoute(dynamics,options,ordinaryRules),dynamics);
+});
+
+test('a single content row combines old source counts, preserves conflicts and updates both aliases on explicit changes', () => {
+  const legacy = {...group, targetType:'dynamics' as const, count:10};
+  const sources = [group, legacy];
+  const content = {...group, node:'', payloadSemantics:'full_datagram' as const};
+  const saved = [...rules, groupRule(legacy,'a'), groupRule(content,'b')];
+  const combined = listGroups(sources, saved);
+  assert.equal(combined.length, 2);
+  assert.equal(combined[0].count, 519);
+  assert.equal(groupSelection(group, sources, saved).mixed, true);
+  assert.equal(groupSelection(group, sources, rules).mixed, true);
+  assert.deepEqual(updateGroupRules(combined, saved, new Map()), saved);
+  const updated = updateGroupRules(combined, saved, new Map([[groupKey(group),'b']]));
+  assert.deepEqual(groupSelection(group, sources, updated), {mixed:false,id:'b'});
+  for (const g of sources) assert.equal(binRoute(options,updated,{...meta,targetType:g.targetType}).route, alternate);
+  assert.deepEqual(updateGroupRules(combined, saved, new Map([[groupKey(group),'']])), [saved[2]]);
+});
+
+test('an unbound source has no implicit transport, explicit old aliases must resolve to exactly one migrated endpoint', () => {
+  const raw = {targetType:'dynamics', payloadSemantics:'command_payload'};
+  const migrated = {...alternate, legacyTarget:'dynamics' as const};
+  assert.equal(binRoute([migrated],[],raw).route,undefined);
+  const assigned = {...raw, defaultInterfaceId:'dynamics'};
+  assert.equal(binRoute([migrated],[],assigned).route,migrated);
+  assert.equal(binRoute([migrated,{...migrated,interfaceId:'other'}],[],assigned).route,undefined);
+  assert.equal(binRoute([alternate],[],assigned).route,undefined);
+});
+
+test('scene frames inherit only explicit compatible complete datagram settings', () => {
+  const frame = {...row, controlNode: undefined, sceneFrame: {number: 1, total: 2}, semantics:'full_datagram' as const};
+  const direct = {...alternate, wrapStandard:false, completeDatagramOnly:true};
+  const settings = [groupRule({...group, node:'', payloadSemantics:frame.semantics},'b')];
+  assert.equal(applyInitialRoute(frame, [direct], []), frame);
+  assert.equal(applyInitialRoute(frame, [direct], settings).interfaceId, 'b');
+  assert.equal(applyInitialRoute({...frame, defaultInterfaceId:'b'}, [direct], []).interfaceId, 'b');
+  assert.equal(applyInitialRoute({...frame, defaultInterfaceId:'a'}, [route,direct], settings).needsInterface, true);
 });

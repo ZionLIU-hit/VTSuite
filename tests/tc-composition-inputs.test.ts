@@ -20,6 +20,17 @@ function command(id = 'regular', extended = false) {
     parameters, metadata:{ sunwise_control:{node:'VXWORK',function_id:221,interface_id:91,unit_id:1,split_994:true} } };
 }
 
+test('legacy send preferences do not block compatible scene templates or split preset lists', () => {
+  const old = { ...command('A'), target_type:'dynamics', send_interface_profile:{profile_id:'dynamics', target_type:'dynamics'} };
+  const current = { ...command('B'), target_type:undefined };
+  const scene = parseComposition(command())!;
+  for (const item of [old,current]) {
+    assert.equal(parseComposition(item)?.signature,scene.signature);
+    assert.equal(parseComposition(item)?.templateKey,scene.templateKey);
+  }
+  assert.deepEqual(compositionPresets([old,current],scene)[0].sources?.map(x => x.commandId),['A','B']);
+});
+
 test('scene compatibility retains enum profiles, numbering, offsets and zero reserved sections', () => {
   const a = command(), b = command('扩展',true), c = command('两槽');
   const append = c.parameters.map((field,i) => ({ ...field, name:field.name + '（字节 ' + (276 + (i<7 ? i*4 : 28+(i-7)*8)) + '）' }));

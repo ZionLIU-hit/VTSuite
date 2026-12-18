@@ -53,8 +53,9 @@ test('each pending icon follows its own route and result, independent of the cur
   const row = pendingBin('m', 'asset', { status: 'OK', file: { name: 'demo', size: 12 },
     metadata: { targetType: 'standard', payloadSemantics: 'command_payload', sourceCommandId: 'A1' },
     payloadHash: 'hash', resourceId: 'asset' });
-  const route = { targetType: 'standard', revision: '2', enabled: true, host: 'localhost', port: 1 };
-  const rows = [row, { ...row, key: 'other', interfaceRevision: '1' }, { ...row, key: 'done', result: 'LOCAL_UDP_WRITTEN' }];
+  const route = { targetType: 'dynamics', interfaceId: 'a', revision: '2', enabled: true, host: 'localhost', port: 1 };
+  const bound = { ...row, interfaceId: route.interfaceId, interfaceRevision: route.revision };
+  const rows = [bound, { ...bound, key: 'other', interfaceRevision: '1' }, { ...row, key: 'done', result: 'LOCAL_UDP_WRITTEN' }];
   const state = { page: 'catalog', modelId: 'm', pending: rows, currentPending: 'other', binSettings: {} };
   const icons = (html: string) => html.match(/<button[^>]+vtc-pending-send[^>]*>/g) ?? [];
   const list = icons(render(state, [route]));
@@ -63,7 +64,7 @@ test('each pending icon follows its own route and result, independent of the cur
   assert.doesNotMatch(list[0], /disabled/);
   assert.match(list[1], /disabled/);
   assert.match(list[1], /立即发送第 2 条 · demo/);
-  for (const disabled of [render(state), render(state, [{ ...route, enabled: false }]),
+  for (const disabled of [render(state), render({ ...state, pending: [row] }, [route]), render(state, [{ ...route, enabled: false }]),
     render({ ...state, busy: 'busy' }, [route]), render({ ...state, binSettingsDirty: true }, [route])]) {
     assert.ok(icons(disabled).every(button => button.includes('disabled')));
   }

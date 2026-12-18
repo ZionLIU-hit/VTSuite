@@ -1,7 +1,7 @@
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Empty, Status } from './components.js';
+import { Empty, Status, frozenInterfaceName } from './components.js';
 import { formatDuration } from './duration.js';
 import {
   asJson, describeExpectation, localTime, preflightIssue, publicationCommands, stepKinds, summarizeDispatch,
@@ -124,8 +124,7 @@ function action(step: Step, steps: Step[], resources?: EditorResources) {
 
 function targetLabel(command: FrozenCommand) {
   const endpoint = command.interface_snapshot;
-  const channel = typeof endpoint?.interfaceName === 'string' ? endpoint.interfaceName :
-      command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
+  const channel = frozenInterfaceName(command);
   const address = endpoint?.host && endpoint.port ? endpoint.host + ':' + endpoint.port : endpoint?.host;
   return [channel, address].filter(Boolean).join(' · ');
 }

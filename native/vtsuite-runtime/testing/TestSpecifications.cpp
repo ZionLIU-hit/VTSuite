@@ -308,7 +308,7 @@ QJsonObject payloadRequest(const QJsonObject& p, const QJsonObject& payload) {
     if (payload.contains(it.key())) result[it.value()] = payload.value(it.key());
     else if (payload.contains(it.value())) result[it.value()] = payload.value(it.value());
   }
-  if (payload.contains("interface_name") || result.contains("interfaceId"))
+  if (payload.contains("interface_name") || payload.contains("interfaceName") || result.contains("interfaceId"))
     require(!result.value("interfaceId").toString().trimmed().isEmpty() &&
             (!payload.contains("interfaceId") || payload.value("interfaceId") == result.value("interfaceId")),
             "INVALID_INTERFACE", "细则中的接口标识缺失或不一致，请重新选择。");
@@ -768,7 +768,9 @@ QJsonArray TestSpecifications::commands(const QJsonObject& payload, const QJsonO
   } else {
     auto command = tc_.previewForTesting(request);
     if (payload.contains("scene_frame"))
-      require(command.value("semantics") == "full_datagram" && command.value("target_type") == request.value("targetType")
+      require(command.value("semantics") == "full_datagram"
+              && (request.contains("targetType") ? command.value("target_type") == request.value("targetType")
+                  : request.contains("interfaceId") && command.value("interface_snapshot").toObject().value("interfaceId") == request.value("interfaceId"))
               && command.value("wire_sha256") == payload.value("scene_frame").toObject().value("sha256"),
               "TEST_SCENE_FRAME_CHANGED", "场景帧的报文内容或接口已变化，请重新转入。");
     command["physical_step_id"] = physicalPrefix + "#cmd-0";

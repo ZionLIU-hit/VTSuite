@@ -84,6 +84,19 @@ struct Fixture {
       {"type", "file"}, {"absolutePath", directory.filePath("tm.json")}};
     scope = {{"modelId", "test-model"}, {"rootPath", directory.path()}, {"actor", QJsonObject{{"kind", "ui"}}},
       {"sources", QJsonArray{source, tmSource}}};
+    // Explicit legacy profile. No implicit loopback endpoints exist on a new model.
+    const QJsonObject endpoint{{"host", "127.0.0.1"}, {"port", 50006}, {"enabled", true},
+      {"mode", "simulation"}, {"wrapStandard", false}};
+    auto other = endpoint;
+    other["port"] = 50007;
+    const QJsonObject profile{{"schemaVersion", 1}, {"revision", "test-legacy"},
+      {"standard", endpoint}, {"dynamics", other}};
+    scope["interfaceConfigurations"] = profile;
+    if (!QDir().mkpath(directory.filePath(".vtsuite"))) return false;
+    QFile settings(directory.filePath(".vtsuite/communications.json"));
+    const auto settingsBytes = QJsonDocument(profile).toJson();
+    if (!settings.open(QIODevice::WriteOnly) || settings.write(settingsBytes) != settingsBytes.size()) return false;
+    settings.close();
     const auto resourceId = ResourceScope::id("bin", "");
     auto params = arguments({{"resourceId", resourceId}, {"metadata", QJsonObject{{"targetType", "standard"}, {"payloadSemantics", "command_payload"}}}});
     tc.call("tc.bin.metadata.update", params);
@@ -743,9 +756,80 @@ private slots:
     const auto endpoint = frozen.first().toObject().value("interface_snapshot").toObject();
     QCOMPARE(endpoint.value("interfaceId").toString(), id);
     QCOMPARE(endpoint.value("port").toInt(), 50401);
+    fixture.tc.checkFrozenForTesting(ResourceScope(fixture.arguments()), frozen.first().toObject(), true);
+    // Existing dynamics metadata identifies the input, not the new transport.
+    const auto rid = ResourceScope::id("bin", "");
+    const QJsonObject meta{{"targetType", "dynamics"}, {"payloadSemantics", "command_payload"}};
+    fixture.tc.call("tc.bin.metadata.update", fixture.arguments({{"resourceId", rid}, {"metadata", meta}}));
+    const auto command = fixture.tc.previewForTesting(fixture.arguments({{"resourceId", rid}, {"interfaceId", id}}));
+    QCOMPARE(command.value("interface_snapshot").toObject(), endpoint);
+    QCOMPARE(command.value("target_type").toString(), QString("dynamics"));
+    QCOMPARE(command.value("wire_hex").toString(), QString("010203"));
+    fixture.tc.checkFrozenForTesting(ResourceScope(fixture.arguments()), command, true);
+    // Missing legacy dynamics binding must not silently bind to the available route.
+    QVERIFY_EXCEPTION_THROWN(fixture.tc.previewForTesting(fixture.arguments({{"resourceId", rid}, {"targetType", "dynamics"}})), RuntimeError);
     configuration["routes"] = QJsonArray{};
     fixture.scope["interfaceConfigurations"] = configuration;
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(QJsonDocument(configuration).toJson());
+    file.close();
+    QVERIFY_EXCEPTION_THROWN(fixture.tc.checkFrozenForTesting(ResourceScope(fixture.arguments()), command, true), RuntimeError);
     QVERIFY(!call("test.spec.preflight", args).value("preflight").toObject().value("errors").toArray().isEmpty());
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void unassignedDraftAndSplitBindingNeverUseFallbacks() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, const QJsonObject& args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const auto save = [&](const QString& id, const QJsonObject& payload) {
+      const QJsonObject step{{"step_id", "cmd"}, {"step_name", "Send"}, {"step_kind", "COMMAND"}, {"payload", payload}};
+      const QJsonObject spec{{"specification_id", id}, {"name", id}, {"steps", QJsonArray{step}}};
+      call("test.spec.saveDraft", {{"specification", spec}});
+    };
+    const auto check = [&](const QString& id) {
+      return call("test.spec.preflight", {{"specificationId", id}}).value("preflight").toObject();
+    };
+    QJsonObject payload{{"command_source", "bin"}, {"bin_resource_id", ResourceScope::id("bin", "")},
+      {"target_type", "standard"}};
+    save("legacy", payload);
+    const auto before = check("legacy");
+    QVERIFY(before.value("errors").toArray().isEmpty());
+    const auto old = before.value("frozen_steps").toArray().first().toObject().value("compiled_commands").toArray().first().toObject();
+    payload["interface_id"] = "";
+    save("unassigned", payload);
+    QCOMPARE(check("unassigned").value("errors").toArray().first().toObject().value("code").toString(), QString("INVALID_INTERFACE"));
+
+    const QString id = "e57cebfe-fa55-4882-bb8d-664216e5558d";
+    const QJsonObject endpoint{{"host", "127.0.0.1"}, {"port", 50403}, {"enabled", true}, {"targetType", "standard"},
+      {"interfaceId", id}, {"interfaceName", "Bench"}, {"mode", "simulation"}, {"wrapStandard", false}};
+    const QJsonObject split{{"schemaVersion", 3}, {"revision", "r3"}, {"endpoints", QJsonArray{endpoint}}};
+    const auto bytes = QJsonDocument(split).toJson();
+    QFile file(fixture.directory.filePath(".vtsuite/communications.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+    const auto digest = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    fixture.scope["interfaceConfigurations"] = QJsonObject{{"routes", QJsonArray{endpoint}}, {"revision", "r3"}, {"fileSha256", digest}};
+    QVERIFY(!check("legacy").value("errors").toArray().isEmpty());
+    QVERIFY_EXCEPTION_THROWN(fixture.tc.checkFrozenForTesting(ResourceScope(fixture.arguments()), old, true), RuntimeError);
+    payload["interface_id"] = id;
+    save("named", payload);
+    const auto after = check("named");
+    QVERIFY2(after.value("errors").toArray().isEmpty(), QJsonDocument(after).toJson().constData());
+    const auto current = after.value("frozen_steps").toArray().first().toObject().value("compiled_commands").toArray().first().toObject();
+    QCOMPARE(current.value("wire_hex"), old.value("wire_hex"));
+    QCOMPARE(current.value("interface_snapshot").toObject().value("interfaceId").toString(), id);
+    fixture.tc.checkFrozenForTesting(ResourceScope(fixture.arguments()), current, true);
+    QVERIFY(file.open(QIODevice::Append));
+    QCOMPARE(file.write(" "), qint64(1));
+    file.close();
+    QCOMPARE(check("named").value("errors").toArray().first().toObject().value("code").toString(), QString("INTERFACE_CHANGED"));
+    QVERIFY_EXCEPTION_THROWN(fixture.tc.checkFrozenForTesting(ResourceScope(fixture.arguments()), current, true), RuntimeError);
     QCOMPARE(fixture.sentCount, 0);
   }
 

@@ -43,7 +43,7 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
       const request = pending.current = new AbortController();
       try {
         setProgress(0);
-        const result = await previewSequence(file,modelId,name,resources.readCommand,setProgress,request.signal);
+        const result = await previewSequence(file,modelId,name,resources.readCommand,setProgress,request.signal,resources.interfaces);
         request.signal.throwIfAborted();
         setSequence(result);
         setNotice(result.notice);

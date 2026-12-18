@@ -4,6 +4,12 @@ import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/co
 import { TestingController } from '../packages/vtsuite-testing-ui/src/controller.js';
 import { type TestBridge } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
+const boundRoute = { interfaceId:'120a95cc-b1cc-4212-8357-53ceaa65faf1', interfaceName:'离线验证', enabled:true,
+  host:'example.invalid', port:50010, mode:'simulation', targetType:'standard' as const, revision:'2' };
+function bindSelected(c: TelecommandController) {
+  c.setPendingInterface(c.getSnapshot().currentPending, boundRoute);
+}
+
 function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'written' | 'unknown'; failWrite?: boolean } = {}) {
   let prepared: any;
   let model = 'A', notify = () => {};
@@ -27,8 +33,7 @@ function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'writt
       if (options.lost === 'unknown') throw Error('offline');
       return { status:'OK', request:{ ...prepared, state:'LOCAL_UDP_WRITTEN' } };
     }
-    if (args.method === 'tc.interface.describe') return { status:'OK', configuration:{
-      interfaceId:'a', enabled:true, targetType:bin.target, revision:'2' } };
+    if (args.method === 'tc.interface.describe') return { status:'OK', configuration:boundRoute };
     if (args.method === 'tc.bin.verify') {
       if (args.resourceId === 'gone') throw Error('missing file');
       return { status: 'OK', resourceId: args.resourceId, file: { name: args.resourceId, size: 16 }, payloadHash: bin.hash,
@@ -36,7 +41,7 @@ function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'writt
     }
     if (args.method === 'tc.command.preview') return preview;
     if (args.method === 'tc.send.prepare') {
-      prepared = { modelId: model, requestId: args.requestId, state: 'PENDING_AUTH', targetType: bin.target,
+      prepared = { modelId: model, requestId: args.requestId, state: 'PENDING_AUTH', targetType: bin.target, target:boundRoute,
         semantics: bin.semantic, logicalPayloadHash: bin.hash, bindingMessage: 'bound-request',
         ...(args.commandId ? { commandId: args.commandId, targetType: preview.targetType, logicalPayloadHash: preview.payloadHash,
           protocolResourceVersion:preview.protocolVersion } : {}) };
@@ -92,9 +97,10 @@ test('no partial admission or transfer on changed BIN, missing file, split hash 
   assert.equal(await c.enqueueBins(['ok','gone']), false);
   assert.equal(await c.enqueueBins(['ok'], 'A', ['different']), false);
   bin.target = 'dynamics';
-  assert.equal(await c.enqueueBins(['ok'], 'A', ['binary']), false);
   assert.equal(c.getSnapshot().pending.length, 0);
-  await c.enqueueBins(['ok']);
+  assert.equal(await c.enqueueBins(['ok'], 'A', ['binary']), true);
+  bindSelected(c);
+  assert.equal(c.getSnapshot().pending[0].target,'dynamics');
   bin.target = 'standard';
   const keys = c.getSnapshot().pending.map(row => row.key);
   await c.transferPending(keys, bridge, bridge.commandDestination());
@@ -103,11 +109,30 @@ test('no partial admission or transfer on changed BIN, missing file, split hash 
   assert.ok(!calls.some(r => r.method === 'tc.send.prepare'));
   assert.equal(testing.getSnapshot().draft, undefined);
 });
+test('unbound rows never prepare a send, while legacy sources can explicitly use a named interface', async t => {
+  const { c, bin, calls } = fixture(); t.after(() => c.dispose());
+  bin.target = 'dynamics';
+  await c.enqueueBins(['legacy']);
+  const key = c.getSnapshot().currentPending;
+  await c.sendPending(key);
+  assert.ok(!calls.some(r => r.method === 'tc.send.prepare'));
+  bindSelected(c);
+  const [row] = c.getSnapshot().pending;
+  assert.equal(row.interfaceId, boundRoute.interfaceId);
+  assert.equal(row.target, 'dynamics');
+  await c.sendPending(key);
+  const request = calls.find(r => r.method === 'tc.send.prepare');
+  assert.equal(request.interfaceId, boundRoute.interfaceId);
+  assert.equal(request.interfaceRevision, boundRoute.revision);
+  assert.equal(calls.filter(r => r.decision === 'approve').length, 1);
+});
+
 test('a manual click writes only the selected row once, with no review or result dialogs', async t => {
   const { c, calls } = fixture(); t.after(() => c.dispose());
   await c.enqueueBins(['first','second']);
   const [first,row] = c.getSnapshot().pending;
   c.patch({ currentPending: row.key, binId: 'not-in-queue' });
+  bindSelected(c);
   await c.sendPending(first.key);
   assert.ok(!calls.some(r => r.method === 'tc.send.prepare'));
   await Promise.all([c.sendPending(row.key), c.sendPending(row.key)]);
@@ -131,7 +156,7 @@ test('changed selection, mismatched hash and stale interfaces abort the manual r
     } });
     t.after(() => c.dispose());
     await c.enqueueBins(['first','second']);
-    if (change === 'target') c.patch({pending:c.getSnapshot().pending.map(item => ({...item, interfaceId:'a',interfaceRevision:'2'}))});
+    bindSelected(c);
     await c.sendPending(c.getSnapshot().currentPending, change === 'revision' ? '2' : undefined);
     if (change === 'revision') assert.equal(calls.at(-2).interfaceRevision,'2');
     assert.equal(calls.at(-1).method,'tc.command.abort');
@@ -146,6 +171,7 @@ test('lost acknowledgement reads status once and never replays an uncertain data
       protocol:{ status:'OK', resourceId:'p', version:'v1' }, values:{ times:3 }, preview });
     c.enqueueGenerated();
     const key = c.getSnapshot().currentPending;
+    bindSelected(c);
     await c.sendPending(key);
     await c.sendPending(key);
     assert.equal(calls.filter(r => r.decision === 'approve').length,1);
@@ -158,6 +184,7 @@ test('lost acknowledgement reads status once and never replays an uncertain data
 test('manual write failure stays in the queue and does not launch dialogs or automatic retries', async t => {
   const { c, calls } = fixture({ failWrite:true }); t.after(() => c.dispose());
   await c.enqueueBins(['A']);
+  bindSelected(c);
   await c.sendPending(c.getSnapshot().currentPending);
   assert.equal(calls.filter(r => r.decision).length,1);
   assert.equal(c.getSnapshot().pending[0].result,'LOCAL_SEND_FAILED');
@@ -168,6 +195,7 @@ test('manual write failure stays in the queue and does not launch dialogs or aut
 test('switching models during prepare aborts the original request and never confirms it', async t => {
   const { c, calls, switchModel } = fixture({ beforeReturn() { switchModel('B'); } }); t.after(() => c.dispose());
   await c.enqueueBins(['A']);
+  bindSelected(c);
   await c.sendPending(c.getSnapshot().currentPending);
   assert.equal(calls.at(-1).method,'tc.command.abort');
   assert.equal(calls.at(-1).modelId,'A');
@@ -204,7 +232,7 @@ test('direct send refuses mismatched, disabled or changed files, models and inte
   t.after(() => c.dispose());
   await c.sendCatalogBin('B', directFile, directRoute);
   await c.sendCatalogBin('A', directFile, { ...directRoute, enabled: false });
-  await c.sendCatalogBin('A', directFile, { ...directRoute, targetType: 'dynamics' });
+  await c.sendCatalogBin('A', directFile, { ...directRoute, interfaceId: undefined });
   await c.sendCatalogBin('A', { ...directFile, name: 'renamed.bin' }, directRoute);
   bin.hash = 'changed';
   await c.sendCatalogBin('A', directFile, directRoute);
@@ -219,7 +247,7 @@ test('direct send refuses mismatched, disabled or changed files, models and inte
 });
 
 test('direct send recovers only the matching receipt and never retries a lost write', async t => {
-  const route = { ...directRoute, interfaceId: undefined };
+  const route = { ...directRoute, targetType:'dynamics' as const };
   for (const lost of ['written', 'unknown'] as const) {
     const { c, calls } = fixture({ lost, beforeReturn: req => { req.target = route; } });
     t.after(() => c.dispose());

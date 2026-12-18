@@ -1,17 +1,17 @@
 import test from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pendingBin, pendingInput, pendingStep, validatePending } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
-import { ModelCommunicationSettingsService } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
+import { boundRoutes, nativeCommunicationSettings, ModelCommunicationSettingsService } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
 
 const signal = () => new AbortController().signal;
 const standard = { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: false, standardPrefixEncoding: 'hex', standardPrefix: 'AA77' };
 
-async function fixture(t: { after(fn: () => Promise<void>): void }) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, legacyDefaults = true) {
   const parent = await mkdtemp(path.join(tmpdir(), 'vtsuite-migration-communication-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
   const library = createServices({ catalogPath: path.join(parent, 'catalog.json') }); let sequence = 0;
@@ -26,7 +26,10 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const runtime = (modelId: string) => ({
     async invoke(method: string, args: Record<string, unknown>) {
       calls.push({ modelId, method, args });
-      const prior = legacy.get(modelId) ?? { interfaces: [] };
+      const prior = legacy.get(modelId) ?? { persisted: legacyDefaults, interfaces: legacyDefaults ? [
+        { targetType:'standard', configuration:{...standard,wrapStandard:true,standardPrefix:'EB65EB65',standardEnvelope:'zlq_eb90'} },
+        { targetType:'dynamics', configuration:{targetType:'dynamics',host:'127.0.0.1',mode:'simulation',port:50007,enabled:true,wrapStandard:false} },
+      ] : [] };
       if (method === 'tc.interface.list') return { status: 'OK', ...prior };
       if (method === 'tc.interface.review') {
         assert.equal(args.externalStorage, true);
@@ -48,6 +51,64 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const service = new ModelCommunicationSettingsService(library.catalog, modelId => runtime(modelId));
   return { parent, library, legacy, calls, service, model };
 }
+
+test('new and rootless models have no implicit destinations, including after a reload', async t => {
+  const f=await fixture(t,false), m=await f.model('空白');
+  const fresh=await f.service.get(m.id,signal());
+  assert.ok(!fresh.migratedFromRuntime);
+  const bytes=await readFile(path.join(m.root,'.vtsuite','communications.json'));
+  assert.deepEqual(JSON.parse(bytes.toString()),{schemaVersion:3,revision:fresh.settings!.revision,endpoints:[],envelopes:[],pairs:[]});
+  const rootless=await f.library.catalog.create({name:'临时'},signal());
+  for(const model of [m,rootless]) {
+    const settings=(await f.service.get(model.id,signal())).settings!;
+    const native=nativeCommunicationSettings(settings);
+    assert.deepEqual(native.routes,[]);
+    assert.ok(native.standard.deleted && native.dynamics.deleted);
+  }
+});
+
+test('one VX rule can serve previously mixed BIN metadata', async t => {
+  const f=await fixture(t,false), m=await f.model('共用');
+  const {importSplitFile}=await import('../packages/vtsuite-library/src/catalog/split-settings.js');
+  const current=(await f.service.get(m.id,signal())).settings!;
+  const file=await readFile(new URL('../examples/telecommand/closed-loop-interfaces-v3.json',import.meta.url),'utf8');
+  const input=importSplitFile(file,current.split!).catalog;
+  const settings=(await f.service.changeSplit(m.id,input,current.revision,true,[],signal())).settings!;
+  const route=settings.routes!.find(r=>r.controlNode==='VXWORK' && !r.controlPrefixHex)!;
+  const rules=['standard','dynamics'].flatMap(targetType=>[{node:'VXWORK'},{node:'',hasControl:true}].map(group=>
+    ({targetType,payloadSemantics:'command_payload',interfaceId:route.interfaceId,...group})));
+  await f.service.saveRouteDefaults(m.id,'',settings.revision,rules,signal());
+  assert.deepEqual((await f.service.getRouteDefaults(m.id,signal())).rules,rules);
+});
+
+test('v2 old address and named raw route keep IDs through explicit upgrade and accept an additional envelope', async t => {
+  const f=await fixture(t,false), m=await f.model('旧绑定');
+  const dir=path.join(m.root,'.vtsuite'), file=path.join(dir,'communications.json');
+  const oldId=randomUUID(), endpointId=randomUUID(), rawId=randomUUID(), wrappedId=randomUUID();
+  const endpoint={host:'127.0.0.1',port:51515,mode:'simulation',enabled:true,targetType:'dynamics',defaultEnvelopeId:rawId};
+  const v2={schemaVersion:2,revision:'old',endpoints:[
+    {...endpoint,id:'dynamics',name:'旧地址'}, {...endpoint,id:endpointId,name:'备份',port:51516}],
+    envelopes:[{id:rawId,name:'直发',wrapStandard:false},{id:wrappedId,name:'注入',wrapStandard:true,standardEnvelope:'zlq_eb90'}],
+    pairs:[{endpointId:'dynamics',envelopeId:rawId,interfaceId:'dynamics'},{endpointId,envelopeId:rawId,interfaceId:oldId}]};
+  await mkdir(dir,{recursive:true});
+  const input=JSON.stringify(v2);
+  await writeFile(file,input);
+  const before=(await f.service.get(m.id,signal())).settings!;
+  assert.equal(before.storageVersion,2);
+  assert.equal(await readFile(file,'utf8'),input);
+  const ids=boundRoutes(before).routes.map(r=>r.interfaceId);
+  assert.ok(ids.includes(oldId) && ids.length===2);
+  const after=(await f.service.changeSplit(m.id,before.split!,before.revision,true,[],signal())).settings!;
+  const bytes=await readFile(file);
+  assert.equal(after.storageVersion,3);
+  assert.ok(!bytes.includes('targetType'));
+  const native=nativeCommunicationSettings(after);
+  assert.equal(native.fileSha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(native.dynamics.port,51515);
+  assert.equal(native.routes.length,4);
+  for(const id of ids) assert.equal(native.routes.find(r=>r.interfaceId===id)?.wrapStandard,false);
+  assert.equal(native.routes.find(r=>r.interfaceId===oldId)?.port,51516);
+});
 
 test('legacy interface state migrates once into each model root and drops retired byte caps', async t => {
   const f = await fixture(t), a = await f.model('型号甲'), b = await f.model('型号乙');
@@ -100,7 +161,7 @@ test('revision compare-and-swap permits only one concurrent save and the stale N
   assert.equal((await f.service.get(model.id, signal())).settings!.standard.mode, 'real');
 });
 
-test('copying the model root carries its interface file, while rootless models receive only nonpersistent simulation defaults', async t => {
+test('copying the model root carries its interface file, while rootless models receive no active defaults', async t => {
   const f = await fixture(t), original = await f.model('源型号');
   f.legacy.set(original.id, { interfaces: [{ targetType: 'standard', configuration: { ...standard, port: 52001 } }] });
   await f.service.get(original.id, signal());
@@ -129,7 +190,7 @@ test('failed legacy reads and invalid JSON never initialize or overwrite communi
 
 test('standard envelope selection is model-owned, preserves legacy prefixes and is bound to the exact review', async t => {
   const f = await fixture(t), model = await f.model('外层封装');
-  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: standard }] });
+  f.legacy.set(model.id, { interfaces: [{ targetType: 'standard', configuration: standard }, {targetType:'dynamics',configuration:{...standard,targetType:'dynamics'}}] });
   const initial = (await f.service.get(model.id, signal())).settings!;
   assert.equal(initial.standard.standardEnvelope, undefined);
   const eb65 = { ...initial.standard, wrapStandard: true, standardPrefix: 'AA 77' };
@@ -157,7 +218,7 @@ test('standard envelope selection is model-owned, preserves legacy prefixes and 
   await assert.rejects(f.service.snapshot(model.id, signal()), (e: any) => e.status === 'INVALID_ENVELOPE');
 });
 
-test('a fresh standard interface uses ZLQ, dynamics stays raw and port changes preserve both', async t => {
+test('a previously saved standard interface uses ZLQ, dynamics stays raw and port changes preserve both', async t => {
   const f = await fixture(t), model = await f.model('新型号');
   const initial = (await f.service.get(model.id, signal())).settings!;
   assert.equal(initial.standard.wrapStandard, true);
@@ -190,7 +251,6 @@ test('existing standard targets retain their previous layout until explicitly mi
 
 test('named interfaces retain the two built-ins, validate the selected family and bind real approval to a specific name', async t => {
   const f = await fixture(t), model = await f.model('接口路由');
-  f.legacy.set(model.id, { interfaces: [] });
   const initial = (await f.service.get(model.id, signal())).settings!;
   const route = { ...initial.standard, interfaceId: randomUUID(), interfaceName: '主控 B', port: 51402,
     standardEnvelope: 'dms_eb90' as const };
@@ -233,7 +293,8 @@ test('pending actions retain a named interface and refuse stale, disabled or mis
     method === 'tc.interface.describe' ? {status:'OK', configuration:{ interfaceId:row.interfaceId, interfaceName:row.interfaceName,
       targetType:'standard', revision:'v1', enabled:true, ...patch }} : bin);
   await check({});
-  for (const patch of [{enabled:false},{interfaceId:undefined},{revision:'v2'},{targetType:'dynamics'}]) {
+  await check({targetType:'dynamics'});
+  for (const patch of [{enabled:false},{interfaceId:undefined},{revision:'v2'}]) {
     await assert.rejects(check(patch), /接口已变化/);
   }
 });
@@ -259,7 +320,8 @@ test('a deleted default stays disabled after reload until an explicit restore an
   const first = (await f.service.removeRoute(model.id,'standard',edited.revision,signal())).settings!;
   const both = (await f.service.removeRoute(model.id,'dynamics',first.revision,signal())).settings!;
   const read = (await f.service.get(model.id, signal())).settings!;
-  assert.deepEqual(read, both);
+  assert.match(read.fileSha256!, /^[0-9a-f]{64}$/);
+  assert.deepEqual(read, {...both,fileSha256:read.fileSha256});
   assert.deepEqual(read.routes, [custom]);
   for (const endpoint of [read.standard,read.dynamics]) {
     assert.equal(endpoint.deleted,true);
@@ -571,7 +633,7 @@ test('split settings share addresses and profiles, preserve old binding IDs, and
   const saved = await f.service.changeSplit(model.id,draft,prior.revision,true,[],signal());
   assert.equal(saved.status,'OK');
   const persisted = JSON.parse(await readFile(path.join(model.root,'.vtsuite','communications.json'),'utf8'));
-  assert.equal(persisted.schemaVersion,2);
+  assert.equal(persisted.schemaVersion,3);
   assert.equal(persisted.routes,undefined);
   assert.equal(persisted.endpoints.filter((e:any)=>e.controlNode==='VXWORKBB').length,1);
   assert.ok(persisted.endpoints.every((e:any)=> !('controlPrefixHex' in e)));
@@ -611,14 +673,17 @@ test('split settings share addresses and profiles, preserve old binding IDs, and
 
 test('split save checks real approvals per changed binding, keeps disabled endpoints and rejects invalid references',async t=>{
   const {splitSettings,importSplitFile}=await import('../packages/vtsuite-library/src/catalog/split-settings.js');
-  const f=await fixture(t), model=await f.model('真实模式停用');
+  const f=await fixture(t,false), model=await f.model('真实模式停用');
   const current=(await f.service.get(model.id,signal())).settings!;
-  const json=JSON.parse(await readFile(new URL('../examples/telecommand/closed-loop-interfaces-v2.json',import.meta.url),'utf8'));
+  const json=JSON.parse(await readFile(new URL('../examples/telecommand/closed-loop-interfaces-v3.json',import.meta.url),'utf8'));
   for (const [i,e] of json.endpoints.entries()) Object.assign(e,{host:'192.0.2.'+(i+1),mode:'real',enabled:false});
   const next=importSplitFile(JSON.stringify(json),splitSettings(current)).catalog;
   const request=(save:boolean, approvals:unknown)=>f.service.changeSplit(model.id,next,current.revision,save,approvals,signal());
   const review=await request(false,[]);
   assert.equal((review.approvals as string[]).length,16);
+  assert.equal(next.endpoints.length,4);
+  assert.equal(next.envelopes.length,4);
+  assert.ok(next.endpoints.every(e => !('targetType' in e)));
   const e=next.endpoints.find(e=>e.controlNode)!;
   const port=e.port;
   e.port=12345;

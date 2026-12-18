@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySelection, formatEnvelope, planCatalogImport, reviewCatalog, saveCatalog } from '../packages/vtsuite-library-ui/src/split-editor.js';
+import { applySelection, createEndpoint, formatEnvelope, planCatalogImport, reviewCatalog, saveCatalog } from '../packages/vtsuite-library-ui/src/split-editor.js';
 import type { SplitCatalog } from '../packages/vtsuite-library/src/catalog/split-settings.js';
 
 const envelope = { id: '7ef1a902-569e-4c4a-9f98-baf478313bf9', name: '裸码',
   standardEnvelope: 'sunwise_control', wrapStandard: true, controlPrefixHex: '001101', controlSplit994: false,
   controlDefaults: { function_id: 5459, interface_id: 32, unit_id: 0 } } as const;
 const endpoint = { id: '642407e8-4bd1-4cea-b134-b0f7702f17f5', name: '系统管理单元',
-  targetType: 'standard', controlNode: 'VXWORKBB', defaultEnvelopeId: envelope.id, host: '192.0.2.3',
+  controlNode: 'VXWORKBB', defaultEnvelopeId: envelope.id, host: '192.0.2.3',
   port: 31000, enabled: false, mode: 'real' } as const;
 const empty: SplitCatalog = { endpoints: [], envelopes: [] };
 const example = { envelopes: [envelope], endpoints: [endpoint] };
 
 test('split import scopes address and profile selections separately, with no implied overwrite', () => {
-  const file = JSON.stringify({ schemaVersion: 2, ...example });
+  const file = JSON.stringify({ schemaVersion: 2, ...example, endpoints: [{ ...endpoint, targetType: 'standard' }] });
   const plan = planCatalogImport(file, empty);
   const selected = new Set(['endpoints' + endpoint.id]);
   assert.throws(() => applySelection(empty, plan, selected), /默认封装/);
@@ -21,6 +21,8 @@ test('split import scopes address and profile selections separately, with no imp
   selected.add('envelopes' + envelope.id);
   const merged = applySelection(empty, plan, selected);
   assert.deepEqual(merged, example);
+  const v3 = planCatalogImport(JSON.stringify({ schemaVersion: 3, ...example }), empty);
+  assert.deepEqual(applySelection(empty, v3, selected), example);
   assert.deepEqual(empty, { endpoints: [], envelopes: [] });
   const again = planCatalogImport(file, merged);
   assert.equal(again.endpoints.length + again.envelopes.length, 0);
@@ -65,4 +67,31 @@ test('saving an approved draft passes the original revision and exact approval b
   await saveCatalog(call, checked);
   assert.equal(calls.length, 2);
   await assert.rejects(reviewCatalog(async () => ({ status: 'OK' }), 'model', example, 'r1'), /审核未通过/);
+});
+
+test('new interfaces start disabled and do not inherit an address, envelope or command type', async () => {
+  const draft = createEndpoint(endpoint.id);
+  assert.deepEqual(draft, { id: endpoint.id, name: '', host: '', port: 0, mode: 'simulation',
+    enabled: false, defaultEnvelopeId: '' });
+  const direct = { id: envelope.id, name: '直发', wrapStandard: false };
+  const configured = { ...draft, name: '测试工位', host: '127.0.0.1', port: 52001, defaultEnvelopeId: direct.id };
+  const catalog = { endpoints: [configured], envelopes: [direct] };
+  const checked = await reviewCatalog(async () => ({ status: 'OK', approvals: [] }), 'm', catalog, 'r1');
+  assert.deepEqual(checked.catalog, catalog);
+});
+
+test('legacy IDs stay addressable after renaming, changing envelopes or deleting all rows', async () => {
+  const approve = async () => ({ status: 'OK', approvals: [] });
+  for (const id of ['standard', 'dynamics'] as const) {
+    const renamed = { ...endpoint, id, name: '离线终端' };
+    const source = { endpoints: [{ ...renamed, targetType: id }], envelopes: [envelope] };
+    const checked = await reviewCatalog(approve, 'm', source, 'r1');
+    assert.deepEqual(checked.catalog, { endpoints: [renamed], envelopes: [envelope] });
+    assert.equal(source.endpoints[0].targetType, id);
+    await assert.rejects(reviewCatalog(approve, 'm', {
+      ...source, endpoints: [{ ...renamed, controlNode: undefined }],
+    }, 'r1'), /选择兼容的默认封装/);
+  }
+  const cleared = await reviewCatalog(approve, 'm', empty, 'r1');
+  assert.deepEqual(cleared.catalog, empty);
 });

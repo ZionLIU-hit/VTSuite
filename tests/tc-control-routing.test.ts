@@ -11,7 +11,7 @@ const metadata = { vtcControl: binding, vtcNode: node, targetType: 'standard', c
   catalogHash: hash, sourceCommandId: 'source_1', payloadSemantics: semantics };
 const file = { resourceId: 'b', name: 'b.bin', size: 8 };
 const verified = { status: 'OK', resourceId: 'b', file, payloadHash: hash, metadata };
-const ordinary: PendingRoute = { enabled: true, targetType: 'standard', revision: '1', host: 'test.invalid', port: 1234 };
+const ordinary: PendingRoute = { enabled: true, interfaceId: 'plain', targetType: 'standard', revision: '1', host: 'test.invalid', port: 1234 };
 const route: PendingRoute = { ...ordinary, interfaceId: 'r1', interfaceName: 'node1', controlNode: node,
   standardEnvelope: 'sunwise_control', wrapStandard: true };
 const other = { ...route, interfaceId: 'r2', controlNode: 'VXWORKB' };
@@ -32,11 +32,12 @@ test('source node recommends a route while explicit choices can use direct, ordi
     assert.ok(acceptsContent({ ...r, controlDefaults: binding }, semantics));
     assert.ok(!acceptsContent({ ...r, controlDefaults: { ...binding, unit_id: 256 } }, semantics));
   }
-  const routes = [ordinary, other, route, { ...route, deleted: true }, { ...ordinary, targetType: 'dynamics' as const }];
-  const options = routeOptions(routes, 'standard');
-  assert.deepEqual(options, [ordinary, other, route]);
+  const direct = { ...ordinary, interfaceId: 'direct', targetType: 'dynamics' as const };
+  const routes = [{ ...ordinary, interfaceId: undefined }, other, route, { ...route, deleted: true }, direct];
+  const options = routeOptions(routes);
+  assert.deepEqual(options, [other, route, direct]);
   assert.equal(catalogRoute(options, routeKey(other), node), other);
-  assert.equal(catalogRoute(options, routeKey(ordinary), node), ordinary);
+  assert.equal(catalogRoute(options, routeKey(direct), node), direct);
   assert.equal(catalogRoute(options, undefined, node), route);
   const second = { ...route, interfaceId: 'r3' };
   assert.equal(catalogRoute([...options, second], undefined, node), undefined);
@@ -100,7 +101,7 @@ test('parameterized node previews preserve the binding and abort if prepare retu
 });
 
 test('review distinguishes a multi-frame control envelope from the source', () => {
-  const review = packetReviewInfo({ target: route, targetType: 'standard', semantics, datagramCount: 2,
+  const review = packetReviewInfo({ target: route, targetType: 'dynamics', semantics, datagramCount: 2,
     commandHex: '1234', hex: '00120034' });
   assert.equal(review.format, '主控 EB90 · 不补前缀 · VXWORK · 2 帧');
   assert.equal(review.dual, true);

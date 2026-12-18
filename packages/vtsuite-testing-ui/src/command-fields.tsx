@@ -12,7 +12,7 @@ import type { CommandRead } from './command-options.js';
 import { asJson, textOf, type Json } from './model.js';
 
 export type TcRead = (method: 'parameter_table' | 'tc.interface.list' | 'tc.command.describe' | 'tc.bin.describe' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
-type Definition = { control: boolean; kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string; targetType?: string };
+type Definition = { control: boolean; kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string };
 function failure(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
 export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, onDescribe, special, onSpecial }: {
@@ -46,7 +46,6 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
       let version: unknown;
       let kind: SpecialKind | undefined;
       let name: string | undefined;
-      let target: string | undefined;
       for (;;) {
         const response = await read('tc.command.describe', { protocolResourceId, commandId, fieldOffset, fieldLimit: 1000 }, request.signal);
         if (request.signal.aborted) return;
@@ -60,12 +59,11 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         fields.push(...(Array.isArray(description.parameters) ? description.parameters as Json[] : []));
         initialValues = { ...initialValues, ...asJson(response.initialValues) };
         if (typeof description.name === 'string') name = description.name;
-        if (typeof description.target_type === 'string') target = description.target_type;
         const next = response.nextFieldOffset;
         if (typeof next !== 'number' || next <= fieldOffset) break;
         fieldOffset = next;
       }
-      setDefinition({ fields, kind, control, initialValues, name, targetType: target });
+      setDefinition({ fields, kind, control, initialValues, name });
       onDescribe?.(name ?? '', node);
 
     } catch (reason) { if (!request.signal.aborted) setError(failure(reason)); }

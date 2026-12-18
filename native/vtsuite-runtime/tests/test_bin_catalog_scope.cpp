@@ -152,7 +152,7 @@ private slots:
       parameters[name] = value;
     }
     const QJsonObject definition{{"command_id", "base"}, {"name", "scene"}, {"packet_format", "sunwise_control"},
-      {"target_type", "standard"}, {"generator_type", "normal"}, {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
+      {"target_type", "dynamics"}, {"generator_type", "normal"}, {"format", QJsonObject{{"packet_id", "0000"}, {"packet_control", "0000"}, {"include_header", false}}},
       {"metadata", QJsonObject{{"sunwise_control", control}, {"default_interface_id", "demo-route"}}}, {"parameters", fields}};
     QFile file(root + "/input.json");
     QVERIFY(file.open(QIODevice::WriteOnly));
@@ -458,7 +458,14 @@ private slots:
     QVERIFY_EXCEPTION_THROWN(submit(bad),RuntimeError);
     QCOMPARE(query(service,sources,"workset.list").value("total").toInt(),0);
     QCOMPARE(submit(rows).value("count").toInt(),52);
-    QCOMPARE(submit(rows).value("count").toInt(),52);
+    QJsonArray projected;
+    for (const auto& value : rows) {
+      auto row = value.toObject();
+      row["targetType"] = "standard";
+      projected.append(row);
+    }
+    QCOMPARE(service.call("tc.bin.workset.openBatch",QJsonObject{{"modelId","demo"},{"scope",scope},
+      {"scene",true},{"sceneKind","dynamics"},{"rows",projected}}).value("count").toInt(),52);
     QCOMPARE(query(service,sources,"workset.list").value("total").toInt(),52);
     const auto meta=query(service,sources,"metadata.get",{{"resourceId",ResourceScope::id("library","52.bin")}}).value("metadata").toObject();
     const auto filtered = query(service,sources,"list",{{"openedOnly", true}, {"query", "none"}, {"limit", 1}});
@@ -724,6 +731,10 @@ private slots:
         qFatal("No datagram writer should be reached");
       });
     const auto library = source("library", root);
+    const QJsonObject endpoint{{"host","127.0.0.1"},{"port",50006},{"mode","simulation"},{"enabled",true},
+      {"wrapStandard",true},{"standardEnvelope","zlq_eb90"}};
+    const QJsonObject settingsScope{{"modelId","demo"},{"rootPath",temp.path()},{"sources",QJsonArray{library}}};
+    service.call("tc.interface.update",{{"modelId","demo"},{"scope",settingsScope},{"configuration",endpoint}});
     const auto folderId = ResourceScope::id("library", folder);
     const auto fileId = ResourceScope::id("library", folder + "/" + child);
     const QJsonObject control{{"function_id", 1}, {"unit_id", 0}, {"interface_id", 2}, {"node", "VXWORK"}};
@@ -866,7 +877,10 @@ private slots:
     });
     auto id = [](const QString& path) { return ResourceScope::id("library",path); };
     const QJsonArray sources{source("library",root)};
-    const QJsonObject scope{{"modelId","demo"},{"rootPath",temp.path()},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}}};
+    const QJsonObject legacyEndpoint{{"host","127.0.0.1"},{"port",50006},{"mode","simulation"},{"enabled",true},
+      {"wrapStandard",true},{"standardEnvelope","zlq_eb90"}};
+    const QJsonObject scope{{"modelId","demo"},{"rootPath",temp.path()},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}},
+      {"interfaceConfigurations",QJsonObject{{"revision","initial"},{"standard",legacyEndpoint}}}};
     query(service,sources,"workset.openDirectory",{{"resourceId",id("")}});
     QJsonObject args{{"modelId","demo"},{"scope",scope},{"folder",root+"/A"},{"targetType","standard"},
       {"injection",true},{"defaultInterfaceId","standard"},{"interfaceRevision","initial"},{"replaceExisting",false}};
@@ -1028,7 +1042,9 @@ private slots:
     disabled["enabled"] = false;
     auto configurations = [&](QJsonArray routes) {
       return QJsonObject{{"modelId","demo"},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}},
-          {"interfaceConfigurations",QJsonObject{{"revision","r2"},{"routes",routes}}}};
+          {"interfaceConfigurations",QJsonObject{{"revision","r2"},{"routes",routes},{"standard",QJsonObject{
+              {"host","127.0.0.1"},{"port",50006},{"mode","simulation"},{"enabled",true},
+              {"wrapStandard",true},{"standardEnvelope","zlq_eb90"}}}}}};
     };
     const QJsonObject zlq{{"targetType","standard"},{"host","127.0.0.1"},{"port",50102},{"mode","simulation"},
         {"interfaceId","zlq"},{"interfaceName","zlq"},{"enabled",true},{"wrapStandard",true},{"standardEnvelope","zlq_eb90"}};
@@ -1054,7 +1070,9 @@ private slots:
       return data;
     };
     const QJsonObject numbers{{"function_id",17},{"interface_id",18},{"unit_id",19}};
+    query(tc,sources,"metadata.update",{{"resourceId",manual},{"metadata",QJsonObject{{"targetType","dynamics"}}}});
     auto raw = edit(manual);
+    QCOMPARE(raw.value("targetType"),"dynamics");
     raw["vtcControl"] = numbers;
     tc.call("tc.bin.edit.save",raw);
     const auto pair = [](const QString& from, const QString& to) { return QJsonObject{{"from",from},{"to",to}}; };
@@ -1064,6 +1082,12 @@ private slots:
         {"routeMap",QJsonArray{pair("first","other"),pair("standard","before")}}};
     const auto preview = [&]() { return tc.call("tc.bin.edit.routePreview",args); };
     const auto apply = [&]() { return tc.call("tc.bin.edit.routeApply",args); };
+    auto noDefaults = scope;
+    noDefaults["interfaceConfigurations"] = QJsonObject{{"revision","r2"},{"routes",routes}};
+    args["scope"] = noDefaults;
+    QCOMPARE(preview().value("count").toInt(),1); // No implicit route for the plain BIN.
+    args["scope"] = scope;
+    args.remove("targetType");
     const auto batch = preview();
     QCOMPARE(batch.value("matched").toInt(),3);
     QCOMPARE(batch.value("count").toInt(),2);
@@ -1077,7 +1101,7 @@ private slots:
     args["routeMap"] = QJsonArray{pair("first","alt"),pair("standard","before")};
     QVERIFY_EXCEPTION_THROWN(apply(),RuntimeError);
     args["routeMap"] = mapping;
-    args["groupRules"] = QJsonArray{QJsonObject{{"node",""},{"targetType","standard"},{"payloadSemantics","command_payload"},
+    args["groupRules"] = QJsonArray{QJsonObject{{"node",""},{"payloadSemantics","command_payload"},
         {"hasControl",true},{"interfaceId","first"}}};
     QCOMPARE(preview().value("count").toInt(),3);
     QVERIFY_EXCEPTION_THROWN(apply(),RuntimeError);
@@ -1127,6 +1151,7 @@ private slots:
     args["previewToken"] = single.value("previewToken");
     QCOMPARE(apply().value("count").toInt(),1);
     QCOMPARE(meta(manual).value("vtcControl").toObject(),numbers);
+    QCOMPARE(meta(manual).value("targetType"),"dynamics");
     QCOMPARE(meta(indexed).value("defaultInterfaceId"),"first");
     auto edited = edit(indexed);
     edited.remove("vtcControl");

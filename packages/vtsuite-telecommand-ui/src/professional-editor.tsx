@@ -214,7 +214,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const moveSelected = (direction: -1 | 1) => { if (state.highlightedField === undefined) return; const index = rows.findIndex(row => row.index === state.highlightedField); swapRows(index, index + direction); };
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { y: event.clientY, height: meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272 }; };
   const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => { if (!drag.current) return; const height = Math.max(90, Math.min(465, drag.current.height + event.clientY - drag.current.y)); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); };
-  const basicChanged = (key: string, value: any) => commonPatch({ [key]: value }, ['name', 'command_id', 'target_type', 'generator_type'].includes(key));
+  const basicChanged = (key: string, value: any) => commonPatch({ [key]: value }, ['name', 'command_id', 'generator_type'].includes(key));
   const contextAction = (action: string) => {
     if (action === 'new' && !templateFields) addField();
     else if (selected && !selectedProtected && action === 'copy') addField(controller.currentField(selected));
@@ -255,8 +255,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
           <label>目录分类<div className="vtc-original-editor-inline"><input list="vtc-editor-categories" aria-label="目录分类" value={commandPatch.category ?? definition.category ?? ''} onChange={event => basicChanged('category', event.target.value)}/><datalist id="vtc-editor-categories">{state.protocol?.categories?.map((category: string) => <option key={category}>{category}</option>)}</datalist><button type="button" onClick={() => controller.patch({ modal: { kind: 'category', category: definition.category ?? '', newCategory: '' } })}>管理</button></div></label>
-          <label>发送目标<select aria-label="发送目标" disabled={preserveLayout || !!state.busy} value={commandPatch.target_type ?? definition.target_type ?? 'standard'} onChange={event => commonPatch({ target_type: event.target.value, send_interface_profile: { ...definition.send_interface_profile, target_type: event.target.value, profile_id: event.target.value } }, true)}><option value="standard">星上标准接口</option><option value="dynamics">动力学接口</option></select></label>
-          <ProtocolInterface metadata={metadata} target={commandPatch.target_type ?? definition.target_type}
+          <ProtocolInterface metadata={metadata}
             disabled={!!state.busy} onChange={id=>{
               const next = { ...metadata };
               if (id) next.default_interface_id = id;
@@ -307,8 +306,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
                     onClick={() => applyPacketAction({ kind: 'defaults' })}>恢复默认头尾</button>
                 </details>
               </> : <>
-                <label className="vtc-original-editor-enabled"><span>标准帧头</span><span><input type="checkbox"
-                  aria-label="生成标准指令头" checked={format.include_header !== false} disabled={!!state.busy}
+                <label className="vtc-original-editor-enabled"><span>TW2 帧头</span><span><input type="checkbox"
+                  aria-label="生成 TW2 帧头" checked={format.include_header !== false} disabled={!!state.busy}
                   onChange={event => setTw2Header(event.target.checked)}/>启用</span></label>
                 {format.include_header !== false && [['packet_id','包识别',4],['packet_control','包序列控制',4],['packet_type','块类型',2]].map(([key,name,length]) =>
                   <label key={key} title={Number(length) / 2 + ' 字节 HEX'}>{name}<input aria-label={String(name)} value={format[key] ?? ''}
@@ -333,7 +332,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               </> : <>
                 <label>包尾校验<select aria-label="TW2 包尾校验" value={format.include_header === false ? '4' : '1'}
                   disabled={!!state.busy} onChange={event => setTw2Header(event.target.value === '1')}>
-                  <option value="1">标准帧头 · 1 字节</option><option value="4">无帧头 · 4 字节</option>
+                  <option value="1">TW2 帧头 · 1 字节</option><option value="4">无帧头 · 4 字节</option>
                 </select></label>
                 <label>校验起点<output>{format.include_header === false ? '数据区首字节' : '块类型 · 6'}</output></label>
               </>}

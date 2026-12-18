@@ -2,7 +2,7 @@ import { prefixAction } from '../../vtsuite-library-ui/src/control-labels.js';
 import type { PendingRoute } from './pending.js';
 
 // The runtime's legacy *binding* identifier is also used by frozen requests.
-const bindingId = (r: PendingRoute) => r.interfaceId || r.targetType;
+export const bindingId = (r: PendingRoute) => r.interfaceId ?? '';
 
 // Keep the two selector identities separate. A legacy binding with no explicit
 // profile is only compatible with itself, never infer equivalence from its name.
@@ -12,8 +12,16 @@ export function pairOf(route?: PendingRoute): RoutePair {
   return { endpoint: route.endpointId || bindingId(route), envelope: route.envelopeId || bindingId(route) };
 }
 
+// Only an explicitly migrated legacy endpoint can satisfy a stored alias.
+// Missing or ambiguous aliases never fall back to an arbitrary destination.
+export function resolveBinding(routes: PendingRoute[], id?: string) {
+  if (!id) return;
+  const matches = routes.filter(r => r.interfaceId && (r.interfaceId === id || r.legacyTarget === id));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function endpointLabel(r: PendingRoute) {
-  return r.endpointName || r.interfaceName || (r.targetType === 'dynamics' ? '动力学接口' : '标准接口');
+  return r.endpointName || r.interfaceName || r.host + ':' + r.port;
 }
 
 export function envelopeLabel(r: PendingRoute, semantics?: string) {
@@ -30,7 +38,7 @@ export function envelopeLabel(r: PendingRoute, semantics?: string) {
 }
 
 export function availableBindings(routes: PendingRoute[]) {
-  return routes.filter(r => !r.deleted && r.enabled && !!r.revision);
+  return routes.filter(r => !!r.interfaceId && !r.deleted && r.enabled && !!r.revision);
 }
 
 export function routeChoices(routes: PendingRoute[], dimension: keyof RoutePair) {
@@ -64,18 +72,15 @@ export function batchAssignment(routes: PendingRoute[], pair: RoutePair) {
   if (endpoint && envelope) {
     const match = resolvePair(available, pair);
     if (!match) return;
-    return { targetType: match.targetType, defaultInterfaceId: bindingId(match) };
+    return { defaultInterfaceId: bindingId(match) };
   }
   const dimension = endpoint ? 'endpoint' : 'envelope';
   const candidates = available.filter(r => pairOf(r)[dimension] === pair[dimension]);
-  const targetType = candidates[0]?.targetType;
-  if (!targetType || candidates.some(r => r.targetType !== targetType)) return;
   const routeMap: { from: string; to: string }[] = [];
   for (const before of available) {
-    if (before.targetType !== targetType) continue;
     const old = pairOf(before);
     const next = resolvePair(candidates, { endpoint: endpoint || old.endpoint, envelope: envelope || old.envelope });
     if (next) routeMap.push({ from: bindingId(before), to: bindingId(next) });
   }
-  return routeMap.length ? { targetType, routeMap } : undefined;
+  return routeMap.length ? { routeMap } : undefined;
 }

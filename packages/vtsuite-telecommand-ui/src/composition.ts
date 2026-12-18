@@ -63,12 +63,12 @@ function sharedLayout(field: Json, i: number) {
 }
 
 function inspect(command: Json): Composition | undefined {
-  const { command_id, name, category, description, parameters, metadata, ...format } = command;
+  const { command_id, name, category, description, parameters, metadata, target_type, send_interface_profile, ...format } = command;
   const binding = metadata?.sunwise_control;
   const customScene = command.packet_format === 'custom' && metadata?.scene_template === true &&
     !command.format?.fixed_length && !command.command_packet_template?.compiled_format?.fixed_length;
   if (command.enabled === false || command.binary_passthrough || (!customScene && command.packet_format !== 'sunwise_control') || command.generator_type !== 'normal' ||
-      command.target_type !== 'standard' || metadata?.sunwise_payload_size != null ||
+      metadata?.sunwise_payload_size != null ||
       binding?.node !== 'VXWORK' || binding.function_id !== 221 || binding.interface_id !== 91 ||
       binding.split_994 !== true || !Number.isInteger(binding.unit_id) || binding.unit_id < 1 ||
       binding.unit_id > maxCompositionSlots || !Array.isArray(parameters)) return;

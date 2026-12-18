@@ -63,22 +63,22 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
     hex: original.hex.replace(/\s/g, '').match(/.{1,2}/g)?.join(' ').toUpperCase() ?? '' }));
   const [partial, setPartial] = useState<RoutePair>();
   const update = (patch: Partial<CatalogValues>) => {
-    if ('defaultInterfaceId' in patch || 'targetType' in patch || 'payloadSemantics' in patch || 'node' in patch)
+    if ('defaultInterfaceId' in patch || 'payloadSemantics' in patch || 'node' in patch)
       setPartial(undefined);
     if (state.error) controller.patch({ error: '' }, edit.model);
     setValues(old => ({ ...old, ...patch }));
   };
   const draft = useMemo(() => catalogDraft(edit, values, routes), [edit, values, routes]);
-  const { hex, options, dirty, issue, selected, targetType, payloadSemantics } = draft;
+  const { hex, options, dirty, issue, selected, payloadSemantics } = draft;
   const { route: bound, assignment } = catalogEditRoute(draft, routes, available.preferences?.rules ?? []);
   const route = partial ? undefined : bound;
   const mainControl = route?.standardEnvelope === 'sunwise_control';
   const showControl = !!values.control || !!original.inherited ||
-    (targetType === 'standard' && payloadSemantics === 'command_payload' && (mainControl || !route));
+    (payloadSemantics === 'command_payload' && (mainControl || !route));
   const busy = !!state.busy;
   const locked = !original.editableMetadata;
   const typesLocked = locked || original.managedArtifact;
-  const typeHint = original.managedArtifact ? '类别和内容语义由生成记录管理。' : undefined;
+  const typeHint = original.managedArtifact ? '内容语义由生成记录管理。' : undefined;
   const suggestion = !locked && suggestBinIdentity(original.file?.name ?? '');
   const [review, setReview] = useState<'checked' | 'stale' | 'failed'>();
   const recheck = () => controller.work('核对指令', async id => {
@@ -113,10 +113,6 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
       <datalist id="vtc-bin-groups">{Array.from(new Set(edit.categories)).filter(Boolean).map(name => <option key={name} value={name}/>)}</datalist>
     </div>
     <div className="vtc-form-grid vtc-edit-routing">
-      <label title={typeHint}>指令类别<select aria-label="BIN 指令类别" disabled={typesLocked || busy} value={targetType}
-        onChange={e => update({ targetType: e.target.value })}>
-        <option value="standard">标准指令</option><option value="dynamics">动力学指令</option>
-      </select></label>
       <label title={typeHint}>内容语义<select aria-label="BIN 内容语义" disabled={typesLocked || busy} value={payloadSemantics}
         onChange={e => update({ payloadSemantics: e.target.value })}>
         <option value="command_payload">指令内容（需要封装）</option>
@@ -124,7 +120,7 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
       </select></label>
       <RouteSelectors options={options} active={route} mode="fields" disabled={busy} semantics={payloadSemantics}
         draft={partial} onDraft={setPartial} recommendedNode={values.node}
-        placeholder={values.defaultInterfaceId && !selected ? '不可用，需重选' : '按发送管理分配'}
+        placeholder={values.defaultInterfaceId && !selected ? '不可用，需重选' : !options.length ? '暂无兼容接口' : '按发送管理分配'}
         resetLabel="按发送管理分配" onReset={values.defaultInterfaceId || partial ? () => update({ defaultInterfaceId: '' }) : undefined}
         onChange={r => update({ defaultInterfaceId: endpointId(r) })}/>
     </div>

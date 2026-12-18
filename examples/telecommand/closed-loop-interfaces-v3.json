@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 3,
+  "endpoints": [
+    {
+      "id": "9b260a89-0d8c-5865-8342-096181dfe122",
+      "name": "前置站 VX",
+      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
+      "host": "127.0.0.1",
+      "port": 50007,
+      "mode": "simulation",
+      "controlNode": "VXWORK",
+      "enabled": true
+    },
+    {
+      "id": "b13ea67e-22c1-5546-b95e-08be6252c64b",
+      "name": "综1模拟器",
+      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
+      "host": "127.0.0.1",
+      "port": 50008,
+      "mode": "simulation",
+      "controlNode": "VXWORKB",
+      "enabled": true
+    },
+    {
+      "id": "aa02fab7-6464-542a-b947-934f2b118319",
+      "name": "系统管理单元",
+      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
+      "host": "127.0.0.1",
+      "port": 50006,
+      "mode": "simulation",
+      "controlNode": "VXWORKBB",
+      "enabled": true
+    },
+    {
+      "id": "7df77b46-2b36-5c21-ae6b-3a9f28a51237",
+      "name": "高通模拟器",
+      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
+      "host": "127.0.0.1",
+      "port": 50009,
+      "mode": "simulation",
+      "controlNode": "VXWORKC",
+      "enabled": true
+    }
+  ],
+  "envelopes": [
+    {
+      "id": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
+      "name": "指令自带地址（不补前缀）",
+      "wrapStandard": true,
+      "standardEnvelope": "sunwise_control"
+    },
+    {
+      "id": "36095adb-2eee-5725-8653-9fc31121c8f2",
+      "name": "闭环文件注入",
+      "wrapStandard": true,
+      "standardEnvelope": "sunwise_control",
+      "controlSplit994": false,
+      "controlPrefixHex": "001104",
+      "controlDefaults": {
+        "function_id": 5459,
+        "interface_id": 32,
+        "unit_id": 0
+      }
+    },
+    {
+      "id": "aaf258d0-0796-54a7-87e1-df6636a00d56",
+      "name": "B 令裸码",
+      "wrapStandard": true,
+      "standardEnvelope": "sunwise_control",
+      "controlSplit994": false,
+      "controlPrefixHex": "001101",
+      "controlDefaults": {
+        "function_id": 5459,
+        "interface_id": 32,
+        "unit_id": 0
+      }
+    },
+    {
+      "id": "da9bb19d-c37a-5728-8c1c-77aa8546f621",
+      "name": "防尘装置 b 电机",
+      "wrapStandard": true,
+      "standardEnvelope": "sunwise_control",
+      "controlSplit994": false,
+      "controlPrefixHex": "000301",
+      "controlDefaults": {
+        "function_id": 5459,
+        "interface_id": 32,
+        "unit_id": 0
+      }
+    }
+  ]
+}

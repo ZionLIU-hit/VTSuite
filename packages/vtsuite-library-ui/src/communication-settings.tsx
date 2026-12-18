@@ -1,5 +1,5 @@
 import { compatibleProfile, splitSettings, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
-import { applySelection, planCatalogImport, reviewCatalog, saveCatalog, type ImportPreview } from './split-editor.js';
+import { applySelection, createEndpoint, planCatalogImport, reviewCatalog, saveCatalog, type ImportPreview } from './split-editor.js';
 import { prefixAction, presetLabels, spacedHex } from './control-labels.js';
 import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
 import React, { useEffect, useState } from 'react';
@@ -20,15 +20,10 @@ export function modeForTarget(host: string): CommunicationEndpoint['mode'] {
   return octets.length === 4 && octets[0] === '127' &&
     octets.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? 'simulation' : 'real';
 }
-const defaults = (): ModelCommunicationSettings => ({
-  schemaVersion: 1, revision: '',
-  standard: { targetType: 'standard', host: '127.0.0.1', port: 50006, mode: 'simulation', enabled: true, wrapStandard: true, standardEnvelope: 'zlq_eb90', standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65' },
-  dynamics: { targetType: 'dynamics', host: '127.0.0.1', port: 50007, mode: 'simulation', enabled: true, wrapStandard: false },
-});
 const envelopeNames = {
   raw: '直发（不加封装）',
   complete: '仅限完整报文（直发）',
-  eb65: '标准前缀',
+  eb65: 'EB65 / 自定义前缀',
   zlq_eb90: '闭环注入（补 00 11 04）· ZLQ EB90',
   sunwise_control: '主控 EB90',
   dms_eb90: 'DMS 注入 · EB90',
@@ -78,8 +73,11 @@ function newId() {
   return [...bytes].map((b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
 }
 export function newInterface(interfaceId: string, targetType: CommunicationTarget = 'standard'): Draft {
-  return { ...defaults()[targetType], interfaceId, interfaceName: '', enabled: true, host: '', port: 0,
-    wrapStandard: false, ...(targetType === 'standard' ? { standardEnvelope: 'eb65' as const } : {}) };
+  // Compatibility adapter for legacy calls. No physical address is implied.
+  return { targetType, interfaceId, interfaceName: '', enabled: true, host: '', port: 0,
+    mode: 'simulation', wrapStandard: false, ...(targetType === 'standard' && {
+      standardEnvelope: 'eb65', standardPrefixEncoding: 'hex', standardPrefix: 'EB65EB65',
+    }) };
 }
 
 // One explicit save submits exactly the settings in the form. Native validation and
@@ -209,7 +207,6 @@ export function CommunicationSettingsDialog(props: CommunicationSettingsDialogPr
 type Kind = 'endpoints' | 'envelopes';
 const kindName = { endpoints: '接口', envelopes: '封装' };
 const nodeTitles = { VXWORK: '前置站 VX', VXWORKB: '综1模拟器', VXWORKBB: '系统管理单元', VXWORKC: '高通模拟器' };
-const isDefault = (id: string) => id === 'standard' || id === 'dynamics';
 type Layout = keyof typeof envelopeNames;
 
 function createProfile(id: string, name: string, layout: Layout): EnvelopeProfile {
@@ -237,46 +234,37 @@ function profileSummary(profile: EnvelopeProfile) {
   return envelopeNames[envelopeFor(profile)];
 }
 
-function EndpointFields({ endpoint, catalog, fresh, update, create }: {
-    endpoint: SplitEndpoint; catalog: SplitCatalog; fresh: boolean;
+function EndpointFields({ endpoint, catalog, update, create }: {
+    endpoint: SplitEndpoint; catalog: SplitCatalog;
     update(item: SplitEndpoint): void; create(): void }) {
   const patch = (fields: Partial<SplitEndpoint>) => {
     const next = { ...endpoint, ...fields };
-    if (next.targetType === 'dynamics' || !next.controlNode) delete next.controlNode;
-    if (next.id !== next.targetType && isDefault(next.id)) next.id = newId();
+    if (!next.controlNode) delete next.controlNode;
     if (!catalog.envelopes.some(p => p.id === next.defaultEnvelopeId && compatibleProfile(next, p)))
       next.defaultEnvelopeId = '';
     update(next);
   };
   const options = catalog.envelopes.filter(profile => compatibleProfile(endpoint, profile));
   const missing = !options.some(p => p.id === endpoint.defaultEnvelopeId);
-  const canRestore = fresh && !endpoint.controlNode &&
-    !catalog.endpoints.some(p => p.id === endpoint.targetType && p.id !== endpoint.id);
   return <div className="vt-comm-grid">
     <label>接口名称<input maxLength={48} value={endpoint.name} placeholder="输入接口名称"
       onChange={e => patch({ name: e.target.value })}/></label>
-    <label>指令类型<select value={endpoint.targetType} disabled={!fresh} onChange={e => patch({ targetType: e.target.value as CommunicationTarget })}>
-      <option value="standard">标准</option><option value="dynamics">动力学</option>
-    </select></label>
+    <label className="vt-checkbox"><input type="checkbox" checked={endpoint.enabled} onChange={e => patch({ enabled: e.target.checked })}/>
+      启用接口{endpoint.host && (endpoint.mode === 'real' ? ' · 真实设备' : ' · 仿真')}</label>
     <label>目标 IP<input value={endpoint.host} placeholder="输入 IP 地址" spellCheck={false}
       onChange={e => patch({ host: e.target.value.trim(), mode: modeForTarget(e.target.value.trim()) })}/></label>
     <label>UDP 端口<input type="number" min={1} max={65535} value={endpoint.port || ''} placeholder="1 – 65535"
       onChange={e => patch({ port: Number(e.target.value) })}/></label>
-    {endpoint.targetType === 'standard' && <label>主控终端<select value={endpoint.controlNode ?? ''} disabled={isDefault(endpoint.id)}
+    <label>主控终端<select value={endpoint.controlNode ?? ''}
       onChange={e => patch({ controlNode: (e.target.value || undefined) as ControlNode | undefined })}>
       <option value="">无</option>
       {nodes.map(n => <option key={n} value={n}>{nodeTitles[n]} · {n}</option>)}
-    </select></label>}
+    </select></label>
     <label>默认封装<select value={missing ? '' : endpoint.defaultEnvelopeId} onChange={e => patch({ defaultEnvelopeId: e.target.value })}>
       <option value="" disabled>{options.length ? '请选择封装' : '暂无兼容封装'}</option>
       {options.map(p => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
     </select></label>
-    <label className="vt-checkbox"><input type="checkbox" checked={endpoint.enabled} onChange={e => patch({ enabled: e.target.checked })}/>
-      启用接口{endpoint.host && (endpoint.mode === 'real' ? ' · 真实设备' : ' · 仿真')}</label>
-    {canRestore && <label className="vt-checkbox"><input type="checkbox" checked={isDefault(endpoint.id)}
-      onChange={e => patch({ id: e.target.checked ? endpoint.targetType : newId() })}/>
-      恢复默认{endpoint.targetType === 'standard' ? '标准' : '动力学'}接口</label>}
-    {!options.length && <button className="vt-route-create" onClick={create}>＋ 新增兼容封装</button>}
+    {!options.length && <button type="button" className="vt-route-create" onClick={create}>＋ 新增兼容封装</button>}
   </div>;
 }
 
@@ -287,13 +275,13 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
     const presetNames = Object.values(presetLabels).map(label => label.split('（')[0]);
     const canRename = !profile.name || [
       ...presetNames, ...Object.values(presetLabels), '闭环注入', 'B 令原码', '指令自带地址（不补前缀）',
-      '闭环注入（旧 ZLQ）', 'DMS 注入', '标准前缀', '自定义主控', '完整报文直发', '直发',
+      '闭环注入（旧 ZLQ）', 'DMS 注入', '标准前缀', 'EB65 / 自定义前缀', '自定义主控', '完整报文直发', '直发',
     ].includes(profile.name);
     if (canRename) {
       const prefix = spacedHex(next.controlPrefixHex);
       const key = (Object.keys(presets) as (keyof typeof presets)[]).find(k => spacedHex(presets[k].controlPrefixHex) === prefix);
       const names: Record<Layout, string> = {
-        raw:'直发', complete:'完整报文直发', eb65:'标准前缀',
+        raw:'直发', complete:'完整报文直发', eb65:'EB65 / 自定义前缀',
         zlq_eb90:'闭环注入（旧 ZLQ）', dms_eb90:'DMS 注入',
         sunwise_control:key ? presetLabels[key].split('（')[0] :
           next.controlPrefixHex || next.controlSuffixHex || next.controlDefaults ? '自定义主控' : '指令自带地址（不补前缀）',
@@ -445,7 +433,6 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   const title = kindName[kind];
   const disabled = busy || !available || !model.rootPath || !revision;
   const editing = disabled || removing || !!plan || !!review;
-  const fresh = current && !base[kind].some(item => item.id === current.id);
   const reset = () => { setError(''); setNotice(''); };
   const select = (tab: Kind, id?: string) => {
     reset(); setKind(tab);
@@ -456,7 +443,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
     if (result.status !== 'OK' || !result.settings) throw Error(resultMessage(result));
     const settings = result.settings as ModelCommunicationSettings;
     const next = splitSettings(settings);
-    setMigrating(!!settings.routes?.length && !settings.split);
+    setMigrating(settings.storageVersion === 2 || (!settings.split && next.endpoints.length > 0));
     setCatalog(next); setBase(next); setRevision(settings.revision);
     if (result.runtimeAvailable !== undefined) setAvailable(result.runtimeAvailable === true);
     onChanged?.(settings);
@@ -471,7 +458,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   }, [model.id]);
 
   const createEnvelope = (forEndpoint?: SplitEndpoint) => {
-    const layout = forEndpoint?.targetType === 'dynamics' ? 'raw' : forEndpoint && !forEndpoint.controlNode ? 'eb65' : 'sunwise_control';
+    const layout = forEndpoint?.controlNode ? 'sunwise_control' : 'raw';
     const item = createProfile(newId(), '', layout);
     change({ endpoints: forEndpoint ? catalog.endpoints.map(e => e === forEndpoint ? { ...e, defaultEnvelopeId: item.id } : e)
       : catalog.endpoints, envelopes: [...catalog.envelopes, item] });
@@ -479,7 +466,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   };
   const add = () => {
     if (kind === 'envelopes') return createEnvelope();
-    const endpoint: SplitEndpoint = { id: newId(), name: '', targetType: 'standard', host: '', port: 0, enabled: false, mode: 'simulation', defaultEnvelopeId: '' };
+    const endpoint = createEndpoint(newId());
     change({ ...catalog, endpoints: [...catalog.endpoints, endpoint] });
     select('endpoints', endpoint.id);
   };
@@ -584,11 +571,8 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
               </div> :
               <fieldset className="vt-route-fields" disabled={editing}>
                 {'host' in current ?
-                  <EndpointFields endpoint={current} catalog={catalog} fresh={fresh} create={() => createEnvelope(current)}
-                    update={next => {
-                      change({ ...catalog, endpoints: catalog.endpoints.map(item => item === current ? next : item) });
-                      if (next.id !== current.id) select('endpoints', next.id);
-                    }}/> :
+                  <EndpointFields endpoint={current} catalog={catalog} create={() => createEnvelope(current)}
+                    update={next => change({ ...catalog, endpoints: catalog.endpoints.map(item => item === current ? next : item) })}/> :
                   <EnvelopeFields profile={current} update={next =>
                     change({ ...catalog, envelopes: catalog.envelopes.map(item => item === current ? next : item) })}/>}
               </fieldset>}
@@ -610,7 +594,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
           </> : !removing && <>
             <button type="button" disabled={busy} onClick={close}>{review ? '返回修改' : '关闭'}</button>
             <button type="button" className="vt-primary" disabled={disabled || !(dirty || migrating)}
-              onClick={() => void save()}>{review ? '确认保存' : migrating ? '保存为分离配置' : '保存'}</button>
+              onClick={() => void save()}>{review ? '确认保存' : migrating ? '保存为新版配置' : '保存'}</button>
           </>}
         </div>
       </footer>

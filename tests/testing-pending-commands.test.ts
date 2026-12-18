@@ -40,7 +40,7 @@ test('a pending list makes one draft edit, retaining order, duplicates and only 
   assert.deepEqual(steps.map(s => s.step_name), ['甲', '乙', '甲', '乙']);
   assert.deepEqual(steps.map(s => s.sequence), [1, 2, 3, 4]);
   assert.equal(new Set(steps.map(s => s.step_id)).size, 4);
-  assert.deepEqual(steps[0].payload, { dispatch_mode: 'FIXED', command_source: 'bin', bin_resource_id: 'resource1', target_type: 'dynamics' });
+  assert.deepEqual(steps[0].payload, { dispatch_mode: 'FIXED', command_source: 'bin', bin_resource_id: 'resource1', target_type: 'dynamics', interface_id: '' });
   row.parameters.value[0] = 9;
   assert.deepEqual(steps[1].payload?.parameters, { value: [1, 2] });
   assert.notEqual(steps[1].payload?.parameters?.value, steps[3].payload?.parameters?.value);
@@ -180,4 +180,15 @@ test('restored editor exposes named injection inputs and editable replacement en
   const html = render(replacement);
   assert.match(html, /第 1 条地址/);
   assert.match(html, /自动 2/);
+});
+
+test('scene timing follows the frame sequence with a named route and no source target', () => {
+  const c = controller();
+  const interface_id = 'e57cebfe-fa55-4882-bb8d-664216e5558d';
+  const scene_frame = {number:2, total:2, sha256:'b'.repeat(64)};
+  assert.ok(c.addCommands([{ ...bin, target_type:undefined, interface_id, scene_frame }]).ok);
+  const step = c.getSnapshot().draft!.steps[0];
+  assert.equal(step.payload?.interface_id, interface_id);
+  assert.equal(step.payload?.target_type, undefined);
+  assert.equal(step.dispatch?.delay_ms, 5);
 });

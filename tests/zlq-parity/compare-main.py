@@ -4,6 +4,8 @@ After building tests/zlq-parity with CMake, put Qt's bin directory on PATH and r
 python tests/zlq-parity/compare-main.py --probe BUILD/vtsuite_wire_preview.exe --source CONTROLLER_ROOT --rcvar
 To verify an indexed command set, pass --library COMMANDS_DIRECTORY_OR_ZIP.
 Optionally pass --baseline ORIGINAL_ZIP to check the reorganization by source ID.
+For a v3 --split-catalog, first generate a new --interfaces file with:
+node --import tsx tests/zlq-parity/project-routes.ts SIMULATION.json OUTPUT.json
 No controller executable, dependency or device connection is used.
 """
 
@@ -99,8 +101,12 @@ def cases(settings):
 
 def check_split_catalog(document, routes):
     """Make sure the sampled routes refer to the addresses and rules in the shipped split file."""
-    if document.get("schemaVersion") != 2:
-        raise ValueError("Expected v2 endpoint/envelope settings")
+    version = document.get("schemaVersion")
+    if version not in (2, 3):
+        raise ValueError("Expected v2 or v3 endpoint/envelope settings")
+    if version == 3 and any("targetType" in entry or "target_type" in entry
+                            for entry in document["endpoints"] + document["envelopes"]):
+        raise AssertionError("A v3 catalog must not retain a command family selector")
     endpoints = {entry["controlNode"]: entry for entry in document["endpoints"]}
     profiles = {entry.get("controlPrefixHex"): entry for entry in document["envelopes"]}
     if (len(document["endpoints"]) != 4 or len(endpoints) != 4
@@ -121,6 +127,29 @@ def check_split_catalog(document, routes):
                        ("controlPrefixHex", "controlSuffixHex", "controlDefaults", "controlSplit994"))):
             raise AssertionError("Split envelope and resolved route differ")
     return {"endpoints": len(endpoints), "envelopes": len(profiles), "sampledRoutes": len(routes)}
+
+
+def attach_model_snapshot(document, settings):
+    """Validate the resolved model projection and preserve its exact saved JSON bytes."""
+    persisted = settings["persisted"]
+    snapshot = settings["interfaceConfigurations"]
+    if persisted.get("schemaVersion") != 3 or not persisted.get("revision"):
+        raise AssertionError("Missing v3 model settings")
+    if persisted["revision"] != snapshot.get("revision"):
+        raise AssertionError("Model and runtime revisions differ")
+    for key in ("endpoints", "envelopes"):
+        if persisted[key] != document[key]:
+            raise AssertionError(f"Imported {key} differ from the delivered configuration")
+    data = json.dumps(persisted, ensure_ascii=False, indent=2) + "\n"
+    if snapshot.get("fileSha256") != sha256(data.encode("utf-8")).hexdigest():
+        raise AssertionError("Model file and runtime hashes differ")
+    for route in settings["controlRoutes"]:
+        if not route.get("interfaceId") or route not in snapshot["routes"]:
+            raise AssertionError("Sampled route missing from the runtime projection")
+    for route in snapshot["routes"]:
+        if route["mode"] != "simulation" or route["host"] != "127.0.0.1":
+            raise AssertionError("Only simulation fixtures are allowed")
+    settings["modelBytes"] = data
 
 
 def oracle_lines(case, raw):
@@ -167,7 +196,15 @@ def compare_variables(args, oracle, settings, config, scenarios):
         requests.extend(oracle_lines((prefix, prefix, "", False), raw))
     if sum(counts.values()) != 1613:
         raise ValueError("Expected 1613 RCVar entries from the 20241113 reference")
-    actual = run([args.probe, "--settings", config], inputs)
+    if "modelBytes" in settings:
+        # Compare the three real presets with the persisted v3 model. Keep the
+        # one synthetic address isolated in the temporary legacy test fixture.
+        zero, = (i for i, line in enumerate(inputs) if line.startswith(f"{indices['000000']}:"))
+        actual = run([args.probe, "--settings", config, "--projected"], inputs[:zero] + inputs[zero + 1:])
+        extra, = run([args.probe, "--settings", config], [inputs[zero]])
+        actual.insert(zero, extra)
+    else:
+        actual = run([args.probe, "--settings", config], inputs)
     reference = run([oracle], requests)
     if len(actual) != len(inputs):
         raise AssertionError("Missing RCVar preview results")
@@ -274,6 +311,8 @@ def compare(args, work):
     if args.split_catalog:
         catalog = json.loads(args.split_catalog.read_text(encoding="utf-8-sig"))
         split = check_split_catalog(catalog, settings["controlRoutes"])
+        if catalog["schemaVersion"] == 3:
+            attach_model_snapshot(catalog, settings)
     scenarios = list(cases(settings))
     config = work / "routes.json"
     config.write_text(json.dumps(settings), encoding="utf-8")
@@ -296,6 +335,18 @@ def compare(args, work):
     result = {"inputSizes": [len(raw) for raw in samples], "matchedFrames": counts, "total": sum(counts.values())}
     if split:
         result["splitCatalog"] = split
+    if "modelBytes" in settings:
+        # Old dynamics-tagged raw BINs must be usable with the same explicit
+        # file-injection routes as standard-tagged BINs, without reclassification.
+        inputs = [(i, raw) for i, case in enumerate(scenarios) if case[0] in ("001104", "001101", "000301")
+                  for raw in samples]
+        native = run([args.probe, "--settings", config, "--legacy-dynamics"],
+                     (f"{i}:{raw.hex()}" for i, raw in inputs))
+        expected = run([oracle], (line for i, raw in inputs for line in oracle_lines(scenarios[i], raw)))
+        for (i, raw), row, frame in zip(inputs, native, expected, strict=True):
+            if json.loads(row) != [[frame]]:
+                raise AssertionError(f"Legacy dynamics BIN on {scenarios[i][0]}, {len(raw)} bytes: wire mismatch")
+        result["legacyDynamicsNamedFrames"] = len(inputs)
     if args.library:
         result["indexedLibrary"] = compare_library(args, oracle, config, scenarios, work)
     if args.aliases:
@@ -309,7 +360,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--source", required=True, type=Path)
-    parser.add_argument("--split-catalog", type=Path, help="Check resolved interfaces against a v2 catalog")
+    parser.add_argument("--split-catalog", type=Path, help="Check resolved interfaces against a v2/v3 catalog")
     parser.add_argument("--library", type=Path, help="Indexed commands folder or release ZIP")
     parser.add_argument("--aliases", type=Path, help="Supplemental indexed BIN directory")
     parser.add_argument("--alias-map", type=Path, help="JSON map of supplemental source IDs to baseline IDs")

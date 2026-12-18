@@ -77,13 +77,18 @@ export function NumberField({ label, value, minimum, onChange, optional, step = 
       if (Number.isFinite(parsed)) onChange(parsed);
     }}/></label>;
 }
+export function frozenInterfaceName(command: FrozenCommand) {
+  const endpoint = command.interface_snapshot;
+  const name = endpoint?.interfaceName || endpoint?.endpointName;
+  return typeof name === 'string' ? name : '已固化接口';
+}
+
 export function CommandBytes({ commands }: { commands: FrozenCommand[] }) {
   if (!commands.length) return <p className="vt-test-muted">所选步骤无需发令。</p>;
   return <ol className="vt-launch-commands" aria-label="本次指令和各自目标">
     {commands.map((command, index) => {
       const endpoint = command.interface_snapshot;
-      const channel = typeof endpoint?.interfaceName === 'string' ? endpoint.interfaceName :
-      command.target_type === 'standard' ? '标准通道' : command.target_type === 'dynamics' ? '动力学通道' : command.target_type;
+      const channel = frozenInterfaceName(command);
       const address = endpoint?.host && endpoint.port ? String(endpoint.host) + ':' + String(endpoint.port) : endpoint?.host;
       const wire = command.wire_hex || '';
       const payload = command.command_payload_hex || '';

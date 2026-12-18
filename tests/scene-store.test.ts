@@ -77,7 +77,7 @@ for (const kind of ['dynamics','obd'] as const) {
     assert.equal(f.registered.length,0);
     assert.deepEqual(await readdir(f.absolutePath),[]);
     const result = await req('generate',{hash:edited.hash});
-    assert.deepEqual(f.registered,[{target:kind === 'dynamics' ? 'dynamics' : 'standard',parts:result.parts}]);
+    assert.deepEqual(f.registered,[{target:'standard',parts:result.parts}]);
     const chunks: Buffer[] = [];
     for (const [i,p] of f.registered[0].parts.entries()) {
       const [id,relative] = decodeResourceId(p.resourceId);

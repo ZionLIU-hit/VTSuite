@@ -93,7 +93,7 @@ UI 的新增、复制、删除、分类变更先保留在整库草稿。`tc.prot
 
 普通 required 参数缺值（包含空字符串）在 `tc.command.preview`/`tc.send.prepare` 会返回 `PARAMETER_REQUIRED`。Native Adapter 会在本次请求副本中禁用可选普通字段的旧 `definition_default/input_value` fallback；协议文件及编码算法本身不会因此被重写。fixed、checksum 和 computed length 继续由原 Core 语义处理。
 
-BIN metadata 使用 targetType=standard/dynamics、payloadSemantics=command_payload/full_datagram/unknown。列表明确 NOT_VERIFIED，不能当成完整性通过。read 按 offset/length 返回当前字节；verify 才执行完整内容身份检查。Bin import 是会复制的业务，先返回 IMPORT_REVIEW_REQUIRED、sourceVersion 和 destinationRoot，再由受控 UI 确认后提交；打开工作集不复制或删除源文件。
+BIN metadata 使用 payloadSemantics=command_payload/full_datagram/unknown。旧版 targetType 仅用于兼容历史数据。新调用从 tc.interface.list 取得可用组合的 interfaceId 和配置 revision，准备发送时传入 interfaceId 与 interfaceRevision。新型号初始列表为空。列表明确 NOT_VERIFIED，不能当成完整性通过。read 按 offset/length 返回当前字节；verify 才执行完整内容身份检查。Bin import 是会复制的业务，先返回 IMPORT_REVIEW_REQUIRED、sourceVersion 和 destinationRoot，再由受控 UI 确认后提交；打开工作集不复制或删除源文件。
 
 Native `runtime.requireCapabilities` 由 Host 依赖管理器调用，按需激活真实 TC 模块；没有创建 TM/Test 假服务。API 执行在独立业务线程，取消在读取循环和提交/发送检查点生效；已经提交的操作不可撤回。取消或超时不是自动重试的依据。
 

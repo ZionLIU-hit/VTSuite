@@ -12,7 +12,7 @@ import { readSimulatorWorkbook, writeSimulatorWorkbook, encodeSimulatorPayload, 
 type Session = { base: DynamicsWorkbook; book: DynamicsWorkbook; baseName:string; version:string; key:string };
 type Args = Record<string, unknown>;
 export type ScenePart = { resourceId:string; hash:string; name:string; size:number };
-type Register = (parts: ScenePart[], target:'standard'|'dynamics') => Promise<void>;
+type Register = (parts: ScenePart[], target:'standard') => Promise<void>;
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const missing = (error:unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const categories = { dynamics:'神州动力学', obd:'模拟源' };
@@ -183,7 +183,8 @@ export class SceneStore {
         first:Buffer.from(frames[0].slice(0,48)).toString('hex').toUpperCase()};
       if(action==='preview')return preview;
       if(args.hash!==hash)throw Error('场景内容已更改，请重新预览。');
-      const target=kind==='dynamics'?'dynamics':'standard';
+      // Legacy workset field only. The scene kind describes the workbook and frame layout.
+      const target='standard' as const;
       const source=scope.sources.find(s=>s.modelId===scope.modelId&&s.type==='directory'&&s.resourceKind==='command_library'
         && !path.relative(path.join(root,'指令'),s.absolutePath));
       if(!source)throw Error('请先登记本型号的“指令”目录。');

@@ -1,3 +1,5 @@
+import { catalogRoute, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
+import { resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import type { Json, Payload } from './model.js';
@@ -9,7 +11,7 @@ const lists = {
 } as const;
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
-export type CommandOption = { defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
+export type CommandOption = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
   code?: string; originalLabel?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
 
 // Picker labels may include a code and a disambiguating path. Neither belongs
@@ -29,20 +31,17 @@ export function commandStepName(row: CommandOption, bin: boolean) {
 // as unavailable instead of silently falling back to a built-in channel.
 export function initialCommandRoute(source: Pick<CommandOption, 'defaultInterfaceId' | 'targetType' | 'vtcNode'>,
     interfaces?: Json[]): Pick<Payload, 'target_type' | 'interface_id' | 'interface_name'> {
-  let id = source.defaultInterfaceId;
-  if (!id && source.vtcNode && interfaces) {
-    const matches = interfaces.filter(item => item.interfaceId && item.enabled && !item.deleted &&
-      item.controlNode === source.vtcNode && item.standardEnvelope === 'sunwise_control' &&
-      !item.controlPrefixHex && !item.controlSuffixHex);
-    const preferred = matches.filter(item => item.isEndpointDefault);
-    const unique = preferred.length === 1 ? preferred[0] : matches.length === 1 ? matches[0] : undefined;
-    if (typeof unique?.interfaceId === 'string') id = unique.interfaceId;
-  }
-  const builtin = id === 'standard' || id === 'dynamics';
-  const route = id && !builtin ? interfaces?.find(item => item.interfaceId === id) : undefined;
-  const target = builtin ? id : source.targetType || (route?.targetType === 'dynamics' ? 'dynamics' : 'standard');
-  return { target_type: target, ...(id && !builtin ? { interface_id: id,
-    ...(typeof route?.interfaceName === 'string' && { interface_name: route.interfaceName }) } : {}) };
+  const routes = (interfaces ?? []) as unknown as PendingRoute[];
+  const id = source.defaultInterfaceId;
+  const legacy = id === 'standard' || id === 'dynamics';
+  const route = id ? resolveBinding(routes, id) : catalogRoute(routes, undefined, source.vtcNode);
+  // Absence means an old draft may use its historical binding. An explicit
+  // empty ID means unassigned and must fail preflight until the user chooses.
+  return {
+    ...(source.targetType && { target_type: source.targetType }),
+    interface_id: route?.interfaceId ?? (legacy ? '' : id ?? ''),
+    ...(route?.interfaceName && { interface_name: route.interfaceName }),
+  };
 }
 
 // Only request summaries. In particular, do not open a BIN or load the fields of
@@ -88,6 +87,8 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
         ...(typeof row.defaultInterfaceId === 'string' && row.defaultInterfaceId.trim()
           ? { defaultInterfaceId: row.defaultInterfaceId.trim() } : {}),
         ...(category ? { category } : {}),
+        ...(bin && typeof row.payloadSemantics === 'string' && { payloadSemantics: row.payloadSemantics }),
+        ...((row.vtcControl || row.vtcControlOverride) ? { hasControl: true } : {}),
         ...(typeof row.vtcNode === 'string' && row.vtcNode ? { vtcNode: row.vtcNode } : {}),
         ...(row.specialKind === 'parameter_injection' || row.specialKind === 'telemetry_replacement' ? { specialKind: row.specialKind } : {}),
         ...(typeof target === 'string' && target ? { targetType: target } : {}) });

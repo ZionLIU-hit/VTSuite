@@ -44,11 +44,11 @@ static bool validControlFields(const QJsonObject& fields, bool requireSplit) {
   return inRange("function_id", 65535) && inRange("interface_id", 65535) && inRange("unit_id", 255)
       && ((!requireSplit && !fields.contains("split_994")) || fields.value("split_994").isBool());
 }
-static void validateEnvelope(const QJsonObject& config, const QString& target) {
+static void validateEnvelope(const QJsonObject& config) {
   if (config.contains("completeDatagramOnly")) {
     require(config.value("completeDatagramOnly").isBool() &&
             (!config.value("completeDatagramOnly").toBool() ||
-             (target == "standard" && !config.value("interfaceId").toString().isEmpty() && !config.value("wrapStandard").toBool())),
+             (!config.value("interfaceId").toString().isEmpty() && !config.value("wrapStandard").toBool())),
             "INVALID_INTERFACE", "专用接口仅接受完整报文，不能重复封装。");
   }
   require(config.value("wrapStandard").isBool(), "INVALID_INTERFACE", "外层封装开关无效。");
@@ -60,7 +60,7 @@ static void validateEnvelope(const QJsonObject& config, const QString& target) {
   }
   if (config.value("standardEnvelope") == "sunwise_control") {
     const auto node = config.value("controlNode").toString();
-    require(target == "standard" && config.value("wrapStandard").toBool()
+    require(config.value("wrapStandard").toBool()
             && !config.value("interfaceId").toString().isEmpty()
             && validControlNode(node),
             "INVALID_ENVELOPE", "请选择有效的主控节点及其封装。");
@@ -74,46 +74,42 @@ static void validateEnvelope(const QJsonObject& config, const QString& target) {
     }
   } else require(!config.contains("controlNode") && !config.contains("controlDefaults") && !config.contains("controlSplit994"),
                  "INVALID_ENVELOPE", "仅主控专用封装可指定主控节点和默认参数。");
-  if (target != "standard") {
-    require(!config.contains("standardEnvelope"), "INVALID_ENVELOPE", "动力学接口不支持标准接口外层封装。");
-    return;
-  }
   if (standardEnvelope(config) == "eb65" && config.value("wrapStandard").toBool()) {
     QString error;
     if (!encodeStandardPrefix(config, nullptr, &error)) throw RuntimeError("STANDARD_PREFIX_INVALID", error);
   }
 }
-// A named route only changes the transport. It cannot change which family of
-// commands a protocol/BIN targets, and a missing route must never use a default.
-static QJsonObject endpoint(const QJsonObject& settings, const QString& target, const QString& interfaceId = {}) {
-  auto config = settings.value(target).toObject();
+// A UUID determines the complete route. Only legacy references without an ID
+// consult the old source tag. Never manufacture a destination for a new model.
+static QJsonObject endpoint(const QJsonObject& settings, const QString& source, const QString& interfaceId = {}) {
+  auto config = settings.value(source).toObject();
   if (!interfaceId.isEmpty()) {
     QJsonObject selected;
     const auto routes = settings.value("routes").toArray();
     for (const auto& route : routes) {
       const auto item = route.toObject();
       if (item.value("interfaceId").toString() != interfaceId) continue;
-      require(selected.isEmpty() && item.value("targetType") == target && !item.value("interfaceName").toString().trimmed().isEmpty(),
-        "INTERFACE_CHANGED", "所选接口重复或与指令目标不匹配。");
+      require(selected.isEmpty() && !item.value("interfaceName").toString().trimmed().isEmpty(),
+        "INTERFACE_CHANGED", "所选接口重复或缺少名称。");
       selected = item;
     }
     require(!selected.isEmpty(), "INTERFACE_CHANGED", "所选接口已移除，请重新选择。");
-    selected["revision"] = settings.value("revision").toString(config.value("revision").toString());
     config = selected;
   }
-  if (config.isEmpty()) {
-    config = {{"host", "127.0.0.1"}, {"port", target == "standard" ? 50006 : 50007}, {"mode", "simulation"}, {"enabled", true}, {"wrapStandard", target == "standard"}, {"revision", "initial"}};
-    if (target == "standard") config["standardEnvelope"] = "zlq_eb90";
-  }
+  const auto target = config.value("targetType").toString(source);
+  require(target == "standard" || target == "dynamics", "INVALID_INTERFACE", "接口配置类型无效。");
+  if (config.isEmpty() || config.value("deleted").toBool())
+    return {{"targetType",target},{"deleted",true},{"enabled",false},{"wrapStandard",false},
+            {"revision",settings.value("revision").toString("initial")}};
   // Older Profile settings are read-only migration input. The model-owned
   // record controls the interface; maxDatagramBytes is never user authority.
   config.remove("maxDatagramBytes");
-  if (config.value("deleted").toBool()) config["enabled"] = false;
   if (target == "standard") {
     if (!config.contains("standardPrefixEncoding")) config["standardPrefixEncoding"] = "hex";
     if (!config.contains("standardPrefix")) config["standardPrefix"] = "EB65EB65";
   }
-  if (!settings.value("revision").toString().isEmpty()) config["revision"] = settings.value("revision");
+  const auto revision = settings.value("revision").toString(settings.value(target).toObject().value("revision").toString());
+  if (!revision.isEmpty()) config["revision"] = revision;
   config["targetType"] = target;
   QHostAddress address(config.value("host").toString());
   require(!address.isNull(), "INVALID_TARGET", "型号通信配置目标 IP 无效。");
@@ -122,7 +118,7 @@ static QJsonObject endpoint(const QJsonObject& settings, const QString& target, 
   require(mode != "simulation" || address.isLoopback(), "SIMULATION_TARGET_REQUIRED", "仿真配置只能使用 loopback 地址。");
   const int port = config.value("port").toInt();
   require(port >= 1 && port <= 65535 && config.value("enabled").isBool() && config.value("wrapStandard").isBool(), "INVALID_INTERFACE", "型号通信配置端口或布尔字段无效。");
-  validateEnvelope(config, target);
+  validateEnvelope(config);
   return config;
 }
 QJsonObject TcService::interfaceConfiguration(const QString& modelId, const QString& targetType) const {
@@ -267,7 +263,7 @@ static qint64 writeFrames(const TcService::DatagramWriter& writer, const QByteAr
   }
   return total;
 }
-static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& target, const QString& semantics,
+static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& semantics,
                                    const QJsonObject& config, const QJsonObject& metadata) {
   const bool control = usesControlEnvelope(config);
   if (metadata.contains("vtcNode")) {
@@ -282,7 +278,9 @@ static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& ta
   require(!config.value("deleted").toBool(), "INTERFACE_CHANGED", "所选接口已删除，请重新选择。");
   require(!config.value("completeDatagramOnly").toBool() || semantics == "full_datagram",
           "FULL_DATAGRAM_REQUIRED", "此接口只接收已封装的完整报文，请重新选择接口或核对 BIN 内容类型。");
-  if (target != "standard" || semantics == "full_datagram" || !config.value("wrapStandard").toBool()) return {payload};
+  // Legacy dynamics endpoints ignored their wrap flag and carried no layout.
+  const bool legacyRaw = config.value("targetType") == "dynamics" && !config.contains("standardEnvelope");
+  if (legacyRaw || semantics == "full_datagram" || !config.value("wrapStandard").toBool()) return {payload};
   const auto layout = standardEnvelope(config);
   QByteArray prefix;
   QString error;
@@ -323,10 +321,10 @@ QByteArrayList TcService::validateEditInterface(const QString& model, const QJso
             "索引指令已含主控数据区，请选择不附加前后缀的主控接口。");
   }
   if (injection)
-    require(target == "standard" && config.value("wrapStandard").toBool()
+    require(config.value("wrapStandard").toBool()
             && fileInjectionRoute(config) && meta.value("payloadSemantics") == "command_payload",
             "INTERFACE_CHANGED", "请选择闭环注入接口（主控 EB90、00 11 04、5459/32/0、单帧）或原 ZLQ 接口。");
-  const auto frames = wireDatagrams(bytes, target, meta.value("payloadSemantics").toString(), config, meta);
+  const auto frames = wireDatagrams(bytes, meta.value("payloadSemantics").toString(), config, meta);
   const int limit = QHostAddress(config.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
   for (const auto& frame : frames) require(frame.size() <= limit, "DATAGRAM_TOO_LARGE", "封装后超出接口数据报长度限制。");
   return frames;
@@ -334,12 +332,24 @@ QByteArrayList TcService::validateEditInterface(const QString& model, const QJso
 
 QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto target = p.value("targetType").toString("standard"); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "目标必须是 standard 或 dynamics。");
-  auto settings = getState(m.id, "interfaces"); auto config = endpoint(settings, target);
-  if (method == "tc.interface.list") return {{"status", "OK"}, {"interfaces", QJsonArray{QJsonObject{{"targetType", "standard"}, {"configuration", endpoint(settings, "standard")}}, QJsonObject{{"targetType", "dynamics"}, {"configuration", endpoint(settings, "dynamics")}}}}};
+  auto settings = getState(m.id, "interfaces");
+  if (method == "tc.interface.list") {
+    QJsonArray items;
+    for (const auto key : {"standard", "dynamics"}) {
+      const auto value = endpoint(settings, key);
+      if (!value.value("deleted").toBool()) items.append(QJsonObject{{"targetType",key},{"configuration",value}});
+    }
+    return {{"status","OK"},{"interfaces",items},{"persisted",m.interfaceConfigurations.isEmpty() && !settings.isEmpty()}};
+  }
+  auto config = endpoint(settings, target, p.value("interfaceId").toString());
   if (method == "tc.interface.describe" || method == "tc.interface.check") return {{"status", "OK"}, {"targetType", target}, {"configuration", config}, {"deviceConnectionVerified", false}};
   if (method == "tc.interface.review" || method == "tc.interface.update") {
     require(p.value("configuration").isObject(), "INVALID_ARGUMENT", "接口修改需要 configuration 对象。");
     const auto patch = p.value("configuration").toObject();
+    if (config.value("deleted").toBool()) {
+      config.remove("deleted");
+      config["enabled"] = true;
+    }
     if (patch.contains("interfaceId")) {
       require(p.value("externalStorage").toBool() && !QUuid(patch.value("interfaceId").toString()).isNull()
         && !patch.value("interfaceName").toString().trimmed().isEmpty() && patch.value("targetType") == target,
@@ -359,7 +369,7 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
       if (patch.contains(key)) config[key] = patch[key];
     if (patch.contains("standardEnvelope")) config["standardEnvelope"] = patch["standardEnvelope"];
     if (target == "standard") for (const auto& key : {"standardPrefix", "standardPrefixEncoding"}) if (patch.contains(key)) config[key] = patch[key];
-    validateEnvelope(config, target);
+    validateEnvelope(config);
     QHostAddress address(config.value("host").toString()); require(!address.isNull(), "INVALID_TARGET", "发送目标必须是明确的 IP 地址。");
     const auto mode = config.value("mode").toString(); require(mode == "simulation" || mode == "real", "INVALID_INTERFACE_MODE", "接口必须区分 simulation 与 real。");
     require(mode != "simulation" || address.isLoopback(), "SIMULATION_TARGET_REQUIRED", "仿真接口只允许 loopback 地址。");
@@ -381,8 +391,7 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
       // not write the legacy Profile store or record a committed-change event
       // before that atomic model-owned save succeeds.
     } else {
-      settings["standard"] = endpoint(settings, "standard");
-      settings["dynamics"] = endpoint(settings, "dynamics");
+      settings[target] = endpoint(settings, target);
       putState(m.id, "interfaces", settings);
       event(scope, "tc.interface.updated", "OK", "发送接口配置已更新，旧请求授权不可用于新配置。", {{"target", config}, {"targetType", target}});
     }
@@ -427,7 +436,11 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
     input["binMetadata"] = controlMetadata(artifact, sourceVersion);
     commandName = artifact->name; commandId = artifact->metadata.value("source_command_id").toString(); parameters = artifact->metadata.value("parameters").toObject();
   } else if (p.contains("resourceId")) {
-    sourcePath = scope.resolveKind(p.value("resourceId").toString(), "command_library"); const auto info = bin("tc.bin.metadata.get", p, scope, m).value("metadata").toObject();
+    sourcePath = scope.resolveKind(p.value("resourceId").toString(), "command_library");
+    const auto described = bin("tc.bin.metadata.get", p, scope, m);
+    require(!interfaceId.isEmpty() || described.value("targetStored").toBool() || p.contains("targetType"),
+            "INTERFACE_REQUIRED", "此 BIN 没有发送接口，请先选择接口。");
+    const auto info = described.value("metadata").toObject();
 
     target = info.value("targetType").toString();
     const int readLimit = payloadReadLimit(endpoint(getState(m.id, "interfaces"), target, interfaceId));
@@ -460,19 +473,20 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
     }
   }
   require(!payload.isEmpty(), "EMPTY_PAYLOAD", "空报文不能发送。"); require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "必须设置 BIN/指令发送目标。");
-  require(!p.contains("targetType") || p.value("targetType").toString() == target, "TARGET_METADATA_CONFLICT", "BIN 发送目标与保存的元数据不一致，请先通过 metadata API 更新目标。");
+  require(!interfaceId.isEmpty() || !p.contains("targetType") || p.value("targetType").toString() == target, "TARGET_METADATA_CONFLICT", "BIN 发送目标与保存的元数据不一致，请先通过 metadata API 更新目标。");
   const auto meta = input.value("binMetadata").toObject();
   if (!meta.contains("vtcNode") && (meta.contains("vtcControl") || meta.contains("vtcControlOverride")))
     require(!interfaceId.isEmpty() || !p.value("interfaceRevision").toString().isEmpty(),
             "INTERFACE_REQUIRED", "此指令已配置主控封装参数，请先明确选择发送接口。");
   const auto config = endpoint(getState(m.id, "interfaces"), target, interfaceId);
+  require(!config.value("deleted").toBool(), "INTERFACE_CHANGED", "请先选择已配置的发送接口。");
   if (p.contains("interfaceRevision")) require(config.value("revision") == p.value("interfaceRevision"),
     "INTERFACE_CHANGED", "待发区接口已变化，请重新选择。");
   configuration = config;
   const QHostAddress address(configuration.value("host").toString());
   const auto logicalHash = sha(payload);
   if (p.contains("expectedPayloadHash")) require(p.value("expectedPayloadHash").toString() == logicalHash, "PREVIEW_CHANGED", "报文或参数已经变化，旧预览不可用于发送。");
-  const auto frames = wireDatagrams(payload, target, semantics, configuration, meta);
+  const auto frames = wireDatagrams(payload, semantics, configuration, meta);
   bytes = frames.join();
   datagramSizes = frameSizes(frames);
   const int udpLimit = address.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
@@ -544,7 +558,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
         ? sha(workingBin(m.id, input.value("resourceId").toString(), file, getState(m.id,"bin-meta:" + input.value("resourceId").toString()),payloadReadLimit(config)))
         : fileVersion(file, payloadReadLimit(config));
       require(actual == record.value("sourceVersion").toString(), "RESOURCE_CHANGED", "发送前 BIN 文件已变化。");
-      auto q = p; q["resourceId"] = input.value("resourceId"); const auto meta = bin("tc.bin.metadata.get", q, scope, m).value("metadata").toObject(); require(reviewedBinMetadata(meta) == input.value("binMetadata").toObject(), "BIN_METADATA_CHANGED", "成品指令、BIN 目标或内容语义已变化，旧授权失效。");
+      auto q = p; q["targetType"] = target; q["resourceId"] = input.value("resourceId"); const auto meta = bin("tc.bin.metadata.get", q, scope, m).value("metadata").toObject(); require(reviewedBinMetadata(meta) == input.value("binMetadata").toObject(), "BIN_METADATA_CHANGED", "成品指令、BIN 目标或内容语义已变化，旧授权失效。");
     } else if (input.contains("artifactId")) {
       const auto* artifact = m.catalog.findBinaryByResourceId(input.value("artifactId").toString()); require(artifact && artifact->targetType == record.value("targetType").toString() && vtc::effectiveBinaryPayloadSemantics(*artifact) == record.value("semantics").toString(), "BIN_METADATA_CHANGED", "产物发送目标或内容语义已变化。");
       vtc::ArtifactService service(&m.catalog, m.catalogPath); QJsonObject metadata; QByteArray actual; QString error;
@@ -557,7 +571,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     }
     const auto bytes = QByteArray::fromBase64(record.value("payloadBase64").toString().toLatin1()); require(sha(bytes) == record.value("payloadHash").toString(), "REQUEST_CORRUPT", "持久化发送报文校验失败。");
     const auto logical = QByteArray::fromHex(record.value("commandHex").toString().toLatin1());
-    const auto frames = wireDatagrams(logical, target, record.value("semantics").toString(), config, input.value("binMetadata").toObject());
+    const auto frames = wireDatagrams(logical, record.value("semantics").toString(), config, input.value("binMetadata").toObject());
     require(sha(logical) == record.value("logicalPayloadHash").toString() && frames.join() == bytes,
       "REQUEST_CORRUPT", "已审核报文与指令内容或封装配置不符，请重新预览。");
     QHostAddress destination(config.value("host").toString()); const int udpLimit = destination.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
@@ -584,6 +598,7 @@ QJsonObject TcService::previewForTesting(const QJsonObject& p) {
   auto& m = model(scope);
   m.interfaceConfigurations = scope.interfaceConfigurations;
   const auto prepared = prepareDatagram(p, scope, m);
+  require(prepared.configuration.value("enabled").toBool(), "INTERFACE_DISABLED", "所选接口已停用。");
   require(prepared.configuration == currentTestingInterface(scope, prepared.target, prepared.configuration.value("interfaceId").toString()),
     "INTERFACE_CHANGED", "型号通信配置在固化指令时已改变，请重新预检。");
   QJsonObject dependency;
@@ -626,10 +641,19 @@ QJsonObject TcService::currentTestingInterface(const ResourceScope& scope, const
   }
   require(file.isFile() && file.canonicalPath().compare(directory.absolutePath(), Qt::CaseInsensitive) == 0,
     "CONFIGURATION_PATH_INVALID", "型号通信配置必须在型号目录中。");
-  const auto configuration = QJsonDocument::fromJson(readBounded(file.filePath(), 1024 * 1024)).object();
-  require(configuration.value("schemaVersion").toInt() == 1 && configuration.value("revision").isString()
-    && !configuration.value("revision").toString().isEmpty() && configuration.value(target).isObject(),
+  const auto bytes = readBounded(file.filePath(), 1024 * 1024);
+  const auto configuration = QJsonDocument::fromJson(bytes).object();
+  const auto schema = configuration.value("schemaVersion").toInt();
+  require(schema >= 1 && schema <= 3 && !configuration.value("revision").toString().isEmpty(),
     "CONFIGURATION_INVALID", "型号通信配置已变为无效内容。");
+  // Host resolves split interface/envelope stores and aliases. Trust that
+  // projection only while the exact model file from which it was built matches.
+  const auto& projected = scope.interfaceConfigurations;
+  if (schema > 1 || projected.contains("fileSha256")) {
+    require(projected.value("fileSha256") == sha(bytes) && projected.value("revision") == configuration.value("revision"),
+      "INTERFACE_CHANGED", "型号通信配置已变化，请重新加载。");
+    return endpoint(projected, target, interfaceId);
+  }
   return endpoint(configuration, target, interfaceId);
 }
 void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources) {
@@ -658,7 +682,7 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   if (!binId.isEmpty()) {
     const auto binFile = scope.resolveKind(binId, "command_library");
 
-    const auto metadata = bin("tc.bin.metadata.get", {{"resourceId", binId}}, scope, m).value("metadata").toObject();
+    const auto metadata = bin("tc.bin.metadata.get", {{"resourceId", binId}, {"targetType",target}}, scope, m).value("metadata").toObject();
     const auto actual = metadata.contains("editRevision") ? sha(workingBin(scope.modelId, binId, binFile, metadata, payloadReadLimit(configuration)))
         : fileVersion(binFile, payloadReadLimit(configuration));
     require(actual == dep.value("bin_sha256").toString(), "RESOURCE_CHANGED", "已审核的 BIN 已改变。");
@@ -694,7 +718,7 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   const auto target = frozen.value("target_type").toString();
   const auto config = currentTestingInterface(scope, target, frozen.value("interface_snapshot").toObject().value("interfaceId").toString());
   require(config == frozen.value("interface_snapshot").toObject(), "INTERFACE_CHANGED", "接口配置在发送前已改变。");
-  const auto frames = wireDatagrams(payload, target, frozen.value("semantics").toString(), config,
+  const auto frames = wireDatagrams(payload, frozen.value("semantics").toString(), config,
                                     frozen.value("dependency").toObject().value("bin_metadata").toObject());
   require(bytes == frames.join(),
     "PUBLICATION_INVALID", "已固化线路报文与指令内容和接口封装不一致。");

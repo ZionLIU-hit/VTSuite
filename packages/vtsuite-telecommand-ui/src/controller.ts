@@ -476,8 +476,7 @@ export class TelecommandController {
     try {
       const result = await this.api('tc.interface.list', {}, modelId);
       if (result.status !== 'OK' || !Array.isArray(result.interfaces)) return;
-      const targetType = state.modal?.request?.targetType ?? state.preview?.targetType ?? state.definition?.target_type ?? 'standard';
-      const endpoint = result.interfaces.find((item: Record<string, any>) => item.targetType === targetType)?.configuration;
+      const endpoint = result.interfaces[0]?.configuration;
       const revision = result.revision ?? endpoint?.revision;
       // A settings update may have overtaken this poll.
       if (this.states.get(modelId)?.communicationRevision !== state.communicationRevision) return;
@@ -1716,7 +1715,7 @@ export class TelecommandController {
         const entry = pendingBin(id, resourceId, result);
         const route = routes?.get(resourceId);
         if (route) {
-          if (!route.enabled || !route.revision || route.targetType !== entry.target || !acceptsContent(route, entry.semantics, entry.controlNode, !!entry.controlSignature))
+          if (!route.enabled || !route.revision || !acceptsContent(route, entry.semantics, entry.controlNode, !!entry.controlSignature))
             throw Error('所选接口不可用或与指令内容不匹配，请重新选择。');
           entry.interfaceId = route.interfaceId;
           entry.interfaceName = route.interfaceName;
@@ -1724,7 +1723,7 @@ export class TelecommandController {
           entry.selectedRouteKey = routeKey(route);
         }
         if (expectedVersion && entry.hash !== expectedVersion) throw Error('指令内容已改变，请重新核对。');
-        if (splitHashes && (entry.controlSignature || entry.target !== 'standard' || entry.semantics !== 'command_payload')) throw Error('切包接口或报文类型不匹配。');
+        if (splitHashes && (entry.controlSignature || entry.semantics !== 'command_payload')) throw Error('切包接口或报文类型不匹配。');
         rows.push(entry);
       }
       this.appendPending(rows, id);
@@ -1756,7 +1755,7 @@ export class TelecommandController {
   }
   setPendingInterface(key: string, route: import('./pending.js').PendingRoute) {
     const s = this.getSnapshot(), item = s.pending.find(row => row.key === key);
-    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || !route.revision || !acceptsContent(route, item.semantics, item.controlNode, !!item.controlSignature) || item.target !== route.targetType ||
+    if (!item || s.busy || s.modal || item.model !== s.modelId || !route.enabled || !route.revision || !acceptsContent(route, item.semantics, item.controlNode, !!item.controlSignature) ||
         !canSendPending(item)) return;
     this.patch({ currentPending: key, error: '', pending: s.pending.map(row => row !== item ? row : {
       ...row, needsInterface: false, interfaceId: route.interfaceId, interfaceName: route.interfaceName, interfaceRevision: route.revision, selectedRouteKey: routeKey(route),
@@ -1780,6 +1779,7 @@ export class TelecommandController {
   async sendPending(key: string, expectedRevision?: string) {
     const s = this.getSnapshot(), row = s.pending.find(r => r.key === key);
     if (!row || key !== s.currentPending || s.busy || s.modal || s.page !== 'catalog') return;
+    if (!row.interfaceId) return this.patch({ error: '请先选择发送接口和封装。' });
     if (!canSendPending(row))
       return this.patch({ error: '此项已写入或状态待核对，请查看发令记录。' });
     await this.work('发送当前指令', async id => {
@@ -1806,7 +1806,7 @@ export class TelecommandController {
     const signature = controlSignature(meta);
     if (('vtcNode' in meta || 'vtcControl' in meta || 'vtcControlOverride' in meta) && !signature)
       return this.patch({ error: '主控索引绑定无效，请重新加载指令库。' });
-    if (!route.enabled || !acceptsContent(route, meta.payloadSemantics, meta.vtcNode, !!signature) || !route.revision || route.targetType !== (meta.targetType || 'standard'))
+    if (!route.interfaceId || !route.enabled || !acceptsContent(route, meta.payloadSemantics, meta.vtcNode, !!signature) || !route.revision)
       return this.patch({ error: '请先选择已启用的匹配接口。' });
     const expected = (file.resourceId === s.binId && s.binVerifiedHash) || meta.catalogHash || meta.lastVerifiedHash;
     await this.work('发送指令', async id => {
@@ -1818,7 +1818,7 @@ export class TelecommandController {
       };
       const result = await this.api('tc.bin.verify', { resourceId: file.resourceId, ...(expected ? { expectedVersion: expected } : {}) }, id);
       const row = pendingBin(id, file.resourceId, result);
-      if (row.defaultInterfaceId !== meta.defaultInterfaceId || row.controlSignature !== signature || (expected && expected !== row.hash) || row.target !== route.targetType || row.size !== file.size ||
+      if (row.defaultInterfaceId !== meta.defaultInterfaceId || row.controlSignature !== signature || (expected && expected !== row.hash) || row.size !== file.size ||
           row.semantics !== (meta.payloadSemantics || 'command_payload') || row.name !== (meta.commandName || file.name) ||
           row.code !== (meta.commandCode || meta.sourceCommandId || ''))
         throw Error('指令内容或设置已变化，请刷新指令库后核对。');

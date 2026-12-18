@@ -40,13 +40,18 @@ int main(int argc, char** argv) {
     dms["interfaceId"] = "37326d80-e26e-46c2-ba52-f470eda9276a";
     dms["interfaceName"] = "DMS";
     const bool indexed = argc == 5 && app.arguments().at(3) == "--library";
-    const bool extended = (argc == 3 || indexed) && app.arguments().at(1) == "--settings";
-    if (!extended && argc != 1) throw std::runtime_error("Usage: vtsuite_wire_preview [--settings FILE [--library DIR]]");
+    const bool legacyDynamics = argc == 4 && app.arguments().at(3) == "--legacy-dynamics";
+    const bool projected = legacyDynamics || (argc == 4 && app.arguments().at(3) == "--projected");
+    const bool extended = (argc == 3 || indexed || projected) && app.arguments().at(1) == "--settings";
+    if (!extended && argc != 1)
+      throw std::runtime_error("Usage: vtsuite_wire_preview [--settings FILE [--library DIR | --projected | --legacy-dynamics]]");
     QJsonArray routes{dms};
+    QJsonObject model;
     if (extended) {
       QFile file(app.arguments().at(2));
       if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot open interface presets");
-      const auto presets = QJsonDocument::fromJson(file.readAll()).object().value("controlRoutes").toArray();
+      model = QJsonDocument::fromJson(file.readAll()).object();
+      const auto presets = model.value("controlRoutes").toArray();
       if (presets.isEmpty()) throw std::runtime_error("Missing controlRoutes");
       for (const auto& preset : presets) {
         auto route = preset.toObject();
@@ -109,6 +114,18 @@ int main(int argc, char** argv) {
       policy = settings;
       install();
     }
+    // Use the imported model and its runtime projection together for v3 samples.
+    QString revision = "v1";
+    if (projected && !model.contains("modelBytes")) throw std::runtime_error("Missing projected model");
+    if (legacyDynamics) {
+      input["metadata"] = QJsonObject{{"targetType","dynamics"},{"payloadSemantics","command_payload"}};
+    }
+    if ((indexed || projected) && model.contains("modelBytes")) {
+      const auto snapshot = model.value("interfaceConfigurations").toObject();
+      revision = snapshot.value("revision").toString();
+      if (revision.isEmpty()) throw std::runtime_error("Missing projected revision");
+      writeFile(temp.filePath(".vtsuite/communications.json"), model.value("modelBytes").toString().toUtf8());
+    }
     int opened = 0;
     if (indexed) {
       const auto root = QDir::fromNativeSeparators(app.arguments().at(4));
@@ -116,6 +133,7 @@ int main(int argc, char** argv) {
                           {"resourceKind","command_library"}, {"absolutePath",root}};
       auto current = scope;
       current["sources"] = QJsonArray{library};
+      if (model.contains("modelBytes")) current["interfaceConfigurations"] = model.value("interfaceConfigurations");
       input = QJsonObject{{"modelId","m"}, {"scope",current}, {"resourceId",ResourceScope::id("library","")}};
       const auto loaded = tc.call("tc.bin.workset.openDirectory", input);
       opened = loaded.value("openedCount").toInt();
@@ -151,11 +169,17 @@ int main(int argc, char** argv) {
         file["absolutePath"] = temp.filePath(id + ".bin");
         auto current = scope;
         current["sources"] = QJsonArray{file};
+        if (projected) {
+          if (selected < 2) throw std::runtime_error("Expected an explicit named interface");
+          current["interfaceConfigurations"] = model.value("interfaceConfigurations");
+        }
         input["scope"] = current;
         input["resourceId"] = ResourceScope::id(id, "");
         writeFile(file.value("absolutePath").toString(), raw);
       } else writeFile(path, raw);
       if (!indexed) tc.call("tc.bin.metadata.update", input);
+      if (legacyDynamics && tc.call("tc.bin.metadata.get", input).value("metadata").toObject().value("targetType") != "dynamics")
+        throw std::runtime_error("Legacy BIN metadata was not retained");
       QJsonArray outputs;
       bool bound = false;
       for (int i = 0; i <= routes.size(); ++i) {
@@ -175,7 +199,7 @@ int main(int argc, char** argv) {
         }
         auto params = input;
         if (i) params["interfaceId"] = route.value("interfaceId");
-        params["interfaceRevision"] = "v1";
+        params["interfaceRevision"] = revision;
         params["requestId"] = QString("%1-%2").arg(index).arg(i);
         const auto req = tc.call("tc.send.prepare", params).value("request").toObject();
         const auto preview = tc.previewForTesting(params);

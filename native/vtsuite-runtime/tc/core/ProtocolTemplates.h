@@ -90,7 +90,7 @@ inline bool splitScene(const QJsonObject &command, const QJsonArray &fields,
         && !command.value("format").toObject().value("fixed_length").toBool();
     if ((!customScene && command.value("packet_format") != "sunwise_control") || meta.contains("sunwise_payload_size")
         || !command.value("enabled").toBool(true) || command.value("binary_passthrough").toBool()
-        || command.value("generator_type") != "normal" || command.value("target_type") != "standard"
+        || command.value("generator_type") != "normal"
         || !sceneBinding(binding) || count < 1 || count > maxSlots) return false;
     int at = 0, offset = 0;
     bool previousReserve = false;
