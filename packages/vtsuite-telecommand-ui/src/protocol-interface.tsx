@@ -1,8 +1,9 @@
 import React, { useContext } from 'react';
-import { endpointId } from './route-defaults.js';
+import { endpointId, type RoutePreferences } from './route-defaults.js';
 import { acceptsContent, routeLabel, routeOptions, type PendingRoute } from './pending.js';
 
-type Routes = {routes: PendingRoute[]; interfaceRevision?: string; loadError: string};
+type Routes = {routes: PendingRoute[]; interfaceRevision?: string; loadError: string;
+  preferences?: RoutePreferences; choose?(resourceId: string, value: string): void};
 export const ProtocolRoutes = React.createContext<Routes>({routes:[], loadError:''});
 
 type Props = { hasControl?: boolean; metadata?: Record<string,any>; target?: string; disabled?: boolean; onChange?(id:string):void };

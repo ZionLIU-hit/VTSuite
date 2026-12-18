@@ -140,7 +140,16 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-modal.vtc-catalog-edit{width:min(610px,100%)}
 .vtc-catalog-edit .vtc-form-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr))}
 .vtc-catalog-edit .vtc-modal-content textarea{font:14px/1.65 Consolas,monospace;overflow-wrap:anywhere;word-break:break-all;max-height:36vh}
-.vtc-catalog-edit .vtc-modal-content :is(input,textarea,select){width:100%;text-align:left}
+.vtc-catalog-edit .vtc-modal-content :is(input:not([type=checkbox]),textarea,select){width:100%;text-align:left}
+.vtc-catalog-edit .vtc-command-control{border-top:1px solid var(--tc-border);padding-top:10px;margin:10px 0 0}
+.vtc-catalog-edit .vtc-command-control .vtc-checkbox{margin:0}
+.vtc-catalog-edit .vtc-command-control .vtc-form-grid{margin-top:8px}
+.vtc-catalog-edit .vtc-command-control .vtc-form-grid label{margin-bottom:0}
+.vtc-catalog-edit .vtc-command-control + .vtc-form-error{margin-top:8px}
+.vtc-control-defaults{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--tc-muted);margin-top:8px}
+.vtc-control-defaults b{font-family:Consolas,monospace;color:var(--tc-text)}
+.vtc-catalog-settings .vtc-bin-route{display:flex;align-items:center;gap:8px;margin-top:10px}
+.vtc-catalog-settings .vtc-bin-route>span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vtc-catalog-edit .vtc-modal-content textarea:focus-visible{outline:2px solid var(--tc-accent);outline-offset:1px}
 .vtc-catalog-edit .vtc-modal-content > label span{display:flex;justify-content:space-between}
 .vtc-catalog-edit .vtc-modal-content small,.vtc-catalog-edit footer small{color:var(--tc-muted);font-size:13px}

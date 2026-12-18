@@ -50,3 +50,8 @@ export function listGroups(groups: RouteGroup[], rules: RouteRule[]): RouteGroup
   for (const rule of rules) if (!all.has(groupKey(rule))) all.set(groupKey(rule), { ...rule, count: 0 });
   return [...all.values()].sort((a,b) => b.count - a.count || groupKey(a).localeCompare(groupKey(b)));
 }
+
+export function batchRoutes(routes: PendingRoute[], injection: boolean) {
+  return routes.filter(r => r.enabled && !!r.revision && acceptsContent(r, 'command_payload') &&
+    (!injection || (r.targetType === 'standard' && r.wrapStandard && r.standardEnvelope === 'zlq_eb90')));
+}

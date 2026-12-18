@@ -19,17 +19,22 @@ export function commandControl(draft?: ControlDraft) {
     unit_id: Number(draft.unit_id) } };
 }
 
-export function CommandControl({ draft, inherited, disabled, change }: {
-  draft?: ControlDraft; inherited?: ControlDraft; disabled?: boolean;
+export function CommandControl({ draft, inherited, defaults, disabled, change }: {
+  draft?: ControlDraft; inherited?: ControlDraft; defaults?: ControlDraft; disabled?: boolean;
   change(value?: ControlDraft): void;
 }) {
+  const usingOriginal = inherited && fields.every(([key]) => inherited[key] === draft?.[key]);
   return <>
     {inherited ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-      <span>主控封装参数</span>
-      <button type="button" disabled={disabled || fields.every(([key]) => inherited[key] === draft?.[key])}
-        onClick={() => change(inherited)}>恢复默认</button>
+      <span>主控封装参数 · {usingOriginal ? '指令原值' : '本条覆盖'}</span>
+      <button type="button" disabled={disabled || usingOriginal}
+        onClick={() => change(inherited)}>恢复原值</button>
     </div> : <label className="vtc-checkbox"><input type="checkbox" checked={!!draft} disabled={disabled}
-      onChange={e => change(e.target.checked ? controlDraft({}) : undefined)}/>指定主控封装参数</label>}
+      onChange={e => change(e.target.checked ? defaults ?? controlDraft({}) : undefined)}/>指定本条主控封装参数</label>}
+    {!draft && defaults && <div className="vtc-control-defaults">
+      <span>沿用接口默认值</span>
+      {fields.map(([key, name]) => <span key={key}>{name} <b>{defaults[key]}</b></span>)}
+    </div>}
     {draft && <div className="vtc-form-grid" style={{ gridTemplateColumns: 'repeat(3,minmax(0,1fr))' }}>
       {fields.map(([key, name, max]) => <label key={key}>{name}
         <input aria-label={name} disabled={disabled} inputMode="numeric" value={draft[key]} placeholder={'0–' + max}

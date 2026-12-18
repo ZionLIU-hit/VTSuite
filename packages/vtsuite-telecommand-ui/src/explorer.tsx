@@ -17,9 +17,10 @@ import { SceneProtocols } from './scene-protocol-entry.js';
 import { SceneSidebar } from './scene-page.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
-interface MenuState { kind: 'resource-menu'; edit?(): void; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
+interface MenuState { kind: 'resource-menu'; folder?: string; count?: number; edit?(): void; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
 
-function FolderBrowser({ folders, children, onLocate }: {
+function FolderBrowser({ folders, children, onLocate, onMenu }: {
+  onMenu?(event: React.MouseEvent, row: CatalogBranch): void;
   folders: Map<string, CatalogBranch>; children: React.ReactElement<{ hidden?: boolean }>; onLocate(path: string): void;
 }) {
   const [query, setQuery] = useState('');
@@ -41,7 +42,7 @@ function FolderBrowser({ folders, children, onLocate }: {
     </div>
     {React.cloneElement(children, { hidden: active })}
     {active && <div className="vtc-catalog-filters vtc-folder-hits" key={query}>
-      {rows.map(row => <button key={row.path} title={row.path} onClick={() => locate(row.path)}>
+      {rows.map(row => <button key={row.path} title={row.path} onClick={() => locate(row.path)} onContextMenu={event => onMenu?.(event, row)}>
         {FolderIcon}<span><span>{highlight(row.name)}</span>
           {row.name !== row.path && <span>{highlight(/[\\/]/.test(query) ? row.path : row.path.slice(0, row.path.lastIndexOf('/')))}</span>}
         </span><small>{row.count}</small>
@@ -225,6 +226,28 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
     if (id === 'bin-refresh' && menu.context === 'bin-empty') { controller.catalogChanged(state.modelId); return; }
+    if (menu.context === 'bin-directory' && menu.folder) {
+      const folder = menu.folder;
+      if (id === 'bin-batch-interface') {
+        controller.patch({ modal: { kind: 'bin-batch-interface', folder } });
+        return;
+      }
+      if (id === 'bin-remove-directory') {
+        controller.patch({ modal: { kind: 'remove-bin', folder, count: menu.count } });
+        return;
+      }
+      await controller.work(id === 'bin-locate' ? '定位指令目录' : '加载指令目录', async modelId => {
+        const target = await controller.request('resolve_path', { path: folder }, modelId);
+        if (!target.resourceId || target.type !== 'directory') throw Error('请选择已登记的指令目录。');
+        const resourceId = target.resourceId;
+        if (id === 'bin-locate') await controller.request('locate', { resourceId }, modelId);
+        else if (id === 'bin-refresh') {
+          await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId);
+          controller.catalogChanged(modelId);
+        }
+      });
+      return;
+    }
     if (id === 'bin-enqueue') {
       if (menu.stage) schedule(menu.stage);
       else enqueue(menu.resourceIds ?? []);
@@ -322,7 +345,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     button?.focus({ preventScroll: true });
     reveal.current = undefined;
   });
-  const catalogFolders = <CatalogFolders folders={activeFolders} selected={selectedFolder}
+  const folderMenu = presetView ? undefined : (event: React.MouseEvent, node: CatalogBranch) =>
+    openMenu(event, 'bin-directory', { folder: node.path, count: node.count,
+      x: Math.max(0, Math.min(event.clientX, window.innerWidth - 236)),
+      y: Math.max(0, Math.min(event.clientY, window.innerHeight - 174)) });
+  const catalogFolders = <CatalogFolders folders={activeFolders} selected={selectedFolder} onMenu={folderMenu}
     isCollapsed={isCollapsed} onToggle={(path, collapsed) => {
       const key = folderKey(path);
       setFolderCollapsed(current => ({ ...current, [key]: collapsed }));
@@ -458,7 +485,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         <button aria-pressed={!presetView} onClick={() => controller.patch({ presetFolder: undefined })}>BIN{index ? ' · ' + index.opened : ''}</button>
         <button aria-pressed={presetView} onClick={() => controller.patch({ presetFolder: '' })}>预设指令 · {presets.length}</button>
       </div>}
-      <FolderBrowser key={state.modelId + ':' + presetView} folders={activeFolders} onLocate={locateFolder}>
+      <FolderBrowser key={state.modelId + ':' + presetView} folders={activeFolders} onLocate={locateFolder} onMenu={folderMenu}>
       {presetView ? <div className="vtc-catalog-filters" ref={binList}>
         <button aria-pressed={!state.presetFolder} onClick={() => controller.patch({ presetFolder: '' })}>
           全部预设<small>{presets.length}</small></button>

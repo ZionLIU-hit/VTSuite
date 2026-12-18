@@ -843,6 +843,130 @@ private slots:
     QVERIFY(QFileInfo::exists(removed));
   }
 
+  void batchInjectionMatchesMainControllerAndGuardsTheSelectedScope() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands"), state = temp.filePath("state");
+    const auto raw = QByteArray::fromHex("1601C0000005000300010105");
+    // SunwiseSendFile, independent fixture from docs/zlq-parity.md.
+    const auto wire = QByteArray::fromHex("EB90EB90240000000000000001000000010000005315200000001104"
+                                         "1601C00000050003000101059F040000");
+    auto write = [&](const QString& file, const QByteArray& data) {
+      QVERIFY(writeBin(file));
+      QFile out(file); QVERIFY(out.open(QIODevice::WriteOnly)); QCOMPARE(out.write(data), data.size());
+    };
+    write(root + "/A/first.bin",raw);
+    write(root + "/A/sub/second.bin",raw);
+    write(root + "/A/complete.bin",wire);
+    write(root + "/A/large.bin",QByteArray(65536, 'x'));
+    write(root + "/AB/other.bin",raw);
+    EventStore events(state);
+    TcService service(state,events,"offline",[](const QByteArray&,const QString&,quint16,QString*) -> qint64 {
+      qFatal("Batch settings must never write a datagram");
+    });
+    auto id = [](const QString& path) { return ResourceScope::id("library",path); };
+    const QJsonArray sources{source("library",root)};
+    const QJsonObject scope{{"modelId","demo"},{"rootPath",temp.path()},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}}};
+    query(service,sources,"workset.openDirectory",{{"resourceId",id("")}});
+    QJsonObject args{{"modelId","demo"},{"scope",scope},{"folder",root+"/A"},{"targetType","standard"},
+      {"injection",true},{"defaultInterfaceId","standard"},{"interfaceRevision","initial"},{"replaceExisting",false}};
+    auto preview = [&]() { return service.call("tc.bin.edit.routePreview",args); };
+    auto apply = [&]() { return service.call("tc.bin.edit.routeApply",args); };
+    auto meta = [&](const QString& path) {
+      return query(service,sources,"metadata.get",{{"resourceId",id(path)}}).value("metadata").toObject();
+    };
+    const auto result = preview();
+    QCOMPARE(result.value("matched").toInt(),4);
+    QCOMPARE(result.value("count").toInt(),2);
+    QCOMPARE(QByteArray::fromHex(result.value("sample").toObject().value("hex").toString().toLatin1()),wire);
+    QVERIFY(!meta("A/first.bin").contains("defaultInterfaceId"));
+    args["previewToken"] = result.value("previewToken");
+    write(root+"/A/sub/second.bin","changed");
+    QVERIFY_EXCEPTION_THROWN(apply(), RuntimeError);
+    QVERIFY(!meta("A/first.bin").contains("defaultInterfaceId"));
+    write(root+"/A/sub/second.bin",raw);
+    args["interfaceRevision"]="stale";
+    QVERIFY_EXCEPTION_THROWN(apply(), RuntimeError);
+    args["interfaceRevision"]="initial";
+    QCOMPARE(apply().value("count").toInt(),2);
+    QCOMPARE(meta("A/first.bin").value("defaultInterfaceId"),"standard");
+    QCOMPARE(meta("A/sub/second.bin").value("defaultInterfaceId"),"standard");
+    QVERIFY(!meta("A/complete.bin").contains("defaultInterfaceId"));
+    QVERIFY(!meta("AB/other.bin").contains("defaultInterfaceId"));
+    QCOMPARE(preview().value("count").toInt(),0);
+    // A named interface with a different layout must never impersonate closed-loop injection.
+    QJsonObject custom{{"targetType","standard"},{"host","127.0.0.1"},{"port",50102},{"mode","simulation"},
+      {"interfaceId","a47d479f-2a30-4b46-bf5b-267680117080"},{"interfaceName","Test route"},
+      {"enabled",true},{"wrapStandard",true},{"standardEnvelope","dms_eb90"}};
+    auto named = scope;
+    auto configure = [&]() {
+      named["interfaceConfigurations"] = QJsonObject{{"revision","r2"},{"routes",QJsonArray{custom}}};
+      args["scope"] = named;
+    };
+    configure();
+    args["defaultInterfaceId"] = custom.value("interfaceId");
+    args["interfaceRevision"] = "r2";
+    args["replaceExisting"] = true;
+    QVERIFY_EXCEPTION_THROWN(preview(), RuntimeError);
+    custom["standardEnvelope"] = "zlq_eb90";
+    configure();
+    args["replaceExisting"] = false;
+    QCOMPARE(preview().value("count").toInt(),0);
+    args["replaceExisting"] = true;
+    args["previewToken"] = preview().value("previewToken");
+    QCOMPARE(apply().value("count").toInt(),2);
+    QCOMPARE(meta("A/first.bin").value("defaultInterfaceId"),custom.value("interfaceId"));
+    args["scope"] = scope;
+    args["interfaceRevision"] = "initial";
+    args["defaultInterfaceId"] = "standard";
+    args.remove("folder");
+    args["resourceIds"]=QJsonArray{id("AB/other.bin")};
+    args["previewToken"]=preview().value("previewToken");
+    QCOMPARE(apply().value("count").toInt(),1);
+    QCOMPARE(meta("AB/other.bin").value("defaultInterfaceId"),"standard");
+    QFile unchanged(root+"/A/first.bin"); QVERIFY(unchanged.open(QIODevice::ReadOnly));
+    QCOMPARE(unchanged.readAll(),raw);
+  }
+
+  void folderRemovalIncludesDescendantsAndPreservesSiblingPrefixesAndFiles() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands"), state = temp.filePath("state");
+    const auto leaf = root + "/A/sub/deep/test.bin";
+    QVERIFY(writeBin(leaf));
+    QVERIFY(writeBin(root + "/A/sub/file.bin"));
+    QVERIFY(writeBin(root + "/A/sub2/sibling.bin"));
+    QVERIFY(writeBin(root + "/B/other.bin"));
+    const auto library = source("library", root);
+    EventStore events(state);
+    TcService service(state, events, "offline",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const auto load = [&](const QString& relative) {
+      return query(service, {library}, "workset.openDirectory",
+                   {{"resourceId", ResourceScope::id("library", relative)}}).value("openedCount").toInt();
+    };
+    QCOMPARE(load("A/sub"), 2);
+    QCOMPARE(query(service, {library}, "list", {{"openedOnly", true}}).value("total").toInt(), 2);
+    QCOMPARE(load("A/sub2"), 1);
+    QCOMPARE(load("B"), 1);
+    const auto alias = source("file", leaf, "file");
+    const QJsonArray sources{library, alias};
+    QJsonObject remove{{"folder", root + "/A/sub"}, {"expectedCount", 1}, {"selectedId", ResourceScope::id("file", "")}};
+    QVERIFY_EXCEPTION_THROWN(query(service, sources, "workset.remove", remove), RuntimeError);
+    QCOMPARE(query(service, sources, "list", {{"openedOnly", true}}).value("total").toInt(), 4);
+    remove["expectedCount"] = 2;
+    const auto result = query(service, sources, "workset.remove", remove);
+    QCOMPARE(result.value("removedCount").toInt(), 2);
+    QVERIFY(result.value("selectedRemoved").toBool());
+    QVERIFY(!result.value("sourceFilesDeleted").toBool(true));
+    QVERIFY(QFileInfo::exists(leaf));
+    QVERIFY(QFileInfo::exists(root + "/A/sub/file.bin"));
+    QCOMPARE(query(service, {library}, "list", {{"openedOnly", true}}).value("total").toInt(), 2);
+    QCOMPARE(query(service, {library}, "list", {{"openedOnly", true}, {"folder", root + "/A/sub2"}}).value("total").toInt(), 1);
+    QCOMPARE(load("A/sub/deep"), 1);
+    QCOMPARE(query(service, {library}, "list", {{"openedOnly", true}}).value("total").toInt(), 3);
+  }
+
   void worksetDoesNotEnumerateUnloadedFiles() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

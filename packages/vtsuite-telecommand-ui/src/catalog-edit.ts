@@ -23,16 +23,20 @@ export function catalogDraft(edit: CatalogEdit, values: CatalogValues, routes = 
   const node = original.isB ? values.node : original.node;
   const { control, issue: controlIssue } = commandControl(values.control);
   const controlChanged = JSON.stringify(control) !== JSON.stringify(commandControl(original.control).control);
+  // A main-control endpoint with no defaults can be selected for editing.
+  // Recheck the actual binding before save. Other incompatibilities stay hidden.
   const options = routeOptions(routes, original.targetType).filter(r =>
-    r.enabled && r.revision && acceptsContent(r, original.payloadSemantics, node || undefined, !!values.control));
+    r.enabled && r.revision && acceptsContent(r, original.payloadSemantics, node || undefined, true));
   const selected = options.find(r => endpointId(r) === values.defaultInterfaceId);
+  const needsControl = selected && !acceptsContent(selected, original.payloadSemantics, node || undefined, !!values.control);
   const issue = !name || name.length > 160 || /[\x00-\x1f\x7f]/.test(name) ? '请输入 1 至 160 个字符的指令名称。'
     : !hex ? '请输入码字。'
     : /[^0-9A-F]/.test(hex) ? '码字只接受十六进制字符和空白。'
     : hex.length % 2 ? '码字需要每两位组成一个字节。'
     : hex.length > 2 * max ? '码字最多 ' + max + ' 字节。'
     : original.isB && !Object.hasOwn(bDestinations, node) ? '请选择发送方向。'
-    : controlIssue || (values.defaultInterfaceId && !selected ? '默认接口不可用，请重选或改为按发送管理分配。' : '');
+    : controlIssue || (needsControl ? '该主控接口未配置默认参数，请指定本条参数或先在接口设置中配置默认值。'
+      : values.defaultInterfaceId && !selected ? '默认接口不可用，请重选或改为按发送管理分配。' : '');
   const dirty = controlChanged || name !== original.name || hex !== normalized(original.hex) || node !== original.node ||
     values.defaultInterfaceId !== original.defaultInterfaceId;
   return { controlChanged, control, name, hex, node, defaultInterfaceId: values.defaultInterfaceId, selected, issue, dirty, options };

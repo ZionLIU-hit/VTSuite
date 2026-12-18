@@ -49,7 +49,7 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
     { id: 'bin-edit', label: '编辑指令…', separatorBefore: true },
     { id: 'bin-decode', label: '反解指令' },
     { id: 'bin-verify', label: '验证内容' },
-    { id: 'bin-settings', label: '成品指令设置…' },
+    { id: 'bin-settings', label: '指令属性…' },
     { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },
     { id: 'bin-locate', label: '定位文件' },
     { id: 'bin-remove', label: '从工作集移除', separatorBefore: true },
@@ -59,9 +59,10 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
     { id: 'bin-remove-batch', label: '从工作集移除所选 BIN', separatorBefore: true },
   ],
   'bin-directory': [
-    { id: 'bin-refresh', label: '刷新目录' },
+    { id: 'bin-refresh', label: '重新加载此目录及子目录' },
+    { id: 'bin-batch-interface', label: '批量设置接口…' },
     { id: 'bin-locate', label: '定位文件夹', separatorBefore: true },
-    { id: 'bin-remove-directory', label: '移除工作集引用', separatorBefore: true },
+    { id: 'bin-remove-directory', label: '取消加载此目录及子目录…', separatorBefore: true },
   ],
 };
 

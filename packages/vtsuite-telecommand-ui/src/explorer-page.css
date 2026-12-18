@@ -89,3 +89,11 @@
 .vtc-explorer .vtc-folder-hits button > span { display:grid; min-width:0; }
 .vtc-folder-hits button > span > span + span { font-size:12px; color:var(--tc-muted); }
 .vtc-explorer .vtc-catalog-filters[hidden] { display:none; }
+
+.vtc-modal .vtc-load-bind { display:flex; align-items:center; gap:6px; margin-right:auto; }
+.vtc-modal .vtc-load-path { display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-bottom:6px; color:var(--tc-muted); }
+.vtc-modal .vtc-load-path button { border:none; background:none; color:var(--tc-accent); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:100%; padding:3px 6px; }
+.vtc-modal .vtc-load-path button:disabled { color:var(--tc-text); opacity:1; }
+.vtc-modal .vtc-load-directories :is(strong,small) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.vtc-modal .vtc-load-directories span { align-self:center; }
+.vtc-modal .vtc-load-directories p { margin:0; padding:12px; color:var(--tc-muted); }

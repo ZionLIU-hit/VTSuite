@@ -67,17 +67,28 @@ export function SimpleModal({ controller, library, pickDirectory }: ModalProps) 
   if (modal.kind === 'unsaved-bin') return <Frame title="BIN 设置尚未保存" controller={controller} footer={<><Cancel controller={controller}/><button onClick={() => void controller.selectBin(modal.nextId, true)}>放弃设置并切换</button><button className="vtc-primary" onClick={() => void controller.saveBinSettings().then(() => { if (!controller.getSnapshot().binSettingsDirty) void controller.selectBin(modal.nextId, true); })}>保存后切换</button></>}><p>当前 BIN 的发送目标或内容语义有未保存修改。</p></Frame>;
   if (modal.kind === 'remove-bin' || modal.kind === 'clear-bins') {
     const clear = modal.kind === 'clear-bins';
+    const folder = !clear && modal.folder;
     const ids = [...new Set<string>((modal.resourceIds ?? [modal.resourceId]).filter(Boolean))];
-    return <Frame title={clear ? '清空 BIN 工作集' : `移除工作集项目（${ids.length}）`} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-danger" disabled={!!state.busy} onClick={() => execute('更新工作集', async id => {
+    return <Frame title={clear ? '清空 BIN 工作集' : folder ? '取消加载指令目录' : `移除工作集项目（${ids.length}）`} controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-danger" disabled={!!state.busy} onClick={() => execute('更新工作集', async id => {
       let removed = 0;
+      let resetSelection = clear || ids.includes(state.binId);
       try {
         if (clear) await controller.api('tc.bin.workset.clear', {}, id);
+        else if (folder) {
+          const result = await controller.api('tc.bin.workset.remove', {
+            folder, expectedCount: modal.count, selectedId: state.binId,
+          }, id);
+          removed = result.removedCount;
+          resetSelection = result.selectedRemoved;
+        }
         else for (const resourceId of ids) { await controller.api('tc.bin.workset.remove', { resourceId }, id); removed++; }
-        if (clear || ids.includes(state.binId)) controller.patch({ binId: '', binInfo: undefined, binHex: undefined, binSettingsDirty: false, decoded: undefined }, id);
+        if (resetSelection) controller.patch({ binId: '', binInfo: undefined, binHex: undefined, binSettingsDirty: false, decoded: undefined }, id);
         controller.patch({ modal: null, notice: clear ? '工作集已清空，源文件保留。' : `已移除 ${removed} 项，源文件保留。` }, id);
       } catch (error) { throw new Error(`已移除 ${removed} 项；其余项目未完成：${error instanceof Error ? error.message : String(error)}`); }
       finally { controller.catalogChanged(id); }
-    })}>确认移除</button></>}><p>{clear ? '清空当前型号的指令工作集' : `移除所选 ${ids.length} 个 BIN`}，磁盘文件和型号登记保留。</p>{state.binSettingsDirty && <p className="vtc-warning">当前 BIN 的未保存设置将放弃。</p>}</Frame>;
+    })}>{folder ? '确认取消加载' : '确认移除'}</button></>}>
+      {folder && <p><code>{folder}</code></p>}
+      <p>{clear ? '清空当前型号的指令工作集' : folder ? '取消加载此目录及子目录的 ' + modal.count + ' 条指令' : `移除所选 ${ids.length} 个 BIN`}，磁盘文件和型号登记保留。</p>{state.binSettingsDirty && <p className="vtc-warning">移除当前 BIN 时，其未保存的设置将放弃。</p>}</Frame>;
   }
   if (modal.kind === 'send' || modal.kind === 'send-result') {
     const request = modal.request, target = request.target ?? {}, pending = request.state === 'PENDING_AUTH', model = library.getSnapshot().models.find(m => m.id === request.modelId);

@@ -389,10 +389,120 @@ QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJson
 }
 
 QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
-  if (method.startsWith("tc.bin.edit.")) return editBin(method,p,scope,m);
+  const bool routeBatch = method == "tc.bin.edit.routePreview" || method == "tc.bin.edit.routeApply";
+  if (!routeBatch && method.startsWith("tc.bin.edit.")) return editBin(method,p,scope,m);
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
   const auto rid = p.value("resourceId").toString();
   RegisteredVtc registered(scope);
+  if (routeBatch) {
+    // Never enumerate an operator-supplied path. Only intersect the current
+    // model's opened BINs with one folder prefix or an explicit selection.
+    require(scope.actor.value("kind") == "ui", "MODEL_SCOPE_DENIED", "仅可在指令库中批量设置接口。");
+    const auto route = p.value("defaultInterfaceId").toString();
+    const auto revision = p.value("interfaceRevision").toString();
+    const auto target = p.value("targetType").toString();
+    const bool inject = p.value("injection").toBool();
+    const bool replace = p.value("replaceExisting").toBool();
+    auto folder = p.value("folder").toString().replace('\\', '/');
+    const auto ids = p.value("resourceIds").toArray();
+    require(!route.isEmpty() && !revision.isEmpty() && (target == "standard" || target == "dynamics")
+        && (!inject || target == "standard") && p.value("injection").isBool()
+        && p.value("replaceExisting").isBool() && (ids.isEmpty() != folder.isEmpty()),
+        "INVALID_ARGUMENT", "请选择接口与一个目录或一组指令。");
+    if (!folder.isEmpty()) {
+      require(QDir::isAbsolutePath(folder) && !folder.split('/').contains("..") && !folder.split('/').contains("."),
+              "INVALID_ARGUMENT", "请从已加载的目录中选择。");
+      if (!folder.endsWith('/')) folder.append('/');
+    }
+    QSet<QString> wanted;
+    for (const auto& id : ids) {
+      require(!id.toString().isEmpty() && !wanted.contains(id.toString()), "INVALID_ARGUMENT", "指令选择无效。");
+      wanted.insert(id.toString());
+    }
+    auto db = events_.database();
+    auto index = binIndex(db, m.id);
+    const auto files = scope.registeredFiles(items, {"bin"}, {}, qint64(p.value("deadlineUtcMs").toDouble()), "command_library");
+    registered.apply(files, index);
+    QSet<QString> generated;
+    for (const auto& artifact : m.catalog.generatedArtifacts()) {
+      QString error;
+      const auto path = m.catalog.binaryContext().resolveReadPath(artifact.resourcePath, artifact.metadata, &error, artifact.resourceSha256);
+      if (!path.isEmpty()) generated.insert(QFileInfo(path).canonicalFilePath().toCaseFolded());
+    }
+    QMap<QString, QJsonObject> updates;
+    QJsonObject skipped, sample;
+    int matched = 0;
+    auto skip = [&](const QString& reason) { skipped[reason] = skipped.value(reason).toInt() + 1; };
+    for (const auto& value : files) {
+      RequestGuard::checkpoint();
+      const auto row = value.toObject();
+      const auto id = row.value("resourceId").toString();
+      const auto path = row.value("path").toString();
+      auto meta = withVtcPolicy(path, index.value(id));
+      if (folder.isEmpty() ? !wanted.remove(id)
+          : !(bFolder(QFileInfo(path).path(), meta) + "/").startsWith(folder, Qt::CaseInsensitive)) continue;
+      ++matched;
+      if (meta.contains("vtcNode") || meta.contains("vtcUnindexed") || meta.contains("sceneFrame") ||
+          meta.contains("vtcControl") || meta.contains("vtcControlOverride") || meta.contains("sourceProtocolResourceId") ||
+          meta.contains("editConflict") || generated.contains(path.toCaseFolded())) {
+        skip("受管指令或已有专用封装"); continue;
+      }
+      if (meta.value("defaultInterfaceId") == route || (!replace && !meta.value("defaultInterfaceId").toString().isEmpty())) {
+        skip("已有默认接口"); continue;
+      }
+      const auto family = meta.value("targetType").toString(vtc::defaultBinTargetType(QFileInfo(path).fileName()));
+      if (family != target || meta.value("payloadSemantics").toString("command_payload") != "command_payload") {
+        skip("完整报文、未确认或类型不符"); continue;
+      }
+      if (!meta.contains("editRevision") && QFileInfo(path).size() > 65535) {
+        skip("文件超过单条指令上限"); continue;
+      }
+      const auto bytes = workingBin(m.id, id, path, meta, 65535);
+      if (bytes.isEmpty() || bytes.startsWith("VTCBIN01")) { skip("空文件或指令容器"); continue; }
+      const auto hash = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+      require(!meta.contains("catalogHash") || meta.value("catalogHash") == hash,
+              "RESOURCE_CHANGED", QFileInfo(path).fileName() + " 内容已变化，请重新核对。");
+      meta["targetType"] = family;
+      meta["payloadSemantics"] = "command_payload";
+      meta["catalogHash"] = hash;
+      meta["defaultInterfaceId"] = route;
+      try {
+        const auto frames = validateEditInterface(m.id, meta, bytes, route, revision, inject);
+        if (sample.isEmpty()) sample = {{"file",QFileInfo(path).fileName()}, {"bytes",bytes.size()},
+          {"frames",frames.size()}, {"length",frames.first().size()},
+          {"hex",QString::fromLatin1(frames.first().left(48).toHex(' ').toUpper())}};
+      } catch (const RuntimeError& e) {
+        if (e.code == "ALREADY_WRAPPED") { skip("检测到完整外帧"); continue; }
+        if (e.code == "DATAGRAM_TOO_LARGE") { skip("封装后超长"); continue; }
+        throw;
+      }
+      updates.insert(id, meta);
+    }
+    require(wanted.isEmpty() && matched > 0, "RESOURCE_CHANGED", "所选指令已移出工作集，请刷新后重新选择。");
+    // Rebuild this digest on apply. A changed file, route or membership invalidates the preview.
+    QCryptographicHash checksum(QCryptographicHash::Sha256);
+    checksum.addData(QJsonDocument(QJsonObject{{"route",route},{"revision",revision},{"target",target},{"folder",folder},
+        {"inject",inject},{"replace",replace},{"matched",matched},{"skipped",skipped}}).toJson(QJsonDocument::Compact));
+    for (auto it = updates.cbegin(); it != updates.cend(); ++it) {
+      auto stable = it.value();
+      stable.remove("lastVerifiedAt"); stable.remove("lastVerifiedHash");
+      checksum.addData(QJsonDocument(QJsonArray{it.key(),index.value(it.key()).value("defaultInterfaceId"),stable}).toJson(QJsonDocument::Compact));
+    }
+    const auto token = QString::fromLatin1(checksum.result().toHex());
+    if (method == "tc.bin.edit.routeApply") {
+      require(!updates.isEmpty() && p.value("previewToken") == token, "RESOURCE_CHANGED", "预览已变化，请重新核对。");
+      require(db.transaction(), "STATE_STORE_ERROR", "无法开始批量设置接口。");
+      try {
+        require(getState(m.id,"bin-workset") == state, "RESOURCE_CHANGED", "工作集已变化，请重新核对。");
+        for (auto it = updates.cbegin(); it != updates.cend(); ++it) {
+          RequestGuard::checkpoint();
+          putState(m.id, "bin-meta:" + it.key(), it.value());
+        }
+        require(db.commit(), "STATE_STORE_ERROR", "批量设置接口失败。");
+      } catch (...) { db.rollback(); throw; }
+    }
+    return {{"status","OK"},{"matched",matched},{"count",updates.size()},{"skipped",skipped},{"sample",sample},{"previewToken",token}};
+  }
   if (method == "tc.bin.list") {
     // folder is a display filter only. Never enumerate or stat the supplied path.
     auto folder = p.value("folder").toString().replace('\\', '/');
@@ -759,6 +869,50 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     }
     event(scope, "tc.bin.directoryOpened", "OPENED", "目录已建立轻量 BIN 工作集。", {{"count", count}, {"resourceRef", rid}});
     return {{"status", "OK"}, {"openedCount", count}, {"skippedB", files.size() - count - skipped}, {"skippedUnindexed", skipped}, {"payloadsRead", 0}};
+  }
+  if (method == "tc.bin.workset.remove" && p.contains("folder")) {
+    // A tree folder is a display filter (including legacy B aliases). Never
+    // resolve, enumerate or modify the path supplied by the client.
+    auto folder = p.value("folder").toString().replace('\\', '/');
+    const int expected = p.value("expectedCount").toInt();
+    require(rid.isEmpty() && expected > 0 && QDir::isAbsolutePath(folder)
+        && !folder.split('/').contains("..") && !folder.split('/').contains("."),
+        "INVALID_ARGUMENT", "请选择当前已加载的指令目录。");
+    if (!folder.endsWith('/')) folder.append('/');
+    const auto files = scope.registeredFiles(items, {"bin"}, {}, qint64(p.value("deadlineUtcMs").toDouble()), "command_library");
+    auto index = binIndex(events_.database(), m.id);
+    registered.apply(files, index);
+    QSet<QString> matches, paths, currentIds;
+    for (const auto& value : files) {
+      RequestGuard::checkpoint();
+      const auto row = value.toObject();
+      const auto id = row.value("resourceId").toString();
+      const auto path = row.value("path").toString();
+      currentIds.insert(id);
+      if (!(bFolder(QFileInfo(path).path(), index.value(id)) + "/").startsWith(folder, Qt::CaseInsensitive)) continue;
+      matches.insert(id);
+      paths.insert(path.toCaseFolded());
+    }
+    require(matches.size() == expected, "WORKSET_CHANGED", "目录内已加载的指令数量已变化，请刷新后重试。");
+    const auto selected = p.value("selectedId").toString();
+    bool selectedRemoved = matches.contains(selected);
+    QJsonArray retained;
+    for (const auto& item : std::as_const(items)) {
+      RequestGuard::checkpoint();
+      const auto id = item.toString();
+      if (matches.contains(id)) continue;
+      // A more specific registration can supersede the stored resource id.
+      // Remove its aliases too, preserving unrelated and offline references.
+      if (!currentIds.contains(id) && paths.contains(openedBin(scope, id).toCaseFolded())) {
+        if (id == selected) selectedRemoved = true;
+        continue;
+      }
+      retained.append(item);
+    }
+    state["items"] = retained;
+    putState(m.id, "bin-workset", state);
+    return {{"status", "OK"}, {"removedCount", expected}, {"sourceFilesDeleted", false},
+            {"selectedRemoved", selectedRemoved}};
   }
   if (method == "tc.bin.workset.remove" || method == "tc.bin.workset.clear") {
     QJsonArray retained;

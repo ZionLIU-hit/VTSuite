@@ -134,3 +134,10 @@
 
 .vtc-page-actions .vtc-file-menu>summary{border:1px solid var(--tc-border);border-radius:4px;padding:5px 10px;font:inherit}
 .vtc-page-actions .vtc-file-dropdown{left:auto;right:0}
+
+.vtc-modal.vtc-batch-bind{width:min(540px,100%)}
+.vtc-batch-bind .vtc-batch-scope{color:var(--tc-muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.vtc-batch-bind select{min-width:0;width:100%}
+.vtc-batch-bind .vtc-modal-content section{padding:12px;background:var(--tc-soft);line-height:1.75;overflow-wrap:anywhere}
+.vtc-batch-bind .vtc-modal-content section p{margin:6px 0 2px}
+.vtc-batch-bind .vtc-modal-content pre{margin:0;white-space:pre-wrap;font:13px/1.6 Consolas,monospace}

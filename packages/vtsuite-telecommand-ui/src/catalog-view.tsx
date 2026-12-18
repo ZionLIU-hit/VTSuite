@@ -5,14 +5,15 @@ import type { CatalogBranch } from './catalog-folders.js';
 
 export const FolderIcon = <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M1.75 2.5A1.25 1.25 0 0 0 .5 3.75v8.5c0 .69.56 1.25 1.25 1.25h12.5c.69 0 1.25-.56 1.25-1.25V5.5c0-.69-.56-1.25-1.25-1.25H7.62L6.37 2.86A1.25 1.25 0 0 0 5.45 2.5H1.75Z"/></svg>;
 
-export function CatalogFolders({ folders, selected, isCollapsed, onToggle, onSelect }: {
+export function CatalogFolders({ folders, selected, isCollapsed, onToggle, onSelect, onMenu }: {
+  onMenu?(event: React.MouseEvent, node: CatalogBranch): void;
   folders: Map<string, CatalogBranch>; selected?: string; isCollapsed(path: string): boolean;
   onToggle(path: string, collapsed: boolean): void; onSelect(path: string): void;
 }) {
   const renderFolder = (node: CatalogBranch): React.ReactNode => {
     const collapsed = isCollapsed(node.path);
     return <div key={node.path} className="vtc-filter-branch">
-      <div className="vtc-filter-row" data-active={selected === node.path}>
+      <div className="vtc-filter-row" data-active={selected === node.path} onContextMenu={event => onMenu?.(event, node)}>
         {node.children.size > 0 ? <button className="vtc-filter-toggle" aria-expanded={!collapsed}
           aria-label={(collapsed ? '展开' : '收起') + node.name} onClick={() => onToggle(node.path, !collapsed)}>{collapsed ? '▸' : '▾'}</button> : <i/>}
         <button title={node.path} aria-pressed={selected === node.path} onClick={() => onSelect(node.path)}>

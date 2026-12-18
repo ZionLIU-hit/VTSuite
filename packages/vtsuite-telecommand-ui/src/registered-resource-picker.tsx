@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { pickDesktopFile } from '../../vtsuite-library-ui/src/pickers.js';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
 import { useTc } from './components.js';
@@ -6,17 +6,18 @@ import { firmwareLabel } from './firmware-label.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 
 const fileResourceId = (sourceId: string) => uiResourceId(sourceId);
-export function RegisteredResourcePicker({ controller, library, pickDirectory }: ModalProps) {
+export function RegisteredResourcePicker(props: ModalProps) {
+  const state = useTc(props.controller);
+  return state.modal?.action === 'open-directory'
+    ? <BinFolderPicker key={state.modelId} {...props}/> : <FilePicker {...props}/>;
+}
+
+function FilePicker({ controller, library }: ModalProps) {
   const state = useTc(controller), modal = state.modal!;
-  const directory = modal.action === 'open-directory';
   const firmware = modal.resourceType === 'firmware';
   const protocol = modal.resourceType === 'protocol';
   useEffect(() => {
     let current = true;
-    if (directory) {
-      controller.modal({ candidates: library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'directory' && source.resourceKind === 'command_library' && source.exists).map(source => ({ resourceId: fileResourceId(source.id), name: source.displayName || source.absolutePath.split(/[\\/]/).at(-1), path: source.absolutePath })), nextOffset: undefined });
-      return;
-    }
     if (firmware) {
       const candidates = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'file' && /\.(elf|out|axf)$/i.test(source.absolutePath)).map(source => ({ resourceId: fileResourceId(source.id), name: firmwareLabel(source.absolutePath, source.displayName), path: source.absolutePath, exists: source.exists }));
       controller.modal({ candidates });
@@ -24,10 +25,10 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
     }
     void controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { limit: 100 }).then(result => { if (current) controller.modal({ candidates: result.protocols ?? result.items ?? [], nextOffset: result.nextOffset }); }).catch(error => { if (current) controller.patch({ error: String(error) }); });
     return () => { current = false; };
-  }, [directory, firmware, modal.resourceType, state.modelId]);
+  }, [firmware, modal.resourceType, state.modelId]);
   const choose = async () => {
     try {
-      const path = directory ? await pickDirectory() : await (pickDesktopFile() ?? controller.request('pick_path').then(result => result.path));
+      const path = await (pickDesktopFile() ?? controller.request('pick_path').then(result => result.path));
       if (path) controller.modal({ path });
     } catch (error) { controller.patch({ error: String(error) }); }
   };
@@ -57,7 +58,7 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
       }
       if (!resourceId) throw new Error('RESOURCE_NOT_FOUND：请选择当前型号已登记的资源。');
       if (modal.resourceType === 'protocol') { if (modal.action === 'import') importProtocol = resourceId; else protocol = resourceId; controller.patch({ modal: null }, modelId); return; }
-      await controller.api(directory ? 'tc.bin.workset.openDirectory' : 'tc.bin.workset.openFile', { resourceId }, modelId);
+      await controller.api('tc.bin.workset.openFile', { resourceId }, modelId);
       controller.patch({ modal: null, catalogFilter: undefined }, modelId);
       controller.catalogChanged(modelId);
     });
@@ -65,8 +66,83 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
     if (importProtocol) await controller.importProtocol(importProtocol);
   };
   const candidates = modal.candidates ?? [];
-  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? modal.action === 'import' ? '选择要合并的协议' : '打开遥控协议' : directory ? '加载 BIN 目录' : '加载 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>{firmware ? '打开' : '加载到工作集'}</button>}</>}>
-    {!protocol && <label>已登记资源路径<div className="vtc-path-input"><input autoFocus aria-label="遥控资源本地路径" value={modal.path ?? ''} onChange={event => controller.modal({ path: event.target.value })}/><button onClick={() => void choose()}>{directory ? '选择目录…' : '选择文件…'}</button></div></label>}
+  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? modal.action === 'import' ? '选择要合并的协议' : '打开遥控协议' : '加载 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>{firmware ? '打开' : '加载到工作集'}</button>}</>}>
+    {!protocol && <label>已登记资源路径<div className="vtc-path-input"><input autoFocus aria-label="遥控资源本地路径" value={modal.path ?? ''} onChange={event => controller.modal({ path: event.target.value })}/><button onClick={() => void choose()}>选择文件…</button></div></label>}
     {<div className="vtc-candidate-list">{candidates.map((row: any) => <button key={row.resourceId} disabled={!!state.busy || row.exists === false} title={row.path} onClick={() => void apply(row.resourceId)}><strong>{row.name}</strong><small>{row.path}</small></button>)}{!candidates.length && <p>{protocol ? '暂无已登记的遥控协议，请先在型号库设置资料用途。' : firmware ? '没有可用的已登记固件。' : '暂无已登记的指令库，请先在型号库设置资料用途。'}</p>}{modal.nextOffset != null && <button onClick={() => void controller.work('读取资源', async () => { const result = await controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { offset: modal.nextOffset, limit: 100 }); controller.modal({ candidates: [...candidates, ...(result.protocols ?? result.items ?? [])], nextOffset: result.nextOffset }); })}>更多</button>}</div>}
+  </Frame>;
+}
+
+function BinFolderPicker({ controller, library, pickDirectory }: ModalProps) {
+  const state = useTc(controller);
+  const roots = library.getSnapshot().sources.filter(row => row.modelId === state.modelId &&
+    row.type === 'directory' && row.resourceKind === 'command_library' && row.exists);
+  const [sourceId, setSource] = useState('');
+  const [folder, setFolder] = useState('');
+  const [path, setPath] = useState('');
+  const [bind, setBind] = useState(false);
+  const [rows, setRows] = useState<string[]>();
+  const [error, setError] = useState('');
+  const [limit, setLimit] = useState(100);
+  const source = roots.find(row => row.id === sourceId);
+  const navigate = (id = '', next = '') => {
+    setSource(id); setFolder(next); setPath(''); setRows(undefined); setError(''); setLimit(100);
+  };
+  useEffect(() => {
+    if (!sourceId) return;
+    const request = new AbortController();
+    void controller.request('bin_folders', { sourceId, folder }, state.modelId, request.signal).then(result => {
+      if (request.signal.aborted) return;
+      setRows(result.children);
+      setPath(result.path);
+    }).catch(reason => { if (!request.signal.aborted) setError(String(reason)); });
+    return () => request.abort();
+  }, [controller, sourceId, folder, state.modelId]);
+  const parts = folder ? folder.split('/') : [];
+  const load = () => void controller.work('加载 BIN 目录', async modelId => {
+    const target = await controller.request('resolve_path', { path }, modelId);
+    if (!target.resourceId || target.type !== 'directory') throw Error('请选择当前型号登记的指令库目录或其中的子目录。');
+    const result = await controller.api('tc.bin.workset.openDirectory', { resourceId: target.resourceId }, modelId);
+    const folder = String(target.path).replaceAll('\\', '/');
+    const count = Number(result.openedCount);
+    controller.patch({ modal: null, catalogFilter: undefined, presetFolder: undefined,
+      notice: count ? '已加载目录中的 ' + count + ' 条指令。' : '该目录中没有可加载的 BIN。' }, modelId);
+    controller.catalogChanged(modelId);
+    if (bind && count && controller.getSnapshot().modelId === modelId)
+      controller.patch({ modal: { kind: 'bin-batch-interface', folder } }, modelId);
+  });
+  const browse = async () => {
+    try {
+      const picked = await pickDirectory();
+      if (picked) { navigate(); setPath(picked); }
+    } catch (reason) { setError(String(reason)); }
+  };
+  const disabled = !!state.busy;
+  return <Frame controller={controller} title="加载 BIN 目录" wide footer={<>
+    <label className="vtc-load-bind"><input type="checkbox" checked={bind} disabled={disabled}
+      onChange={event => setBind(event.target.checked)}/>加载后批量设置接口</label>
+    <Cancel controller={controller}/>
+    <button className="vtc-primary" disabled={disabled || !path.trim()} onClick={load}>加载此目录及子目录</button>
+  </>}>
+    <label>已登记资源路径<div className="vtc-path-input">
+      <input aria-label="遥控资源本地路径" value={path} disabled={disabled} placeholder="选择登记目录或其子目录"
+        onChange={event => { navigate(); setPath(event.target.value); }}/>
+      <button disabled={disabled} onClick={() => void browse()}>选择目录…</button>
+    </div></label>
+    <nav className="vtc-load-path" aria-label="指令库目录层级">
+      <button disabled={disabled || !source} onClick={() => navigate()}>全部指令库</button>
+      {source && [source.displayName || source.absolutePath, ...parts].map((name, i) =>
+        <React.Fragment key={i}>/<button title={name} disabled={disabled || i === parts.length}
+          onClick={() => navigate(source.id, parts.slice(0, i).join('/'))}>{name}</button></React.Fragment>)}
+    </nav>
+    <div className="vtc-candidate-list vtc-load-directories" key={sourceId + '/' + folder}>
+      {error ? <p role="alert">{error}</p> : !source ? roots.length ? roots.map(root =>
+        <button key={root.id} title={root.absolutePath} disabled={disabled} onClick={() => navigate(root.id)}>
+          <strong>{root.displayName || root.absolutePath}</strong><small>{root.absolutePath}</small><span>›</span>
+        </button>) : <p>暂无已登记的指令库，请先在型号库设置资料用途。</p>
+        : !rows ? <p>正在读取子目录…</p> : !rows.length ? <p>已到最下层，可直接加载当前目录。</p>
+        : rows.slice(0, limit).map(name => <button key={name} title={name} disabled={disabled}
+            onClick={() => navigate(source.id, [...parts, name].join('/'))}><strong>{name}</strong><span>›</span></button>)}
+      {rows && rows.length > limit && <button disabled={disabled} onClick={() => setLimit(limit + 100)}>更多目录（{limit} / {rows.length}）</button>}
+    </div>
   </Frame>;
 }

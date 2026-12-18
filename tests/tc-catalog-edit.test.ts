@@ -87,3 +87,42 @@ test('failed save retains the draft, can clear the default without changing sour
   assert.equal(c.getSnapshot().catalogRevision, 0);
   assert.match(c.getSnapshot().error, /RESOURCE_CHANGED/);
 });
+
+test('ordinary BINs inherit control defaults without copying them into the command', () => {
+  const raw = { ...original, node: '', isB: false };
+  const defaults = { function_id: 111, interface_id: 222, unit_id: 0 };
+  const control = { ...route, standardEnvelope: 'sunwise_control', controlNode: 'VXWORK',
+    wrapStandard: true, controlSplit994: true };
+  const edit: CatalogEdit = { original: raw, model: 'm', routes: [control], saved() {} };
+  const picked = { ...raw, defaultInterfaceId: 'i' };
+  const missing = catalogDraft(edit, picked);
+  assert.deepEqual(missing.options, [control]);
+  assert.match(missing.issue, /未配置默认参数/);
+  const inherited = catalogDraft(edit, picked, [{ ...control, controlDefaults: defaults }]);
+  assert.equal(inherited.issue, '');
+  assert.equal(inherited.control, undefined);
+  assert.equal(inherited.controlChanged, false);
+  assert.equal(catalogDraft(edit, { ...picked, control: { function_id: '0', interface_id: '1', unit_id: '2' } }).issue, '');
+  const full = { ...raw, payloadSemantics: 'full_datagram' };
+  assert.deepEqual(catalogDraft({ ...edit, original: full }, full).options, []);
+  assert.deepEqual(catalogDraft(edit, picked, [{ ...control, controlNode: 'bad' }]).options, []);
+  assert.equal(catalogDraft(edit, picked, [{ ...route, standardEnvelope: 'zlq_eb90', wrapStandard: true }]).issue, '');
+  assert.equal(resourceMenuItems('bin-file').find(item => item.id === 'bin-settings')?.label, '指令属性…');
+});
+
+test('a missing main-control binding never reaches a save request', async t => {
+  const raw = { ...original, node: '', isB: false };
+  const c = new TelecommandController({ getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} } as any,
+    async (_op, args) => {
+      assert.equal(args.action, 'open');
+      return { status: 'OK', ...raw };
+    });
+  t.after(() => c.dispose());
+  await openCatalogEdit(c, 'm', 'bin', [{ ...route, standardEnvelope: 'sunwise_control', controlNode: 'VXWORK',
+    wrapStandard: true, controlSplit994: true }], () => assert.fail());
+  const modal = c.getSnapshot().modal!;
+  await saveCatalogEdit(c, modal.edit, { ...raw, defaultInterfaceId: 'i' });
+  assert.equal(c.getSnapshot().modal, modal);
+  assert.equal(c.getSnapshot().catalogRevision, 0);
+  assert.equal(c.getSnapshot().error, '');
+});

@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
-import { CommandControl } from './command-control.js';
+import { CommandControl, controlDraft } from './command-control.js';
 import { bDestinations, catalogDraft, saveCatalogEdit, type CatalogEdit, type CatalogValues } from './catalog-edit.js';
 import { ProtocolRoutes } from './protocol-interface.js';
 import { useTc } from './components.js';
@@ -36,6 +36,9 @@ export function CatalogEditDialog({ controller, edit }: { controller: Telecomman
     setValues(old => ({ ...old, ...patch }));
   };
   const { hex, options, dirty, issue, selected } = catalogDraft(edit, values, routes);
+  const mainControl = selected?.standardEnvelope === 'sunwise_control';
+  const showControl = original.targetType === 'standard' && original.payloadSemantics === 'command_payload' &&
+    (mainControl || !selected || !!values.control || !!original.inherited);
   const busy = !!state.busy;
   const close = () => { if (!busy) controller.patch({ modal: null, error: '' }, edit.model); };
   const label = original.isB ? 'B 令原码' : original.payloadSemantics === 'full_datagram' ? '完整报文' : '指令码字';
@@ -52,9 +55,6 @@ export function CatalogEditDialog({ controller, edit }: { controller: Telecomman
       <small>{hex.length / 2} B</small>}</span>
       <textarea aria-label={label + '（HEX）'} disabled={busy} spellCheck={false} rows={4}
         value={values.hex} onChange={e => update({ hex: e.target.value })}/></label>
-    {original.targetType === 'standard' && original.payloadSemantics === 'command_payload' &&
-      <CommandControl draft={values.control} inherited={original.inherited} disabled={busy}
-        change={control => update({ control })}/>}
     <div className="vtc-form-grid">
       {original.isB && <label>发送方向<select disabled={busy} value={values.node}
         onChange={e => update({ node: e.target.value })}>
@@ -73,6 +73,12 @@ export function CatalogEditDialog({ controller, edit }: { controller: Telecomman
     </div>
     {!routes.length && available.loadError && <div className="vtc-warning">读取接口失败，请关闭后刷新指令库。</div>}
     {selected && <div className="vtc-help">{selected.mode === 'simulation' ? '仿真' : '真实设备'} · {selected.host}:{selected.port}</div>}
+    {showControl && <div className="vtc-command-control">
+      <CommandControl draft={values.control} inherited={original.inherited} disabled={busy}
+        defaults={mainControl ? controlDraft(selected.controlDefaults) : undefined}
+        change={control => update({ control })}/>
+      {selected && !mainControl && values.control && <div className="vtc-help">所选接口不使用主控参数。</div>}
+    </div>}
     {original.isB && selected?.controlNode && selected.controlNode !== values.node &&
       <div className="vtc-warning">默认接口节点与发送方向不同，发送时按所选接口封装。</div>}
     {issue && <div className="vtc-form-error" role="alert">{issue}</div>}

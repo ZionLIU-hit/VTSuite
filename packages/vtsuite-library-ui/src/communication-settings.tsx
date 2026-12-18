@@ -25,7 +25,7 @@ const envelopeNames = {
   raw: '直发（不加封装）',
   complete: '仅限完整报文（直发）',
   eb65: '标准前缀',
-  zlq_eb90: 'ZLQ 主控 · EB90',
+  zlq_eb90: 'ZLQ 主控 · EB90（闭环注入）',
   sunwise_control: '主控专用封装 · VX',
   dms_eb90: 'DMS 注入 · EB90',
 } as const;

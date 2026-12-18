@@ -1,6 +1,7 @@
 import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useState, useRef } from 'react';
 import { openCatalogEdit } from './catalog-edit.js';
+import { ProtocolRoutes } from './protocol-interface.js';
 import { CatalogTable } from './catalog-view.js';
 import type { TcState, TelecommandController } from './controller.js';
 import type { useSendRoutes } from './pending-panel.js';
@@ -137,7 +138,12 @@ export function BinCatalog({ controller, state, interfaces }: {
         onClick={() => controller.patch({error:'', modal:{ kind:'route-defaults', assignment:{
           modelId:id, groups:page.routeGroups ?? [], routes:interfaces.routes, preferences:interfaces.preferences,
           interfaceRevision:interfaces.interfaceRevision, applyPreferences:interfaces.applyPreferences,
-        }}})}>分配接口</button>}
+        }}})}>分组分配</button>}
+      {(!!picks.length || (!!folder && !query.trim())) && <button disabled={blocked || state.binSettingsDirty}
+        title={picks.length ? '仅设置已勾选的指令' : '设置本目录及子目录中已加载的指令'}
+        onClick={() => controller.patch({ error: '', modal: { kind: 'bin-batch-interface',
+          ...(picks.length ? { resourceIds: picks } : { folder }) } }, id)}>
+        批量设置接口{picks.length ? ' (' + picks.length + ')' : '…'}</button>}
       <button disabled={pending || !!state.busy} onClick={() => { interfaces?.refresh(); controller.catalogChanged(id); }}>刷新</button>
     </>}
     notices={<>
@@ -277,6 +283,18 @@ export function BinSettings({ controller }: { controller: TelecommandController 
   };
   const indexed = !!original.vtcNode;
   const changed = review && original.catalogHash && original.catalogHash !== review.hash;
+  const interfaces = React.useContext(ProtocolRoutes);
+  const { route, rule } = binRoute(routeOptions(interfaces.routes, meta.targetType ?? 'standard'),
+    interfaces.preferences?.rules ?? [], meta);
+  const routeName = interfaces.loadError ? '接口读取失败'
+    : !interfaces.interfaceRevision && !interfaces.routes.length ? '读取接口中…'
+    : route ? routeLabel(route, meta.payloadSemantics) + (meta.defaultInterfaceId ? '' : rule ? '（分组）' : '（自动）')
+    : rule ? '默认接口不可用，需重选' : '按发送管理分配';
+  const editCommand = () => {
+    if (state.busy || state.binSettingsDirty || !review || changed || state.page !== 'catalog') return;
+    close();
+    void openCatalogEdit(controller, id, resourceId, interfaces.routes, () => interfaces.choose?.(resourceId, ''));
+  };
   return <Frame title="指令属性" controller={controller} onClose={close} className="vtc-catalog-settings" footer={<>
     <button disabled={!!state.busy} onClick={close}>{indexed ? '关闭' : '取消'}</button>
     {!indexed && <button className="vtc-primary" disabled={!review || !!state.busy || (!state.binSettingsDirty && !changed)} onClick={save}>保存设置</button>}
@@ -296,9 +314,15 @@ export function BinSettings({ controller }: { controller: TelecommandController 
     <label>指令名称<input value={meta.commandName ?? ''} maxLength={160} placeholder={state.binInfo?.file?.name} onChange={e => update({ commandName: e.target.value })}/></label>
     <label>标签<input value={meta.category ?? ''} maxLength={64} list="vtc-bin-groups" placeholder="可选，用于搜索" onChange={e => update({ category: e.target.value })}/></label>
     <datalist id="vtc-bin-groups">{Array.from(new Set<string>(state.modal?.categories ?? [])).filter(Boolean).map(name => <option key={name} value={name}/>)}</datalist>
-    <label>发送目标<select aria-label="BIN 发送目标" value={meta.targetType ?? 'standard'} onChange={e => update({ targetType: e.target.value })}><option value="standard">标准接口</option><option value="dynamics">动力学接口</option></select></label>
+    <label>指令类别<select aria-label="BIN 指令类别" value={meta.targetType ?? 'standard'} onChange={e => update({ targetType: e.target.value })}><option value="standard">标准指令</option><option value="dynamics">动力学指令</option></select></label>
     <label>内容语义<select aria-label="BIN 内容语义" value={meta.payloadSemantics ?? 'unknown'} onChange={e => update({ payloadSemantics: e.target.value })}><option value="command_payload">指令内容（按接口封装）</option><option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option></select></label>
     </fieldset>}
+    <div className="vtc-bin-route">
+      默认发送接口<span title={route ? routeName + ' · ' + route.host + ':' + route.port : routeName}>{routeName}</span>
+      {state.page === 'catalog' && !meta.sceneFrame && !invalidBinding(meta) &&
+        <button type="button" onClick={editCommand} disabled={!!state.busy || state.binSettingsDirty || !review || !!changed}
+          title={state.binSettingsDirty ? '请先保存指令属性' : '修改名称、码字、默认发送接口及主控参数'}>编辑指令…</button>}
+    </div>
     {changed && <p className="vtc-form-error">原文件内容已变化，保存后将绑定当前校验结果。</p>}
     {error && <p role="alert">{error}</p>}
     <div className="vtc-bin-source"><span title={review?.hash}>{review ? 'SHA-256 ' + review.hash.slice(0, 8) + '… · ' + review.length + ' 字节' : error ? '无法校验' : '正在核对文件…'}</span>

@@ -82,7 +82,7 @@ export function routeLabel(route: PendingRoute, semantics: unknown) {
   const name = route.interfaceName || (route.targetType === 'standard' ? '标准' : '动力学');
   const format = semantics === 'full_datagram' || !route.wrapStandard ? '直发'
     : route.standardEnvelope === 'sunwise_control' ? '主控 ' + route.controlNode
-    : route.standardEnvelope === 'zlq_eb90' ? 'ZLQ'
+    : route.standardEnvelope === 'zlq_eb90' ? 'ZLQ 闭环注入'
     : route.standardEnvelope === 'dms_eb90' ? 'DMS' : '标准封装';
   return (route.enabled ? '' : '停用 · ') + name + ' · ' + format;
 }

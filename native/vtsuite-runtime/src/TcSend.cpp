@@ -287,15 +287,20 @@ static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& ta
   wrapped[offset] = char(length >> 24); wrapped[offset + 1] = char(length >> 16); wrapped[offset + 2] = char(length >> 8); wrapped[offset + 3] = char(length);
   wrapped.append(char(sum >> 8)); wrapped.append(char(sum)); return {wrapped};
 }
-void TcService::validateEditInterface(const QString& model, const QJsonObject& meta, const QByteArray& bytes,
-                                      const QString& id, const QString& revision) const {
+QByteArrayList TcService::validateEditInterface(const QString& model, const QJsonObject& meta, const QByteArray& bytes,
+                                      const QString& id, const QString& revision, bool injection) const {
   const auto target = meta.value("targetType").toString();
   const auto config = endpoint(getState(model,"interfaces"), target, id == target ? QString() : id);
   require(config.value("enabled").toBool() && !revision.isEmpty() && config.value("revision") == revision,
           "INTERFACE_CHANGED", "默认接口已停用或发生变化，请重新选择。");
+  if (injection)
+    require(target == "standard" && config.value("wrapStandard").toBool()
+            && standardEnvelope(config) == "zlq_eb90" && meta.value("payloadSemantics") == "command_payload",
+            "INTERFACE_CHANGED", "闭环注入需要启用 ZLQ EB90 封装的标准接口。");
   const auto frames = wireDatagrams(bytes, target, meta.value("payloadSemantics").toString(), config, meta);
   const int limit = QHostAddress(config.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
   for (const auto& frame : frames) require(frame.size() <= limit, "DATAGRAM_TOO_LARGE", "封装后超出接口数据报长度限制。");
+  return frames;
 }
 
 QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {

@@ -16,7 +16,7 @@ import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
 import { protocolSelection } from './protocol-selection.js';
 import { checkSendOwner, checkTestingReader } from './send-owner.js';
 import { storeSplitRange } from './zlq-split-store.js';
-import { prepareBinDirectory } from './bin-directory.js';
+import { listBinFolders, prepareBinDirectory } from './bin-directory.js';
 import { injectionFormats } from './injection-format-store.js';
 import { SceneStore } from './scene-store.js';
 import { VtcCatalogStore } from './vtc-catalog-store.js';
@@ -69,7 +69,7 @@ export class TelecommandGateway extends TypertRemoteService {
       }
       if (operation === 'catalog_edit') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
-        if (args.action !== 'open' && args.action !== 'save') throw new RuntimeFailure('INVALID_ARGUMENT','无效的指令编辑操作。');
+        if (args.action !== 'open' && args.action !== 'save' && args.action !== 'routePreview' && args.action !== 'routeApply') throw new RuntimeFailure('INVALID_ARGUMENT','无效的指令编辑操作。');
         return service.editCatalogForOperator(args.action, scope, args, signal);
       }
       if (operation === 'vtc_catalog') {
@@ -113,6 +113,8 @@ export class TelecommandGateway extends TypertRemoteService {
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '请手动填写路径，或启用型号工作台的原生路径选择能力。');
         return await picker.request('pick_file', {}, signal);
       }
+      if (operation === 'bin_folders')
+        return await listBinFolders(scope, String(args.sourceId ?? ''), String(args.folder ?? ''), signal);
       if (operation === 'protocol_folders')
         return await listProtocolFolders(scope, String(args.sourceId ?? ''), String(args.folder ?? ''), signal);
       if (operation === 'create_model_protocol') {

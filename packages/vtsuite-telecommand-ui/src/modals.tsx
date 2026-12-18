@@ -1,3 +1,4 @@
+import { BinBatchInterface } from './bin-batch-interface.js';
 import { RouteDefaultsDialog } from './route-defaults-dialog.js';
 import { CatalogEditDialog } from './catalog-edit-dialog.js';
 import { BinSettings } from './bin-catalog.js';
@@ -15,6 +16,8 @@ import { XlsxProtocolModal } from './xlsx-protocol-modal.js';
 import { SaveBinModal } from './save-bin-modal.js';
 export function Modals(props: Props) {
   const state = useTc(props.controller), modal = state.modal; if (!modal) return null;
+  if (modal.kind === 'bin-batch-interface') return <BinBatchInterface key={state.modelId} controller={props.controller}
+    folder={modal.folder} resourceIds={modal.resourceIds}/>;
   if (modal.kind === 'route-defaults') return <RouteDefaultsDialog key={state.modelId} controller={props.controller} assignment={modal.assignment}/>;
   if (modal.kind === 'pending-transfer') return null;
   if (modal.kind === 'injection-formats') return <InjectionFormats key={JSON.stringify([state.modelId,state.protocolDraft?.resourceId,state.commandId])} controller={props.controller}/>;
