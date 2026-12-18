@@ -1,10 +1,11 @@
+import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
 import { SaxesParser } from 'saxes';
 import { asJson, makeSpecification, makeStep, withSteps, type Json, type Specification, type Step } from './model.js';
 import { initialCommandRoute, type CommandRead } from './command-options.js';
 
 type Fields = Record<string,string>;
 type Node = { attr: Fields; bean: string; fields: Fields; issue: string; count: number };
-type Binding = { id: string; code: string; vtcNode: string; defaultInterfaceId?: string };
+type Binding = { id: string; code: string; vtcNode: string; targetType?: string; defaultInterfaceId?: string };
 export type SequenceCatalog = Map<string, Binding[]>;
 export type SequenceRow = { index: string; type: string; name: string; timing: string; issue: string; candidates: string; code: string; enabled: boolean };
 export type SequencePreview = { rows: SequenceRow[]; draft: Specification; notice: string };
@@ -29,7 +30,8 @@ export async function sequenceCatalog(read: CommandRead, signal?: AbortSignal) {
       const id = key(String(ctrl.node),ctrl.function_id,ctrl.interface_id,ctrl.unit_id,meta.catalogHash);
       const candidates = catalog.get(id) ?? [];
       if (!candidates.some(x=>x.id===row.resourceId)) candidates.push({ id:row.resourceId,
-        vtcNode: String(ctrl.node), defaultInterfaceId: typeof meta.defaultInterfaceId === 'string' ? meta.defaultInterfaceId : undefined,
+        vtcNode: String(ctrl.node), ...(typeof meta.targetType === 'string' && { targetType: meta.targetType }),
+        defaultInterfaceId: typeof meta.defaultInterfaceId === 'string' ? meta.defaultInterfaceId : undefined,
         code:String(meta.commandCode || meta.sourceCommandId || meta.commandName || row.resourceId) });
       catalog.set(id,candidates);
     }
@@ -125,7 +127,7 @@ async function identity(n:Node) {
 }
 
 export async function previewSequence(file:File, model:string, name:string, read?:CommandRead, progress?:(percent:number)=>void,
-    signal?:AbortSignal, interfaces?:Json[]):Promise<SequencePreview> {
+    signal?:AbortSignal, interfaces?:Json[], rules?:RouteRule[]):Promise<SequencePreview> {
   const nodes = await parse(file,progress,signal);
   let catalog:SequenceCatalog = new Map(), notice='';
   if (read) {
@@ -163,7 +165,7 @@ export async function previewSequence(file:File, model:string, name:string, read
       // An empty BIN reference blocks preflight. A matched main-control BIN
       // remains subject to VtcBinPolicy. Never invent an executable fallback.
       step.payload={dispatch_mode:'FIXED',command_source:'bin',bin_resource_id:binding?.id??'',
-        ...initialCommandRoute(binding ?? {}, interfaces)};
+        ...(binding ? initialCommandRoute(binding, interfaces, rules) : { interface_id:'' })};
     }
     steps.push(step);
   }

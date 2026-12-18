@@ -1,0 +1,9 @@
+.vtc-hex-bytes{display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px;min-width:0;font:13px/24px Consolas,'Cascadia Mono',monospace}
+.vtc-byte{display:inline-block;flex:none;white-space:nowrap;text-align:center;border-radius:3px;padding:0 3px;color:var(--tc-text)}
+.vtc-byte.field-0{background:color-mix(in srgb,var(--tc-accent) 15%,var(--tc-bg))}
+.vtc-byte.field-1{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#198459) 16%,var(--tc-bg))}
+.vtc-byte.field-2{background:var(--dsw-alias-state-warn-tertiary,color-mix(in srgb,#eaa820 19%,var(--tc-bg)))}
+.vtc-byte.field-3{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#cf3d50) 11%,var(--tc-bg))}
+.vtc-byte.field-4{background:var(--tc-layer2)}
+.vtc-byte.field-5{background:color-mix(in srgb,var(--tc-accent) 7%,var(--tc-layer2))}
+.vtc-byte.is-highlighted{outline:1px solid var(--tc-accent);background:color-mix(in srgb,var(--tc-accent) 25%,var(--tc-bg))}

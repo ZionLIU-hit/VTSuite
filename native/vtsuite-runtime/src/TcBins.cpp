@@ -686,7 +686,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
         const auto meta = withVtcPolicy(path, fresh.isEmpty() ? saved : mergedBinding(saved, fresh));
         QJsonObject fields;
         for (const auto key : {"commandName", "commandCode", "category", "vtcNode", "targetType",
-                               "defaultInterfaceId", "specialKind", "enabled"})
+                               "defaultInterfaceId", "specialKind", "enabled", "payloadSemantics", "vtcControl", "vtcControlOverride"})
           if (meta.contains(key)) fields.insert(key, meta.value(key));
         QJsonObject item{{"resourceId", id}, {"path", path}, {"name", row.value("name")},
                          {"state", "OPENED"}, {"metadata", fields}};

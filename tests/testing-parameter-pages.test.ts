@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FixedValue, parameterIndex, parameterPage } from '../packages/vtsuite-testing-ui/src/parameter-pages.js';
-import { initialCommandRoute, loadCommandFiles, loadCommands } from '../packages/vtsuite-testing-ui/src/command-options.js';
+import { inheritDraftRoutes, initialCommandRoute, loadCommandFiles, loadCommands } from '../packages/vtsuite-testing-ui/src/command-options.js';
 import { commandStep } from '../packages/vtsuite-testing-ui/src/command-shelf.js';
 import { StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
-import { makeStep } from '../packages/vtsuite-testing-ui/src/model.js';
+import { makeSpecification, makeStep } from '../packages/vtsuite-testing-ui/src/model.js';
 
 const fixed = { name: '保留', input_mode: 'fixed', input_type: 'hex', fixed_value: '00'.repeat(1380) };
 const fields = [fixed, { name: '场景编号', metadata: { xlsx_initial_value: 3 } },
@@ -95,4 +95,71 @@ test('legacy drafts display only their original alias without mutating the old p
   assert.match(render('dynamics',{interface_id:'removed'}), /removed（不可用）/);
   assert.doesNotMatch(render('dynamics',{interface_id:''}), /selected="">原工位/);
   assert.doesNotMatch(render('standard'), /标准通道|动力学通道/);
+});
+
+test('authoring uses command, group, then indexed node defaults without silently replacing stale IDs', async () => {
+  const indexed = { interfaceId:'auto', interfaceName:'主控', revision:'r', enabled:true, targetType:'standard',
+    controlNode:'VXWORKBB', wrapStandard:true, standardEnvelope:'sunwise_control' };
+  const overrides = { ...indexed, interfaceId:'override', interfaceName:'备用', controlNode:'VXWORK' };
+  const rules = [{node:'VXWORKBB', targetType:'standard', payloadSemantics:'command_payload', interfaceId:'override'}] as const;
+  const row = { vtcNode:'VXWORKBB' };
+  const interfaces = [indexed, overrides];
+  assert.equal(initialCommandRoute(row, interfaces, [...rules]).interface_id, 'override');
+  assert.equal(initialCommandRoute({...row, defaultInterfaceId:'auto'}, interfaces, [...rules]).interface_id, 'auto');
+  assert.equal(initialCommandRoute(row, [indexed], [...rules]).interface_id, 'override');
+  assert.equal(initialCommandRoute(row, [indexed, {...overrides, enabled:false}], [...rules]).interface_id, 'override');
+  const raw = [{...rules[0],node:''}];
+  assert.equal(initialCommandRoute({}, interfaces, raw, 'protocol').interface_id, '');
+  assert.equal(initialCommandRoute({}, interfaces, raw, 'bin').interface_id, 'override');
+  const files = await loadCommandFiles(async method => method === 'tc.bin.list'
+    ? { items:[{ resourceId:'bin', name:'demo', metadata:{vtcControl:{function_id:1},payloadSemantics:'command_payload'} }] }
+    : { protocols:[] });
+  const step = commandStep({kind:'bin',modelId:'m',name:'demo',resourceId:'bin'}, {
+    ...files,interfaces,routeRules:[{...rules[0],node:'',hasControl:true}]
+  },[]);
+  assert.equal(step.payload?.interface_id, 'override');
+});
+
+test('repairing unassigned drafts fills BINs and branch protocol references once, preserving unavailable and legacy routes', () => {
+  const unassigned = {command_source:'bin',bin_resource_id:'b',interface_id:''};
+  const branches = [{branch_id:'one',payload:{command_source:'protocol_command',command_id:'C',protocol_resource_id:'p',interface_id:''}},
+    {branch_id:'two',payload:{...unassigned,interface_id:'manual'}}];
+  const steps = [
+    {...makeStep('COMMAND'),payload:unassigned},
+    {...makeStep('CONDITIONAL_SINGLE'),payload:{conditional_branches:branches}},
+    {...makeStep('COMMAND'),payload:{...unassigned,interface_id:'missing'}},
+    {...makeStep('COMMAND'),payload:{...unassigned,interface_id:undefined,target_type:'dynamics'}},
+    {...makeStep('COMMAND'),payload:{...unassigned,bin_resource_id:'unloaded'}},
+  ];
+  const spec = {...makeSpecification('m'),steps};
+  const resources = { interfaces:[{interfaceId:'b-route',interfaceName:'BIN 设备'},{interfaceId:'c-route',interfaceName:'协议设备'}],
+    bins:[{id:'b',label:'示例',defaultInterfaceId:'b-route'}],
+    catalog:{rows:[
+      {id:'C',label:'同名',protocolResourceId:'other',defaultInterfaceId:'other'},
+      {id:'C',label:'示例',protocolResourceId:'p',defaultInterfaceId:'c-route'},
+    ]} };
+  assert.equal(inheritDraftRoutes(spec,{...resources,interfaces:undefined}),spec);
+  const reviewed = {...spec,review_status:'PENDING_REVIEW'};
+  assert.equal(inheritDraftRoutes(reviewed,resources),reviewed);
+  const changed = inheritDraftRoutes(spec,resources);
+  assert.equal(unassigned.interface_id,'');
+  assert.equal(changed.steps[0].payload?.interface_id,'b-route');
+  assert.equal(changed.steps[0].payload?.interface_name,'BIN 设备');
+  assert.equal(changed.steps[1].payload?.conditional_branches?.[0].payload?.interface_id,'c-route');
+  assert.equal(changed.steps[1].payload?.conditional_branches?.[1],branches[1]);
+  for (let i=2; i<steps.length; ++i) assert.equal(changed.steps[i],steps[i]);
+  assert.equal(inheritDraftRoutes(changed,resources),changed);
+});
+
+test('a step shows only the envelopes on its selected endpoint while keeping all destinations', () => {
+  const route = { enabled:true,revision:'1',host:'127.0.0.1',port:5001 };
+  const resources = {protocols:[],bins:[],firmware:[],interfaces:[
+    {...route,endpointId:'a',endpointName:'设备 A',envelopeId:'old',envelopeName:'封装 A',interfaceId:'first'},
+    {...route,endpointId:'b',endpointName:'设备 B',envelopeId:'one',envelopeName:'封装 B1',interfaceId:'second'},
+    {...route,endpointId:'b',endpointName:'设备 B',envelopeId:'two',envelopeName:'封装 B2',interfaceId:'third'},
+  ]};
+  const step = {...makeStep('COMMAND'),payload:{interface_id:'second'}};
+  const html = renderToStaticMarkup(React.createElement(StepEditor,{step,resources,definitions:[],update(){}}));
+  assert.match(html,/设备 A.*设备 B.*封装 B1.*封装 B2/s);
+  assert.doesNotMatch(html,/封装 A/);
 });

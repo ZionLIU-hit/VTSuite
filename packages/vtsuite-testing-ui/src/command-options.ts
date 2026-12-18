@@ -1,8 +1,10 @@
-import { catalogRoute, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
+import { binRoute, type RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
+import type { PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
 import { resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
-import type { Json, Payload } from './model.js';
+import type { EditorResources } from './step-editor.js';
+import type { Json, Payload, Specification } from './model.js';
 
 const lists = {
   'tc.protocol.list': { rows: 'protocols', limit: 500 },
@@ -27,21 +29,69 @@ export function commandStepName(row: CommandOption, bin: boolean) {
   return name || row.label;
 }
 
-// Apply once, on explicit insertion. A missing named endpoint stays selected
-// as unavailable instead of silently falling back to a built-in channel.
-export function initialCommandRoute(source: Pick<CommandOption, 'defaultInterfaceId' | 'targetType' | 'vtcNode'>,
-    interfaces?: Json[]): Pick<Payload, 'target_type' | 'interface_id' | 'interface_name'> {
+type RouteSource = Pick<CommandOption, 'defaultInterfaceId' | 'targetType' | 'vtcNode' | 'payloadSemantics' | 'hasControl'>;
+
+// Share the TC assignment order: command > content group > indexed node.
+// A stale explicit ID must stay visible and block review instead of retargeting.
+export function initialCommandRoute(source: RouteSource, interfaces?: Json[], rules: RouteRule[] = [],
+    kind: 'bin' | 'protocol' = 'bin'):
+    Pick<Payload, 'target_type' | 'interface_id' | 'interface_name'> {
   const routes = (interfaces ?? []) as unknown as PendingRoute[];
-  const id = source.defaultInterfaceId;
+  // The TC queue never applies a raw BIN group to an ordinary protocol.
+  const groups = kind === 'protocol' && !source.vtcNode ? [] : rules;
+  const { route: candidate, rule } = binRoute(routes, groups, { ...source, vtcControl: source.hasControl });
+  const id = rule?.interfaceId;
   const legacy = id === 'standard' || id === 'dynamics';
-  const route = id ? resolveBinding(routes, id) : catalogRoute(routes, undefined, source.vtcNode);
-  // Absence means an old draft may use its historical binding. An explicit
-  // empty ID means unassigned and must fail preflight until the user chooses.
+  const route = candidate ?? resolveBinding(routes, id);
   return {
     ...(source.targetType && { target_type: source.targetType }),
     interface_id: route?.interfaceId ?? (legacy ? '' : id ?? ''),
     ...(route?.interfaceName && { interface_name: route.interfaceName }),
   };
+}
+
+// Repair only explicitly unassigned draft rows, e.g. steps inserted before
+// interface loading completed. Missing IDs in old documents retain their legacy
+// destination. Never rewrite a selected endpoint, even if it is now disabled.
+export function inheritDraftRoutes(spec: Specification,
+    resources: Pick<EditorResources, 'interfaces' | 'bins' | 'catalog' | 'routeRules'>): Specification {
+  if (spec.review_status !== 'DRAFT' || !resources.interfaces) return spec;
+  let bins: Map<string, CommandOption> | undefined;
+  let commands: Map<string, CommandOption> | undefined;
+  function inherit(payload?: Payload) {
+    if (!payload || (payload.interface_id ?? payload.interfaceId) !== '' || payload.interfaceId ||
+        payload.interface_name || payload.interfaceName) return payload;
+    let row: CommandOption | undefined;
+    const bin = payload.command_source === 'bin' || payload.command_source === 'bin_artifact';
+    if (bin && payload.bin_resource_id) {
+      bins ??= new Map(resources.bins.map(item => [item.id, item]));
+      row = bins.get(payload.bin_resource_id);
+      if (row && payload.scene_frame) row = { ...row, payloadSemantics: 'full_datagram' };
+    } else if (!bin && payload.protocol_resource_id && payload.command_id) {
+      commands ??= new Map(resources.catalog?.rows.map(item => [JSON.stringify([item.protocolResourceId, item.id]), item]));
+      row = commands.get(JSON.stringify([payload.protocol_resource_id, payload.command_id]));
+    }
+    if (!row) return payload;
+    const binding = initialCommandRoute(row, resources.interfaces, resources.routeRules, bin ? 'bin' : 'protocol');
+    if (!binding.interface_id) return payload;
+    const { interfaceId, interfaceName, ...rest } = payload;
+    return { ...rest, ...binding };
+  }
+  const steps = spec.steps.map(step => {
+    if (step.step_kind === 'COMMAND') {
+      const payload = inherit(step.payload);
+      return payload === step.payload ? step : { ...step, payload };
+    }
+    const branches = step.payload?.conditional_branches;
+    if (step.step_kind !== 'CONDITIONAL_SINGLE' || !branches?.length) return step;
+    const next = branches.map(branch => {
+      const payload = inherit(branch.payload);
+      return payload === branch.payload ? branch : { ...branch, payload };
+    });
+    return next.every((branch, i) => branch === branches[i]) ? step
+      : { ...step, payload: { ...step.payload, conditional_branches: next } };
+  });
+  return steps.every((step, i) => step === spec.steps[i]) ? spec : { ...spec, steps };
 }
 
 // Only request summaries. In particular, do not open a BIN or load the fields of
@@ -88,7 +138,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
           ? { defaultInterfaceId: row.defaultInterfaceId.trim() } : {}),
         ...(category ? { category } : {}),
         ...(bin && typeof row.payloadSemantics === 'string' && { payloadSemantics: row.payloadSemantics }),
-        ...((row.vtcControl || row.vtcControlOverride) ? { hasControl: true } : {}),
+        ...((row.hasControl === true || row.vtcControl || row.vtcControlOverride) ? { hasControl: true } : {}),
         ...(typeof row.vtcNode === 'string' && row.vtcNode ? { vtcNode: row.vtcNode } : {}),
         ...(row.specialKind === 'parameter_injection' || row.specialKind === 'telemetry_replacement' ? { specialKind: row.specialKind } : {}),
         ...(typeof target === 'string' && target ? { targetType: target } : {}) });

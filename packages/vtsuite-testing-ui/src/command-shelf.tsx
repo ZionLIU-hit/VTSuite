@@ -84,17 +84,18 @@ export function useCommandCatalog(resources: EditorResources, active: boolean): 
 }
 
 // Only take the reference from the drag. Resolve names and targets from this model.
-export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'protocols' | 'bins' | 'interfaces'>,
+export function commandStep(item: CommandDrag, files: Pick<EditorResources, 'protocols' | 'bins' | 'interfaces' | 'routeRules'>,
     commands: CommandChoice[]): Step {
   const file = (item.kind === 'bin' ? files.bins : files.protocols).find(option => option.id === item.resourceId);
   if (!file) throw new Error('当前型号中找不到该文件，请刷新遥控资源。');
   const command = item.kind === 'command' ? commands.find(row => row.id === item.commandId) : undefined;
   if (item.kind === 'command' && !command) throw new Error('该协议中找不到所拖入的指令，请重新选择。');
-  return stepForResource(file, command, item.kind === 'bin', files.interfaces);
+  return stepForResource(file, command, item.kind === 'bin', files.interfaces, files.routeRules);
 }
 
-function stepForResource(file: CommandOption, command: CommandOption | undefined, bin: boolean, interfaces?: EditorResources['interfaces']): Step {
-  const payload: Payload = { dispatch_mode: 'FIXED', ...initialCommandRoute(command ?? file, interfaces) };
+function stepForResource(file: CommandOption, command: CommandOption | undefined, bin: boolean,
+    interfaces?: EditorResources['interfaces'], rules?: EditorResources['routeRules']): Step {
+  const payload: Payload = { dispatch_mode: 'FIXED', ...initialCommandRoute(command ?? file, interfaces, rules, bin ? 'bin' : 'protocol') };
   if (bin) {
     payload.command_source = 'bin';
     payload.bin_resource_id = file.id;
@@ -110,13 +111,14 @@ function stepForResource(file: CommandOption, command: CommandOption | undefined
 
 // Resolve the complete selection before updating the draft. List summaries already
 // carry default routes, so a batch needs no per-file reads or parameter requests.
-export function stepsFromChoices(items: PickerItem[], protocols: ResourceChoice[], interfaces?: EditorResources['interfaces']) {
+export function stepsFromChoices(items: PickerItem[], protocols: ResourceChoice[],
+    interfaces?: EditorResources['interfaces'], rules?: EditorResources['routeRules']) {
   const files = new Map(protocols.map(file => [file.id, file]));
   return items.map(item => {
-    if (item.kind === 'bin') return stepForResource(item.row, undefined, true, interfaces);
+    if (item.kind === 'bin') return stepForResource(item.row, undefined, true, interfaces, rules);
     const file = files.get(item.protocolResourceId ?? '');
     if (!file) throw new Error('协议已变化，请刷新后重新选择。');
-    return stepForResource(file, item.row, false, interfaces);
+    return stepForResource(file, item.row, false, interfaces, rules);
   });
 }
 

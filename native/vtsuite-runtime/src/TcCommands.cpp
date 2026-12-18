@@ -392,6 +392,7 @@ QJsonObject TcService::command(const QString& method, const QJsonObject& p, cons
       if (total++ >= offset && items.size() < limit) {
         auto summary = vtc::ProtocolService::summary(c);
         if (node.isString()) summary["vtcNode"] = node;
+        if (c.metadata.contains("sunwise_control")) summary["vtcControl"] = c.metadata.value("sunwise_control");
         const auto defaultId = c.metadata.value("default_interface_id").toString().trimmed();
         if (!defaultId.isEmpty()) summary["defaultInterfaceId"] = defaultId;
         items.append(summary);

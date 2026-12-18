@@ -1,3 +1,4 @@
+import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifications.js';
 import React, {useState} from 'react';
 import { Frame } from './modal-frame.js';
 import type { TelecommandController } from './controller.js';
@@ -25,6 +26,7 @@ export function RouteDefaultsDialog({controller, assignment}: {controller: Telec
       const result = await controller.library.call('communication.routeDefaults.save', {
         modelId, rules, interfaceRevision, expectedRevision: preferences.revision,
       });
+      notifyCommandChange(modelId, 'routes');
       assignment.applyPreferences({revision: String(result.revision), rules});
       controller.patch({modal:null, notice:'接口与封装分配已保存，单条选择及已加入的待发项保持不变。'}, modelId);
     } catch (e) { setError((e as Error).message); }

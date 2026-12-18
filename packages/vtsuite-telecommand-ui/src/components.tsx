@@ -1,3 +1,4 @@
+import { HexBytes } from './hex-bytes.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import { parseComposition, type CompositionProps } from './composition.js';
@@ -32,13 +33,7 @@ export function HexView({ result, stale = false, highlightedField, onNext, onFir
     <header><strong>源包 HEX</strong></header><div className="vtc-hex-scroll">—</div>
   </section>;
   const bytes = String(result.hex ?? '').split(/\s+/).filter(Boolean), offset = result.byteOffset ?? result.offset ?? 0, map = result.fieldMap ?? [];
-  const segmentAt = new Map<number, Record<string, any>>();
-  for (const segment of map) {
-    const start = Math.max(offset, Number(segment.offset ?? 0));
-    const end = Math.min(offset + bytes.length, Number(segment.offset ?? 0) + Number(segment.length ?? 0));
-    for (let index = start; index < end; index++) segmentAt.set(index, segment);
-  }
-  return <section className="vtc-hex" aria-label="实际编码 HEX"><header><strong>源包 HEX</strong><span>{result.totalBytes ?? result.length} 字节</span>{result.checksumKnown ? <span>{result.checksumValid ? '校验通过' : '校验未通过'}</span> : null}<div>{onCopy && <button onClick={() => onCopy(bytes.join(' '))}>{offset > 0 || result.nextOffset != null ? '复制本段 HEX' : '复制 HEX'}</button>}{offset > 0 && onFirst && <button onClick={onFirst}>回到开头</button>}{result.nextOffset != null && onNext && <button onClick={onNext}>下一段</button>}</div></header><div className="vtc-hex-scroll" aria-label={`${offset} 偏移开始的 HEX 字节`}><div className="vtc-hex-bytes">{bytes.map((byte, column) => { const index = offset + column, segment = segmentAt.get(index), rawFieldIndex = segment?.fieldIndex ?? segment?.field_index, fieldIndex = Number(rawFieldIndex); return <span key={index} className={'vtc-byte ' + (segment && Number.isFinite(fieldIndex) ? `field-${Math.abs(fieldIndex + 1) % 6}` : '') + (highlightedField !== undefined && fieldIndex === highlightedField ? ' is-highlighted' : '')} title={segment ? `${segment.name} · 偏移 ${segment.offset} · ${segment.length} 字节` : `偏移 ${index}`}>{byte}</span>; })}</div></div></section>;
+  return <section className="vtc-hex" aria-label="实际编码 HEX"><header><strong>源包 HEX</strong><span>{result.totalBytes ?? result.length} 字节</span>{result.checksumKnown ? <span>{result.checksumValid ? '校验通过' : '校验未通过'}</span> : null}<div>{onCopy && <button onClick={() => onCopy(bytes.join(' '))}>{offset > 0 || result.nextOffset != null ? '复制本段 HEX' : '复制 HEX'}</button>}{offset > 0 && onFirst && <button onClick={onFirst}>回到开头</button>}{result.nextOffset != null && onNext && <button onClick={onNext}>下一段</button>}</div></header><div className="vtc-hex-scroll" aria-label={`${offset} 偏移开始的 HEX 字节`}><HexBytes bytes={bytes} offset={offset} fields={map} highlightedField={highlightedField}/></div></section>;
 }
 
 export function CommandView({ controller, state }: { controller: TelecommandController; state: TcState }) {

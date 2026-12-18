@@ -1,3 +1,4 @@
+import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -182,18 +183,12 @@ function Parameters({ payload, commands, loader }: { payload: Payload; commands:
   </section>;
 }
 
-function reviewHex(hex?: string) {
-  return hex?.replace(/\s/g, '').replace(/(..)(?=.)/g, '$1 ');
-}
-
 export function ReviewBytes({ commands, multipleTargets }: { commands: FrozenCommand[]; multipleTargets: boolean }) {
   return <>{commands.map((command, index) => {
-    const wire = reviewHex(command.wire_hex), payload = reviewHex(command.command_payload_hex);
-    return <div key={index}>
+    return <div key={index + '-' + (command.wire_sha256 || command.payload_sha256 || '')}>
       {commands.length > 1 && <b>{command.command_id || '指令 ' + (index + 1)}</b>}
       {multipleTargets && <small>{targetLabel(command)}</small>}
-      <code>{wire || payload || '暂无字节'}</code>
-      {wire && payload && wire.toLowerCase() !== payload.toLowerCase() && <small>载荷 <code>{payload}</code></small>}
+      <ReviewHex command={command}/>
     </div>;
   })}</>;
 }
@@ -436,6 +431,7 @@ function VersionReview({
         {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
           : <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">
             <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{check && <th>预检</th>}</tr></thead>
+            <ReviewLayouts.Provider value={(release ?? check)?.review_layouts}>
             <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
               <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
                 expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
@@ -446,6 +442,7 @@ function VersionReview({
                 resources={resources} loader={loader} frozen={byStep.get(step.step_id)} issues={issues.get(index) ?? []}
                 checked={!!check} showTargets={true} onLocate={onLocate} busy={busy}/>
             )}</tbody>
+            </ReviewLayouts.Provider>
           </table></div>}
       </section>
     </div>

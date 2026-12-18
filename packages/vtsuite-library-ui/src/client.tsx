@@ -1,3 +1,4 @@
+import { notifyCommandChange } from './command-notifications.js';
 import { useSearchHighlight, ClearSearch } from './search-highlight.js';
 import { createWindowBridge } from './window-bridge-client.js';
 import { PanelOwnership, panelGroup } from './panel-ownership.js';
@@ -89,6 +90,7 @@ export class LibraryController {
   dispose() { clearTimeout(this.noticeTimer); this.listeners.clear(); }
   publishCommunicationRevision(modelId: string, settings: ModelCommunicationSettings) {
     if (!modelId || !settings.revision || this.state.communicationRevisionByModel[modelId] === settings.revision) return;
+    notifyCommandChange(modelId, 'routes');
     this.patch({ communicationRevisionByModel: { ...this.state.communicationRevisionByModel, [modelId]: settings.revision } });
   }
   readonly windows = new PanelOwnership(() => this.patch({}));

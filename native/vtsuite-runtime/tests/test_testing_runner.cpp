@@ -671,6 +671,13 @@ private slots:
       const auto compiled = frozen[i].toObject().value("compiled_commands").toArray();
       QCOMPARE(compiled.size(), 1);
       QCOMPARE(compiled.first().toObject().value("command_payload_hex").toString().toUpper(), expected);
+      const auto layouts = check.value("review_layouts").toObject();
+      const auto command = compiled.first().toObject();
+      QVERIFY(!command.contains("review_layout"));
+      const auto key = layouts.value("byCommand").toObject().value(command.value("physical_step_id").toString()).toString();
+      const auto map = layouts.value("maps").toObject().value(key).toObject();
+      QVERIFY(!map.value("field_map").toArray().isEmpty());
+      QCOMPARE(map.value("datagram_sizes").toArray().size(), command.value("datagram_count").toInt());
     }
     QCOMPARE(fixture.sentCount, 0);
   }
@@ -865,6 +872,9 @@ private slots:
     const auto review = call("test.publish.review", args);
     args["bindingMessage"] = review.value("bindingMessage");
     const auto published = call("test.publish.approve", fixture.signedArgs(args)).value("publication").toObject();
+    QVERIFY(check.value("review_layouts").isObject());
+    QCOMPARE(published.value("review_layouts"), check.value("review_layouts"));
+    QCOMPARE(published.value("frozen_steps"), check.value("frozen_steps"));
     const auto stem = published.value("bin_directory").toString();
     QVERIFY(!stem.isEmpty());
     QCOMPARE(drafts.entryList({"*.vtspec.json"}, QDir::Files), QStringList{stem + ".vtspec.json"});

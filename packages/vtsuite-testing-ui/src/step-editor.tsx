@@ -1,3 +1,4 @@
+import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
 import { RouteSelectors } from '../../vtsuite-telecommand-ui/src/route-selectors.js';
 import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
 import { availableBindings, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
@@ -20,7 +21,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
-export type EditorResources = { commandActions?: CommandActions; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { commandActions?: CommandActions; routeRules?: RouteRule[]; routeError?: string; loadingRoutes?: boolean; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -197,8 +198,9 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   const filteredCommands = useMemo(() =>
     (commands?.rows ?? []).filter(row => row.specialKind === specialKind), [commands?.rows, specialKind]);
   const sourceName = resources.protocols.find(row => row.id === protocol)?.label.replace(/\.json$/i, '');
-  const [description, setDescription] = useState<{ key: string; name: string; node?: string }>();
-  const name = description?.key === currentKey && description.name !== payload.command_id ? description.name : '';
+  const [description, setDescription] = useState<{ key: string; row: ResourceChoice }>();
+  const described = description?.key === currentKey ? description.row : undefined;
+  const name = described?.label !== payload.command_id ? described?.label : '';
   const fallback = currentKey ? [name, payload.command_id, sourceName, !commands?.loading && '已引用'].filter(Boolean).join(' · ') : '';
   const [browsing, setBrowsing] = useState(false);
   const toolbar = branch === undefined && resources.commandActions?.toolbar;
@@ -216,7 +218,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     if (selected) lastCommand.current = { key: currentKey, row: selected };
   }, [currentKey, selected]);
   const prior = source === 'bin' ? selectedBin : selected ??
-    (lastCommand.current?.key === currentKey ? lastCommand.current.row : undefined);
+    (lastCommand.current?.key === currentKey ? lastCommand.current.row : described);
   // Keep older, auto-generated titles in sync too. Never overwrite a custom title.
   const previous = prior && [prior.label, commandStepName(prior, source === 'bin')];
   type Replacement = { value: Payload; label?: string };
@@ -234,9 +236,15 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   const boundId = payload.interface_id ?? (typeof payload.interfaceId === 'string' ? payload.interfaceId : undefined);
   const legacy = payload.target_type ?? (typeof payload.targetType === 'string' ? payload.targetType : undefined);
   const boundName = payload.interface_name ?? (typeof payload.interfaceName === 'string' ? payload.interfaceName : undefined);
-  const routeFor = (row: ResourceChoice) => boundId
-    ? { target_type: row.targetType, interface_id: boundId, interface_name: boundName }
-    : initialCommandRoute(row, resources.interfaces);
+  const routeFor = (row: ResourceChoice) => {
+    // Replace the old resource's inherited default together with the resource.
+    // Explicit overrides, including unavailable ones, belong to this step.
+    const kind = source === 'bin' ? 'bin' : 'protocol';
+    const inherited = prior && initialCommandRoute(prior, resources.interfaces, resources.routeRules, kind);
+    return boundId && boundId !== inherited?.interface_id
+      ? { target_type: row.targetType, interface_id: boundId, interface_name: boundName }
+      : initialCommandRoute(row, resources.interfaces, resources.routeRules, kind);
+  };
   // When changing the resource remove stale route metadata, including
   // camelCase keys from imported drafts. Preserve the operator's named ID.
   const { interfaceId, interfaceName, targetType, interface_name, target_type, ...unchanged } = payload;
@@ -252,12 +260,12 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
           label });
       } else {
         replace({ command_source: 'bin', dispatch_mode: 'FIXED', bin_resource_id: row.id,
-          ...initialCommandRoute(row, resources.interfaces) }, label);
+          ...initialCommandRoute(row, resources.interfaces, resources.routeRules) }, label);
       }
       return;
     }
     if (source !== 'bin' && item.key === currentKey) return;
-    const route = source === 'bin' ? initialCommandRoute(row, resources.interfaces) : routeFor(row);
+    const route = source === 'bin' ? initialCommandRoute(row, resources.interfaces, resources.routeRules, 'protocol') : routeFor(row);
     const binding = { protocol_resource_id: item.protocolResourceId, command_id: row.id, ...route };
     if (memory && !row.specialKind) replace({ ...unchanged, ...binding, header_parameters: {} });
     else replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
@@ -301,9 +309,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       assignParameters({ ...parameters, ['字段' + index]: '' });
     }}>添加指令头参数</button>}
   </div>;
-  const node = source === 'bin' ? selectedBin?.vtcNode
-    : selected?.vtcNode
-      ?? (description?.key === currentKey ? description.node : undefined);
+  const node = prior?.vtcNode ?? (source !== 'bin' ? described?.vtcNode : undefined);
   const semantics = source === 'bin'
     ? (payload.scene_frame ? 'full_datagram' : selectedBin?.payloadSemantics ?? 'command_payload')
     : 'command_payload';
@@ -327,8 +333,8 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
         ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
         : { command_source, dispatch_mode: 'FIXED' }, '')}/>
-    <RouteSelectors options={bindings} active={activeBinding} recommendedNode={node} semantics={semantics}
-      placeholder={key && !activeBinding ? (boundName || boundId || '原接口') + '（不可用）' : undefined}
+    <RouteSelectors restrictEnvelopes options={bindings} active={activeBinding} recommendedNode={node} semantics={semantics}
+      placeholder={resources.loadingRoutes ? '加载中…' : resources.routeError ? '读取失败' : key && !activeBinding ? (boundName || boundId || '原接口') + '（不可用）' : undefined}
       onChange={r => patch({ interface_id: r.interfaceId, interface_name: r.interfaceName,
         interfaceId: undefined, interfaceName: undefined })}/>
     </>}>
@@ -344,7 +350,14 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       {source === 'protocol_command' && resources.readCommand ? <CommandFields key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
         read={resources.readCommand} protocolResourceId={payload.protocol_resource_id ?? ''} commandId={payload.command_id ?? ''}
         parameters={parameters} onChange={assignParameters}
-        onDescribe={(name, node) => setDescription({ key: currentKey, name, node })}
+        onDescribe={(label, metadata) => {
+          // The referenced protocol need not be the file open in the drawer.
+          const node = asJson(metadata.sunwise_control).node;
+          const id = metadata.default_interface_id;
+          setDescription({ key: currentKey, row: { id: payload.command_id!, label, targetType: legacy,
+            hasControl: !!metadata.sunwise_control, vtcNode: typeof node === 'string' ? node : undefined,
+            defaultInterfaceId: typeof id === 'string' ? id.trim() : undefined } });
+        }}
         special={payload.special_command} onSpecial={data => patch(specialPatch(parameters, data))}
         fallback={Object.keys(parameters).length ? <details><summary>已保存的本步参数</summary>{manualFields}</details> : null}/> : manualFields}
     </div>}

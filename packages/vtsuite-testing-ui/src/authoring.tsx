@@ -7,12 +7,12 @@ import { commandStep, stepsFromChoices, useCommandCatalog } from './command-shel
 import { choices, type PickerItem } from './command-choices.js';
 import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
-import { loadCommands } from './command-options.js';
+import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
-import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
+import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
 
 const pinKey = 'vtsuite.testing.command-drawer.pinned';
 function readDrawerPin() {
@@ -102,6 +102,32 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const protocols = React.useMemo(() => drawerProtocols(resources), [resources.protocols, resources.loadedProtocols]);
   const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol);
   const catalog = useCommandCatalog({ ...resources, loadedProtocols: protocol ? [protocol] : [] }, !!specification);
+  // A draft can refer to protocols other than the one open in the drawer.
+  // Read their summaries once per file, without changing the active picker.
+  const draft = !published || dirty ? specification : undefined;
+  const unassigned = React.useMemo(() => {
+    const ids = new Set<string>();
+    let bins = false;
+    const collect = (p?: Payload) => {
+      if (!p || (p.interface_id ?? p.interfaceId) !== '' || p.interface_name || p.interfaceName) return;
+      if (p.bin_resource_id) bins = true;
+      else if (p.command_id && p.protocol_resource_id) ids.add(p.protocol_resource_id);
+    };
+    if (draft?.review_status === 'DRAFT') for (const step of draft.steps) {
+      if (step.step_kind === 'COMMAND') collect(step.payload);
+      if (step.step_kind === 'CONDITIONAL_SINGLE')
+        for (const branch of step.payload?.conditional_branches ?? []) collect(branch.payload);
+    }
+    return { ids, bins };
+  }, [draft?.steps, draft?.review_status]);
+  const additional = React.useMemo(() => protocols.filter(p => p.id !== protocol?.id && unassigned.ids.has(p.id)),
+    [protocols, protocol?.id, unassigned]);
+  const extra = useCommandCatalog({ ...resources, loadedProtocols: additional }, !!additional.length);
+  const activeRows = protocol && unassigned.ids.has(protocol.id) ? catalog.rows : undefined;
+  const otherRows = additional.length ? extra.rows : undefined;
+  const waiting = (unassigned.bins && resources.loadingBins) ||
+    (unassigned.ids.size > 0 && (resources.loadingFiles || (protocol && unassigned.ids.has(protocol.id) && catalog.loading) || extra.loading)) ||
+    ((unassigned.bins || unassigned.ids.size > 0) && resources.loadingRoutes);
   const targets = useRef<CommandActions['targets']>(new Map());
   const hoverCard = useRef<HTMLElement>();
   const [dropAt, setDropAt] = useState<number>();
@@ -120,6 +146,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     setAdding(false); chooseProtocol(''); setProblem(''); setDropAt(undefined);
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
+  React.useLayoutEffect(() => {
+    if (!draft || busy || adding || waiting || !resources.interfaces || latest.current !== draft ||
+        (!unassigned.bins && !unassigned.ids.size)) return;
+    const rows = [...(activeRows ?? []), ...(otherRows ?? [])];
+    const next = inheritDraftRoutes(draft, { ...resources, catalog: { rows } });
+    if (next !== draft) onUpdate(next);
+  }, [draft, busy, adding, waiting, unassigned, resources.interfaces, resources.routeRules, resources.bins, activeRows, otherRows]);
   const [showMonitor, setShowMonitor] = useState(false);
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
@@ -196,7 +229,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const insertCommands = (items: PickerItem[], at = selectedIndex + 1) => {
     if (!items.length || busy || adding || latest.current !== spec) return;
     let batch: Step[];
-    try { batch = stepsFromChoices(items, protocols, resources.interfaces); }
+    try { batch = stepsFromChoices(items, protocols, resources.interfaces, resources.routeRules); }
     catch (error) { setProblem(error instanceof Error ? error.message : String(error)); return; }
     commitSteps(batch, at);
   };
@@ -346,7 +379,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       </div>
       <div className="vt-test-actions">
         <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
-        <button className="vt-test-primary" onClick={onReview} disabled={busy || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
+        <button className="vt-test-primary" onClick={onReview} disabled={busy || !!waiting || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
     <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
@@ -364,6 +397,10 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
           }}>添加阶段监视</button>}>
       {unplacedStages.map(stageEditor)}
     </GlobalMonitoring>
+    {resources.routeError && <p role="alert" className="vt-test-inline-alert">
+      指令接口与封装读取失败，{resources.routeError}
+      <button type="button" disabled={busy} onClick={resources.refreshFiles}>重新加载</button>
+    </p>}
     {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
     <div className="vt-test-edit-layout"

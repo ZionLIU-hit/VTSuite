@@ -3,6 +3,8 @@ import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highligh
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
+import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
+import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
 import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
@@ -148,7 +150,7 @@ function mount(ctx: Context) {
   let launchOpen = false;
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -306,14 +308,14 @@ function mount(ctx: Context) {
       const current = tc?.getSnapshot();
       return current?.modelId === modelId ? current.catalogRevision ?? commandSource : '';
     });
-    const [remote, setRemote] = useState({ protocol: 0, bins: 0 });
+    const [remote, setRemote] = useState({ protocol: 0, bins: 0, routes: 0 });
     const activeId = commandSource && JSON.parse(commandSource)[0];
     useEffect(() => {
-      if (!modelId || (owner && activeId)) return;
+      if (!modelId) return;
       return watchCommandChanges(modelId, kind => {
         // Closing a local protocol clears the UI before its saved selection is cleared.
         // Re-read once that write finishes. Local BIN edits already have a revision.
-        if (!owner || kind === 'protocol') setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
+        if (!owner || kind === 'routes' || (kind === 'protocol' && !activeId)) setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
       });
     }, [modelId, owner, activeId]);
     const options = useCommandFiles(readCommand, active, shared.directoryRevision,
@@ -337,19 +339,28 @@ function mount(ctx: Context) {
     const source = activeId ? commandSource : saved?.key === selectionKey && saved.id ? JSON.stringify([saved.id]) : '';
     const loadedProtocols = useMemo(() => currentProtocols(source, options.protocols), [source, options.protocols]);
     const fileRevision = useMemo(() => [source, options.bins, options.version], [source, options.bins, options.version]);
-    const [interfaces, setInterfaces] = useState<{ read: TcRead; rows: Json[] }>();
+    // A rule can override the route recommended by the node. Publish the two
+    // lists together, and never use the previous model or revision during reload.
+    const routeKey = JSON.stringify([modelId, options.version, remote.routes, shared.communicationRevisionByModel?.[modelId]]);
+    const [assignments, setAssignments] = useState<{ key: string; rows?: Json[]; rules?: RouteRule[]; error?: string }>();
     useEffect(() => {
       if (!active) return;
       const request = new AbortController();
-      void readCommand('tc.interface.list', {}, request.signal).then(result => {
+      void Promise.all([readCommand('tc.interface.list', {}, request.signal),
+        library.call('communication.routeDefaults.get', { modelId })]).then(([result, defaults]) => {
         if (request.signal.aborted) return;
-        const rows = Array.isArray(result.interfaces) ? result.interfaces.map(row => asJson(asJson(row).configuration)) : [];
-        setInterfaces({ read: readCommand, rows });
-      }).catch(() => { if (!request.signal.aborted) setInterfaces(undefined); });
+        if (!Array.isArray(result.interfaces) || !Array.isArray(defaults.rules)) throw new Error('接口或指令分组配置无效。');
+        const rows = result.interfaces.map(row => asJson(asJson(row).configuration));
+        setAssignments({ key: routeKey, rows, rules: defaults.rules as RouteRule[] });
+      }).catch(error => {
+        if (!request.signal.aborted) setAssignments({ key: routeKey, error: error instanceof Error ? error.message : String(error) });
+      });
       return () => request.abort();
-    }, [active, modelId, readCommand, options.version, shared.communicationRevisionByModel?.[modelId]]);
+    }, [active, modelId, readCommand, routeKey]);
+    const currentRoutes = assignments?.key === routeKey ? assignments : undefined;
     const resources = {
-      interfaces: interfaces?.read === readCommand ? interfaces.rows : undefined,
+      interfaces: currentRoutes?.rows, routeRules: currentRoutes?.rules,
+      routeError: currentRoutes?.error, loadingRoutes: active && !currentRoutes,
       readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision,
       protocolRevision: JSON.stringify([source, remote.protocol, options.version]),
       fileError: loadedProtocols.length ? undefined : options.protocolError, loadingFiles: options.loadingProtocols,

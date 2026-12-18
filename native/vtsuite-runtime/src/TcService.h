@@ -54,7 +54,8 @@ private:
     QJsonArray datagramSizes;
     QString bNumber;
   };
-  PreparedDatagram prepareDatagram(const QJsonObject& parameters, const ResourceScope& scope, TcModel& model);
+  PreparedDatagram prepareDatagram(const QJsonObject& parameters, const ResourceScope& scope, TcModel& model,
+                                   QJsonArray* fields = nullptr);
   QJsonObject currentTestingInterface(const ResourceScope& scope, const QString& target, const QString& interfaceId) const;
   TcModel& model(const ResourceScope& scope);
   ProtocolDocument& document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload = false);

@@ -419,7 +419,7 @@ static QJsonArray frameSizes(const QByteArrayList& frames) {
   for (const auto& frame : frames) sizes.append(frame.size());
   return sizes;
 }
-TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
+TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, const ResourceScope& scope, TcModel& m, QJsonArray* fields) {
   require(int(p.contains("resourceId")) + int(p.contains("artifactId")) + int(p.contains("protocolResourceId")) == 1,
           "INVALID_ARGUMENT", "请指定唯一的指令、产物或 BIN 来源。");
   const auto interfaceId = p.value("interfaceId").toString();
@@ -467,6 +467,14 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
     payload = r.encoded; target = r.targetType; semantics = "command_payload"; auto& doc = document(m, scope, p.value("protocolResourceId").toString()); protocolVersion = doc.version; input = p; input.remove("scope"); input.remove("protocolVersion"); input.remove("deadlineUtcMs");
     commandId = p.value("commandId").toString(); const auto* definition = m.catalog.findLogical(commandId); if (definition) commandName = definition->name; parameters = r.parameters;
     input["binMetadata"] = controlMetadata(definition, sha(payload));
+    // Use this exact encoding pass. Dynamic lengths and packed fields may differ from the protocol definition.
+    if (fields) {
+      for (const auto& s : r.segments) {
+        if (s.length <= 0 || s.offset < 0 || s.offset + s.length > payload.size()) continue;
+        fields->append(QJsonObject{{"name", s.name}, {"role", s.role}, {"fieldIndex", s.fieldIndex < 0 ? int(fields->size()) : s.fieldIndex},
+                                   {"offset", s.offset}, {"length", s.length}});
+      }
+    }
     if (definition) for (const auto& field : definition->fields) {
       const auto value = vtc::resolvedInputValue(field);
       if (field.inputMode.compare("fixed", Qt::CaseInsensitive) == 0 || !parameters.contains(field.name)) if (!value.isUndefined() && !value.isNull()) parameters[field.name] = value;
@@ -593,11 +601,85 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     record["errorCode"] = e.code; record["error"] = e.message; save(record); sendEvent("tc.send.failed", e.code, e.message, {{"requestId", requestId}}); throw;
   }
 }
+// Offsets refer to the concatenated wire bytes used by review. Project the actual
+// encoder ranges into each data slice, including a field crossing a 994-byte split.
+// A BIN has no inferred inner protocol. Only its known envelope is subdivided.
+static QJsonObject reviewLayout(const QJsonObject& config, int size, const QJsonArray& sizes,
+                                const QJsonArray& fields) {
+  QJsonObject layout{{"datagram_sizes", sizes}};
+  if (!fields.isEmpty()) layout["field_map"] = fields;
+  if (sizes.size() == 1 && sizes.first().toInt() == size) return layout;
+
+  QJsonArray wire;
+  int pos = 0;
+  const auto add = [&](int length, int index, const QString& label) {
+    if (length <= 0) return;
+    wire.append(QJsonObject{{"name", label}, {"fieldIndex", index}, {"offset", pos}, {"length", length}});
+    pos += length;
+  };
+  const auto source = [&](int first, int length) {
+    if (length <= 0) return;
+    const int base = pos;
+    if (fields.isEmpty()) { add(length, 2, "指令内容"); return; }
+    for (const auto& entry : fields) {
+      auto field = entry.toObject();
+      const int start = field.value("offset").toInt();
+      const int low = qMax(start, first), high = qMin(start + field.value("length").toInt(), first + length);
+      if (low >= high) continue;
+      field["offset"] = base + low - first;
+      field["length"] = high - low;
+      wire.append(field);
+    }
+    pos += length;
+  };
+  const auto format = standardEnvelope(config);
+  if (format == "eb65") {
+    add(sizes.first().toInt() - size - 8, -1, "前缀");
+    add(4, -2, "报文长度");
+    add(2, -3, "类型");
+    source(0, size);
+    add(2, -4, "外层校验");
+  } else if (format == "dms_eb90") {
+    add(4, -1, "同步字");
+    add(4, -2, "报文长度");
+    add(2, -3, "类型");
+    add(4, -4, "总帧数");
+    add(4, -5, "帧序号");
+    add(2, -6, "保留");
+    add(8, -1, "总线包头");
+    source(0, size);
+    add(4, -2, "外层校验");
+  } else {
+    const int before = format == "zlq_eb90" ? 3 : int(config.value("controlPrefixHex").toString().size() / 2);
+    int offset = -before;
+    for (const auto& item : sizes) {
+      const int end = offset + item.toInt() - 29;
+      add(4, -1, "同步字");
+      add(4, -2, "报文长度");
+      add(4, -3, "保留");
+      add(4, -4, "总帧数");
+      add(4, -5, "帧序号");
+      add(2, -6, "功能号");
+      add(2, -1, "接口号");
+      add(1, -2, "部件号");
+      add(qMin(end, 0) - offset, -3, "数据区前缀");
+      const int start = qMax(0, offset);
+      source(start, qMin(end, size) - start);
+      add(end - qMax(offset, size), -5, "数据区后缀");
+      add(4, -6, "外层校验");
+      offset = end;
+    }
+  }
+  layout["wire_field_map"] = wire;
+  return layout;
+}
+
 QJsonObject TcService::previewForTesting(const QJsonObject& p) {
   const ResourceScope scope(p);
   auto& m = model(scope);
   m.interfaceConfigurations = scope.interfaceConfigurations;
-  const auto prepared = prepareDatagram(p, scope, m);
+  QJsonArray fields;
+  const auto prepared = prepareDatagram(p, scope, m, &fields);
   require(prepared.configuration.value("enabled").toBool(), "INTERFACE_DISABLED", "所选接口已停用。");
   require(prepared.configuration == currentTestingInterface(scope, prepared.target, prepared.configuration.value("interfaceId").toString()),
     "INTERFACE_CHANGED", "型号通信配置在固化指令时已改变，请重新预检。");
@@ -623,6 +705,7 @@ QJsonObject TcService::previewForTesting(const QJsonObject& p) {
     {"interface_snapshot", prepared.configuration}, {"parameters", prepared.parameters},
     {"dependency", dependency}};
   if (!prepared.bNumber.isEmpty()) frozen["b_number"] = prepared.bNumber;
+  frozen["review_layout"] = reviewLayout(prepared.configuration, int(prepared.payload.size()), prepared.datagramSizes, fields);
   return frozen;
 }
 QJsonObject TcService::currentTestingInterface(const ResourceScope& scope, const QString& target, const QString& interfaceId) const {

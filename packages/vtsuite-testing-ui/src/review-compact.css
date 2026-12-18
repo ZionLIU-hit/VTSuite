@@ -40,7 +40,7 @@
   overflow-wrap: anywhere; font-size: .92em;
 }
 .vt-test-review .vt-review-metadata > button { background: transparent; padding-inline: 0; border: none; }
-.vt-test-review .vt-review-encoded { flex: 1 1 100%; max-height: 220px; overflow: auto; color: var(--vt-test-text); }
+.vt-test-review .vt-review-encoded { flex: 1 1 100%; min-width: 0; max-height: 220px; overflow: auto; color: var(--vt-test-text); }
 .vt-test-review .vt-review-encoded code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 6px; }
 @container (max-width: 830px) {
   .vt-test-review .vt-review-rows { padding-block: 0; gap: 0; }
@@ -76,4 +76,17 @@
   .vt-review-summary td:nth-child(5)::before { content: "判据　"; }
   .vt-test-review .vt-test-review-steps .vt-review-summary > td:has(.vt-review-na) { display: none; }
   .vt-test-review .vt-test-check-pills { gap: 4px; }
+}
+
+.vt-review-hex {
+  --tc-text: var(--vt-test-text);
+  --tc-bg: var(--dsw-alias-bg-base, var(--vt-test-bg));
+  --tc-layer2: var(--dsw-alias-bg-layer-2, var(--vt-test-line));
+  --tc-accent: var(--dsw-alias-state-business-primary, var(--vt-test-accent));
+  padding-block: 4px; min-width: 0;
+}
+.vt-review-hex .vtc-hex-bytes { padding: 4px 6px; background: var(--tc-bg); border-radius: 4px; }
+.vt-review-hex-tools {
+  display: flex; gap: 4px 9px; flex-wrap: wrap; align-items: center;
+  padding-block: 3px; color: var(--vt-test-muted);
 }

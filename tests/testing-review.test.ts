@@ -4,6 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { reviewFieldLoader, reviewParameters } from '../packages/vtsuite-testing-ui/src/review-fields.js';
+import { ReviewLayouts } from '../packages/vtsuite-testing-ui/src/review-hex.js';
 import { Review, ReviewBytes, ReviewDetails } from '../packages/vtsuite-testing-ui/src/review.js';
 import { makeSpecification, makeStep, withSteps, type Preflight, type Publication } from '../packages/vtsuite-testing-ui/src/model.js';
 
@@ -165,4 +166,54 @@ test('expand-all bounds concurrent field reads even for many distinct commands',
   assert.equal(maximum,4);
   assert.equal(completed,23);
   loader.dispose();
+});
+
+test('review HEX uses the encoded field offsets for the selected physical command and shows datagram boundaries', () => {
+  const field = { name:'指令字', fieldIndex:2, offset:0, length:2 };
+  const command = { physical_step_id:'branch#cmd-1', wire_hex:'90AB91CD', command_payload_hex:'ABCD' };
+  const layout = {
+    datagram_sizes:[2,2],
+    field_map:[field],
+    wire_field_map:[
+      { name:'帧头', fieldIndex:0, offset:0, length:1 }, { ...field, offset:1, length:1 },
+      { name:'续帧', fieldIndex:0, offset:2, length:1 }, { ...field, offset:3, length:1 },
+    ],
+  };
+  const bytes = React.createElement(ReviewBytes, { commands:[command], multipleTargets:false });
+  const formatted = (id: string) => renderToStaticMarkup(React.createElement(ReviewLayouts.Provider, {
+    value:{ byCommand:{[id]:'layoutA'}, maps:{layoutA:layout} },
+  }, bytes));
+  const html = formatted(command.physical_step_id);
+  assert.match(html, /发送报文.*第 1 帧.*field-1" title="帧头 · 偏移 0 · 1 字节">90.*第 2 帧.*续帧 · 偏移 2 · 1 字节">91/s);
+  assert.match(html, /指令载荷.*指令字 · 偏移 0 · 2 字节">AB/s);
+  assert.equal(html.match(/class="vtc-byte field-3"/g)?.length,4);
+  assert.equal(html.replace(/<span[^>]*>([A-F0-9]{2})<\/span>/g, '[$1]').match(/\[[A-F0-9]{2}\]/g)?.join(''), '[90][AB][91][CD][AB][CD]');
+  const legacy = formatted('another-command');
+  assert.match(legacy,/90 AB 91 CD.*AB CD/s);
+  assert.doesNotMatch(legacy,/field-|第 1 帧/);
+});
+
+test('direct review HEX reuses the source map without duplicating bytes and paginates large commands', () => {
+  const hex = 'AB'.repeat(1300);
+  const html = renderToStaticMarkup(React.createElement(ReviewLayouts.Provider, {
+    value:{byCommand:{a:'L'},maps:{L:{field_map:[{offset:0,length:1300,fieldIndex:0,name:'数据'}],datagram_sizes:[200,100]}}},
+  }, React.createElement(ReviewBytes, {
+    commands:[{physical_step_id:'a',wire_hex:hex,command_payload_hex:hex.toLowerCase()}],multipleTargets:false,
+  })));
+  assert.match(html,/共 1300 字节.*下一段/s);
+  assert.equal(html.match(/class="vtc-byte field-1"/g)?.length,512);
+  assert.doesNotMatch(html,/指令载荷|第 1 帧/);
+});
+
+test('overlapping review fields share a byte and uncovered bytes stay visible', () => {
+  const html = renderToStaticMarkup(React.createElement(ReviewLayouts.Provider, {
+    value: { byCommand: {a:'L'}, maps: {L: {field_map: [
+      {offset:0,length:2,fieldIndex:0,name:'分钟'}, {offset:1,length:2,fieldIndex:1,name:'小时'},
+    ]}} },
+  }, React.createElement(ReviewBytes, {
+    commands:[{physical_step_id:'a',wire_hex:'01020304',command_payload_hex:'01020304'}],multipleTargets:false,
+  })));
+  assert.match(html, /分钟 · 偏移 0 · 2 字节\s+小时 · 偏移 1 · 2 字节">02/);
+  assert.match(html, /class="vtc-byte" title="偏移 3">04/);
+  assert.equal(html.match(/class="vtc-byte[ "]/g)?.length,4);
 });

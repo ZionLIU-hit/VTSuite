@@ -160,6 +160,20 @@ private slots:
     QCOMPARE(frozen.value("datagram_count").toInt(), 2);
     const auto logged = tc.sendFrozenForTesting(ResourceScope(args), frozen, "run", "step");
     const QJsonArray sizes{1023, 30};
+    const auto layout = frozen.value("review_layout").toObject();
+    QCOMPARE(layout.value("datagram_sizes").toArray(), sizes);
+    const auto fields = layout.value("wire_field_map").toArray();
+    int at = 0;
+    QByteArray reviewedPayload;
+    for (const auto& item : fields) {
+      const auto field = item.toObject();
+      QCOMPARE(field.value("offset").toInt(-1), at);
+      const auto length = field.value("length").toInt();
+      if (field.value("name") == "指令内容") reviewedPayload += QByteArray::fromHex(frozen.value("wire_hex").toString().toLatin1()).mid(at, length);
+      at += length;
+    }
+    QCOMPARE(reviewedPayload, payload);
+    QCOMPARE(at, 1023 + 30);
     QCOMPARE(multi.value("datagramSizes").toArray(), sizes);
     QCOMPARE(logged.value("datagramSizes").toArray(), sizes);
     QVERIFY(!logged.contains("bNumber"));
@@ -188,6 +202,20 @@ private slots:
     args["parameters"] = QJsonObject{{"value",165}};
     tc.call("tc.protocol.open", args);
     const auto logical = prepare("logical");
+    const auto summary = tc.call("tc.command.list", args).value("commands").toArray().first().toObject();
+    QCOMPARE(summary.value("vtcControl").toObject().value("function_id").toInt(), 4660);
+    const auto logicalLayout = tc.previewForTesting(args).value("review_layout").toObject();
+    const auto sourceFields = logicalLayout.value("field_map").toArray();
+    const auto wireFields = logicalLayout.value("wire_field_map").toArray();
+    QCOMPARE(sourceFields.size(), 2);
+    for (int i = 0; i < 2; ++i) {
+      const auto sourceField = sourceFields[i].toObject();
+      const auto wireField = wireFields[i + 8].toObject();
+      QCOMPARE(wireField.value("fieldIndex"), sourceField.value("fieldIndex"));
+      QCOMPARE(wireField.value("name"), sourceField.value("name"));
+      QCOMPARE(wireField.value("offset").toInt(), sourceField.value("offset").toInt() + 25);
+      QCOMPARE(wireField.value("length"), sourceField.value("length"));
+    }
     QCOMPARE(logical.value("hex"), single.value("hex"));
     QCOMPARE(confirm(logical).value("status"), "LOCAL_UDP_WRITTEN");
     const auto outputs = tc.call("tc.command.generate", args).value("artifacts").toArray();
@@ -387,6 +415,11 @@ private slots:
     bad["interfaceRevision"] = "v0";
     QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.save", bad), RuntimeError);
     QCOMPARE(tc.call("tc.bin.edit.save", edit).value("resourceId").toString(), rid);
+    const auto brief = tc.call("tc.bin.list", {{"modelId","m"},{"scope",args.value("scope")},
+      {"authoringSummary",true},{"openedOnly",true}}).value("items").toArray().first().toObject().value("metadata").toObject();
+    QCOMPARE(brief.value("defaultInterfaceId").toString(), routeId);
+    QCOMPARE(brief.value("payloadSemantics").toString(), "command_payload");
+    QVERIFY(brief.value("vtcControl").isObject());
     edit["name"] = "stale";
     QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.save", edit), RuntimeError);
     QCOMPARE(fileVersion(path), originalHash);

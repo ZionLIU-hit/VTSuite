@@ -68,3 +68,18 @@ test('master XML resolves a unique original-node route, never an injection prefi
   const duplicate=await previewSequence(file(bus()),'m','序列',load,undefined,undefined,[generic,{...generic,interfaceId:'other'}]);
   assert.equal(duplicate.draft.steps[0].payload?.interface_id,'');
 });
+
+test('sequence import applies a saved group before node recommendations and preserves a per-BIN override', async () => {
+  const base = { controlNode:'VXWORKBB', enabled:true, revision:'rev', standardEnvelope:'sunwise_control', wrapStandard:true };
+  const interfaces = ['node', 'group', 'single'].map(interfaceId =>
+    ({ ...base, interfaceId, interfaceName:interfaceId, isEndpointDefault:interfaceId === 'node' }));
+  const rules = [{ targetType:'standard', node:'VXWORKBB', payloadSemantics:'command_payload', interfaceId:'group' } as const];
+  const source = item('source');
+  const load = async () => ({items:[source]});
+  const preview = () => previewSequence(file(bus()+tc),'m','序列',load,undefined,undefined,interfaces,rules);
+  const viaGroup = await preview();
+  assert.equal(viaGroup.draft.steps[0].payload?.interface_id,'group');
+  assert.equal(viaGroup.draft.steps[1].payload?.interface_id,'');
+  Object.assign(source.metadata, { defaultInterfaceId:'single' });
+  assert.equal((await preview()).draft.steps[0].payload?.interface_id,'single');
+});

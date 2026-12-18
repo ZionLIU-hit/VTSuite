@@ -911,9 +911,34 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   }
   if (steps.isEmpty()) errors.append(problem("TEST_EMPTY", "请至少添加一个测试步骤。"));
 
-  auto trackCommands = [&](const QJsonArray& output) {
-    for (const auto& entry : output) {
-      const auto command = entry.toObject(), dependency = command.value("dependency").toObject();
+  // Presentation data must not change frozen command equality, including
+  // pinned sub-specifications published before field colouring was available.
+  // Share repeated layouts and bound their aggregate size independently of HEX.
+  QJsonObject byCommand, layouts;
+  QHash<QByteArray, QString> layoutIds;
+  qsizetype layoutBudget = 2 * 1024 * 1024;
+  auto trackCommands = [&](QJsonArray& output) {
+    for (qsizetype i = 0; i < output.size(); ++i) {
+      auto command = output.at(i).toObject();
+      const auto layout = command.take("review_layout").toObject();
+      output[i] = command;
+      const auto physicalId = command.value("physical_step_id").toString();
+      if (!layout.isEmpty() && layoutBudget > 0 && !physicalId.isEmpty()) {
+        const auto bytes = compact(layout);
+        const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+        auto key = layoutIds.value(hash);
+        const auto cost = physicalId.toUtf8().size() + 20 + (key.isEmpty() ? bytes.size() + 12 : 0);
+        if (cost <= layoutBudget) {
+          if (key.isEmpty()) {
+            key = QString::number(layoutIds.size());
+            layoutIds.insert(hash, key);
+            layouts[key] = layout;
+          }
+          byCommand[physicalId] = key;
+          layoutBudget -= cost;
+        }
+      }
+      const auto dependency = command.value("dependency").toObject();
       const auto protocol = dependency.value("protocol_resource_id").toString();
       if (!protocol.isEmpty()) protocolDependencies[protocol] = dependency.value("protocol_sha256");
       const auto bin = dependency.value("bin_sha256").toString();
@@ -1046,7 +1071,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
         try {
           auto branchPayload = branch.value("payload").toObject();
           if (branchPayload.isEmpty()) branchPayload = branch;
-          const auto physical = commands(branchPayload, p, scope, id + "#" + branchId);
+          auto physical = commands(branchPayload, p, scope, id + "#" + branchId);
           if (!physical.isEmpty()) {
             const auto first = physical.first().toObject();
             const auto wire = first.value("wire_hex").toString();
@@ -1173,6 +1198,8 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   QJsonObject result{{"errors", errors}, {"warnings", warnings}, {"frozen_steps", frozen},
     {"source_spec_sha256", digest(draft)}, {"dependency_fingerprint", dependencies}, {"compiled_formula_asts", referenceBindings},
     {"monitoring_snapshot", monitoring}, {"expanded_steps", steps}};
+  if (!layouts.isEmpty())
+    result["review_layouts"] = QJsonObject{{"byCommand", byCommand}, {"maps", layouts}};
   result["hash"] = digest(result);
   return result;
 }
@@ -1292,6 +1319,7 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   for (const auto* key : {"source_spec_sha256", "dependency_fingerprint", "frozen_steps",
                           "compiled_formula_asts", "monitoring_snapshot"})
     snapshot[key] = check.value(key);
+  if (check.contains("review_layouts")) snapshot["review_layouts"] = check.value("review_layouts");
   const auto file = revisionPath(scope, id, revision, true);
   require(!QFileInfo::exists(file), "VERSION_CONFLICT", "发布版本已存在，请刷新。");
 

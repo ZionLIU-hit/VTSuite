@@ -17,7 +17,7 @@ function failure(error: unknown) { return error instanceof Error ? error.message
 
 export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, onDescribe, special, onSpecial }: {
   read: TcRead; protocolResourceId: string; commandId: string; parameters: Json; onChange(values: Json): void;
-  fallback?: React.ReactNode; onDescribe?(name: string, node?: string): void; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
+  fallback?: React.ReactNode; onDescribe?(name: string, metadata: Json): void; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
 }) {
   const identity = JSON.stringify([protocolResourceId, commandId]);
   const [definition, setDefinition] = useState<Definition>();
@@ -42,7 +42,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
       let initialValues: Json = {};
       let fieldOffset = 0;
       let control = false;
-      let node: string | undefined;
+      let metadata: Json = {};
       let version: unknown;
       let kind: SpecialKind | undefined;
       let name: string | undefined;
@@ -52,8 +52,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         if (fieldOffset && response.protocolVersion !== version) throw Error('读取期间协议已变化，请重新读取。');
         version = response.protocolVersion;
         const description = asJson(response.definition);
-        const controlNode = asJson(asJson(description.metadata).sunwise_control).node;
-        if (typeof controlNode === 'string') node = controlNode;
+        if (!fieldOffset) metadata = asJson(description.metadata);
         control ||= isControlProtocol(description) || description.packet_format === 'sunwise_control';
         kind = isParameterInjection(description) ? 'parameter_injection' : isTelemetryReplacement(description) ? 'telemetry_replacement' : undefined;
         fields.push(...(Array.isArray(description.parameters) ? description.parameters as Json[] : []));
@@ -64,7 +63,7 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         fieldOffset = next;
       }
       setDefinition({ fields, kind, control, initialValues, name });
-      onDescribe?.(name ?? '', node);
+      onDescribe?.(name ?? '', metadata);
 
     } catch (reason) { if (!request.signal.aborted) setError(failure(reason)); }
     finally { if (!request.signal.aborted) setLoading(false); }
