@@ -30,10 +30,33 @@ type Widths = (number | null)[];
 const maxWidth = 1400;
 const clamp = (column: Column, value: number) => Math.max(column.min, Math.min(column.max ?? maxWidth, Math.round(value)));
 
-// A manually sized column never participates in the automatic distribution.
-// Hidden preset columns keep their saved widths when the pane is narrow.
 export function catalogWidths(kind: Kind, available: number, saved: Widths, visible: boolean[]) {
-  return fitColumns(columns[kind], available, saved, visible);
+  const schema = columns[kind];
+  const widths = fitColumns(schema, available, saved, visible);
+  // Older drags could leave a gap. Fill it without shrinking saved widths on narrow panes.
+  let gap = Math.floor(available) - widths.reduce((a, b) => a + b, 0);
+  if (gap > 0) {
+    for (const [i, column] of schema.entries()) {
+      if (!widths[i] || !column.grow) continue;
+      const extra = Math.min(gap, (column.max ?? maxWidth) - widths[i]);
+      widths[i] += extra;
+      gap -= extra;
+      if (!gap) break;
+    }
+  }
+  return widths;
+}
+
+// Move one separator. Hidden columns take no space, and the table edges stay fixed.
+export function resizeCatalogColumns(kind: Kind, initial: number[], index: number, requested: number) {
+  const schema = columns[kind];
+  const right = initial.findIndex((width, i) => i > index && width > 0);
+  if (!initial[index] || !schema[index].label || right < 0) return initial;
+  const delta = clamp(schema[index], requested) - initial[index];
+  const next = initial.slice();
+  next[right] = clamp(schema[right], initial[right] - delta);
+  next[index] += initial[right] - next[right];
+  return next;
 }
 
 function fitColumns(schema: Column[], available: number, saved: Widths, visible: boolean[]) {
@@ -58,7 +81,7 @@ const useLayout = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 export function CatalogHead({ kind, selection, onResizeStart }: {
   kind: Kind; selection?: React.ReactNode; onResizeStart?: () => void;
 }) {
-  return <TableHeader schema={columns[kind]} storageKey={'vtsuite.catalog.columns.v1.' + kind}
+  return <TableHeader catalog={kind} schema={columns[kind]} storageKey={'vtsuite.catalog.columns.v1.' + kind}
     selection={selection} onResizeStart={onResizeStart}/>;
 }
 
@@ -80,7 +103,8 @@ export function freezeVisibleColumns(saved: Widths, widths: number[]) {
   return widths.map((width, i) => width > 0 ? width : saved[i] ?? null);
 }
 
-function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
+function TableHeader({ schema, catalog, storageKey: key, selection, onResizeStart }: {
+  catalog?: Kind;
   schema: Column[]; storageKey: string; selection?: React.ReactNode; onResizeStart?: () => void;
 }) {
   const row = useRef<HTMLTableRowElement>(null);
@@ -131,17 +155,22 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
     };
     const layout = () => {
       if (!pane.clientWidth || cancel) return;
-      draw(fitColumns(schema, available(), saved, cells.map(c => getComputedStyle(c).display !== 'none')));
+      const visible = cells.map(c => getComputedStyle(c).display !== 'none');
+      draw(catalog ? catalogWidths(catalog, available(), saved, visible) : fitColumns(schema, available(), saved, visible));
     };
     const persist = () => {
       saved = freezeVisibleColumns(saved, widths);
       try { localStorage.setItem(key, JSON.stringify(saved)); } catch { /* session only */ }
     };
+    const resize = (index: number, width: number, initial = widths) => {
+      if (catalog) return draw(resizeCatalogColumns(catalog, initial, index, width));
+      const next = initial.slice();
+      next[index] = clamp(schema[index], width);
+      draw(next);
+    };
     const reset = (index: number) => {
       const defaults = fitColumns(schema, available(), [], cells.map(c => getComputedStyle(c).display !== 'none'));
-      const copy = widths.slice();
-      copy[index] = defaults[index];
-      draw(copy);
+      resize(index, defaults[index]);
       persist();
     };
     const listeners = new AbortController();
@@ -158,18 +187,13 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
     cells.forEach((cell, index) => {
       const handle = cell.querySelector<HTMLElement>('.vtc-width-handle');
       if (!handle) return;
-      const resize = (width: number) => {
-        const next = widths.slice();
-        next[index] = clamp(schema[index], width);
-        draw(next);
-      };
       handle.addEventListener('click', e => e.stopPropagation(), options);
       handle.addEventListener('keydown', e => {
         if (cancel || !['ArrowLeft', 'ArrowRight', 'Home'].includes(e.key)) return;
         e.preventDefault();
         e.stopPropagation();
         if (e.key === 'Home') { reset(index); return; }
-        resize(widths[index] + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 20 : 4));
+        resize(index, widths[index] + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 20 : 4));
         persist();
       }, options);
       handle.addEventListener('dblclick', e => {
@@ -206,7 +230,7 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
         cancel = () => finish(false);
         const move = (event: PointerEvent) => {
           if (event.pointerId !== pointerId) return;
-          resize(initial[index] + event.clientX - clientX + pane.scrollLeft - scroll);
+          resize(index, initial[index] + event.clientX - clientX + pane.scrollLeft - scroll, initial);
         };
         handle.addEventListener('pointermove', move, opts);
         handle.addEventListener('pointerup', event => {
@@ -229,11 +253,11 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
       listeners.abort();
       cancel?.();
     };
-  }, [key, schema]);
+  }, [key, schema, catalog]);
 
   return <thead><tr ref={row}>{schema.map((c, i) => <th scope="col" key={i} title={c.tooltip || c.label || undefined} className={c.className}>
-    {c.label ? <>{c.label}<span className="vtc-width-handle" role="separator" aria-orientation="vertical"
+    {c.label ? <>{c.label}{(!catalog || i < schema.length - 1) && <span className="vtc-width-handle" role="separator" aria-orientation="vertical"
       aria-label={'调整' + c.label + '列宽'} tabIndex={0} aria-valuemin={c.min} aria-valuemax={c.max ?? maxWidth}
-      title="拖动调整列宽，双击恢复默认宽度"/></> : selection}
+      title="拖动调整列宽，双击恢复默认宽度"/>}</> : selection}
   </th>)}</tr></thead>;
 }

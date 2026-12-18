@@ -63,7 +63,9 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
   assert.equal(table.match(/<header>/g)?.length, 1);
   assert.doesNotMatch(table, /仅重复|本页查重|VTC 指令库|导入 BIN/);
   assert.match(table, /调整封装列宽/);
-  assert.equal(table.match(/role="separator"/g)?.length, 6);
+  // Six data columns have five interior separators. The checkbox and outer edge are fixed.
+  assert.equal(table.match(/role="separator"/g)?.length, 5);
+  assert.doesNotMatch(table, /调整操作列宽/);
   assert.doesNotMatch(table, /全部分类|筛选成品分类|<th>分类/);
   const base = render();
   assert.match(base, /指令工作集/);
