@@ -317,6 +317,11 @@ QByteArrayList TcService::validateEditInterface(const QString& model, const QJso
   const auto config = endpoint(getState(model,"interfaces"), target, id == target ? QString() : id);
   require(config.value("enabled").toBool() && !revision.isEmpty() && config.value("revision") == revision,
           "INTERFACE_CHANGED", "默认接口已停用或发生变化，请重新选择。");
+  if (meta.contains("vtcNode") && config.value("wrapStandard").toBool()) {
+    const auto layout = standardEnvelope(config);
+    require(layout != "zlq_eb90" && layout != "dms_eb90", "ALREADY_WRAPPED",
+            "索引指令已含主控数据区，请选择不附加前后缀的主控接口。");
+  }
   if (injection)
     require(target == "standard" && config.value("wrapStandard").toBool()
             && fileInjectionRoute(config) && meta.value("payloadSemantics") == "command_payload",

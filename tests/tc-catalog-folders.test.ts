@@ -62,7 +62,8 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
   assert.doesNotMatch(existing, /推荐|缺主控参数/);
   assert.equal(table.match(/<header>/g)?.length, 1);
   assert.doesNotMatch(table, /仅重复|本页查重|VTC 指令库|导入 BIN/);
-  assert.equal(table.match(/role="separator"/g)?.length, 5);
+  assert.match(table, /调整封装列宽/);
+  assert.equal(table.match(/role="separator"/g)?.length, 6);
   assert.doesNotMatch(table, /全部分类|筛选成品分类|<th>分类/);
   const base = render();
   assert.match(base, /指令工作集/);

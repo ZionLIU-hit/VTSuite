@@ -6,6 +6,8 @@ import { useTc } from './components.js';
 import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import { routeLabel, type PendingRoute } from './pending.js';
+import { RouteSelectors } from './route-selectors.js';
+import type { RoutePair } from './route-pairs.js';
 import { endpointId } from './route-defaults.js';
 import { suggestBinIdentity } from './bin-identity.js';
 
@@ -59,13 +61,17 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
   }, []);
   const [values, setValues] = useState<CatalogValues>(() => ({ ...original,
     hex: original.hex.replace(/\s/g, '').match(/.{1,2}/g)?.join(' ').toUpperCase() ?? '' }));
+  const [partial, setPartial] = useState<RoutePair>();
   const update = (patch: Partial<CatalogValues>) => {
+    if ('defaultInterfaceId' in patch || 'targetType' in patch || 'payloadSemantics' in patch || 'node' in patch)
+      setPartial(undefined);
     if (state.error) controller.patch({ error: '' }, edit.model);
     setValues(old => ({ ...old, ...patch }));
   };
   const draft = useMemo(() => catalogDraft(edit, values, routes), [edit, values, routes]);
   const { hex, options, dirty, issue, selected, targetType, payloadSemantics } = draft;
-  const { route, assignment } = catalogEditRoute(draft, routes, available.preferences?.rules ?? []);
+  const { route: bound, assignment } = catalogEditRoute(draft, routes, available.preferences?.rules ?? []);
+  const route = partial ? undefined : bound;
   const mainControl = route?.standardEnvelope === 'sunwise_control';
   const showControl = !!values.control || !!original.inherited ||
     (targetType === 'standard' && payloadSemantics === 'command_payload' && (mainControl || !route));
@@ -90,7 +96,7 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
   const label = original.isB ? 'B 令原码' : payloadSemantics === 'full_datagram' ? '完整报文' : '指令码字';
   const title = '编辑指令' + (original.commandCode ? ' · ' + original.commandCode : '');
   const error = review === 'stale' ? '文件或工作集已变化，请关闭后重新打开指令。'
-    : review === 'failed' ? '文件核对失败，请重新核对。' : issue;
+    : review === 'failed' ? '文件核对失败，请重新核对。' : partial ? '请完整选择发送接口和封装。' : issue;
   return <Frame title={title} controller={controller} className="vtc-catalog-edit" onClose={close} footer={<>
     <small>仅更新工作集，保留原文件</small>
     <button type="button" disabled={busy} onClick={close}>取消</button>
@@ -113,19 +119,14 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
       </select></label>
       <label title={typeHint}>内容语义<select aria-label="BIN 内容语义" disabled={typesLocked || busy} value={payloadSemantics}
         onChange={e => update({ payloadSemantics: e.target.value })}>
-        <option value="command_payload">指令内容（按接口封装）</option>
+        <option value="command_payload">指令内容（需要封装）</option>
         <option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option>
       </select></label>
-      <label title="设置本条指令使用的通信接口，不改变报文内的接口号。">默认发送接口
-        <select aria-label="默认发送接口" disabled={busy} value={values.defaultInterfaceId}
-          onChange={e => update({ defaultInterfaceId: e.target.value })}>
-          <option value="">按发送管理分配</option>
-          {values.defaultInterfaceId && !selected && <option disabled value={values.defaultInterfaceId}>不可用，需重选</option>}
-          {options.map(r => <option key={endpointId(r)} value={endpointId(r)} title={r.host + ':' + r.port}>
-            {routeLabel(r, payloadSemantics)} · {r.port}
-          </option>)}
-        </select>
-      </label>
+      <RouteSelectors options={options} active={route} mode="fields" disabled={busy} semantics={payloadSemantics}
+        draft={partial} onDraft={setPartial} recommendedNode={values.node}
+        placeholder={values.defaultInterfaceId && !selected ? '不可用，需重选' : '按发送管理分配'}
+        resetLabel="按发送管理分配" onReset={values.defaultInterfaceId || partial ? () => update({ defaultInterfaceId: '' }) : undefined}
+        onChange={r => update({ defaultInterfaceId: endpointId(r) })}/>
     </div>
     {original.isB && <label>发送方向<select disabled={busy} value={values.node}
       onChange={e => update({ node: e.target.value })}>
@@ -133,7 +134,9 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
     </select></label>}
     {!routes.length && available.loadError && <div className="vtc-warning">读取接口失败，请关闭后刷新指令库。</div>}
     {route && <div className="vtc-edit-destination">{assignment} · {routeLabel(route, payloadSemantics)} · {
-      route.mode === 'simulation' ? '仿真' : '真实设备'} · {route.host}:{route.port}</div>}
+      route.mode === 'simulation' ? '仿真' : '真实设备'} · {route.host}:{route.port}
+      {!values.defaultInterfaceId && <button type="button" disabled={busy}
+        onClick={() => update({ defaultInterfaceId: endpointId(route) })}>固定当前组合</button>}</div>}
     {original.isB && route?.controlNode && route.controlNode !== values.node &&
       <div className="vtc-warning">默认接口节点与发送方向不同，发送时按所选接口封装。</div>}
     <label><span>{label}（HEX）{hex.length % 2 === 0 && !/[^A-F0-9]/.test(hex) &&
@@ -145,11 +148,11 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
       : route ? <WirePreview controller={controller} edit={edit} draft={draft} route={route}/>
       : <small>请选择可用的默认发送接口以预览报文。</small>}
     {showControl && <details className="vtc-command-control" open={!!values.control || !!(mainControl && !route.controlDefaults)}>
-      <summary>主控封装参数{!values.control && mainControl && route.controlDefaults ? ' · 沿用接口默认值' : ''}</summary>
+      <summary>主控封装参数{!values.control && mainControl && route.controlDefaults ? ' · 沿用封装默认值' : ''}</summary>
       <CommandControl draft={values.control} inherited={original.inherited} disabled={busy}
         defaults={mainControl ? controlDraft(route.controlDefaults) : undefined}
         change={control => update({ control })}/>
-      {route && !mainControl && values.control && <div className="vtc-help">所选接口不使用主控参数。</div>}
+      {route && !mainControl && values.control && <div className="vtc-help">当前封装不使用主控参数。</div>}
     </details>}
     <div className="vtc-edit-line vtc-edit-source">
       <span title={original.file?.path}>{original.file?.name ?? original.resourceId}</span>

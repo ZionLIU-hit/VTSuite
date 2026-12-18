@@ -39,8 +39,9 @@ int main(int argc, char** argv) {
     dms["standardEnvelope"] = "dms_eb90";
     dms["interfaceId"] = "37326d80-e26e-46c2-ba52-f470eda9276a";
     dms["interfaceName"] = "DMS";
-    const bool extended = argc == 3 && app.arguments().at(1) == "--settings";
-    if (!extended && argc != 1) throw std::runtime_error("Usage: vtsuite_wire_preview [--settings FILE]");
+    const bool indexed = argc == 5 && app.arguments().at(3) == "--library";
+    const bool extended = (argc == 3 || indexed) && app.arguments().at(1) == "--settings";
+    if (!extended && argc != 1) throw std::runtime_error("Usage: vtsuite_wire_preview [--settings FILE [--library DIR]]");
     QJsonArray routes{dms};
     if (extended) {
       QFile file(app.arguments().at(2));
@@ -51,7 +52,7 @@ int main(int argc, char** argv) {
         auto route = preset.toObject();
         if (route.value("mode") != "simulation" || route.value("host") != "127.0.0.1")
           throw std::runtime_error("Only loopback simulation fixtures are supported");
-        route["interfaceId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (!route.contains("interfaceId")) route["interfaceId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
         route["standardEnvelope"] = "sunwise_control";
         route["targetType"] = "standard";
         route["wrapStandard"] = true;
@@ -108,6 +109,19 @@ int main(int argc, char** argv) {
       policy = settings;
       install();
     }
+    int opened = 0;
+    if (indexed) {
+      const auto root = QDir::fromNativeSeparators(app.arguments().at(4));
+      QJsonObject library{{"id","library"}, {"modelId","m"}, {"type","directory"},
+                          {"resourceKind","command_library"}, {"absolutePath",root}};
+      auto current = scope;
+      current["sources"] = QJsonArray{library};
+      input = QJsonObject{{"modelId","m"}, {"scope",current}, {"resourceId",ResourceScope::id("library","")}};
+      const auto loaded = tc.call("tc.bin.workset.openDirectory", input);
+      opened = loaded.value("openedCount").toInt();
+      if (!opened || loaded.value("skippedUnindexed").toInt() || loaded.value("skippedB").toInt())
+        throw std::runtime_error("Incomplete library registration");
+    }
     std::string line;
     while (std::getline(std::cin, line)) {
       ++index;
@@ -123,7 +137,14 @@ int main(int argc, char** argv) {
       const auto raw = QByteArray::fromHex(sourceHex);
       if (raw.isEmpty() || raw.toHex() != sourceHex) throw std::runtime_error("Invalid input HEX");
       // Separate sample files keep saved command overrides local to this sample.
-      if (extended) {
+      if (indexed) {
+        if (selected < 2) throw std::runtime_error("Missing indexed route selector");
+        input["resourceId"] = ResourceScope::id("library", QString::number(index) + ".bin");
+        const auto metadata = tc.call("tc.bin.metadata.get", input).value("metadata").toObject();
+        if (!metadata.contains("vtcControl") ||
+            metadata.value("vtcNode") != routes.at(selected - 1).toObject().value("controlNode"))
+          throw std::runtime_error("Unexpected indexed command routing");
+      } else if (extended) {
         auto file = source;
         const auto id = QString("sample%1").arg(index);
         file["id"] = id;
@@ -134,14 +155,14 @@ int main(int argc, char** argv) {
         input["resourceId"] = ResourceScope::id(id, "");
         writeFile(file.value("absolutePath").toString(), raw);
       } else writeFile(path, raw);
-      tc.call("tc.bin.metadata.update", input);
+      if (!indexed) tc.call("tc.bin.metadata.update", input);
       QJsonArray outputs;
       bool bound = false;
       for (int i = 0; i <= routes.size(); ++i) {
         if (selected >= 0 && i != selected) continue;
         const auto route = i ? routes.at(i - 1).toObject() : zlq;
         const bool useBinding = route.contains("controlNode") && !route.contains("controlDefaults");
-        if (useBinding != bound) {
+        if (!indexed && useBinding != bound) {
           auto edit = input;
           tc.call("tc.bin.workset.openFile", input);
           const auto current = tc.call("tc.bin.edit.open", input);
@@ -182,6 +203,7 @@ int main(int argc, char** argv) {
       }
       if (extended) std::cout << QJsonDocument(outputs).toJson(QJsonDocument::Compact).constData() << '\n';
     }
+    if (indexed && opened != index) throw std::runtime_error("Not all registered BINs were exercised");
     return index ? 0 : 1;
   } catch (const std::exception& error) {
     std::cerr << "Sample " << index << ": " << error.what() << '\n';

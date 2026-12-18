@@ -64,6 +64,13 @@ test('new protocol and BIN steps resolve named defaults once; unavailable inputs
   assert.equal(item.payload?.interface_name,'示例接口');
   assert.equal(bin.payload?.interface_id,id);
   assert.deepEqual(initialCommandRoute({defaultInterfaceId:'dynamics'}),{target_type:'dynamics'});
+  const automatic = { interfaceId:'generic', interfaceName:'系统管理单元', enabled:true, isEndpointDefault:true,
+    controlNode:'VXWORKBB', standardEnvelope:'sunwise_control' };
+  const prefixed = { ...automatic, interfaceId:'raw', controlPrefixHex:'001101' };
+  const incoming = {vtcNode:'VXWORKBB'};
+  assert.equal(initialCommandRoute(incoming,[prefixed,automatic]).interface_id,'generic');
+  assert.equal(initialCommandRoute(incoming,[prefixed]).interface_id,undefined);
+  assert.equal(initialCommandRoute({...incoming,defaultInterfaceId:'prior'},[automatic]).interface_id,'prior');
   const html=renderToStaticMarkup(React.createElement(StepEditor, {step:item,definitions:[],update(){},
     resources:{...files,firmware:[],interfaces:[{...interfaces[0],enabled:false}]}}));
   assert.match(html,/disabled="" selected="">示例接口（不可用）/);

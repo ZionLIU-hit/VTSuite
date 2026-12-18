@@ -7,7 +7,8 @@ const columns: Record<'bin' | 'preset' | 'picker', Column[]> = {
     { label: '编号', min: 62, basis: 128 },
     { label: '指令名称 / 文件', min: 96, basis: 124, grow: 3 },
     { label: '内容', min: 55, basis: 76 },
-    { label: '发送接口', min: 94, basis: 132, grow: 1 },
+    { label: '发送接口', min: 94, basis: 120, grow: 1 },
+    { label: '封装', min: 104, basis: 155, grow: 2 },
     { label: '操作', min: 86, basis: 86 },
   ],
   picker: [
@@ -109,6 +110,9 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
     let saved: Widths = [];
     try {
       const value = JSON.parse(localStorage.getItem(key) ?? '[]');
+      // Retain pre-split BIN column widths, moving the saved action width right.
+      if (key === 'vtsuite.catalog.columns.v1.bin' && Array.isArray(value) && value.length === 6)
+        value.splice(5, 0, null);
       if (Array.isArray(value)) saved = schema.map((_, i) => Number.isFinite(value[i]) ? value[i] : null);
     } catch { /* Storage is optional in embedded clients. */ }
     let widths: number[] = [];

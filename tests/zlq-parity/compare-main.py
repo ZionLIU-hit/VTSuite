@@ -2,10 +2,13 @@
 
 After building tests/zlq-parity with CMake, put Qt's bin directory on PATH and run
 python tests/zlq-parity/compare-main.py --probe BUILD/vtsuite_wire_preview.exe --source CONTROLLER_ROOT --rcvar
+To verify an indexed command set, pass --library COMMANDS_DIRECTORY_OR_ZIP.
+Optionally pass --baseline ORIGINAL_ZIP to check the reorganization by source ID.
 No controller executable, dependency or device connection is used.
 """
 
 import argparse
+from collections import Counter
 from hashlib import sha256
 import json
 import os
@@ -14,6 +17,7 @@ import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from zipfile import ZipFile
 
 
 EXPECTED = {
@@ -66,6 +70,10 @@ def cases(settings):
     prefixes = {"001104", "001101", "000301"}
     nodes = {"VXWORK", "VXWORKB", "VXWORKBB", "VXWORKC"}
     for route in settings["controlRoutes"]:
+        if (route.get("standardEnvelope", "sunwise_control") != "sunwise_control"
+                or route.get("targetType", "standard") != "standard"
+                or route.get("wrapStandard", True) is not True):
+            raise ValueError("Expected a standard route using the main-control envelope")
         if "controlDefaults" in route:
             prefix = route["controlPrefixHex"]
             prefixes.remove(prefix)
@@ -87,6 +95,32 @@ def cases(settings):
         controlSplit994=True, controlPrefixHex="001104", controlSuffixHex="AA55",
     ))
     yield "synthetic", "001104", "aa55", True
+
+
+def check_split_catalog(document, routes):
+    """Make sure the sampled routes refer to the addresses and rules in the shipped split file."""
+    if document.get("schemaVersion") != 2:
+        raise ValueError("Expected v2 endpoint/envelope settings")
+    endpoints = {entry["controlNode"]: entry for entry in document["endpoints"]}
+    profiles = {entry.get("controlPrefixHex"): entry for entry in document["envelopes"]}
+    if (len(document["endpoints"]) != 4 or len(endpoints) != 4
+            or len(document["envelopes"]) != 4 or set(profiles) != {None, "001104", "001101", "000301"}):
+        raise ValueError("Unexpected endpoint or envelope set")
+    expected = {(node, None) for node in endpoints} | {("VXWORKBB", key) for key in profiles if key}
+    if len(routes) != len(expected) or {(r["controlNode"], r.get("controlPrefixHex")) for r in routes} != expected:
+        raise AssertionError("Duplicate or missing endpoint/envelope samples")
+    for route in routes:
+        endpoint = endpoints[route["controlNode"]]
+        if endpoint["defaultEnvelopeId"] != profiles[None]["id"]:
+            raise AssertionError("Indexed commands must use the no-prefix rule by default")
+        if any(endpoint[k] != route[k] for k in ("host", "port", "mode", "enabled")):
+            raise AssertionError("Split endpoint and resolved route differ")
+        profile = profiles[route.get("controlPrefixHex")]
+        if (profile["standardEnvelope"] != "sunwise_control" or not profile["wrapStandard"]
+                or any(profile.get(k) != route.get(k) for k in
+                       ("controlPrefixHex", "controlSuffixHex", "controlDefaults", "controlSplit994"))):
+            raise AssertionError("Split envelope and resolved route differ")
+    return {"endpoints": len(endpoints), "envelopes": len(profiles), "sampledRoutes": len(routes)}
 
 
 def oracle_lines(case, raw):
@@ -143,9 +177,103 @@ def compare_variables(args, oracle, settings, config, scenarios):
     return counts
 
 
+def read_library(path):
+    """Return verified indexed bytes by source ID. No archive paths are extracted."""
+    def read(index_text, fetch):
+        manifest = json.loads(index_text)
+        if manifest.get("schema_version") != "1.0" or not manifest.get("bins"):
+            raise ValueError("Missing indexed BIN manifest")
+        records = {}
+        for name, entry in manifest["bins"].items():
+            key = entry["resource_id"]
+            if key in records or not key or not name.lower().endswith(".bin"):
+                raise ValueError("Duplicate resource ID or invalid file name")
+            data = fetch(name)
+            if not data or sha256(data).hexdigest() != entry["main_control_binding"]["sha256"].lower():
+                raise ValueError("Indexed library payload hash mismatch")
+            records[key] = entry, data
+        return records
+
+    if path.is_dir():
+        root = path.resolve(strict=True)
+
+        def fetch(name):
+            item = (root / name).resolve(strict=True)
+            if not item.is_relative_to(root):
+                raise ValueError("Invalid source BIN path")
+            return item.read_bytes()
+        return read((root / "bin-settings.json").read_bytes(), fetch)
+    with ZipFile(path) as archive:
+        files = [k for k in archive.namelist() if k.endswith("/commands/bin-settings.json")]
+        if len(files) != 1:
+            raise ValueError("Expected one commands/bin-settings.json")
+        base = files[0].removesuffix("bin-settings.json")
+        return read(archive.read(files[0]), lambda name: archive.read(base + name))
+
+
+def compare_library(args, oracle, config, scenarios, work, aliases=False):
+    records = read_library(args.aliases if aliases else args.library)
+    original = read_library(args.baseline) if args.baseline else records
+    if aliases:
+        source_ids = json.loads(args.alias_map.read_text(encoding="utf-8-sig"))
+        if original.keys() & records.keys():
+            raise AssertionError("Alias IDs conflict with the main library")
+        original = {key: original[source_id] for key, source_id in source_ids.items()}
+    if records.keys() != original.keys():
+        raise AssertionError("The source ID set changed")
+    routes = {case[0]: i for i, case in enumerate(scenarios)}
+    # Stage verified bytes and exact binding objects under safe, short names.
+    # Native loads the complete index once through the managed import path.
+    directory = work / ("VTC-SW-ABCDEF123457" if aliases else "VTC-SW-ABCDEF123456")
+    directory.mkdir()
+    inputs, requests, sizes, index = [], [], [], {}
+    by_node, by_count = Counter(), Counter()
+    split_enabled = 0
+    for i, (key, (entry, data)) in enumerate(records.items(), 1):
+        baseline, raw = original[key]
+        binding = baseline["main_control_binding"]["sunwise_control"]
+        if raw != data or binding != entry["main_control_binding"]["sunwise_control"]:
+            raise AssertionError(f"Changed binding or payload at BIN #{i}")
+        name = f"{i}.bin"
+        index[name] = entry
+        (directory / name).write_bytes(data)
+        node = binding["node"]
+        by_node[node] += 1
+        inputs.append(f"{routes[node]}:{data.hex()}")
+        split = binding.get("split_994", False)
+        split_enabled += int(split)
+        chunks = [raw[j:j + 994] for j in range(0, len(raw), 994)] if split else [raw]
+        by_count[len(chunks)] += 1
+        sizes.append(len(chunks))
+        for part, chunk in enumerate(chunks, 1):
+            requests.append(f"indexed {chunk.hex()} {binding['function_id']} {len(chunks)} {part} "
+                            f"{binding['interface_id']} {binding['unit_id']}")
+    (directory / "bin-settings.json").write_text(
+        json.dumps({"schema_version": "1.0", "bins": index}, ensure_ascii=False), encoding="utf-8")
+    native = run([args.probe, "--settings", config, "--library", directory], inputs)
+    reference = run([oracle], requests)
+    if len(reference) != len(requests):
+        raise AssertionError("Incomplete controller output")
+    offset = 0
+    for i, (row, size) in enumerate(zip(native, sizes, strict=True), 1):
+        if json.loads(row) != [reference[offset:offset + size]]:
+            raise AssertionError(f"Indexed BIN #{i}: different packet count or bytes")
+        offset += size
+    result = {"commands": len(inputs), "matchedFrames": offset, "split994": split_enabled,
+              "byNode": dict(by_node), "byFrameCount": dict(sorted(by_count.items())),
+              "baselineVerified": bool(args.baseline)}
+    if aliases:
+        result["distinctOriginals"] = len(set(source_ids.values()))
+    return result
+
+
 def compare(args, work):
     oracle = compile_reference(args.source, work, args.csc)
     settings = json.loads(args.interfaces.read_text(encoding="utf-8-sig"))
+    split = None
+    if args.split_catalog:
+        catalog = json.loads(args.split_catalog.read_text(encoding="utf-8-sig"))
+        split = check_split_catalog(catalog, settings["controlRoutes"])
     scenarios = list(cases(settings))
     config = work / "routes.json"
     config.write_text(json.dumps(settings), encoding="utf-8")
@@ -166,6 +294,12 @@ def compare(args, work):
     if next(expected, None) is not None:
         raise AssertionError("Unused oracle output")
     result = {"inputSizes": [len(raw) for raw in samples], "matchedFrames": counts, "total": sum(counts.values())}
+    if split:
+        result["splitCatalog"] = split
+    if args.library:
+        result["indexedLibrary"] = compare_library(args, oracle, config, scenarios, work)
+    if args.aliases:
+        result["optionalAliases"] = compare_library(args, oracle, config, scenarios, work, aliases=True)
     if args.rcvar:
         result["matchedRCVar"] = compare_variables(args, oracle, settings, config, scenarios)
     print(json.dumps(result, indent=2))
@@ -175,10 +309,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--source", required=True, type=Path)
+    parser.add_argument("--split-catalog", type=Path, help="Check resolved interfaces against a v2 catalog")
+    parser.add_argument("--library", type=Path, help="Indexed commands folder or release ZIP")
+    parser.add_argument("--aliases", type=Path, help="Supplemental indexed BIN directory")
+    parser.add_argument("--alias-map", type=Path, help="JSON map of supplemental source IDs to baseline IDs")
+    parser.add_argument("--baseline", type=Path, help="Original indexed commands folder or release ZIP")
     parser.add_argument("--rcvar", action="store_true", help="Also compare all XFC RCVar entries offline")
     parser.add_argument("--interfaces", type=Path, default=Path(__file__).resolve().parents[2]
                         / "examples/telecommand/closed-loop-interfaces.json")
     parser.add_argument("--csc", type=Path, default=Path(os.environ.get("SystemRoot", "C:/Windows"))
                         / "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+    options = parser.parse_args()
+    if (options.aliases or options.alias_map) and not (options.aliases and options.alias_map and options.baseline):
+        parser.error("--aliases and --alias-map require each other and --baseline")
+    if options.baseline and not options.library:
+        parser.error("--baseline requires --library")
     with tempfile.TemporaryDirectory() as temp:
-        compare(parser.parse_args(), Path(temp))
+        compare(options, Path(temp))

@@ -60,7 +60,7 @@ export function catalogDraft(edit: CatalogEdit, values: CatalogValues, routes = 
     : hex.length % 2 ? '码字需要每两位组成一个字节。'
     : hex.length > 2 * max ? '码字最多 ' + max + ' 字节。'
     : original.isB && !Object.hasOwn(bDestinations, node) ? '请选择发送方向。'
-    : controlIssue || (needsControl ? '该主控接口未配置默认参数，请指定本条参数或先在接口设置中配置默认值。'
+    : controlIssue || (needsControl ? '该封装未配置默认参数，请指定本条参数或切换封装。'
       : values.defaultInterfaceId && !selected ? '默认接口不可用，请重选或改为按发送管理分配。' : '');
   const dirty = !!Object.keys(metadata).length || controlChanged || name !== original.name || hex !== normalized(original.hex) || node !== original.node ||
     values.defaultInterfaceId !== original.defaultInterfaceId;

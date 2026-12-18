@@ -1,3 +1,4 @@
+import { legacyPairs, pairLabels } from '../../vtsuite-library/src/catalog/split-settings.js';
 import path from 'node:path';
 import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -221,7 +222,10 @@ export class TelecommandService {
       if (args.interfaceId !== undefined && (!route || (args.targetType !== undefined && target !== route.targetType)))
         throw new RuntimeFailure('INVALID_INTERFACE', '未找到该目标下的指定接口。');
       const endpoint = { ...(route ?? settings[target]), revision: settings.revision };
-      if (method === 'tc.interface.list') return { status: 'OK', interfaces: [settings.standard, settings.dynamics, ...(settings.routes ?? [])].filter(configuration => !configuration.deleted).map(configuration => ({ targetType: configuration.targetType, configuration: { ...configuration, revision: settings.revision } })), persisted: state.persisted, revision: settings.revision };
+      if (method === 'tc.interface.list') {
+        const labels = bindingLabels(settings);
+        return { status: 'OK', interfaces: [settings.standard, settings.dynamics, ...(settings.routes ?? [])].filter(configuration => !configuration.deleted).map(configuration => ({ targetType: configuration.targetType, configuration: { ...configuration, ...labels.get('interfaceId' in configuration ? String(configuration.interfaceId) : configuration.targetType), revision: settings.revision } })), persisted: state.persisted, revision: settings.revision };
+      }
       if (method === 'tc.interface.describe' && endpoint.deleted)
         throw new RuntimeFailure('INTERFACE_CHANGED', '默认接口已移除，请重新选择通信接口。');
       if (method === 'tc.interface.describe') return { status: 'OK', targetType: endpoint.targetType, configuration: endpoint, deviceConnectionVerified: false, persisted: state.persisted };
@@ -498,7 +502,15 @@ export class TelecommandService {
       args: Record<string, unknown>, signal: AbortSignal) {
     await this.startup;
     if (scope.actor.kind !== 'ui') throw new RuntimeFailure('MODEL_SCOPE_DENIED','请在指令库中编辑。');
-    const bound = (action === 'save' || action === 'preview' || action === 'routePreview' || action === 'routeApply') && args.defaultInterfaceId ? await this.configuredScope(scope, signal) : scope;
+    const bound = (action === 'save' || action === 'preview' || action === 'routePreview' || action === 'routeApply') && (args.defaultInterfaceId || args.routeMap) ? await this.configuredScope(scope, signal) : scope;
+    if (action === 'routePreview' || action === 'routeApply') {
+      const groupRules = args.routeMap ? (await this.communications.getRouteDefaults(scope.modelId, signal)).rules : [];
+      const settings = args.routeMap ? await this.communications.snapshot(scope.modelId, signal) : undefined;
+      if (settings && settings.revision !== args.interfaceRevision)
+        throw new RuntimeFailure('INTERFACE_CHANGED','接口或封装已变化，请刷新重选。');
+      const defaultRouteIds = settings ? [...bindingLabels(settings)].filter(([,v]) => v.isEndpointDefault).map(([id]) => id) : [];
+      args = { ...args, groupRules, defaultRouteIds };
+    }
     const result = await this.runtime.call('tc.bin.edit.' + action, this.access.nativeArguments(bound, args), signal);
     if ((action === 'save' || action === 'routeApply') && result.status === 'OK') this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
     return result;
@@ -523,3 +535,8 @@ const agentMethods = new Set([
   'symbol.search', 'memory.write.preview', 'memory.dump.preview', 'send.prepare', 'send.review', 'command.status', 'command.abort',
   'interface.list', 'interface.describe', 'interface.check', 'interface.update',
 ].map(method => 'tc.' + method));
+
+function bindingLabels(settings: ModelCommunicationSettings) {
+  const {catalog,pairs} = settings.split && settings.pairs ? {catalog:settings.split,pairs:settings.pairs} : legacyPairs(settings);
+  return pairLabels(catalog,pairs);
+}

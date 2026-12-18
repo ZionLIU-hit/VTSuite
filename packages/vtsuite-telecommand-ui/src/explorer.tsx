@@ -248,6 +248,10 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       });
       return;
     }
+    if (id === 'bin-batch-interface' && menu.resourceIds?.length) {
+      controller.patch({ error: '', modal: { kind: 'bin-batch-interface', resourceIds: menu.resourceIds } });
+      return;
+    }
     if (id === 'bin-enqueue') {
       if (menu.stage) schedule(menu.stage);
       else enqueue(menu.resourceIds ?? []);

@@ -23,6 +23,11 @@ test('source node recommends a route while explicit choices can use direct, ordi
     assert.equal(acceptsContent(r, 'full_datagram', n), false);
     assert.equal(acceptsContent(r, semantics), false);
     assert.equal(acceptsContent(ordinary, semantics, n), true);
+    for (const standardEnvelope of ['zlq_eb90','dms_eb90']) {
+      const prefixed = { ...ordinary, standardEnvelope, wrapStandard: true };
+      assert.equal(acceptsContent(prefixed,semantics,n),false);
+      assert.equal(acceptsContent(prefixed,semantics),true);
+    }
     assert.ok(acceptsContent(other, semantics, n));
     assert.ok(acceptsContent({ ...r, controlDefaults: binding }, semantics));
     assert.ok(!acceptsContent({ ...r, controlDefaults: { ...binding, unit_id: 256 } }, semantics));
@@ -152,7 +157,8 @@ test('staged commands send only the chosen row once without a second prompt on a
     const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
     const prepared: string[] = [], confirmed: string[] = [];
     const c = new TelecommandController(library as any, async (op, args: any) => {
-      if (args.method === 'tc.bin.verify') return verified;
+      if (args.method === 'tc.bin.verify') return selected.standardEnvelope === 'zlq_eb90'
+        ? {...verified, metadata:{ commandCode:'C1', targetType:'standard', payloadSemantics:semantics }} : verified;
       if (args.method === 'tc.interface.describe') return { status: 'OK', configuration: selected };
       if (args.method === 'tc.send.prepare') {
         assert.equal(args.expectedVersion, hash);

@@ -1,3 +1,5 @@
+import { legacyPairs } from './split-settings.js';
+import { expandSplit, splitFile, type SplitFile } from './split-runtime.js';
 import { randomUUID } from 'node:crypto';
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
@@ -47,6 +49,8 @@ export interface CommunicationRoute extends CommunicationEndpoint {
 }
 const routeId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 export interface ModelCommunicationSettings {
+  split?: import('./split-settings.js').SplitCatalog;
+  pairs?: import('./split-settings.js').Pair[];
   routes?: CommunicationRoute[];
   schemaVersion: 1;
   revision: string;
@@ -155,6 +159,7 @@ function routeIdentity(source: Record<string, unknown>, routes: CommunicationRou
 const assertSettings = (raw: unknown): ModelCommunicationSettings => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('CONFIGURATION_INVALID', '型号通信配置不是 JSON 对象；原文件已保留。');
   const value = raw as Record<string, unknown>;
+  if (value.schemaVersion === 2) return expandSplit(value, assertSettings);
   const revision = value.revision;
   if (value.schemaVersion !== 1 || typeof revision !== 'string' || !revision) return fail('CONFIGURATION_INVALID', '型号通信配置格式无效或不受支持；原文件已保留。');
   const endpoint = (rawEndpoint: unknown, targetType: CommunicationTarget) => {
@@ -271,7 +276,7 @@ export class ModelCommunicationSettingsService {
     finally { release(); if (this.writes.get(key) === current) this.writes.delete(key); }
   }
 
-  private async save(file: string, value: ModelCommunicationSettings, expectedRevision?: string) {
+  private async save(file: string, value: ModelCommunicationSettings | SplitFile, expectedRevision?: string) {
     const exists = await pathExists(file);
     if (expectedRevision === undefined ? exists : !exists) fail('VERSION_CONFLICT', '型号通信配置已在另一处创建或移除；未覆盖。');
     if (exists) {
@@ -281,7 +286,7 @@ export class ModelCommunicationSettingsService {
     await this.writeJson(file, value, exists);
   }
 
-  private async writeJson(file: string, value: ModelCommunicationSettings | BinRouteDefaults, exists: boolean) {
+  private async writeJson(file: string, value: ModelCommunicationSettings | SplitFile | BinRouteDefaults, exists: boolean) {
     const temporary = file + '.' + randomUUID() + '.tmp';
     try {
       const handle = await open(temporary, 'wx');
@@ -321,6 +326,7 @@ export class ModelCommunicationSettingsService {
         if (!route?.enabled || route.deleted || route.targetType !== rule.targetType)
           return fail('INVALID_INTERFACE', '请选择当前型号已启用的同类型接口。');
         if ((route.completeDatagramOnly && rule.payloadSemantics !== 'full_datagram') ||
+            (rule.node && route.wrapStandard && (route.standardEnvelope === 'zlq_eb90' || route.standardEnvelope === 'dms_eb90')) ||
             (route.standardEnvelope === 'sunwise_control' &&
               (rule.payloadSemantics !== 'command_payload' ||
                 (rule.node && (route.controlPrefixHex || route.controlSuffixHex)) || (!rule.node && !rule.hasControl && !route.controlDefaults))))
@@ -451,6 +457,55 @@ export class ModelCommunicationSettingsService {
     return this.saveEntries(modelId, [{ targetType, configuration: raw, bindingMessage }], expectedRevision, signal, false);
   }
 
+  // All persisted addresses and profiles are edited together. Native reviews are
+  // bound to each changed wire configuration and the same model revision.
+  async changeSplit(modelId: string, input: unknown, expectedRevision: string, publish: boolean, approvals: unknown,
+      signal: AbortSignal): Promise<SettingsResult> {
+    const {file} = await this.storage(modelId, signal);
+    return this.exclusive(file, async () => {
+      const current = await this.snapshot(modelId, signal);
+      if (!current || !expectedRevision || current.revision !== expectedRevision)
+        return fail('VERSION_CONFLICT', '通信配置已变化，请刷新后重新核对。');
+      const next = splitFile(input, current);
+      const settings = expandSplit(next, assertSettings);
+      const runtime = this.runtimeForModel(modelId);
+      if (!runtime) return fail('TC_UNAVAILABLE', '保存接口与封装需要遥控运行时。');
+      const oldDefaults = new Map((current.split ?? legacyPairs(current).catalog).endpoints.map(e => [e.id, e.defaultEnvelopeId]));
+      const defaultChanges = new Set(next.endpoints.filter(e => oldDefaults.get(e.id) !== e.defaultEnvelopeId)
+        .map(e => next.pairs.find(p => p.endpointId === e.id && p.envelopeId === e.defaultEnvelopeId)?.interfaceId));
+      const checks: {args:Record<string, unknown>; binding?:string}[] = [];
+      const required: string[] = [];
+      for (const configuration of [settings.standard,settings.dynamics,...settings.routes ?? []]) {
+        if (configuration.deleted) continue;
+        const targetType = configuration.targetType;
+        const previous = 'interfaceId' in configuration
+          ? current.routes?.find(r => r.interfaceId === configuration.interfaceId) : current[targetType];
+        const id = 'interfaceId' in configuration ? String(configuration.interfaceId) : targetType;
+        if (!defaultChanges.has(id) && JSON.stringify(configuration) === JSON.stringify(previous)) continue;
+        const args = { modelId, targetType, configuration, expectedRevision, externalStorage:true };
+        const review = await this.invokeRuntime(runtime,'tc.interface.review',args,signal);
+        if (review.status !== 'REVIEW_REQUIRED' || typeof review.bindingMessage !== 'string' || !review.bindingMessage)
+          return fail(String(review.status ?? 'INVALID_INTERFACE'),String(review.message ?? '接口或封装校验失败。'));
+        const binding = configuration.mode === 'real' ? review.bindingMessage : undefined;
+        if (binding) required.push(binding);
+        checks.push({args, binding});
+      }
+      if (!publish) return {status:'OK', approvals:required};
+      if (!Array.isArray(approvals) || approvals.length !== required.length || required.some((v,i) => approvals[i] !== v))
+        return fail('HUMAN_APPROVAL_REQUIRED', '真实接口配置已变化，请重新核对。');
+      for (const {args,binding} of checks) {
+        signal.throwIfAborted();
+        const saved = await this.invokeRuntime(runtime,'tc.interface.update',
+          binding ? { ...args, bindingMessage:binding } : args,signal,!!binding);
+        if (saved.status !== 'OK') return fail(String(saved.status ?? 'INVALID_INTERFACE'),String(saved.message ?? '接口校验失败。'));
+      }
+      signal.throwIfAborted();
+      next.revision = randomUUID();
+      await this.save(file, next, current.revision);
+      return {status:'OK', settings:{...settings, revision:next.revision}, persisted:true, runtimeAvailable:true};
+    });
+  }
+
   async importControlRoutes(modelId: string, entries: unknown, expectedRevision: string, signal: AbortSignal): Promise<SettingsResult> {
     if (!Array.isArray(entries) || !entries.length || entries.length > controlImportLimit ||
         entries.some(entry => !entry || entry.targetType !== 'standard' || !entry.configuration?.interfaceId))
@@ -466,6 +521,7 @@ export class ModelCommunicationSettingsService {
       if (!await pathExists(location.file)) return { status: 'VERSION_CONFLICT', message: '型号通信配置不存在或尚未读取。' };
       const current = assertSettings(JSON.parse(await readFile(location.file, 'utf8')));
       if (!expectedRevision || current.revision !== expectedRevision) return { status: 'VERSION_CONFLICT', message: '型号接口配置已变化；请重新加载，旧审核不会被使用。' };
+      if (current.split) return fail('INVALID_INTERFACE', '请在型号的接口与封装管理中修改分离配置。');
       let next = current;
       let saved: CommunicationEndpoint | undefined;
       const runtime = this.runtimeForModel(modelId);
@@ -501,6 +557,7 @@ export class ModelCommunicationSettingsService {
       if (!await pathExists(file)) return fail('VERSION_CONFLICT', '接口配置文件已移除。');
       const current = assertSettings(JSON.parse(await readFile(file, 'utf8')));
       if (current.revision !== expectedRevision) return fail('VERSION_CONFLICT', '接口配置已变化，请重新打开。');
+      if (current.split) return fail('INVALID_INTERFACE', '请在型号的接口与封装管理中删除接口。');
       const settings = { ...current, revision: randomUUID() };
       if (interfaceId === 'standard' || interfaceId === 'dynamics') {
         if (current[interfaceId].deleted) return fail('INVALID_INTERFACE', '接口已删除。');

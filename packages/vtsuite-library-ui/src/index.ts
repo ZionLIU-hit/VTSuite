@@ -120,6 +120,9 @@ export class LibraryUiHost extends TypertRemoteService {
     if (operation === 'communication.routeDefaults.save') return this.communicationSettings.saveRouteDefaults(
       String(args.modelId ?? ''), args.expectedRevision, args.interfaceRevision, args.rules, signal);
     if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
+    if (operation === 'communication.reviewSplit' || operation === 'communication.saveSplit')
+      return this.communicationSettings.changeSplit(String(args.modelId ?? ''), args.catalog, String(args.expectedRevision ?? ''),
+        operation === 'communication.saveSplit', args.approvals, signal);
     if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
     if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
     if (operation === 'communication.remove') return this.communicationSettings.removeRoute(String(args.modelId ?? ''), String(args.interfaceId ?? ''), String(args.expectedRevision ?? ''), signal);

@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { batchAssignment, envelopeLabel, pairOf, resolvePair, routeChoices } from '../packages/vtsuite-telecommand-ui/src/route-pairs.js';
+import { RouteSelectors } from '../packages/vtsuite-telecommand-ui/src/route-selectors.js';
+import { acceptsContent, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
+import { catalogDraft, catalogEditArgs } from '../packages/vtsuite-telecommand-ui/src/catalog-edit.js';
+
+const control = { function_id: 5459, interface_id: 32, unit_id: 0 };
+const base: PendingRoute = { targetType: 'standard', wrapStandard: true, standardEnvelope: 'sunwise_control',
+  mode: 'simulation', enabled: true, host: '127.0.0.1', port: 50006, revision: 'rev1' };
+const routes: PendingRoute[] = ['A','B'].flatMap(endpointId =>
+  ['own','bin','file'].map(envelopeId => ({
+    ...base, interfaceId: endpointId + '-' + envelopeId,
+    endpointId, endpointName: '终端' + endpointId, envelopeId,
+    envelopeName: { own: '指令自带地址（不补前缀）', bin: 'B 令裸码', file: '闭环文件注入' }[envelopeId],
+    controlNode: endpointId === 'A' ? 'VXWORK' : 'VXWORKBB',
+    ...(envelopeId !== 'own' && {controlSplit994: false, controlDefaults:control,
+      controlPrefixHex: envelopeId === 'bin' ? '001101' : '001104'}),
+  })));
+
+test('BIN routing presents independent endpoints and envelopes and does not infer compatibility from names', () => {
+  assert.equal(routeChoices(routes, 'endpoint').length, 2);
+  assert.equal(routeChoices(routes, 'envelope').length, 3);
+  assert.equal(envelopeLabel(routes[0]), '指令自带地址（不补前缀）');
+  assert.equal(envelopeLabel(routes[1]), 'B 令裸码（补 00 11 01）');
+  assert.equal(envelopeLabel(routes[2]), '闭环文件注入（补 00 11 04）');
+  const html = renderToStaticMarkup(React.createElement(RouteSelectors, {
+    options: routes, active: routes[4], mode:'fields', onChange() {},
+  }));
+  assert.equal(html.match(/<select/g)?.length, 2);
+  assert.equal(html.match(/<option/g)?.length, 5);
+  assert.match(html, /value="B"[^>]*selected="">终端B/);
+  assert.match(html, /value="bin"[^>]*selected="">B 令裸码/);
+  assert.equal(resolvePair([...routes,routes[1]],pairOf(routes[1])), undefined);
+  assert.equal(resolvePair(routes, { endpoint:'unknown',envelope:'bin' }), undefined);
+  assert.equal(resolvePair(routes, { endpoint:'A',envelope:'file' }), routes[2]);
+});
+
+test('bulk assignment preserves every other axis and never falls back to a default on missing pairs', () => {
+  assert.equal(batchAssignment(routes, pairOf()), undefined);
+  assert.deepEqual(batchAssignment(routes, pairOf(routes[4])), { targetType: 'standard', defaultInterfaceId:'B-bin' });
+  assert.deepEqual(batchAssignment(routes,{endpoint:'B',envelope:''})?.routeMap, routes.map(r =>
+    ({ from: r.interfaceId, to: 'B-' + r.envelopeId })));
+  assert.deepEqual(batchAssignment(routes,{endpoint:'',envelope:'file'})?.routeMap, routes.map(r =>
+    ({ from: r.interfaceId, to: r.endpointId + '-file' })));
+  const missing = routes.map((r,i)=> i === 5 ? {...r,enabled:false} : r);
+  assert.deepEqual(batchAssignment(missing,{endpoint:'',envelope:'file'})?.routeMap, routes.slice(0,3).map(r =>
+    ({ from: r.interfaceId, to: 'A-file' })));
+  assert.equal(batchAssignment(missing, pairOf(routes[5])), undefined);
+  const builtIn = { ...base, endpointId:'standard', envelopeId:'file' };
+  assert.deepEqual(batchAssignment([builtIn],pairOf(builtIn)),{targetType:'standard',defaultInterfaceId:'standard'});
+});
+
+test('single-edit selected pair is exactly the binding saved and previewed, with no extra fields on the command', () => {
+  const original = { name:'示例', hex:'AB', node:'', revision:'version', resourceId:'id', defaultInterfaceId:'A-file',
+    targetType:'standard',payloadSemantics:'command_payload',commandCode:'X',isB:false };
+  const edit = { model:'m',routes,original,saved(){} };
+  for (const pair of [{endpoint:'A',envelope:'bin'}, {endpoint:'B',envelope:'file'}, {endpoint:'B',envelope:'bin'}]) {
+    const selected = resolvePair(routes,pair)!;
+    const draft = catalogDraft(edit, { ...original,defaultInterfaceId:selected.interfaceId! });
+    assert.equal(draft.issue,'');
+    assert.equal(draft.dirty,true);
+    assert.equal(draft.selected, selected);
+    assert.deepEqual(catalogEditArgs(edit,draft), { resourceId:'id',revision:'version',name:'示例',hex:'AB',node:'',
+      defaultInterfaceId:selected.interfaceId, interfaceRevision:'rev1' });
+  }
+  assert.deepEqual(routes.filter(r => acceptsContent(r,'command_payload','VXWORKBB',true)),[routes[0],routes[3]]);
+  assert.equal(routes.filter(r => acceptsContent(r,'full_datagram')).length,0);
+});

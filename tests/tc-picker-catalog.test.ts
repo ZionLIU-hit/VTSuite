@@ -41,6 +41,6 @@ test('picker mode is bounded and never renders send-only controls or headers', (
   const send = renderToStaticMarkup(React.createElement(CatalogTable, {
     mode: 'send', list: null, query: '', onQuery() {}, selection: null, children: null, status: '0 条',
   }));
-  assert.match(send, /双击发送本行.*搜索成品指令.*编号.*指令名称 \/ 文件.*内容.*发送接口.*操作/s);
-  assert.equal((send.match(/<th /g) ?? []).length, 6);
+  assert.match(send, /双击发送本行.*搜索成品指令.*编号.*指令名称 \/ 文件.*内容.*发送接口.*封装.*操作/s);
+  assert.equal((send.match(/<th /g) ?? []).length, 7);
 });

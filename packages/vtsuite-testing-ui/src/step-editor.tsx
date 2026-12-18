@@ -1,3 +1,5 @@
+import { RouteSelectors } from '../../vtsuite-telecommand-ui/src/route-selectors.js';
+import type { PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
 import { controlRouteLabel } from '../../vtsuite-library-ui/src/control-labels.js';
 import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -299,9 +301,15 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false && !row.deleted &&
     (row.interfaceId !== payload.interface_id || !payload.target_type || row.targetType === payload.target_type) &&
     (row.standardEnvelope !== 'sunwise_control' || !!node || (source === 'bin' && !!row.controlDefaults)) &&
-    (!node || (row.targetType === 'standard' && !row.controlPrefixHex && !row.controlSuffixHex)) &&
+    (!node || (row.targetType === 'standard' && !row.controlPrefixHex && !row.controlSuffixHex &&
+      !(row.wrapStandard && (row.standardEnvelope === 'zlq_eb90' || row.standardEnvelope === 'dms_eb90')))) &&
     (!row.completeDatagramOnly || source === 'bin') &&
     (row.targetType === 'standard' || row.targetType === 'dynamics'));
+  const split = resources.interfaces?.some(r => r.endpointId && r.envelopeId);
+  const bindings = split ? [...routes, ...(resources.interfaces ?? []).filter(r =>
+    !r.interfaceId && r.enabled && !r.deleted && (!node || (r.targetType === 'standard' &&
+      !(r.wrapStandard && (r.standardEnvelope === 'zlq_eb90' || r.standardEnvelope === 'dms_eb90')))))] as unknown as PendingRoute[] : [];
+  const activeBinding = bindings.find(r => (r.interfaceId || r.targetType) === (payload.interface_id || payload.target_type || 'standard'));
   const channels: [string, string, boolean?][] = [];
   for (const [key, label] of [['standard', '标准通道'], ['dynamics', '动力学通道']]) {
     if (node && key === 'dynamics') {
@@ -334,6 +342,10 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
         ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
         : { command_source, dispatch_mode: 'FIXED' }, '')}/>
+    {split ? <RouteSelectors options={bindings} active={activeBinding} recommendedNode={node}
+      placeholder={payload.interface_id ? '原组合不可用' : undefined}
+      onChange={r => patch({ target_type:r.targetType, interface_id:r.interfaceId,
+        interface_name:r.interfaceId ? r.interfaceName : undefined })}/> :
     <label className="vt-test-field"><span>目标通道</span>
       <select value={payload.interface_id ?? payload.target_type ?? 'standard'}
         onChange={event => {
@@ -344,7 +356,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
         }}>
         {channels.map(([id, text, unavailable]) => <option key={id} value={id} disabled={unavailable}>{text}</option>)}
       </select>
-    </label>
+    </label>}
     </>}>
     <div className="vt-test-step-row vt-test-payload">
     {(source === 'protocol_command' || memory) && <>

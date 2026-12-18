@@ -6,7 +6,7 @@ import { routeKey, routeLabel, validatePending, type PendingItem, type PendingRo
 const node = 'VXWORK', group: RouteGroup = {node,targetType:'standard',payloadSemantics:'command_payload',count:509};
 const route: PendingRoute = { enabled:true, host:'test.invalid',port:15001,targetType:'standard',revision:'1',
   mode:'real',interfaceName:'接口 A',interfaceId:'a',wrapStandard:true,standardEnvelope:'sunwise_control',controlNode:node };
-const alternate = { ...route, interfaceId:'b',interfaceName:'接口 B',standardEnvelope:'zlq_eb90',controlNode:undefined };
+const alternate = { ...route, interfaceId:'b',interfaceName:'接口 B',standardEnvelope:'eb65',controlNode:undefined };
 const options = [route,alternate];
 const meta = { targetType:'standard',payloadSemantics:'command_payload',vtcNode:node };
 const rules = [groupRule(group,'b')];

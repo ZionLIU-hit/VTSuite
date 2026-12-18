@@ -1,3 +1,4 @@
+import { RouteSelectors } from './route-selectors.js';
 import React, { useContext } from 'react';
 import { endpointId, type RoutePreferences } from './route-defaults.js';
 import { acceptsContent, routeLabel, routeOptions, type PendingRoute } from './pending.js';
@@ -22,12 +23,8 @@ export function ProtocolInterface({metadata, target='standard', disabled, onChan
     : loading ? '读取接口中…' : loadError ? '接口读取失败' : '默认接口不可用，需重选';
   const hint=selected ? label+' · '+selected.host+':'+selected.port : loadError || String(id);
   if (!onChange) return id ? <span title={hint} className={selected || loading ? undefined : 'vtc-native-sendability-error'}>{label}</span> : null;
-  return <label>默认接口<select aria-label="默认发送接口" title={id ? hint : loadError || '沿用发送管理的分配规则'}
-      disabled={disabled || loading} value={id} onChange={e=>onChange(e.target.value)}>
-    <option value="">按发送管理分配</option>
-    {id && !selected && <option value={id} disabled>{label}</option>}
-    {available.filter(r=>r.enabled || endpointId(r)!==id).map(r=>
-      <option key={endpointId(r)} value={endpointId(r)} disabled={!r.enabled}
-        title={r.host+':'+r.port}>{routeLabel(r,'command_payload')} · {r.port}</option>)}
-  </select></label>;
+  return <RouteSelectors mode="fields" active={selected} options={available} disabled={disabled || loading}
+    recommendedNode={node} placeholder={id ? label : loading ? '读取接口中…' : '按发送管理分配'}
+    resetLabel="按发送管理分配" onReset={id ? () => onChange('') : undefined}
+    onChange={r => onChange(endpointId(r))}/>;
 }

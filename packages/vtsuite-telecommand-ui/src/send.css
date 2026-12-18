@@ -129,9 +129,9 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-vtc-dialog .vtc-b-table tbody tr:hover{background:var(--tc-layer2,#f4f6fa)}
 .vtc-vtc-dialog .vtc-b-table code{font-size:14px;font-variant-numeric:tabular-nums}
 
-.vtc-modal.vtc-route-defaults{width:min(630px,96vw)}
+.vtc-modal.vtc-route-defaults{width:min(750px,96vw)}
 .vtc-route-defaults footer span{margin-right:auto;color:var(--tc-muted)}
-.vtc-route-rules{display:grid;grid-template-columns:minmax(96px,1fr) 58px minmax(158px,2.55fr);column-gap:12px;align-items:center;row-gap:9px}
+.vtc-route-rules{display:grid;grid-template-columns:minmax(88px,1fr) 44px minmax(180px,2.8fr);column-gap:12px;align-items:center;row-gap:9px}
 .vtc-route-rules b{color:var(--tc-muted);font-weight:500;padding-bottom:3px}
 .vtc-route-rules strong{font:500 14px/1.4 Consolas,'Microsoft YaHei',monospace;overflow-wrap:anywhere}
 .vtc-route-rules span{font-variant-numeric:tabular-nums}
@@ -139,7 +139,7 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 
 .vtc-modal.vtc-catalog-edit{width:min(820px,100%);container-type:inline-size}
 .vtc-catalog-edit .vtc-modal-content .vtc-edit-identity{grid-template-columns:minmax(0,1fr) minmax(0,2.1fr) minmax(0,1fr)}
-.vtc-catalog-edit .vtc-modal-content .vtc-edit-routing{grid-template-columns:minmax(0,.85fr) minmax(0,1.4fr) minmax(0,1.85fr)}
+.vtc-catalog-edit .vtc-modal-content .vtc-edit-routing{grid-template-columns:minmax(0,.75fr) minmax(0,1.15fr) minmax(0,1.1fr) minmax(0,1.65fr)}
 .vtc-catalog-edit .vtc-modal-content .vtc-form-grid>label{min-width:0}
 .vtc-catalog-edit .vtc-modal-content .vtc-edit-line{display:flex;align-items:center;justify-content:space-between;column-gap:8px;min-height:26px}
 .vtc-catalog-edit .vtc-edit-source{border-top:1px solid var(--tc-border);margin-top:10px;padding-top:8px}
@@ -151,7 +151,7 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-catalog-edit .vtc-command-control[open] summary{margin-bottom:8px}
 @container(max-width:680px){
 .vtc-catalog-edit .vtc-modal-content :is(.vtc-edit-routing,.vtc-edit-identity){grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}
-.vtc-catalog-edit .vtc-modal-content :is(.vtc-edit-routing,.vtc-edit-identity)>label:nth-child(3){grid-column:1/-1}
+.vtc-catalog-edit .vtc-modal-content .vtc-edit-identity>label:nth-child(3){grid-column:1/-1}
 }
 @container(max-width:440px){
 .vtc-catalog-edit .vtc-modal-content :is(.vtc-edit-routing,.vtc-edit-identity){grid-template-columns:minmax(0,1fr)}
@@ -172,3 +172,15 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-catalog-edit .vtc-modal-content > label span{display:flex;justify-content:space-between}
 .vtc-catalog-edit .vtc-modal-content small,.vtc-catalog-edit footer small{color:var(--tc-muted);font-size:13px}
 .vtc-catalog-edit footer small{margin-right:auto}
+
+.vtc-route-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:4px;align-items:center}
+.vtc-route-pair select{min-width:0;width:100%;padding:2px 4px;text-overflow:ellipsis}
+.vtc-route-confirm{width:min(410px,90vw);max-height:65vh;overflow:auto;padding:16px;border:1px solid var(--tc-border,#ccd4de);border-radius:8px;background:var(--tc-bg,#fff);color:inherit;box-shadow:0 8px 30px #0002;text-align:left;white-space:normal}
+.vtc-route-confirm::backdrop{background:#1329434d}
+.vtc-route-confirm p{margin:6px 0 12px;color:var(--tc-muted,#607389);overflow-wrap:anywhere}
+.vtc-route-confirm button{display:block;width:100%;margin-top:5px;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.vtc-route-confirm button:last-child{width:auto;margin:12px 0 0 auto}
+.vtc-batch-target{display:flex;gap:4px;margin-bottom:10px}
+.vtc-batch-target button[aria-pressed=true]{background:var(--tc-soft);color:var(--tc-accent);border-color:currentColor}
+.vtc-send-page .vtc-route[data-temporary] select{border-color:var(--tc-accent);color:var(--tc-accent)}
+.vtc-catalog-edit .vtc-edit-destination button{margin-left:8px;min-height:24px;padding:0 6px;color:var(--tc-accent)}

@@ -108,6 +108,6 @@ export function FileMenu({ controller, state, model, onOpenInterface, onProtocol
     <button role="menuitem" disabled={blocked} onClick={() => run(() => controller.patch({ error: '', modal: { kind: 'injection-formats' } }))}>注入格式管理…</button>
     <button role="menuitem" disabled={!model || !!state.busy} onClick={() => run(() => controller.patch({ error: '', modal: { kind: 'parameter-table' } }))}>参数总表…</button>
     <button role="menuitem" disabled={!model} onClick={() => run(() => controller.patch({ modal: { kind: 'resource', resourceType: 'firmware', action: 'open', path: '', candidates: [] } }))}>固件库…</button>
-    <button role="menuitem" disabled={!model} onClick={() => run(onOpenInterface)}>接口设置…</button>
+    <button role="menuitem" disabled={!model} onClick={() => run(onOpenInterface)}>接口与封装…</button>
   </div></details></div>;
 }

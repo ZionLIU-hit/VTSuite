@@ -1,3 +1,4 @@
+import { RouteSelectors } from './route-selectors.js';
 import { TableHead } from './catalog-head.js';
 import { displayBinName, displayCommandCode } from './bin-identity.js';
 import React, { useEffect, useRef, useState } from 'react';
@@ -116,21 +117,12 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     const builtin = row.target === 'standard' ? '标准' : '动力学';
     if (!options.length) return row.controlNode ? row.controlNode + ' · 无接口' : '无接口';
     if (options.length === 1 && active && !row.interfaceId && !stale) return routeLabel(active, row.semantics);
-    return <select aria-label={'第 ' + (index + 1) + ' 条接口'} value={stale ? 'stale' : row.interfaceId ?? ''}
-      style={{ width: '100%', padding: '2px 4px', textOverflow: 'ellipsis' }}
-      title={active ? routeLabel(active, row.semantics) + ' · ' + active.host + ':' + active.port : row.interfaceName}
-      disabled={blocked || !canSendPending(row)}
-      onChange={e => {
-        const choice = options.find(item => (item.interfaceId ?? '') === e.target.value);
-        if (choice) c.setPendingInterface(row.key, choice);
-      }}>
-      {stale && <option disabled value="stale">{row.defaultInterfaceId ? '默认接口需重选' : requiresRoute(row) ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
-      {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature)}>
-        {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode && !item.controlPrefixHex && !item.controlSuffixHex ? ' · 推荐' : ''}
-        {!acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature) &&
-          (item.completeDatagramOnly ? ' · 仅完整报文' : row.semantics === 'full_datagram' ? ' · 不重复封装' : row.controlNode && (item.controlPrefixHex || item.controlSuffixHex) ? ' · 原指令已带数据区' : ' · 缺主控参数')}
-      </option>)}
-    </select>;
+    return <RouteSelectors options={options.filter(item => item.enabled &&
+      acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature))}
+      label={'第 ' + (index + 1) + ' 条'} active={stale ? undefined : active}
+      recommendedNode={row.controlNode} semantics={row.semantics}
+      placeholder={stale && !requiresRoute(row) ? (row.interfaceName || builtin) + ' · 需重选' : '选择接口'}
+      disabled={blocked || !canSendPending(row)} onChange={choice => c.setPendingInterface(row.key, choice)}/>;
   };
   useEffect(() => { focusRow.current?.scrollIntoView?.({ block: 'nearest' }); }, [key, index, s.page]);
   useEffect(() => { if (all.current) all.current.indeterminate = !!selected.length && selected.length < list.length; });

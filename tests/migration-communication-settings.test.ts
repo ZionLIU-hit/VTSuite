@@ -553,3 +553,84 @@ test('real VX import keeps disabled routes disabled and binds each prefix to its
   assert.ok(after.routes!.every(r => r.mode === 'real' && r.enabled === false));
   assert.ok(planControlImport(file, after).every(row => row.status === '已停用' && !row.selected));
 });
+
+test('split settings share addresses and profiles, preserve old binding IDs, and persist only normalized data', async t => {
+  const { splitSettings, importSplitFile, pairLabels } = await import('../packages/vtsuite-library/src/catalog/split-settings.js');
+  const { planControlImport } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const { batchAssignment, pairOf } = await import('../packages/vtsuite-telecommand-ui/src/route-pairs.js');
+  const f = await fixture(t), model = await f.model('分离配置');
+  const base = (await f.service.get(model.id, signal())).settings!;
+  const oldFile = await readFile(new URL('../examples/telecommand/closed-loop-interfaces.json', import.meta.url),'utf8');
+  const newFile = await readFile(new URL('../examples/telecommand/closed-loop-interfaces-v2.json', import.meta.url),'utf8');
+  const entries = planControlImport(oldFile, base).map(row => ({targetType:'standard',configuration:row.route}));
+  const prior = (await f.service.importControlRoutes(model.id,entries,base.revision,signal())).settings!;
+  const draft = splitSettings(prior);
+  assert.equal(draft.endpoints.length,6);
+  assert.equal(draft.envelopes.length,6);
+  assert.deepEqual(importSplitFile(newFile,draft).catalog,draft);
+  const saved = await f.service.changeSplit(model.id,draft,prior.revision,true,[],signal());
+  assert.equal(saved.status,'OK');
+  const persisted = JSON.parse(await readFile(path.join(model.root,'.vtsuite','communications.json'),'utf8'));
+  assert.equal(persisted.schemaVersion,2);
+  assert.equal(persisted.routes,undefined);
+  assert.equal(persisted.endpoints.filter((e:any)=>e.controlNode==='VXWORKBB').length,1);
+  assert.ok(persisted.endpoints.every((e:any)=> !('controlPrefixHex' in e)));
+  assert.ok(persisted.envelopes.every((p:any)=> !('host' in p)));
+  const after = (await f.service.snapshot(model.id,signal()))!;
+  for (const old of prior.routes!) {
+    const current = after.routes!.find(r=>r.interfaceId===old.interfaceId)!;
+    assert.equal(current.controlNode,old.controlNode);
+    assert.equal(current.host,old.host);
+    assert.equal(current.controlPrefixHex,old.controlPrefixHex);
+    assert.deepEqual(current.controlDefaults,old.controlDefaults);
+    assert.equal(current.controlSplit994,old.controlSplit994);
+  }
+  const labels = pairLabels(after.split!,after.pairs!);
+  const routes = after.routes!.map(r => ({...r, ...labels.get(r.interfaceId), revision:after.revision}));
+  const first = routes.find(r=>r.controlNode==='VXWORKBB' && r.controlPrefixHex==='001101')!;
+  const other = routes.find(r=>r.controlNode==='VXWORK' && r.controlPrefixHex==='001104')!;
+  const move = batchAssignment(routes,{ endpoint:pairOf(other).endpoint, envelope:'' })!;
+  const newId = move.routeMap!.find(pair=>pair.from===first.interfaceId)!.to;
+  assert.equal(labels.get(newId)!.envelopeId,first.envelopeId);
+  const changed = splitSettings(after);
+  changed.endpoints.find(e=>e.id===first.endpointId)!.port=55500;
+  changed.envelopes.find(p=>p.id===first.envelopeId)!.controlPrefixHex='ABCD';
+  const write = await f.service.changeSplit(model.id,changed,after.revision,true,[],signal());
+  assert.equal(write.status,'OK');
+  for (const r of write.settings!.routes!) {
+    const old = routes.find(prev=>prev.interfaceId===r.interfaceId)!;
+    assert.equal(r.port,old.endpointId===first.endpointId ? 55500 : old.port);
+    assert.equal(r.controlPrefixHex,old.envelopeId===first.envelopeId ? 'ABCD' : old.controlPrefixHex);
+  }
+  await assert.rejects(f.service.changeSplit(model.id,draft,after.revision,true,[],signal()),/已变化/);
+  const detached = splitSettings(write.settings!);
+  detached.envelopes = detached.envelopes.filter(p=>p.id!==first.envelopeId);
+  const last = await f.service.changeSplit(model.id,detached,write.settings!.revision,true,[],signal());
+  assert.ok(!last.settings!.routes!.some(r=>r.interfaceId===first.interfaceId));
+});
+
+test('split save checks real approvals per changed binding, keeps disabled endpoints and rejects invalid references',async t=>{
+  const {splitSettings,importSplitFile}=await import('../packages/vtsuite-library/src/catalog/split-settings.js');
+  const f=await fixture(t), model=await f.model('真实模式停用');
+  const current=(await f.service.get(model.id,signal())).settings!;
+  const json=JSON.parse(await readFile(new URL('../examples/telecommand/closed-loop-interfaces-v2.json',import.meta.url),'utf8'));
+  for (const [i,e] of json.endpoints.entries()) Object.assign(e,{host:'192.0.2.'+(i+1),mode:'real',enabled:false});
+  const next=importSplitFile(JSON.stringify(json),splitSettings(current)).catalog;
+  const request=(save:boolean, approvals:unknown)=>f.service.changeSplit(model.id,next,current.revision,save,approvals,signal());
+  const review=await request(false,[]);
+  assert.equal((review.approvals as string[]).length,16);
+  const e=next.endpoints.find(e=>e.controlNode)!;
+  const port=e.port;
+  e.port=12345;
+  await assert.rejects(request(true,review.approvals),/真实接口配置已变化/);
+  e.port=port;
+  const id=e.defaultEnvelopeId;
+  e.defaultEnvelopeId='missing';
+  await assert.rejects(request(true,review.approvals),/默认封装/);
+  e.defaultEnvelopeId=id;
+  assert.equal((await f.service.snapshot(model.id,signal()))!.revision,current.revision);
+  const final=await request(true,review.approvals);
+  assert.equal(final.status,'OK');
+  assert.ok(final.settings!.routes!.filter(r=>r.controlNode).every(r=>!r.enabled));
+  assert.deepEqual(importSplitFile(JSON.stringify(json),final.settings!.split!).catalog,final.settings!.split);
+});

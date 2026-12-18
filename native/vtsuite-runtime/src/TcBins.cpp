@@ -285,6 +285,83 @@ QJsonObject withVtcPolicy(const QString& path, QJsonObject metadata) {
   return bMetadata(metadata);
 }
 
+// Partial assignments preserve the other dimension of the *effective* route.
+// Resolve against the whole opened workset, not just the UI page. Unknown or
+// ambiguous bindings never fall back to a newly selected transport.
+struct BatchBindings {
+  QHash<QString, QJsonObject> routes;
+  QHash<QString, QString> remap;
+  QHash<QString, QString> automatic;
+  QJsonArray groups;
+
+  BatchBindings(const QJsonObject& settings, const QJsonObject& params)
+      : groups(params.value("groupRules").toArray()) {
+    for (const auto key : {"standard", "dynamics"}) {
+      auto entry = settings.value(key).toObject();
+      if (entry.isEmpty()) { // Keep the native built-in defaults (standard uses ZLQ).
+        entry["enabled"] = true;
+        entry["wrapStandard"] = QString::fromLatin1(key) == "standard";
+      }
+      entry["targetType"] = key;
+      routes.insert(key, entry);
+    }
+    QSet<QString> defaults;
+    const auto defaultIds = params.value("defaultRouteIds").toArray();
+    for (const auto& id : defaultIds) defaults.insert(id.toString());
+    QHash<QString, QStringList> preferred, candidates;
+    const auto named = settings.value("routes").toArray();
+    for (const auto& value : named) {
+      const auto item = value.toObject();
+      const auto id = item.value("interfaceId").toString();
+      require(!id.isEmpty() && !routes.contains(id), "INTERFACE_CHANGED", "当前型号的接口标识无效或重复。");
+      routes.insert(id, item);
+      if (!unprefixedControl(item) || !enabled(id, "standard")) continue;
+      const auto node = item.value("controlNode").toString();
+      candidates[node].append(id);
+      if (defaults.contains(id)) preferred[node].append(id);
+    }
+    // Match the operator UI: unique endpoint default, then unique candidate.
+    for (auto it = candidates.cbegin(); it != candidates.cend(); ++it) {
+      const auto& node = it.key();
+      if (preferred.value(node).size() == 1) automatic.insert(node, preferred.value(node).first());
+      else if (it.value().size() == 1) automatic.insert(node, it.value().first());
+    }
+    const auto mapping = params.value("routeMap").toArray();
+    for (const auto& value : mapping) {
+      const auto pair = value.toObject();
+      const auto from = pair.value("from").toString(), to = pair.value("to").toString();
+      require(!from.isEmpty() && !to.isEmpty() && !remap.contains(from), "INVALID_ARGUMENT", "批量接口映射无效或重复。");
+      remap.insert(from, to);
+    }
+  }
+
+  bool enabled(const QString& route, const QString& family) const {
+    const auto item = routes.value(route);
+    return item.value("enabled").toBool() && !item.value("deleted").toBool() && item.value("targetType") == family;
+  }
+
+  static bool unprefixedControl(const QJsonObject& item) {
+    return item.value("standardEnvelope") == "sunwise_control" && item.value("wrapStandard").toBool() &&
+        !item.value("completeDatagramOnly").toBool() && !item.contains("controlPrefixHex") && !item.contains("controlSuffixHex");
+  }
+
+  QString original(const QJsonObject& meta, const QString& family) const {
+    const auto assigned = meta.value("defaultInterfaceId").toString();
+    if (!assigned.isEmpty()) return assigned;
+    const auto node = meta.value("vtcNode").toString();
+    const auto semantics = meta.value("payloadSemantics").toString("command_payload");
+    const bool bound = node.isEmpty() && (meta.contains("vtcControl") || meta.contains("vtcControlOverride"));
+    for (const auto& value : groups) {
+      const auto group = value.toObject();
+      if (group.value("targetType") == family && group.value("payloadSemantics") == semantics &&
+          group.value("node").toString() == node && group.value("hasControl").toBool() == bound)
+        return group.value("interfaceId").toString();
+    }
+    if (node.isEmpty()) return bound ? QString{} : family;
+    return automatic.value(node);
+  }
+};
+
 bool matchesBin(const QString& name, const QJsonObject& meta, const SearchMatcher& matches) {
   if (matches.empty()) return true;
   const auto category = meta.value("category").toString();
@@ -425,15 +502,21 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     // Never enumerate an operator-supplied path. Only intersect the current
     // model's opened BINs with one folder prefix or an explicit selection.
     require(scope.actor.value("kind") == "ui", "MODEL_SCOPE_DENIED", "仅可在指令库中批量设置接口。");
-    const auto route = p.value("defaultInterfaceId").toString();
+    const auto requestedRoute = p.value("defaultInterfaceId").toString();
+    const bool split = p.value("splitAssignment").toBool();
+    const bool partial = p.contains("routeMap");
     const auto revision = p.value("interfaceRevision").toString();
     const auto target = p.value("targetType").toString();
     const bool inject = p.value("injection").toBool();
     const bool replace = p.value("replaceExisting").toBool();
     auto folder = p.value("folder").toString().replace('\\', '/');
     const auto ids = p.value("resourceIds").toArray();
-    require(!route.isEmpty() && !revision.isEmpty() && (target == "standard" || target == "dynamics")
-        && (!inject || target == "standard") && p.value("injection").isBool()
+    require((partial ? split && requestedRoute.isEmpty() && !p.value("routeMap").toArray().isEmpty() : !requestedRoute.isEmpty())
+        && (!p.contains("splitAssignment") || p.value("splitAssignment").isBool())
+        && (!p.contains("groupRules") || p.value("groupRules").isArray())
+        && (!p.contains("defaultRouteIds") || p.value("defaultRouteIds").isArray())
+        && !revision.isEmpty() && (target == "standard" || target == "dynamics" || (partial && target.isEmpty()))
+        && (!inject || (target == "standard" && !split)) && p.value("injection").isBool()
         && p.value("replaceExisting").isBool() && (ids.isEmpty() != folder.isEmpty()),
         "INVALID_ARGUMENT", "请选择接口与一个目录或一组指令。");
     if (!folder.isEmpty()) {
@@ -446,6 +529,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       require(!id.toString().isEmpty() && !wanted.contains(id.toString()), "INVALID_ARGUMENT", "指令选择无效。");
       wanted.insert(id.toString());
     }
+    const auto settings = getState(m.id, "interfaces");
+    const BatchBindings bindings(settings, p);
     auto db = events_.database();
     auto index = binIndex(db, m.id);
     const auto files = scope.registeredFiles(items, {"bin"}, {}, qint64(p.value("deadlineUtcMs").toDouble()), "command_library");
@@ -458,6 +543,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     }
     QMap<QString, QJsonObject> updates;
     QJsonObject skipped, sample;
+    QJsonObject routeCounts;
+    QCryptographicHash checksum(QCryptographicHash::Sha256);
     int matched = 0;
     auto skip = [&](const QString& reason) { skipped[reason] = skipped.value(reason).toInt() + 1; };
     for (const auto& value : files) {
@@ -469,17 +556,40 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       if (folder.isEmpty() ? !wanted.remove(id)
           : !(bFolder(QFileInfo(path).path(), meta) + "/").startsWith(folder, Qt::CaseInsensitive)) continue;
       ++matched;
-      if (meta.contains("vtcNode") || meta.contains("vtcUnindexed") || meta.contains("sceneFrame") ||
-          meta.contains("vtcControl") || meta.contains("vtcControlOverride") || meta.contains("sourceProtocolResourceId") ||
-          meta.contains("editConflict") || generated.contains(path.toCaseFolded())) {
+      checksum.addData(QJsonDocument(QJsonArray{id,path}).toJson(QJsonDocument::Compact));
+      const bool indexed = meta.contains("vtcNode");
+      const bool control = indexed || meta.contains("vtcControl") || meta.contains("vtcControlOverride");
+      if ((!split && control) || meta.contains("vtcUnindexed") || meta.contains("sceneFrame") ||
+          (indexed && (!controlNodes.contains(meta.value("vtcNode").toString()) || !meta.contains("vtcControl"))) ||
+          meta.contains("sourceProtocolResourceId") || meta.contains("editConflict") || generated.contains(path.toCaseFolded())) {
         skip("受管指令或已有专用封装"); continue;
+      }
+      const auto family = meta.value("targetType").toString(vtc::defaultBinTargetType(QFileInfo(path).fileName()));
+      const auto semantics = meta.value("payloadSemantics").toString("command_payload");
+      const bool complete = split && !control && semantics == "full_datagram";
+      if ((!target.isEmpty() && family != target) || (!complete && semantics != "command_payload")) {
+        skip("完整报文、未确认或类型不符"); continue;
+      }
+      auto route = requestedRoute;
+      if (partial) {
+        const auto prior = bindings.original(meta, family);
+        route = bindings.remap.value(prior);
+        if (!bindings.enabled(prior, family) || route.isEmpty() || !bindings.enabled(route, family)) {
+          skip("原接口或封装缺失、停用或无匹配组合"); continue;
+        }
       }
       if (meta.value("defaultInterfaceId") == route || (!replace && !meta.value("defaultInterfaceId").toString().isEmpty())) {
         skip("已有默认接口"); continue;
       }
-      const auto family = meta.value("targetType").toString(vtc::defaultBinTargetType(QFileInfo(path).fileName()));
-      if (family != target || meta.value("payloadSemantics").toString("command_payload") != "command_payload") {
-        skip("完整报文、未确认或类型不符"); continue;
+      const auto destination = bindings.routes.value(route);
+      if (complete && destination.value("wrapStandard") != false) {
+        skip("完整报文只能选择直发接口"); continue;
+      }
+      if (indexed && !BatchBindings::unprefixedControl(destination)) {
+        skip("已含主控数据区，需选不补前后缀的主控封装"); continue;
+      }
+      if (control && destination.value("standardEnvelope") != "sunwise_control") {
+        skip("已指定主控参数，需选主控封装"); continue;
       }
       if (!meta.contains("editRevision") && QFileInfo(path).size() > 65535) {
         skip("文件超过单条指令上限"); continue;
@@ -490,25 +600,29 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       require(!meta.contains("catalogHash") || meta.value("catalogHash") == hash,
               "RESOURCE_CHANGED", QFileInfo(path).fileName() + " 内容已变化，请重新核对。");
       meta["targetType"] = family;
-      meta["payloadSemantics"] = "command_payload";
+      meta["payloadSemantics"] = semantics;
       meta["catalogHash"] = hash;
       meta["defaultInterfaceId"] = route;
       try {
         const auto frames = validateEditInterface(m.id, meta, bytes, route, revision, inject);
-        if (sample.isEmpty()) sample = {{"file",QFileInfo(path).fileName()}, {"bytes",bytes.size()},
+        if (sample.isEmpty()) sample = {{"file",QFileInfo(path).fileName()}, {"bytes",bytes.size()}, {"defaultInterfaceId",route},
           {"frames",frames.size()}, {"length",frames.first().size()},
           {"hex",QString::fromLatin1(frames.first().left(48).toHex(' ').toUpper())}};
       } catch (const RuntimeError& e) {
         if (e.code == "ALREADY_WRAPPED") { skip("检测到完整外帧"); continue; }
-        if (e.code == "DATAGRAM_TOO_LARGE") { skip("封装后超长"); continue; }
+        if (e.code == "DATAGRAM_TOO_LARGE" || e.code == "VTC_PAYLOAD_INVALID") { skip("封装后超长"); continue; }
+        if (split && e.code == "VTC_CONTROL_REQUIRED") { skip("缺少主控参数"); continue; }
+        if (split && e.code == "FULL_DATAGRAM_REQUIRED") { skip("接口仅接受完整报文"); continue; }
         throw;
       }
+      routeCounts[route] = routeCounts.value(route).toInt() + 1;
       updates.insert(id, meta);
     }
     require(wanted.isEmpty() && matched > 0, "RESOURCE_CHANGED", "所选指令已移出工作集，请刷新后重新选择。");
     // Rebuild this digest on apply. A changed file, route or membership invalidates the preview.
-    QCryptographicHash checksum(QCryptographicHash::Sha256);
-    checksum.addData(QJsonDocument(QJsonObject{{"route",route},{"revision",revision},{"target",target},{"folder",folder},
+    checksum.addData(QJsonDocument(QJsonObject{{"model",m.id},{"route",requestedRoute},{"revision",revision},{"target",target},{"folder",folder},
+        {"split",split},{"mapping",p.value("routeMap")},{"groups",p.value("groupRules")},
+        {"defaults",p.value("defaultRouteIds")},{"settings",settings},
         {"inject",inject},{"replace",replace},{"matched",matched},{"skipped",skipped}}).toJson(QJsonDocument::Compact));
     for (auto it = updates.cbegin(); it != updates.cend(); ++it) {
       auto stable = it.value();
@@ -523,12 +637,21 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
         require(getState(m.id,"bin-workset") == state, "RESOURCE_CHANGED", "工作集已变化，请重新核对。");
         for (auto it = updates.cbegin(); it != updates.cend(); ++it) {
           RequestGuard::checkpoint();
-          putState(m.id, "bin-meta:" + it.key(), it.value());
+          auto saved = it.value();
+          // Preserve an indexed command's transport-only edit on reopening the
+          // library. Its source binding and bytes are still owned by the index.
+          if (saved.contains("vtcNode") && !saved.contains("editRevision") && !saved.contains("controlRevision")) {
+            saved["controlRevision"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            saved["editBaseHash"] = saved.value("catalogHash");
+            saved["editBinding"] = saved.value("vtcControl");
+            saved["editBaseName"] = saved.value("commandName");
+          }
+          putState(m.id, "bin-meta:" + it.key(), saved);
         }
         require(db.commit(), "STATE_STORE_ERROR", "批量设置接口失败。");
       } catch (...) { db.rollback(); throw; }
     }
-    return {{"status","OK"},{"matched",matched},{"count",updates.size()},{"skipped",skipped},{"sample",sample},{"previewToken",token}};
+    return {{"status","OK"},{"matched",matched},{"count",updates.size()},{"routeCounts",routeCounts},{"skipped",skipped},{"sample",sample},{"previewToken",token}};
   }
   if (method == "tc.bin.list") {
     // folder is a display filter only. Never enumerate or stat the supplied path.

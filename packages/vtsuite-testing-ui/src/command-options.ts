@@ -27,9 +27,17 @@ export function commandStepName(row: CommandOption, bin: boolean) {
 
 // Apply once, on explicit insertion. A missing named endpoint stays selected
 // as unavailable instead of silently falling back to a built-in channel.
-export function initialCommandRoute(source: Pick<CommandOption, 'defaultInterfaceId' | 'targetType'>,
+export function initialCommandRoute(source: Pick<CommandOption, 'defaultInterfaceId' | 'targetType' | 'vtcNode'>,
     interfaces?: Json[]): Pick<Payload, 'target_type' | 'interface_id' | 'interface_name'> {
-  const id = source.defaultInterfaceId;
+  let id = source.defaultInterfaceId;
+  if (!id && source.vtcNode && interfaces) {
+    const matches = interfaces.filter(item => item.interfaceId && item.enabled && !item.deleted &&
+      item.controlNode === source.vtcNode && item.standardEnvelope === 'sunwise_control' &&
+      !item.controlPrefixHex && !item.controlSuffixHex);
+    const preferred = matches.filter(item => item.isEndpointDefault);
+    const unique = preferred.length === 1 ? preferred[0] : matches.length === 1 ? matches[0] : undefined;
+    if (typeof unique?.interfaceId === 'string') id = unique.interfaceId;
+  }
   const builtin = id === 'standard' || id === 'dynamics';
   const route = id && !builtin ? interfaces?.find(item => item.interfaceId === id) : undefined;
   const target = builtin ? id : source.targetType || (route?.targetType === 'dynamics' ? 'dynamics' : 'standard');

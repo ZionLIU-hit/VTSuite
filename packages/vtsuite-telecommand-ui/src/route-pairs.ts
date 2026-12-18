@@ -1,0 +1,81 @@
+import { prefixAction } from '../../vtsuite-library-ui/src/control-labels.js';
+import type { PendingRoute } from './pending.js';
+
+// The runtime's legacy *binding* identifier is also used by frozen requests.
+const bindingId = (r: PendingRoute) => r.interfaceId || r.targetType;
+
+// Keep the two selector identities separate. A legacy binding with no explicit
+// profile is only compatible with itself, never infer equivalence from its name.
+export type RoutePair = { endpoint: string; envelope: string };
+export function pairOf(route?: PendingRoute): RoutePair {
+  if (!route) return { endpoint: '', envelope: '' };
+  return { endpoint: route.endpointId || bindingId(route), envelope: route.envelopeId || bindingId(route) };
+}
+
+export function endpointLabel(r: PendingRoute) {
+  return r.endpointName || r.interfaceName || (r.targetType === 'dynamics' ? '动力学接口' : '标准接口');
+}
+
+export function envelopeLabel(r: PendingRoute, semantics?: string) {
+  if (semantics === 'full_datagram') return '完整报文直发';
+  if (r.envelopeName) {
+    const action = prefixAction(r);
+    return action && !r.envelopeName.includes(action) ? r.envelopeName + '（' + action + '）' : r.envelopeName;
+  }
+  if (r.completeDatagramOnly) return '仅限完整报文';
+  if (!r.wrapStandard) return '直发';
+  if (r.standardEnvelope === 'sunwise_control') return '主控 EB90 · ' + prefixAction(r);
+  if (r.standardEnvelope === 'zlq_eb90') return '闭环文件注入（补 00 11 04）';
+  return r.standardEnvelope === 'dms_eb90' ? 'DMS 注入' : '标准封装';
+}
+
+export function availableBindings(routes: PendingRoute[]) {
+  return routes.filter(r => !r.deleted && r.enabled && !!r.revision);
+}
+
+export function routeChoices(routes: PendingRoute[], dimension: keyof RoutePair) {
+  const unique = new Map<string, PendingRoute>();
+  for (const r of routes) {
+    const key = pairOf(r)[dimension];
+    if (!unique.has(key)) unique.set(key, r);
+  }
+  return [...unique];
+}
+
+export function resolvePair(routes: PendingRoute[], pair: RoutePair) {
+  if (!pair.endpoint || !pair.envelope) return;
+  let result: PendingRoute | undefined;
+  for (const route of routes) {
+    const candidate = pairOf(route);
+    if (candidate.endpoint !== pair.endpoint || candidate.envelope !== pair.envelope) continue;
+    if (result) return; // Ambiguous configuration. Require a refresh instead of choosing by row order.
+    result = route;
+  }
+  return result;
+}
+
+// A partial bulk operation is a map of previously resolved route IDs. Filtering
+// by UUID alone, or falling back to an endpoint default, could rewrite the
+// dimension the operator explicitly asked to preserve.
+export function batchAssignment(routes: PendingRoute[], pair: RoutePair) {
+  const { endpoint, envelope } = pair;
+  if (!endpoint && !envelope) return;
+  const available = availableBindings(routes);
+  if (endpoint && envelope) {
+    const match = resolvePair(available, pair);
+    if (!match) return;
+    return { targetType: match.targetType, defaultInterfaceId: bindingId(match) };
+  }
+  const dimension = endpoint ? 'endpoint' : 'envelope';
+  const candidates = available.filter(r => pairOf(r)[dimension] === pair[dimension]);
+  const targetType = candidates[0]?.targetType;
+  if (!targetType || candidates.some(r => r.targetType !== targetType)) return;
+  const routeMap: { from: string; to: string }[] = [];
+  for (const before of available) {
+    if (before.targetType !== targetType) continue;
+    const old = pairOf(before);
+    const next = resolvePair(candidates, { endpoint: endpoint || old.endpoint, envelope: envelope || old.envelope });
+    if (next) routeMap.push({ from: bindingId(before), to: bindingId(next) });
+  }
+  return routeMap.length ? { targetType, routeMap } : undefined;
+}

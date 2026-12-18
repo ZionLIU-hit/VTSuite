@@ -986,6 +986,215 @@ private slots:
     QCOMPARE(unchanged.readAll(),raw);
   }
 
+  void splitAssignmentResolvesCurrentBindingPerCommand() { try {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands"), state = temp.filePath("state");
+    const QJsonArray sources{source("library",root)};
+    auto id = [](const QString& path) { return ResourceScope::id("library",path); };
+    const auto indexed = id("indexed/a.bin"), manual = id("manual.bin"), plain = id("plain.bin");
+    QVERIFY(writeBin(root+"/indexed/a.bin"));
+    QVERIFY(writeBin(root+"/manual.bin"));
+    QVERIFY(writeBin(root+"/plain.bin"));
+    const auto hash = fileVersion(root+"/indexed/a.bin");
+    const QJsonObject control{{"node","VXWORKBB"},{"function_id",5459},{"interface_id",32},{"unit_id",0},{"split_994",false}};
+    const QJsonObject binding{{"sunwise_control",control},{"name","示例"},{"sha256",hash}};
+    const QJsonObject entry{{"main_control_binding",binding},{"binary_payload_semantics","command_payload"},
+                            {"resource_id","SW_TEST_01"},{"target_type","standard"}};
+    const auto index = root+"/indexed/bin-settings.json";
+    QFile settings(index);
+    QVERIFY(settings.open(QIODevice::WriteOnly));
+    QVERIFY(settings.write(QJsonDocument(QJsonObject{{"schema_version","1.0"},
+      {"bins",QJsonObject{{"a.bin",entry}}}}).toJson())>0);
+    settings.close();
+    const auto indexHash = fileVersion(index);
+    const auto named = [](const QString& key, const QString& node) {
+      return QJsonObject{{"targetType","standard"},{"host","127.0.0.1"},{"port",50102},{"mode","simulation"},
+        {"interfaceId",key},{"interfaceName",key},{"controlNode",node},
+        {"enabled",true},{"wrapStandard",true},{"standardEnvelope","sunwise_control"}};
+    };
+    const auto first = named("first","VXWORKBB"), other = named("other","VXWORK");
+    auto alt = named("alt","VXWORKBB");
+    alt["controlSplit994"] = true;
+    auto prefixed = named("before","VXWORKBB");
+    prefixed["controlPrefixHex"] = "001101";
+    prefixed["controlDefaults"] = QJsonObject{{"function_id",5459},{"interface_id",32},{"unit_id",0}};
+    prefixed["controlSplit994"] = false;
+    auto after = prefixed;
+    after["controlNode"] = "VXWORK";
+    after["interfaceId"] = "after";
+    after["interfaceName"] = "after";
+    auto disabled = named("offline","VXWORK");
+    disabled["enabled"] = false;
+    auto configurations = [&](QJsonArray routes) {
+      return QJsonObject{{"modelId","demo"},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}},
+          {"interfaceConfigurations",QJsonObject{{"revision","r2"},{"routes",routes}}}};
+    };
+    const QJsonObject zlq{{"targetType","standard"},{"host","127.0.0.1"},{"port",50102},{"mode","simulation"},
+        {"interfaceId","zlq"},{"interfaceName","zlq"},{"enabled",true},{"wrapStandard",true},{"standardEnvelope","zlq_eb90"}};
+    auto dms = zlq;
+    dms["interfaceId"] = "dms";
+    dms["standardEnvelope"] = "dms_eb90";
+    const QJsonArray routes{first,other,alt,prefixed,after,disabled,zlq,dms};
+    const auto scope = configurations(routes);
+    EventStore events(state);
+    auto rejectSends = [](const QByteArray&,const QString&,quint16,QString*) -> qint64 {
+      qFatal("Editing an interface or envelope must not send anything");
+    };
+    TcService tc(state,events,"offline",rejectSends);
+    query(tc,sources,"workset.openDirectory",{{"resourceId",id("")}});
+    auto meta = [&](const QString& rid) {
+      return query(tc,sources,"metadata.get",{{"resourceId",rid}}).value("metadata").toObject();
+    };
+    const auto edit = [&](const QString& rid) {
+      auto data = tc.call("tc.bin.edit.open",{{"modelId","demo"},{"scope",scope},{"resourceId",rid}});
+      data["scope"] = scope;
+      data["modelId"] = "demo";
+      data["interfaceRevision"] = "r2";
+      return data;
+    };
+    const QJsonObject numbers{{"function_id",17},{"interface_id",18},{"unit_id",19}};
+    auto raw = edit(manual);
+    raw["vtcControl"] = numbers;
+    tc.call("tc.bin.edit.save",raw);
+    const auto pair = [](const QString& from, const QString& to) { return QJsonObject{{"from",from},{"to",to}}; };
+    QJsonObject args{{"modelId","demo"},{"scope",scope},{"folder",root},{"targetType","standard"},
+        {"injection",false},{"interfaceRevision","r2"},{"replaceExisting",true},{"splitAssignment",true},
+        {"defaultRouteIds",QJsonArray{"first","other"}},
+        {"routeMap",QJsonArray{pair("first","other"),pair("standard","before")}}};
+    const auto preview = [&]() { return tc.call("tc.bin.edit.routePreview",args); };
+    const auto apply = [&]() { return tc.call("tc.bin.edit.routeApply",args); };
+    const auto batch = preview();
+    QCOMPARE(batch.value("matched").toInt(),3);
+    QCOMPARE(batch.value("count").toInt(),2);
+    QCOMPARE(batch.value("routeCounts").toObject().value("other"),1);
+    QCOMPARE(batch.value("routeCounts").toObject().value("before"),1);
+    QVERIFY(!meta(indexed).contains("defaultInterfaceId"));
+    args["previewToken"] = batch.value("previewToken");
+    const auto mapping = args.value("routeMap");
+    args["routeMap"] = QJsonArray{pair("first","other"),pair("first","before")};
+    QVERIFY_EXCEPTION_THROWN(preview(),RuntimeError);
+    args["routeMap"] = QJsonArray{pair("first","alt"),pair("standard","before")};
+    QVERIFY_EXCEPTION_THROWN(apply(),RuntimeError);
+    args["routeMap"] = mapping;
+    args["groupRules"] = QJsonArray{QJsonObject{{"node",""},{"targetType","standard"},{"payloadSemantics","command_payload"},
+        {"hasControl",true},{"interfaceId","first"}}};
+    QCOMPARE(preview().value("count").toInt(),3);
+    QVERIFY_EXCEPTION_THROWN(apply(),RuntimeError);
+    args.remove("groupRules");
+    auto ambiguous = routes;
+    ambiguous.append(named("another","VXWORKBB"));
+    args["scope"] = configurations(ambiguous);
+    args["defaultRouteIds"] = QJsonArray{"first","another"};
+    QCOMPARE(preview().value("count").toInt(),1);
+    QVERIFY_EXCEPTION_THROWN(apply(),RuntimeError);
+    args["scope"] = scope;
+    args["defaultRouteIds"] = QJsonArray{};
+    QCOMPARE(preview().value("count").toInt(),1);
+    args["defaultRouteIds"] = QJsonArray{"first","other"};
+    QVERIFY(!meta(indexed).contains("defaultInterfaceId"));
+    QCOMPARE(apply().value("count").toInt(),2);
+    QCOMPARE(meta(indexed).value("defaultInterfaceId"),"other");
+    QCOMPARE(meta(indexed).value("vtcControl").toObject(),control);
+    QVERIFY(!meta(indexed).contains("editRevision"));
+    QCOMPARE(meta(plain).value("defaultInterfaceId"),"before");
+    QVERIFY(!meta(manual).contains("defaultInterfaceId"));
+
+    // Change just the transport, retaining each command's effective envelope.
+    args.remove("folder");
+    args["resourceIds"] = QJsonArray{indexed,plain};
+    args["routeMap"] = QJsonArray{pair("other","first"),pair("before","after")};
+    args["replaceExisting"] = false;
+    QCOMPARE(preview().value("count").toInt(),0);
+    args["replaceExisting"] = true;
+    args["previewToken"] = preview().value("previewToken");
+    QCOMPARE(apply().value("count").toInt(),2);
+    QCOMPARE(meta(indexed).value("defaultInterfaceId"),"first");
+    QCOMPARE(meta(plain).value("defaultInterfaceId"),"after");
+    args["routeMap"] = QJsonArray{pair("first","offline"),pair("after","missing")};
+    QCOMPARE(preview().value("count").toInt(),0);
+
+    // Prefixes are valid for plain data with manually assigned numbers.
+    // Indexed data already has its own header and must stay untouched.
+    args.remove("routeMap");
+    args["defaultInterfaceId"] = "before";
+    args["resourceIds"] = QJsonArray{indexed,manual};
+    const auto single = preview();
+    QCOMPARE(single.value("count").toInt(),1);
+    QCOMPARE(single.value("sample").toObject().value("defaultInterfaceId"),"before");
+    const auto hex = single.value("sample").toObject().value("hex").toString().remove(' ');
+    QCOMPARE(hex.mid(40,16), "1100120013001101");
+    args["previewToken"] = single.value("previewToken");
+    QCOMPARE(apply().value("count").toInt(),1);
+    QCOMPARE(meta(manual).value("vtcControl").toObject(),numbers);
+    QCOMPARE(meta(indexed).value("defaultInterfaceId"),"first");
+    auto edited = edit(indexed);
+    edited.remove("vtcControl");
+    for (const auto route : {"before","dms","zlq"}) {
+      edited["defaultInterfaceId"] = route;
+      QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.preview",edited),RuntimeError);
+      QVERIFY_EXCEPTION_THROWN(tc.call("tc.bin.edit.save",edited),RuntimeError);
+    }
+    edited["defaultInterfaceId"] = "other";
+    tc.call("tc.bin.edit.save",edited);
+    TcService reopened(state,events,"offline",rejectSends);
+    query(reopened,sources,"workset.openDirectory",{{"resourceId",id("")}});
+    const auto check = query(reopened,sources,"metadata.get",{{"resourceId",indexed}}).value("metadata").toObject();
+    QCOMPARE(check.value("defaultInterfaceId"),"other");
+    QCOMPARE(check.value("vtcControl").toObject(),control);
+    QVERIFY(!check.contains("editRevision"));
+    QCOMPARE(fileVersion(index),indexHash);
+    for (const auto& leaf : {"/indexed/a.bin","/manual.bin","/plain.bin"}) QCOMPARE(fileVersion(root+leaf),hash);
+  } catch (const RuntimeError& e) { QFAIL(qPrintable(e.code + ": " + e.message)); } }
+
+  void splitAssignmentPreservesCompleteDatagramsOnlyOnUnwrappedRoutes() { try {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands"), state = temp.filePath("state");
+    const QJsonArray sources{source("library",root)};
+    const auto file = root+"/wire.bin", rid = ResourceScope::id("library","wire.bin");
+    QVERIFY(writeBin(file));
+    const auto hash = fileVersion(file);
+    EventStore events(state);
+    TcService tc(state,events,"offline",[](const QByteArray&,const QString&,quint16,QString*) -> qint64 {
+      qFatal("Batch assignment must not write datagrams");
+    });
+    query(tc,sources,"workset.openDirectory",{{"resourceId",ResourceScope::id("library","")}});
+    const QJsonObject route{{"targetType","standard"},{"host","127.0.0.1"},{"port",50102},{"mode","simulation"},
+      {"interfaceId","complete"},{"interfaceName","Complete"},{"enabled",true},{"wrapStandard",false},
+      {"completeDatagramOnly",true},{"standardEnvelope","eb65"}};
+    auto wrapped = route;
+    wrapped.remove("completeDatagramOnly");
+    wrapped["interfaceId"]="wrapped";
+    wrapped["wrapStandard"]=true;
+    wrapped["standardEnvelope"]="zlq_eb90";
+    const QJsonObject scope{{"modelId","demo"},{"sources",sources},{"actor",QJsonObject{{"kind","ui"}}},
+        {"interfaceConfigurations",QJsonObject{{"revision","r2"},{"routes",QJsonArray{route,wrapped}}}}};
+    QJsonObject args{{"modelId","demo"},{"scope",scope},{"folder",root},{"targetType","standard"},
+        {"injection",false},{"interfaceRevision","r2"},{"replaceExisting",true},{"splitAssignment",true},
+        {"defaultInterfaceId","complete"}};
+    const auto preview = [&]() { return tc.call("tc.bin.edit.routePreview",args); };
+    QCOMPARE(preview().value("count").toInt(),0); // Raw payload on a full-frame-only endpoint.
+    query(tc,sources,"metadata.update",{{"resourceId",rid},{"metadata",QJsonObject{{"payloadSemantics","unknown"}}}});
+    QCOMPARE(preview().value("count").toInt(),0);
+    query(tc,sources,"metadata.update",{{"resourceId",rid},{"metadata",QJsonObject{{"payloadSemantics","full_datagram"}}}});
+    args["splitAssignment"] = false;
+    QCOMPARE(preview().value("count").toInt(),0); // Legacy behavior remains strict.
+    args["splitAssignment"] = true;
+    args["defaultInterfaceId"] = "wrapped";
+    QCOMPARE(preview().value("count").toInt(),0);
+    args["defaultInterfaceId"] = "complete";
+    const auto verified = preview();
+    QCOMPARE(verified.value("count").toInt(),1);
+    QCOMPARE(verified.value("sample").toObject().value("hex"),"74 65 73 74");
+    args["previewToken"] = verified.value("previewToken");
+    QCOMPARE(tc.call("tc.bin.edit.routeApply",args).value("count").toInt(),1);
+    const auto meta = query(tc,sources,"metadata.get",{{"resourceId",rid}}).value("metadata").toObject();
+    QCOMPARE(meta.value("defaultInterfaceId"),"complete");
+    QCOMPARE(meta.value("payloadSemantics"),"full_datagram");
+    QCOMPARE(fileVersion(file),hash);
+  } catch (const RuntimeError& e) { QFAIL(qPrintable(e.code + ": " + e.message)); } }
+
   void folderRemovalIncludesDescendantsAndPreservesSiblingPrefixesAndFiles() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

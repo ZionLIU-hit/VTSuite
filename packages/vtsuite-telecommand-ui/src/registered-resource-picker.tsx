@@ -119,7 +119,7 @@ function BinFolderPicker({ controller, library, pickDirectory }: ModalProps) {
   const disabled = !!state.busy;
   return <Frame controller={controller} title="加载 BIN 目录" wide footer={<>
     <label className="vtc-load-bind"><input type="checkbox" checked={bind} disabled={disabled}
-      onChange={event => setBind(event.target.checked)}/>加载后批量设置接口</label>
+      onChange={event => setBind(event.target.checked)}/>加载后批量设置接口与封装</label>
     <Cancel controller={controller}/>
     <button className="vtc-primary" disabled={disabled || !path.trim()} onClick={load}>加载此目录及子目录</button>
   </>}>

@@ -1,3 +1,4 @@
+import { envelopeLabel } from './route-pairs.js';
 import { controlRouteLabel } from '../../vtsuite-library-ui/src/control-labels.js';
 import type { TcResult } from './remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
@@ -6,6 +7,7 @@ export type TestBridge = NonNullable<VTSuiteWorkbench['testing']>;
 type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
+  endpointId?: string; endpointName?: string; envelopeId?: string; envelopeName?: string; isEndpointDefault?: boolean;
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   controlSplit994?: boolean; controlPrefixHex?: string; controlSuffixHex?: string;
   standardPrefix?: string; standardPrefixEncoding?: string;
@@ -74,6 +76,7 @@ export function isFileInjection(route: PendingRoute) {
 }
 export function acceptsContent(route: PendingRoute, semantics: unknown, node?: string, hasControl = false) {
   if (route.deleted || (node && !controlNodes.has(node))) return false;
+  if (node && route.wrapStandard && (route.standardEnvelope === 'zlq_eb90' || route.standardEnvelope === 'dms_eb90')) return false;
   if (route.standardEnvelope === 'sunwise_control') {
     if (node && (route.controlPrefixHex || route.controlSuffixHex)) return false;
     const c = route.controlDefaults;
@@ -89,6 +92,8 @@ export function routeOptions(routes: PendingRoute[], target: string) {
   return routes.filter(route => !route.deleted && route.targetType === target);
 }
 export function routeLabel(route: PendingRoute, semantics: unknown) {
+  if (route.endpointName && route.envelopeName) return (route.enabled ? '' : '停用 · ') +
+    route.endpointName + ' · ' + envelopeLabel(route, String(semantics));
   const name = route.interfaceName || (route.targetType === 'standard' ? '标准' : '动力学');
   if (semantics !== 'full_datagram' && route.wrapStandard &&
       (route.standardEnvelope === 'sunwise_control' || route.standardEnvelope === 'zlq_eb90')) {
@@ -114,7 +119,8 @@ export function catalogRoute(options: PendingRoute[], choice?: string, node?: st
   if (node) {
     const matching = options.filter(r => r.enabled && r.controlNode === node && r.standardEnvelope === 'sunwise_control' &&
       acceptsContent(r, 'command_payload', node));
-    return matching.length === 1 ? matching[0] : undefined;
+    const defaults = matching.filter(r => r.isEndpointDefault);
+    return defaults.length === 1 ? defaults[0] : matching.length === 1 ? matching[0] : undefined;
   }
   return options.find(r => !r.interfaceId);
 }

@@ -140,9 +140,9 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
     meta["vtcControl"] = control;
     meta["vtcNode"] = nextNode;
   }
-  // Updating transport numbers alone never creates a replacement BIN or a
-  // workbook edit, and leaves the original scene payload reusable.
-  const bool controlOnly = p.contains("vtcControl") && !meta.contains("editRevision") &&
+  // Choosing an interface/envelope or changing only metadata does not
+  // rewrite the bytes or create a spreadsheet content change.
+  const bool metadataOnly = !meta.contains("editRevision") &&
       name == meta.value("commandName").toString(QFileInfo(file).fileName()) && bytes == current && node == nextNode;
   patchEditedBinMetadata(meta, p, rid, file, scope, hash);
   require(!described.value("managedArtifact").toBool() ||
@@ -155,7 +155,7 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
           "请先取消主控封装参数，再修改发送目标或内容语义。");
   require(p.value("defaultInterfaceId").isString(), "INVALID_ARGUMENT", "缺少默认接口设置。");
   const auto route = p.value("defaultInterfaceId").toString();
-  if (!controlOnly) meta["commandName"] = name;
+  if (!metadataOnly) meta["commandName"] = name;
   meta["catalogHash"] = digest(bytes);
   meta.remove("lastVerifiedHash");
   meta.remove("lastVerifiedAt");
@@ -175,7 +175,7 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
   }
   if (!meta.contains("editBaseHash")) meta["editBaseHash"] = hash;
   const auto next = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  if (controlOnly) meta["controlRevision"] = next;
+  if (metadataOnly) meta["controlRevision"] = next;
   else {
     meta.remove("controlRevision");
     meta["editedSize"] = bytes.size();
@@ -189,7 +189,7 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
             revisionFor(latest.value("metadata").toObject(),hash) == revision &&
             fileVersion(file,maxBytes) == meta.value("editBaseHash"),
             "RESOURCE_CHANGED", "原始指令或工作集已变化，请重新打开。");
-    if (!controlOnly) putState(m.id, "bin-edit:" + rid, {{"revision",next},{"data",QString::fromLatin1(bytes.toBase64())}});
+    if (!metadataOnly) putState(m.id, "bin-edit:" + rid, {{"revision",next},{"data",QString::fromLatin1(bytes.toBase64())}});
     putState(m.id, "bin-meta:" + rid, meta);
     putState(m.id, "bin-edit-version", {{"revision",next}});
     require(db.commit(), "STATE_STORE_ERROR", "无法提交指令修改。");

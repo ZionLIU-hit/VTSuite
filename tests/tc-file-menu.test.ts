@@ -28,10 +28,10 @@ test('File groups imports, exports and library management into three separate fl
   }
   assert.match(management, /复制协议库…/);
   assert.match(exports, /JSON.*XML.*DOCX/);
-  assert.match(html, />接口设置…</);
+  assert.match(html, />接口与封装…</);
   assert.match(html, />注入格式管理…</);
   assert.doesNotMatch(imports, /注入格式管理/);
-  assert.doesNotMatch(imports, /接口设置/);
+  assert.doesNotMatch(imports, /接口与封装/);
   assert.match(imports, /<button role="menuitem">场景协议（XLSX）…/);
   assert.match(fileMenu({busy:'loading'}), /<button role="menuitem" disabled="">场景协议（XLSX）…/);
   assert.doesNotMatch(html, /VTC 指令库|导入 VTC 整库/);

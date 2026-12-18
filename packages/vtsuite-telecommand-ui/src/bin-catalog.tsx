@@ -1,5 +1,6 @@
 import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useState, useRef } from 'react';
+import { RouteSelectors } from './route-selectors.js';
 import { openCatalogEdit } from './catalog-edit.js';
 import { ProtocolRoutes } from './protocol-interface.js';
 import { CatalogTable } from './catalog-view.js';
@@ -156,7 +157,7 @@ export function BinCatalog({ controller, state, interfaces }: {
         title={picks.length ? '仅设置已勾选的指令' : '设置本目录及子目录中已加载的指令'}
         onClick={() => controller.patch({ error: '', modal: { kind: 'bin-batch-interface',
           ...(picks.length ? { resourceIds: picks } : { folder }) } }, id)}>
-        批量设置接口{picks.length ? ' (' + picks.length + ')' : '…'}</button>}
+        批量设置接口与封装{picks.length ? ' (' + picks.length + ')' : '…'}</button>}
       <button disabled={pending || !!state.busy} onClick={() => { interfaces?.refresh(); controller.catalogChanged(id); }}>刷新</button>
     </>}
     notices={<>
@@ -181,6 +182,10 @@ export function BinCatalog({ controller, state, interfaces }: {
           const code = displayCommandCode(meta.commandCode || meta.sourceCommandId || '—', meta.vtcNode);
           const node = meta.vtcNode, invalid = invalidBinding(meta);
           const options = routeOptions(interfaces?.routes ?? [], meta.targetType || 'standard');
+          const compatible = options.filter(r => r.enabled && acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl));
+          const unavailable = !compatible.length && node && options.some(r => r.enabled && (r.controlPrefixHex ||
+            r.controlSuffixHex || r.standardEnvelope === 'zlq_eb90' || r.standardEnvelope === 'dms_eb90'))
+            ? '原指令已带数据区，请选不补前缀的封装' : undefined;
           const choice = interfaces?.choice(row.resourceId);
           const { route, rule } = binRoute(options, interfaces?.preferences?.rules ?? [], meta, choice);
           const destination = invalid ? '主控索引绑定无效，请重新加载指令库' : route ? routeLabel(route, meta.payloadSemantics) + ' · ' + route.host + ':' + route.port :
@@ -242,21 +247,12 @@ export function BinCatalog({ controller, state, interfaces }: {
               onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>⠿</span>}<span className={code.length>8?'vtc-code-long':undefined}>{highlight(code)}</span></td>
             <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}>{highlight(displayBinName(label))}</button></td>
             <td className="vtc-bin-content" title={node ? '原始节点 ' + node + '，实际路径以所选接口为准' : meta.category || undefined}>{semantics[meta.payloadSemantics] || '源包'}</td>
-            <td className="vtc-route" title={destination} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
-              {invalid ? <small>索引无效</small> : options.length === 1 && route && !choice ? routeLabel(route, meta.payloadSemantics) :
-                <select aria-label={'发送接口 ' + label} value={route ? routeKey(route) : ''} disabled={blocked || !options.length}
-                  onChange={e => interfaces?.choose(row.resourceId, e.target.value === 'reset' ? '' : e.target.value)}>
-                  {!route && <option disabled value="">{choice || rule ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
-                  {choice && <option value="reset">恢复默认分配</option>}
-                  {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled || !acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl)}>
-                    {routeLabel(r, meta.payloadSemantics)} · {r.port}{node && r.controlNode === node &&
-                      acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl) ? ' · 推荐' : ''}
-                    {!acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl) && (r.completeDatagramOnly ? ' · 仅完整报文' :
-                      meta.payloadSemantics === 'full_datagram' ? ' · 不重复封装' :
-                      node && (r.controlPrefixHex || r.controlSuffixHex) ? ' · 原指令已带数据区' : ' · 缺主控参数')}
-                  </option>)}
-                </select>}
-            </td>
+            {invalid ? <td colSpan={2}><small>索引无效</small></td> :
+              <RouteSelectors mode="cells" label={label} recommendedNode={node} semantics={meta.payloadSemantics}
+                disabled={blocked || state.binSettingsDirty} active={route}
+                placeholder={unavailable ?? (choice || rule ? '需重选' : undefined)} options={compatible}
+                onReset={choice ? () => interfaces?.choose(row.resourceId, '') : undefined}
+                onChange={r => interfaces?.choose(row.resourceId, routeKey(r))}/>}
             <td className="vtc-bin-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => { e.stopPropagation(); if (e.repeat) e.preventDefault(); }}>
               <button className="vtc-send-one" aria-label={'立即发送 ' + label} title={destination} disabled={disabled}
                 onClick={e => { if (e.detail <= 1) sendOne(); }}>发送</button>

@@ -1,8 +1,10 @@
 import React, {useState} from 'react';
 import { Frame } from './modal-frame.js';
 import type { TelecommandController } from './controller.js';
-import { acceptsContent, catalogRoute, routeLabel, routeOptions, type PendingRoute } from './pending.js';
+import { acceptsContent, catalogRoute, routeOptions, type PendingRoute } from './pending.js';
 import { endpointId, groupKey, groupRule, listGroups, type RouteGroup, type RoutePreferences } from './route-defaults.js';
+
+import { RouteSelectors } from './route-selectors.js';
 
 type Assignment = { modelId: string; groups: RouteGroup[]; routes: PendingRoute[];
   preferences: RoutePreferences; interfaceRevision: string; applyPreferences(preferences: RoutePreferences): void };
@@ -26,18 +28,18 @@ export function RouteDefaultsDialog({controller, assignment}: {controller: Telec
         modelId, rules, interfaceRevision, expectedRevision: preferences.revision,
       });
       assignment.applyPreferences({revision: String(result.revision), rules});
-      controller.patch({modal:null, notice:'接口分配已保存，单条选择及已加入的待发项保持不变。'}, modelId);
+      controller.patch({modal:null, notice:'接口与封装分配已保存，单条选择及已加入的待发项保持不变。'}, modelId);
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
-  return <Frame controller={controller} title="分配发送接口" className="vtc-route-defaults" onClose={close}
+  return <Frame controller={controller} title="分配发送接口与封装" className="vtc-route-defaults" onClose={close}
     footer={<>
       <span>{count} 条 BIN · {groups.length} 组</span>
       <button disabled={busy} onClick={close}>取消</button>
       <button className="vtc-primary" disabled={busy || !rows.length} onClick={() => void save()}>保存分配</button>
     </>}>
     <div className="vtc-route-rules">
-      <b>指令来源</b><b>数量</b><b>默认接口</b>
+      <b>指令来源</b><b>数量</b><b>发送接口 / 封装</b>
       {rows.map(g => {
         const key = groupKey(g), id = chosen.get(key) || '';
         const name = g.node || (g.targetType === 'standard' ? '标准' : '动力学') +
@@ -47,14 +49,11 @@ export function RouteDefaultsDialog({controller, assignment}: {controller: Telec
         const auto = g.hasControl ? undefined : catalogRoute(options, undefined, g.node);
         return <React.Fragment key={key}>
           <strong>{name}</strong><span>{g.count}</span>
-          <select aria-label={name + ' 默认接口'} value={id} disabled={busy}
-            onChange={e => setChosen(new Map(chosen).set(key,e.target.value))}>
-            <option value="">{auto ? '自动 · ' + routeLabel(auto, g.payloadSemantics) : '自动 · 待选择'}</option>
-            {id && !options.some(r => endpointId(r) === id) && <option disabled value={id}>原接口不可用</option>}
-            {options.map(r => <option key={endpointId(r)} value={endpointId(r)}>
-              {routeLabel(r, g.payloadSemantics)} · {r.host}:{r.port}
-            </option>)}
-          </select>
+          <RouteSelectors options={options} active={id ? options.find(r => endpointId(r) === id) : auto}
+            label={name} disabled={busy} semantics={g.payloadSemantics} recommendedNode={g.node}
+            placeholder={id ? '原设置不可用' : '自动 · 待选择'}
+            onReset={id ? () => setChosen(new Map(chosen).set(key, '')) : undefined}
+            onChange={r => setChosen(new Map(chosen).set(key, endpointId(r)))}/>
         </React.Fragment>;
       })}
     </div>

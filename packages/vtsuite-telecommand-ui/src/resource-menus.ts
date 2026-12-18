@@ -55,11 +55,12 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   ],
   'bin-files': [
     { id: 'bin-enqueue', label: '将所选指令加入待发区' },
+    { id: 'bin-batch-interface', label: '批量设置接口与封装…' },
     { id: 'bin-remove-batch', label: '从工作集移除所选 BIN', separatorBefore: true },
   ],
   'bin-directory': [
     { id: 'bin-refresh', label: '重新加载此目录及子目录' },
-    { id: 'bin-batch-interface', label: '批量设置接口…' },
+    { id: 'bin-batch-interface', label: '批量设置接口与封装…' },
     { id: 'bin-locate', label: '定位文件夹', separatorBefore: true },
     { id: 'bin-remove-directory', label: '取消加载此目录及子目录…', separatorBefore: true },
   ],
