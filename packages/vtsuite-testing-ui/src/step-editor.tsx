@@ -160,7 +160,7 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
   return <EditorCard title="步骤触发" group="trigger" className="vt-test-trigger" resourceKey={id}
     open={condition} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
       <SelectField label="触发方式" value={dispatch.mode ?? 'IMMEDIATE'} options={triggerModes}
-        onChange={mode => patch({ mode, anchor: mode === 'DELAY' ? dispatch.anchor || 'TEST_STARTED' : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : 0,
+        onChange={mode => patch({ mode, anchor: mode === 'DELAY' ? 'PREVIOUS_STEP' : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : 0,
           ...(mode === 'CONDITION' ? {} : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
       {dispatch.mode === 'DELAY' && <>
         <SelectField label="时间锚点" value={dispatch.anchor ?? 'TEST_STARTED'} options={ [['TEST_STARTED', '试验开始'], ['PREVIOUS_STEP', '上一步完成'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
