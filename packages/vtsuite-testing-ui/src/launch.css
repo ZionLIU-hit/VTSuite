@@ -25,8 +25,7 @@
 .vt-launch-timing .vt-test-form-grid { padding-block: 7px 0; }
 .vt-launch-timing .vt-test-field { display: grid; grid-template-columns: auto minmax(0, 114px); align-items: center; }
 .vt-launch-timing small { grid-column: 1 / -1; }
-.vt-launch-preview:not(:empty) { padding-bottom: 8px; }
-.vt-launch-preview .vt-test-inline-alert button { margin-left: 6px; }
+/* Per-command details are still used for manual confirmation during a run. */
 .vt-launch-commands { margin: 0; padding: 0; list-style: none; container: commands / inline-size; }
 .vt-launch-commands li {
   display: grid; grid-template-columns: 1.8em minmax(0, 1fr) 19em 3.7em;

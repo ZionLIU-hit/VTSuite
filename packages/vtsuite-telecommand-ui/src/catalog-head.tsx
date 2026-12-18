@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
-type Column = { label: string; min: number; basis: number; max?: number; grow?: number; className?: string };
+type Column = { label: string; tooltip?: string; min: number; basis: number; max?: number; grow?: number; className?: string };
 const columns: Record<'bin' | 'preset' | 'picker', Column[]> = {
   bin: [
     { label: '', min: 30, basis: 30 },
@@ -63,14 +63,14 @@ export function CatalogHead({ kind, selection, onResizeStart }: {
 }
 
 /** Defaults are used before the first drag. A drag freezes other visible widths in pixels. */
-export function TableHead({ name, titles, bases = [], minimum = [], grow, selection, storageKey }: {
-  name: string; titles: readonly string[]; bases?: readonly number[]; minimum?: readonly number[];
+export function TableHead({ name, titles, tooltips, bases = [], minimum = [], grow, selection, storageKey }: {
+  name: string; titles: readonly string[]; tooltips?: Partial<Record<number, string>>; bases?: readonly number[]; minimum?: readonly number[];
   grow?: readonly number[]; selection?: React.ReactNode; storageKey?: string;
 }) {
-  const signature = JSON.stringify([titles, bases, minimum, grow]);
+  const signature = JSON.stringify([titles, tooltips, bases, minimum, grow]);
   const schema = useMemo(() => titles.map((label, i) => {
     const basis = bases[i] ?? 130;
-    return { label, basis, max: storageKey ? 3000 : maxWidth, min: minimum[i] ?? Math.min(56, basis), grow: grow ? grow[i] ?? 0 : basis };
+    return { label, tooltip: tooltips?.[i], basis, max: storageKey ? 3000 : maxWidth, min: minimum[i] ?? Math.min(56, basis), grow: grow ? grow[i] ?? 0 : basis };
   }), [signature, storageKey]);
   return <TableHeader schema={schema} storageKey={storageKey ?? 'vtsuite.tc.columns.v1.' + name + '.' + titles.length}
     selection={selection}/>;
@@ -146,10 +146,11 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
-    // Changing a modal's table width can change its scrollbars during the same
-    // resize delivery. Defer only the picker redraw until the next frame.
+    // In the picker and the event log, opening details can change the scrollbars
+    // during the same resize delivery. Redraw those tables on the next frame.
     let frame: number | undefined;
-    const observer = new ResizeObserver(schema === columns.picker ? () => {
+    const deferLayout = schema === columns.picker || table.classList.contains('vte-send-table');
+    const observer = new ResizeObserver(deferLayout ? () => {
       if (frame === undefined) frame = requestAnimationFrame(() => { frame = undefined; layout(); });
     } : layout);
     observer.observe(pane);
@@ -230,7 +231,7 @@ function TableHeader({ schema, storageKey: key, selection, onResizeStart }: {
     };
   }, [key, schema]);
 
-  return <thead><tr ref={row}>{schema.map((c, i) => <th scope="col" key={i} title={c.label || undefined} className={c.className}>
+  return <thead><tr ref={row}>{schema.map((c, i) => <th scope="col" key={i} title={c.tooltip || c.label || undefined} className={c.className}>
     {c.label ? <>{c.label}<span className="vtc-width-handle" role="separator" aria-orientation="vertical"
       aria-label={'调整' + c.label + '列宽'} tabIndex={0} aria-valuemin={c.min} aria-valuemax={c.max ?? maxWidth}
       title="拖动调整列宽，双击恢复默认宽度"/></> : selection}

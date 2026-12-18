@@ -49,6 +49,65 @@ test('sending a dirty sequence for review runs one preflight and never blocks on
   assert.deepEqual(methods, ['test.spec.saveDraft', 'test.spec.submitReview', 'test.spec.preflight', 'test.spec.list', 'test.publish.list']);
 });
 
+test('review first renders with the submitted preflight and retries never flash an unchecked table', async () => {
+  let finish!: (response: object) => void;
+  const submitted = { ...draft, revision: 'rev', review_status: 'PENDING_REVIEW' };
+  const ctl = new TestingController(async (_, method) => {
+    if (method === 'test.spec.list') return { specifications: [] };
+    if (method === 'test.publish.list') return { publications: [] };
+    if (method === 'test.spec.submitReview') return { specification: submitted };
+    if (method === 'test.spec.preflight') return new Promise<object>(resolve => { finish = resolve; });
+    throw Error('unexpected request ' + method);
+  }, async () => { throw Error('no operator actions'); });
+  ctl.selectModel('A');
+  ctl.patch({ phase: 'author', draft: { ...draft, revision: 'saved' } });
+  const seen: (string | undefined)[] = [];
+  ctl.subscribe(() => {
+    const state = ctl.getSnapshot();
+    if (state.phase === 'review') seen.push(state.preflight?.hash);
+  });
+  const review = ctl.sendReview();
+  await tick();
+  assert.equal(ctl.getSnapshot().phase, 'author');
+  assert.equal(ctl.getSnapshot().busy, true);
+  finish({ preflight: check });
+  await review;
+  assert.equal(ctl.getSnapshot().draft, submitted);
+  const retry = ctl.check();
+  await tick();
+  assert.equal(ctl.getSnapshot().preflight, check);
+  finish({ preflight: { ...check, hash: 'updated' } });
+  await retry;
+  assert.deepEqual([...new Set(seen)], [check.hash, 'updated']);
+});
+
+test('failed preflight keeps the submitted revision for retry and invalidates old checks', async () => {
+  const submitted = { ...draft, revision: 'rev', review_status: 'PENDING_REVIEW' };
+  let attempts = 0;
+  const ctl = new TestingController(async (_, method, args) => {
+    if (method === 'test.spec.list') return { specifications: [] };
+    if (method === 'test.publish.list') return { publications: [] };
+    if (method === 'test.spec.submitReview') return { specification: submitted };
+    if (method === 'test.spec.preflight') {
+      assert.equal(args.expectedRevision, 'rev');
+      if (!attempts++) throw Error('预检失败');
+      return { preflight: check };
+    }
+    throw Error('unexpected request ' + method);
+  }, async () => { throw Error('no operator actions'); });
+  ctl.selectModel('A');
+  ctl.patch({ phase: 'author', draft: { ...draft, revision: 'saved' }, preflight: check });
+  await ctl.sendReview();
+  const state = ctl.getSnapshot();
+  assert.equal(state.phase, 'review');
+  assert.equal(state.draft, submitted);
+  assert.equal(state.busy, false);
+  assert.equal(state.preflight, undefined);
+  assert.equal(state.error, '预检失败');
+  await ctl.check();
+  assert.equal(ctl.getSnapshot().preflight, check);
+});
+
 test('only an attached Agent requests the diff and stale results cannot appear against an edited sequence', async t => {
   let resolve!: (result: object) => void;
   let reads = 0;

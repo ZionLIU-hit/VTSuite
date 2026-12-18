@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { EventRequest, VTSuiteEvent } from './types.js';
 import styles from './styles.css';
+import resizeStyles from './event-table.css';
 import { businessValue, eventStatus, rowTimestamp, eventKind, eventGroups, mergeEventPage, isSend, sendEventRow, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
+import { groupRunSends, useRunBoundaries, type EventGroup, type RunSends } from './run-sends.js';
+import { EventTable } from './event-table.js';
 import { SendPackets } from './send-packets.js';
 export interface EventPanelProps { modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
 /** Reusable public Event Store view. It owns no telecommand history database. */
@@ -84,13 +87,15 @@ function ModelEvents(props: EventPanelProps) {
     }
   };
   const groups = React.useMemo(() => eventGroups(events), [events]);
+  const { rows, runs } = React.useMemo(() => groupRunSends(groups, category), [groups, category]);
+  const boundaries = useRunBoundaries(request, modelId, runs);
   const active = selected && groups.find(group => group.phases.some(item => item.eventId === selected.eventId));
   useEffect(() => {
     if (selected && active?.latest.eventId !== selected.eventId) setSelected(active?.latest ?? null);
   }, [active, selected]);
   const sendTable = category === 'send';
   return <section className={'vte-panel ' + (collapsed ? 'is-collapsed' : '')} aria-label="运行记录" style={{ height: collapsed ? 36 : height }}>
-    <style>{styles}</style>
+    <style>{styles + resizeStyles}</style>
     <div className="vte-resize" role="separator" aria-label="调整运行记录高度" aria-orientation="horizontal" tabIndex={0}
       onPointerDown={e => { drag.current = { y: e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
       onPointerMove={e => { if (drag.current) setHeight(Math.max(120, Math.min(420, drag.current.height + drag.current.y - e.clientY))); }} onPointerUp={() => { drag.current = null; }}
@@ -107,13 +112,13 @@ function ModelEvents(props: EventPanelProps) {
       <div className={'vte-body' + (active ? ' has-detail' : '')}>
         <div className="vte-timeline" aria-label={sendTable ? '发令记录列表' : '统一事件时间线'}>
           {error && <p role="alert">{error}</p>}
-          <table className="vte-send-table">
-            <thead><tr><th>时间</th><th>类型</th><th>编号</th><th>{sendTable ? '指令名称' : '名称'}</th>
-              <th>{sendTable ? '接口' : '接口 / 来源'}</th><th title="B 令显示表中原码，其他指令显示源包或完整报文 BIN 的开头">{sendTable ? '指令预览 HEX' : '指令预览 HEX / 内容'}</th><th>结果</th></tr></thead>
-            <tbody>{groups.map(({ latest, phases }) =>
-              <EventRow key={latest.eventId} event={latest} selected={active?.latest.eventId === latest.eventId}
-                flagged={phases.some(item => item.severity !== 'info')} onSelect={setSelected}/>)}</tbody>
-          </table>
+          <EventTable sendTable={sendTable}>
+            <tbody>{rows.map(row => 'groups' in row
+              ? <RunSendRows key={'run-' + row.runId} batch={row} {...boundaries.get(row.runId)}
+                  active={active} onSelect={setSelected}/>
+              : <EventRow key={row.latest.eventId} event={row.latest} selected={active === row}
+                  flagged={row.phases.some(item => item.severity !== 'info')} onSelect={setSelected}/>)}</tbody>
+          </EventTable>
           {(hasOlder || events.length >= retained.current) && <button className="vte-older" disabled={loadingOlder} onClick={() => void older()}>加载更早记录</button>}
           {!groups.length && !error && <p className="vte-empty">{sendTable ? '暂无发令记录' : category === 'verdict' ? '当前型号暂无匹配判读事件。' : '当前型号暂无匹配事件。'}</p>}
         </div>
@@ -148,6 +153,43 @@ function EventBadge({ event }: { event: VTSuiteEvent }) {
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path}/></svg>
     {label}
   </span>;
+}
+
+function RunSendRows({ batch, start, end, active, onSelect }: {
+  batch: RunSends; start?: VTSuiteEvent; end?: VTSuiteEvent; active?: EventGroup | null;
+  onSelect(event: VTSuiteEvent | null): void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { groups, flagged, runId } = batch;
+  const first = rowTimestamp(start ?? groups.at(-1)!.latest);
+  const last = rowTimestamp(end ?? groups[0].latest);
+  const failed = end && ['FAIL', 'ERROR', 'ABORTED', 'TIMEOUT'].includes(end.status);
+  const toggle = () => {
+    if (expanded && active && groups.includes(active)) onSelect(null);
+    setExpanded(!expanded);
+  };
+  return <>
+    <tr className="vte-run-row">
+      <td colSpan={7}>
+        <button type="button" aria-expanded={expanded} title={'测试细则 · ' + runId} onClick={toggle}>
+          <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+          <strong>细则发令</strong>
+          <span>{start ? '开始' : '已加载首条'}</span>
+          <time dateTime={first.utc} title={first.utc}>{first.date} {first.time}</time>
+          {end || !start ? <>
+            <span>→</span><span>{end ? '结束' : '已加载末条'}</span>
+            <time dateTime={last.utc} title={last.utc}>{first.date !== last.date && last.date + ' '}{last.time}</time>
+          </> : <span>尚无结束记录</span>}
+          <span className="vte-run-count">已加载 {groups.length} 条</span>
+          {!!flagged && <strong className="vte-run-warning">{flagged} 条异常</strong>}
+          {failed && <strong className="vte-run-warning">{end.status === 'ABORTED' ? '运行中止' : '运行异常'}</strong>}
+        </button>
+      </td>
+    </tr>
+    {expanded && groups.map(({ latest, phases }) =>
+      <EventRow key={latest.eventId} event={latest} selected={active?.latest === latest}
+        flagged={phases.some(item => item.severity !== 'info')} onSelect={onSelect}/>)}
+  </>;
 }
 
 const EventRow = React.memo(function EventRow({ event, selected, flagged, onSelect }: {

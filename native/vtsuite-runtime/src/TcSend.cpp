@@ -811,13 +811,16 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   const auto requestId = QStringLiteral("test-") + sha((runId + '/' + stepId + '/' + physicalId).toUtf8());
   QJsonObject details{{"requestId", requestId}, {"runId", runId}, {"stepId", stepId}, {"target", config},
     {"targetType", target}, {"payloadHash", frozen.value("wire_sha256")}, {"commandId", frozen.value("command_id")},
+    {"commandName", frozen.value("command_name")},
     {"hex", frozen.value("wire_hex")}, {"commandHex", frozen.value("command_payload_hex")}, {"deviceResult", "UNKNOWN"}};
+  const auto metadata = frozen.value("dependency").toObject().value("bin_metadata").toObject();
+  if (!metadata.value("vtcNode").toString().isEmpty()) details["vtcNode"] = true;
   details["datagramCount"] = frames.size();
   details["datagramSizes"] = frameSizes(frames);
   details["semantics"] = frozen.value("semantics");
   if (frozen.contains("b_number")) details["bNumber"] = frozen.value("b_number");
   if (usesControlEnvelope(config))
-    details["vtcControl"] = effectiveControl(frozen.value("dependency").toObject().value("bin_metadata").toObject(), config);
+    details["vtcControl"] = effectiveControl(metadata, config);
   QSqlQuery journal(events_.database());
   journal.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,'LOCAL_SENDING',?)");
   journal.addBindValue(requestId); journal.addBindValue(scope.modelId); journal.addBindValue(compact(details));

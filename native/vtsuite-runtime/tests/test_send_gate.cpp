@@ -159,6 +159,19 @@ private slots:
     frozen["physical_step_id"] = "single-step";
     QCOMPARE(frozen.value("datagram_count").toInt(), 2);
     const auto logged = tc.sendFrozenForTesting(ResourceScope(args), frozen, "run", "step");
+    QCOMPARE(logged.value("commandId").toString(), "SW_SAMPLE");
+    QCOMPARE(logged.value("commandName").toString(), "example");
+    QVERIFY(logged.value("vtcNode").toBool());
+    bool foundFrozenEvent = false;
+    for (const auto& event : events.query("m", {}).value("events").toArray()) {
+      const auto details = event.toObject().value("details").toObject();
+      if (details.value("requestId") != logged.value("requestId")) continue;
+      QCOMPARE(details.value("commandId"), frozen.value("command_id"));
+      QCOMPARE(details.value("commandName"), frozen.value("command_name"));
+      QVERIFY(details.value("vtcNode").toBool());
+      foundFrozenEvent = true;
+    }
+    QVERIFY(foundFrozenEvent);
     const QJsonArray sizes{1023, 30};
     const auto layout = frozen.value("review_layout").toObject();
     QCOMPARE(layout.value("datagram_sizes").toArray(), sizes);
@@ -260,6 +273,8 @@ private slots:
     workbookStep["physical_step_id"] = "sheet-step";
     const auto sheetResult = tc.sendFrozenForTesting(ResourceScope(args), workbookStep, "run", "sheet");
     QCOMPARE(sheetResult.value("bNumber").toString(), "07");
+    QCOMPARE(sheetResult.value("commandId").toString(), "07");
+    QCOMPARE(sheetResult.value("commandName").toString(), "example");
     QCOMPARE(sheetResult.value("commandHex").toString(), "001101AA");
     QCOMPARE(sheetResult.value("semantics").toString(), "command_payload");
     for (const auto& key : defaults.keys()) {
@@ -782,7 +797,9 @@ private slots:
     }
     EventStore events(temp.path());
     TcService reopened(temp.path(), events, "test", capture);
-    reopened.sendFrozenForTesting(runtimeScope, frozen, "run", "step");
+    const auto receipt = reopened.sendFrozenForTesting(runtimeScope, frozen, "run", "step");
+    QVERIFY(!receipt.contains("vtcNode"));
+    QCOMPARE(receipt.value("commandName"), frozen.value("command_name"));
     QCOMPARE(writes.size(), 1);
     QCOMPARE(writes.first(), dms);
     QCOMPARE(capturedHost, QStringLiteral("192.0.2.1"));

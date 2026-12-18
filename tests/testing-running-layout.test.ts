@@ -69,7 +69,7 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /步骤<.*判读 \/ 结果摘要.*>耗时<.*状态/s);
+  assert.match(html, /步骤<.*>耗时<.*>相对开始<.*状态/s);
   assert.match(html, /执行失败 · 第 2 步「状态检查」等待触发判据超时/);
   assert.doesNotMatch(html, /data-split|data-lane|步骤 · 时间|vt-run-scale|耗时 \/ 时序/);
   const rows = html.split('data-run-step=').slice(1);
@@ -120,7 +120,8 @@ test('duration and relative start use the run start, independently of the T0 anc
   const [business, timing] = details.split('vt-run-times');
   assert.match(visibleText(business), /触发 1.*test1 等于 1.*结束前未收到遥测.*触发 2.*test1 等于 1.*结束前未收到遥测/);
   assert.doesNotMatch(business, /步骤起止|本机发令|判读起止/);
-  assert.match(visibleText(timing), /步骤起止.*本机发令 — 判读起止 —/);
+  assert.match(visibleText(timing), /步骤起止/);
+  assert.doesNotMatch(visibleText(timing), /本机发令|判读起止|—/);
   assert.equal(timing.match(/<time /g)?.length, 2);
 });
 
@@ -168,8 +169,9 @@ test('running and legacy steps do not invent judgement or send times', () => {
   const stamp = '2026-12-13T13:08:13.045Z';
   const html = timeline({ stepId: 's', status: 'WAITING', kind: 'VERDICT', phase: 'EXPECTATION', startedAtUtc: stamp },
     { status: 'RUNNING', stepId: 's', startedAtUtc: stamp });
-  assert.match(visibleText(html), /进行中.*T\+0s.*正在判读/);
-  assert.match(visibleText(html.split('vt-run-times')[1]), /步骤起止.*本机发令 — 判读起止 —/);
+  assert.match(visibleText(html), /T\+0s.*正在判读.*进行中/);
+  assert.match(visibleText(html.split('vt-run-times')[1]), /步骤起止.*进行中/);
+  assert.doesNotMatch(visibleText(html.split('vt-run-times')[1]), /本机发令|判读起止|—/);
   assert.equal(html.match(/<time /g)?.length, 1);
   assert.doesNotMatch(html, /vt-run-scale|NaN|同毫秒/);
   const legacy = timeline({ stepId: 'old', status: 'PASS', startedAtUtc: 'bad', sentCommands: [{}], judgement: { startNs: '0' } });
@@ -205,5 +207,26 @@ test('command identity stays with business detail and sample timestamps stay wit
   const [business, timing] = html.split('</header>')[1].split('vt-run-times');
   assert.match(visibleText(business), /发令 1 TC_004 本机已写入.*判读 1.*当前值 1/);
   assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
-  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*判读起止 — 样本 1.*第 103 帧 时龄 24 ms/);
+  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*样本 1.*第 103 帧 时龄 24 ms/);
+});
+
+test('a live countdown stays next to the name and only new metadata is shown below it', () => {
+  const html = timeline({ stepId: 's', name: 'GNC转恒星定向', kind: 'COMMAND', status: 'WAITING', phase: 'DISPATCH',
+    startedAtUtc: '2026-12-13T10:55:13.883Z', diagnostics: [{ reason: 'WAITING_DELAY', remainingMs: 22274 }] },
+    { status: 'RUNNING', stepId: 's', startedAtUtc: '2026-12-13T10:54:39.537Z' });
+  const [head, body] = html.split('data-run-step=')[1].split('</header>');
+  assert.match(visibleText(head), /GNC转恒星定向 等待延时，剩余 22.274 s T\+34.346s 等待触发/);
+  assert.match(visibleText(body), /触发 1 步骤起止 .*进行中/);
+  assert.doesNotMatch(body, /等待延时|本机发令|判读起止|暂无执行明细/);
+  assert.doesNotMatch(visibleText(head + body), /—/);
+  assert.equal(html.match(/role="separator"/g)?.length, 4);
+});
+
+test('an unstarted step has empty timings and received identities use the catalog display code', () => {
+  const empty = timeline({ stepId: 's', name: '未开始', status: 'NOT_RUN' });
+  assert.doesNotMatch(visibleText(empty.split('data-run-step=')[1]), /—|起止|暂无/);
+  const sent = timeline({ stepId: 's', name: '步骤一', status: 'PASS',
+    sentCommands: [{ commandId: 'SW_0123456789ABCDEF', commandName: '全星校时', vtcNode: true, bytesWritten: 12 }] });
+  assert.match(visibleText(sent), /ZLQ_89ABCDEF 全星校时 本机已写入/);
+  assert.doesNotMatch(visibleText(sent), /本机发令|SW_012345/);
 });

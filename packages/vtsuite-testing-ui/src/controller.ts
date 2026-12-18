@@ -254,8 +254,7 @@ export class TestingController {
       try {
         const reviewDraft = saved.review_status === 'PENDING_REVIEW' ? saved :
           (await call<{ specification: Specification }>('test.spec.submitReview', this.idArgs(saved))).specification;
-        this.patch({ draft: reviewDraft, phase: 'review', notice: '细则已送审。' }, id);
-        await this.checkFor(id, call, reviewDraft);
+        await this.checkFor(id, call, reviewDraft, true);
       } finally {
         void this.list(id).catch(error => {
           if (this.models.get(id)?.draft?.specification_id === saved.specification_id && !this.models.get(id)?.error)
@@ -280,11 +279,19 @@ export class TestingController {
     }).catch(() => { this.requestedDiff.delete(preflight); });
   }
 
-  private async checkFor(id: string, call: Call, specification: Specification) {
-    this.patch({ preflight: undefined, diff: undefined }, id);
-    checkSpecialCommands(specification.steps);
-    const { preflight } = await call<{ preflight: Preflight }>('test.spec.preflight', this.idArgs(specification));
-    this.patch({ preflight }, id);
+  private async checkFor(id: string, call: Call, specification: Specification, enterReview = false) {
+    // Keep the current layout while busy. A failed preflight still needs to
+    // open the submitted revision for retry without retaining the old check.
+    let preflight: Preflight | undefined;
+    try {
+      checkSpecialCommands(specification.steps);
+      ({ preflight } = await call<{ preflight: Preflight }>('test.spec.preflight', this.idArgs(specification)));
+    } finally {
+      this.patch({
+        ...(enterReview ? { draft: specification, phase: 'review' as const, notice: preflight ? '细则已送审。' : '' } : {}),
+        preflight, diff: undefined,
+      }, id);
+    }
   }
   check() {
     const draft = this.snapshot.draft;

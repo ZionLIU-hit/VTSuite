@@ -1,3 +1,5 @@
+import { RunColumns } from './run-columns.js';
+import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { ReportPolicy } from '../../vtsuite-library-ui/src/report-types.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -378,9 +380,7 @@ export function Running({
           </div>}
 
           <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline">
-            {!!displayed.steps?.length && <div className="vt-run-columns" aria-hidden="true">
-              <span>步骤</span><span>判读 / 结果摘要</span><span title="T+ 表示从用例启动到本步开始的时间">耗时</span><span>状态</span>
-            </div>}
+            {!!displayed.steps?.length && <RunColumns/>}
             {(displayed.steps ?? []).map((step, index) => {
               const tone = statusTone(stepState(displayed, step));
               const kind = step.kind === 'BRANCH' ? '分支发令'
@@ -394,14 +394,17 @@ export function Running({
               const observed = displayed.mode === 'JUDGE';
               const commands = observed ? step.observedCommands : step.sentCommands;
               const count = Array.isArray(commands) ? commands.length : 0;
-              const hasDetail = Boolean(rows.length || from || to || count || judgement.startNs || judgement.endNs);
+              const judgeFrom = instant(timestampFromNs(judgement.startNs));
+              const judgeTo = instant(timestampFromNs(judgement.endNs));
+              const hasDetail = Boolean(rows.length || from || to || count || judgeFrom || judgeTo);
               const collapsed = collapsedSteps[step.stepId] ?? (displayed.steps.length > 1 && tone !== 'bad' && !isCurrent);
-              const brief = readingSummary(step, rows, !isLive(displayed.status) || !!to);
+              const summary = readingSummary(step, rows, !isLive(displayed.status) || !!to);
+              const brief = summary === '—' ? '' : summary;
               const unstarted = !from && ['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED_BY_FLOW', 'SKIPPED'].includes(step.status);
               const duration = from && to && to.ms >= from.ms ? to.ms - from.ms : undefined;
               const offset = start && from && from.ms >= start.ms && (!end || from.ms <= end.ms)
                 && (!to || to.ms >= from.ms) ? (from.ms - start.ms) / 1000 : undefined;
-              const durationText = duration != null ? (duration < 1000 ? duration + ' ms' : formatDuration(duration)) : ongoing ? '进行中' : '—';
+              const durationText = duration != null ? (duration < 1000 ? duration + ' ms' : formatDuration(duration)) : '';
               const offsetText = offset == null ? '' : 'T+' + offset + 's';
               const timingHint = [
                 offsetText && '相对用例启动 ' + offsetText,
@@ -415,17 +418,15 @@ export function Running({
                     disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId, collapsed)}>
                     <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
                     <span className="vt-step-code">{index + 1}</span>
-                    <span className="vt-run-kind" data-kind={step.kind}>{kind || '—'}</span>
-                    <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
+                    <span className="vt-run-kind" data-kind={step.kind}>{kind}</span>
+                    <span className="vt-run-title">
+                      <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
+                      {brief && brief !== label && <span className="vt-run-brief" title={brief}>{brief}</span>}
+                      {count > 1 && <span className="vt-run-sent-count">{count} 条{observed ? '观测' : '发令'}</span>}
+                    </span>
                   </button>
-                  <span className="vt-run-result-cell">
-                    {(brief || count <= 1) && <span className="vt-run-brief" title={brief}>{brief || '—'}</span>}
-                    {count > 1 && <span className="vt-run-sent-count">{count} 条{observed ? '观测' : '发令'}</span>}
-                  </span>
-                  <span className="vt-run-duration" title={timingHint || undefined}>
-                    <strong>{durationText}</strong>
-                    {offsetText && <small>{offsetText}</small>}
-                  </span>
+                  <span className="vt-run-duration" title={timingHint || undefined}>{durationText}</span>
+                  <span className="vt-run-offset" title={timingHint || undefined}>{offsetText}</span>
                   <span className="vt-run-state">
                     <span className="vt-step-verdict" title={label} data-tone={tone}>{label}</span>
                     {onHistory && from && hasHistoryReference(step.diagnostics) &&
@@ -434,19 +435,13 @@ export function Running({
                   </span>
                 </header>
                 {hasDetail && !collapsed && <div className="vt-step-group-body">
-                  <div className="vt-run-details">
-                    <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
-                  </div>
+                  <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
                   <dl className="vt-run-times">
-                    <dt>步骤起止</dt>
-                    <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd>
-                    <dt>{commandLabel}</dt>
-                    <dd><CommandTime step={step} day={day} observed={observed}/></dd>
-                    <dt>判读起止</dt>
-                    <dd title={ongoing && !judgement.startNs && step.phase === 'EXPECTATION' ? '判读结束后记录区间' : undefined}>
-                      <Interval from={instant(timestampFromNs(judgement.startNs))} to={instant(timestampFromNs(judgement.endNs))}
-                        day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/>
-                    </dd>
+                    {(from || to) && <div><dt>步骤起止</dt>
+                      <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
+                    {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
+                    {(judgeFrom || judgeTo) && <div><dt>判读起止</dt>
+                      <dd><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
                     <SampleTimes rows={rows} day={day}/>
                   </dl>
                 </div>}
@@ -575,32 +570,33 @@ function instant(value: unknown) {
 type Instant = ReturnType<typeof instant>;
 
 function Clock({ value, day }: { value: Instant; day?: string }) {
-  if (!value) return <>—</>;
+  if (!value) return null;
   return <time dateTime={value.iso} title={value.day + ' ' + value.clock}>
     {day !== value.day && <span>{value.day} </span>}{value.clock}
   </time>;
 }
 
 function Interval({ from, to, day, ongoing }: { from: Instant; to: Instant; day?: string; ongoing?: boolean }) {
-  if (!from && !to) return <>—</>;
   const same = from && to && from.ms === to.ms;
   return <span className="vt-run-range">
+    {!from && to && <small>结束于</small>}
     <Clock value={from} day={day}/>
     {same ? <small>同毫秒</small> : <>
-      <span className="vt-run-to">–</span>
-      {ongoing && !to ? <small>…</small> : <Clock value={to} day={day}/>}
+      {from && (to || ongoing) && <span className="vt-run-to">–</span>}
+      {ongoing && !to ? <small>进行中</small> : <Clock value={to} day={day}/>}
     </>}
   </span>;
 }
 
-function CommandTime({ step, day, observed }: { step: RunStep; day?: string; observed: boolean }) {
+function CommandTime({ step, day, observed, label }: { step: RunStep; day?: string; observed: boolean; label: string }) {
   const items = observed ? step.observedCommands : step.sentCommands;
-  if (!Array.isArray(items) || !items.length) return <>—</>;
-  const at = (entry: unknown) => instant(timestampFromNs(asJson(entry)[observed ? 'receiveTimeNs' : 'sentAtNs']));
-  return <span className="vt-run-batch">
+  if (!Array.isArray(items)) return null;
+  const times = items.map(item => instant(timestampFromNs(asJson(item)[observed ? 'receiveTimeNs' : 'sentAtNs']))).filter(Boolean);
+  if (!times.length) return null;
+  return <div><dt>{label}</dt><dd className="vt-run-batch">
     <small>{items.length} 条</small>
-    {items.map((item, index) => <Clock key={index} value={at(item)} day={day}/>)}
-  </span>;
+    {times.map((time, index) => <Clock key={index} value={time} day={day}/>)}
+  </dd></div>;
 }
 
 function reading(step: RunStep, entry: Json) {
@@ -660,14 +656,14 @@ function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
     const latency = typeof age === 'number' && Number.isFinite(age)
       ? '时龄 ' + (age < 1000 ? age + ' ms' : formatDuration(age)) : '';
     if (!at && !frame && !latency) return null;
-    return <React.Fragment key={index}>
+    return <div key={index}>
       <dt>样本 {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</dt>
       <dd className="vt-run-sample">
         {at && <Clock value={at} day={day}/>}
         {frame && <small>{frame}</small>}
         {latency && <small>{latency}</small>}
       </dd>
-    </React.Fragment>;
+    </div>;
   })}</>;
 }
 
@@ -680,18 +676,19 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
   const commands = observed ? step.observedCommands : step.sentCommands;
   const hasCommands = Array.isArray(commands) && commands.length > 0;
   return <>
-    {message && message !== brief && <div className="vt-run-message">{message}</div>}
+    {message && message !== '—' && message !== brief && <div className="vt-run-message">{message}</div>}
     {hasCommands && commands.map((item, index) => {
       const command = asJson(item);
-      const code = readable(command.commandId ?? command.command_id);
+      const code = displayCommandCode(readable(command.commandId ?? command.command_id), command.vtcNode || command.vtcControl);
+      const name = readable(command.commandName ?? command.command_name);
       const recorded = observed ? command.receiveTimeNs : command.sentAtNs ?? command.bytesWritten;
       return <div key={'cmd-' + index} className="vt-run-evidence">
         <span className="vt-run-criterion" data-command="true">{observed ? '观测' : '发令'} {index + 1}</span>
-        <strong>{code || '—'}</strong>
-        <span className="vt-run-result">{recorded == null ? '—' : observed ? '已观测' : '本机已写入'}</span>
+        {code && <strong>{code}</strong>}
+        {name && name !== step.name && name !== code && <span>{name}</span>}
+        {recorded != null && <span className="vt-run-result">{observed ? '已观测' : '本机已写入'}</span>}
       </div>;
     })}
-    {!hasCommands && !rows.length && !message && <span className="vt-run-result">暂无执行明细</span>}
     {rows.map((entry, index) => {
       const { criterion, name, raw, value, useRaw } = reading(step, entry);
       const missing = entry.reason === 'NOT_RECEIVED';
@@ -705,11 +702,11 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
         : entry.reason === 'READY' && entry.criterionState === 'FALSE' ? '未满足' : readable(reasonText(entry));
       return <div key={index} className="vt-run-evidence">
         <span className="vt-run-criterion">{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</span>
-        <div className="vt-run-condition">
+        {(rule || (!missing && !invalid && value)) && <div className="vt-run-condition">
           {rule && <strong>{rule}</strong>}
           {!missing && !invalid && value && <span>{expression && name ? name : useRaw ? '当前原码' : '当前值'} <b>{value}</b></span>}
-        </div>
-        {reason && reason !== '—' && <span className="vt-run-result" data-match={missing || invalid ? undefined : entry.criterionState}>{expression && missing && name ? name + ' ' : ''}{reason}</span>}
+        </div>}
+        {reason && reason !== '—' && !(rows.length === 1 && (brief === reason || brief === name + ' · ' + reason)) && <span className="vt-run-result" data-match={missing || invalid ? undefined : entry.criterionState}>{expression && missing && name ? name + ' ' : ''}{reason}</span>}
         {!missing && !useRaw && raw && raw !== value && <small>原码 {raw}</small>}
       </div>;
     })}

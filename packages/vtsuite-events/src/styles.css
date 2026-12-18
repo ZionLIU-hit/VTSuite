@@ -10,11 +10,6 @@
 .vte-panel .vte-send-table{table-layout:fixed;width:100%;min-width:700px;border-collapse:collapse;font-size:var(--vtsuite-font-detail,13px)}
 .vte-panel .vte-send-table th,.vte-panel .vte-send-table td{box-sizing:border-box;text-align:left;padding:5px 9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:0;border-bottom:1px solid var(--dsw-alias-border-l2);font-variant-numeric:tabular-nums}
 .vte-panel .vte-send-table th{position:sticky;top:0;background:var(--dsw-alias-bg-layer-1);font-weight:500;color:var(--dsw-alias-label-secondary)}
-.vte-send-table th:first-child{width:112px}
-.vte-send-table th:nth-child(2){width:84px}
-.vte-send-table th:nth-child(3),.vte-send-table th:nth-child(5){width:11%}
-.vte-send-table th:nth-child(4){width:20%}
-.vte-send-table th:last-child{width:116px}
 .vte-panel .vte-send-table td button{display:block;min-height:0;width:100%;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0;border:0;background:none;color:inherit;font:inherit}
 .vte-send-table tbody tr{cursor:pointer}
 .vte-send-table tbody tr:hover,.vte-send-table tbody tr[aria-selected=true]{background:var(--dsw-alias-bg-layer-2)}
@@ -77,3 +72,16 @@
 .vte-panel .vte-packet-bar pre { flex: 0 0 100%; min-width: 0; max-height: 9em; overflow: auto; margin: 0; user-select: text; font-family: ui-monospace, Consolas, monospace; }
 
 .vte-send-table .vte-layer { margin-right: 8px; opacity: .72; font-size: .9em; }
+
+.vte-panel .vte-send-table .vte-run-row td { padding: 0; height: auto; }
+.vte-panel .vte-send-table .vte-run-row button {
+  display: flex; align-items: center; gap: 4px 9px; flex-wrap: wrap; padding: 7px 10px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3777dd) 5%, transparent);
+  color: var(--dsw-alias-label-secondary); border-radius: 0;
+}
+.vte-panel .vte-send-table .vte-run-row button:hover { background: var(--dsw-alias-bg-layer-2); }
+.vte-panel .vte-run-row button:focus-visible { outline-offset: -2px; }
+.vte-run-row strong, .vte-run-row time { color: var(--dsw-alias-label-primary); }
+.vte-run-row time { font: 1em ui-monospace, Consolas, monospace; }
+.vte-run-row .vte-run-count { margin-left: auto; }
+.vte-run-row .vte-run-warning { color: var(--dsw-alias-state-warn-label, #b23b14); }

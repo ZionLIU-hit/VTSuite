@@ -1,3 +1,4 @@
+import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteEvent } from './types.js';
 const states: Record<string, string> = {
   ALARM: '告警',
@@ -26,6 +27,11 @@ export function formatEventTimestamp(timestampUtc: string, timeZone = Intl.DateT
   return { date, time, timeZone, tooltip: `${timestamp.toISOString()} · ${timeZone} (${zone ?? timeZone})` };
 }
 
+function eventCommandCode(details: Record<string, unknown>) {
+  const code = typeof details.commandId === 'string' ? details.commandId.trim() : '';
+  return displayCommandCode(code, details.vtcNode || details.vtcControl);
+}
+
 export function presentEvent(event: VTSuiteEvent) {
   const details = event.details ?? {};
   if(event.type.startsWith('tm.verdict.')) {
@@ -42,7 +48,7 @@ export function presentEvent(event: VTSuiteEvent) {
     ? [['数据单元数', cells.length], ...cells.map((cell, index): [string, unknown] => [`数据单元 ${index + 1}`, { 地址: cell.address, 数据: cell.data }])]
     : Object.entries(rawParameters);
   return {
-    name: String(details.commandName || details.commandId || event.summary),
+    name: String(details.commandName || eventCommandCode(details) || event.summary),
     time: new Date(event.timestampUtc).toLocaleString(), status: eventStatus(event.status),
     target: endpoint ? `${endpoint.host ?? ''}:${endpoint.port ?? ''}${endpoint.mode === 'simulation' ? '（仿真）' : endpoint.mode === 'real' ? '（真实接口）' : ''}` : String(target ?? '—'),
     parameters, commandHex: typeof details.commandHex === 'string' ? details.commandHex : '',
@@ -101,7 +107,7 @@ export function eventGroups(events: VTSuiteEvent[]) {
     // Recovery records may carry only the request id. Recover identity from
     // that request's own archive, never its status, timestamps or wire result.
     const details = { ...latest.details };
-    for (const key of ['commandId', 'commandName', 'target', 'targetType', 'commandHexPreview', 'commandHexTruncated', 'bNumber', 'semantics']) {
+    for (const key of ['commandId', 'commandName', 'target', 'targetType', 'commandHexPreview', 'commandHexTruncated', 'bNumber', 'semantics', 'vtcNode', 'vtcControl']) {
       if (details[key] == null) details[key] = phases.find(item => item.details?.[key] != null)?.details?.[key];
     }
     return { latest: { ...latest, details }, phases };
@@ -140,7 +146,7 @@ export function sendEventRow(event: VTSuiteEvent) {
   const written = event.status === 'LOCAL_UDP_WRITTEN';
   return {
     ...rowTimestamp(event),
-    code: String(d.commandId || '—'), name: String(d.commandName || (d.commandId ? '—' : event.summary)),
+    code: eventCommandCode(d) || '—', name: String(d.commandName || (d.commandId ? '—' : event.summary)),
     endpoint: String(target.interfaceName || fallback),
     address: target.host && target.port ? target.host + ':' + target.port : '',
     layer: raw ? '原码' : d.semantics === 'full_datagram' ? '报文' : '源包',

@@ -1,0 +1,13 @@
+.vte-timeline[data-tc-column-drag]::after {
+  content: ''; display: block; width: var(--vtc-drag-extent, 0); height: 0;
+}
+.vte-panel .vte-send-table th { user-select: none; padding-right: 11px; }
+.vte-send-table .vtc-width-handle {
+  position: absolute; inset: 0 0 0 auto; width: 9px; cursor: col-resize; touch-action: none;
+}
+.vte-send-table .vtc-width-handle::after {
+  content: ''; position: absolute; inset: 20% 1px 20% auto; width: 1px; background: var(--dsw-alias-border-l2, #bbc7d6);
+}
+.vte-send-table .vtc-width-handle:is(:hover, :focus-visible, [data-dragging])::after {
+  inset-block: 0; width: 2px; background: var(--dsw-alias-state-business-primary, #3777dd);
+}

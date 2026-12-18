@@ -2,7 +2,7 @@ import { needsReception, startError, TelemetryStartAlert } from './start-alert.j
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
 import { selectionIssue } from './launch-selection.js';
-import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
+import { Dialog, NumberField, SelectField, TextField } from './components.js';
 import { publicRef, stepKinds, type Call, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
 import type { LaunchMode } from './review.js';
 import type { RunPurpose } from './run-meta.js';
@@ -101,29 +101,25 @@ export async function startQueuedItem(item: QueueItem, call: Call, currentItem: 
   return run;
 }
 
-function useLaunchPreview(call: Call, expected?: Partial<QueueItem>) {
+function useLaunchGrant(call: Call, expected?: Partial<QueueItem>) {
   const [attempt, setAttempt] = useState(0);
-  const [preview, setPreview] = useState<{ expected: Partial<QueueItem>; attempt: number; grant?: ExecutionGrant; error?: string }>();
-  const current = preview && preview.expected === expected && preview.attempt === attempt ? preview : undefined;
+  const [result, setResult] = useState<{ expected: Partial<QueueItem>; attempt: number; grant?: ExecutionGrant; error?: string }>();
+  const current = result && result.expected === expected && result.attempt === attempt ? result : undefined;
   useEffect(() => {
     if (!expected) return;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const grant = validateLaunchGrant(await call<ExecutionGrant>('test.execute.reviewGrant', expected), expected);
-        if (!cancelled) setPreview({ expected, attempt, grant });
+        if (!cancelled) setResult({ expected, attempt, grant });
       } catch (reason) {
-        if (!cancelled) setPreview({ expected, attempt, error: reason instanceof Error ? reason.message : String(reason) });
+        if (!cancelled) setResult({ expected, attempt, error: (reason instanceof Error ? reason.message : String(reason)) || '启动校验失败。' });
       }
     }, 180);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [call, expected, attempt]);
   const retry = () => setAttempt(value => value + 1);
-  const grant = current?.grant;
-  const content = !expected ? null : current?.error ? <div className="vt-test-inline-alert" role="alert">{current.error}
-    <button type="button" onClick={retry}>重试</button></div>
-    : grant ? <CommandBytes commands={grant.commands}/> : <span role="status" className="vt-test-muted">正在读取所选指令…</span>;
-  return { grant, content, retry };
+  return { grant: current?.grant, error: current?.error, pending: !!expected && !current, retry };
 }
 
 function LaunchSetup({
@@ -148,10 +144,10 @@ function LaunchSetup({
   const issue = useMemo(() => mode === 'judge' ? undefined : selectionIssue(publication, selected, t0PresetSeconds),
     [mode, publication, selected, t0PresetSeconds]);
   const marked = React.useRef<HTMLInputElement>(null);
-  const preview = useLaunchPreview(call, useMemo(() => mode === 'direct' && !issue && selectedSteps.length ? {
+  const authorization = useLaunchGrant(call, useMemo(() => mode === 'direct' && !issue && selectedSteps.length ? {
     ...publicRef(publication), selectedSteps, t0PresetSeconds, f0OffsetSeconds,
   } : undefined, [mode, issue, publication, selectedSteps, t0PresetSeconds, f0OffsetSeconds]));
-  const { grant } = preview;
+  const { grant } = authorization;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const safeClose = () => { if (!busy) close(); };
@@ -182,7 +178,7 @@ function LaunchSetup({
       }
     } catch (reason) {
       setError(startError(reason));
-      if (grant) preview.retry();
+      if (grant) authorization.retry();
     }
     finally { setBusy(false); }
   };
@@ -195,7 +191,7 @@ function LaunchSetup({
   return <Dialog className="vt-launch" title={title} close={safeClose} actions={<>
     <button disabled={busy} onClick={safeClose}>取消</button><span className="vt-test-spacer"/>
     <button className="vt-test-primary" disabled={busy || !canSubmit} onClick={() => void submit()}>
-      {busy ? '处理中…' : mode === 'judge' ? '启动判读' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : '授权并启动'}</button>
+      {busy ? '处理中…' : mode === 'judge' ? '启动判读' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : authorization.pending ? '校验中…' : '授权并启动'}</button>
   </>}>
     {error && (needsReception(error)
       ? <TelemetryStartAlert dismiss={() => setError('')}/>
@@ -247,6 +243,8 @@ function LaunchSetup({
         </div>
       </details>
     </fieldset>
-    {mode === 'direct' && <div className="vt-launch-preview" aria-live="polite">{preview.content}</div>}
+    {authorization.error && <div className="vt-test-inline-alert" role="alert">
+      {authorization.error}<button type="button" onClick={authorization.retry}>重试</button>
+    </div>}
   </Dialog>;
 }
