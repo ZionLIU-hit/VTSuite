@@ -49,7 +49,6 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
     { id: 'bin-edit', label: '编辑指令…', separatorBefore: true },
     { id: 'bin-decode', label: '反解指令' },
     { id: 'bin-verify', label: '验证内容' },
-    { id: 'bin-settings', label: '指令属性…' },
     { id: 'bin-export', label: '复制 / 导出', separatorBefore: true },
     { id: 'bin-locate', label: '定位文件' },
     { id: 'bin-remove', label: '从工作集移除', separatorBefore: true },
@@ -72,6 +71,6 @@ export function resourceMenuItems(context: ResourceContext): ResourceMenuItem[] 
 
 export function forbiddenResourceMenuItems(context: ResourceContext): readonly string[] {
   return context.startsWith('protocol-')
-    ? ['bin-open-file', 'bin-open-directory', 'bin-import', 'bin-clear', 'bin-settings', 'bin-enqueue', 'bin-remove']
+    ? ['bin-open-file', 'bin-open-directory', 'bin-import', 'bin-clear', 'bin-edit', 'bin-enqueue', 'bin-remove']
     : ['protocol-new', 'command-new', 'command-edit', 'command-clone', 'command-move', 'command-remove', 'category-new', 'category-rename', 'category-remove', 'protocol-save'];
 }

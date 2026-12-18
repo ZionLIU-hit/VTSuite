@@ -444,3 +444,112 @@ test('VX splitting belongs to the route independently of the three command defau
   assert.equal(direct.routes![0].controlSplit994, undefined);
   assert.equal(direct.routes![0].controlDefaults, undefined);
 });
+
+test('generic VX closed-loop preset preserves the endpoint, normalizes payload framing, and can be cleared', async t => {
+  const { controlPreset, newInterface, saveInterface } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('主控封装');
+  const base = (await f.service.get(model.id, signal())).settings!;
+  const source = { ...newInterface(randomUUID()), host: '127.0.0.3', port: 51234, interfaceName: '测试通道', enabled: false };
+  const preset = controlPreset(source, 'closedLoop');
+  assert.deepEqual(controlPreset(preset, 'bCommand'), { ...preset, controlPrefixHex: '001101' });
+  assert.deepEqual(controlPreset(preset, 'dustMotor'), { ...preset, controlPrefixHex: '000301' });
+  assert.deepEqual(preset, { ...source, wrapStandard: true, standardEnvelope: 'sunwise_control',
+    controlNode: 'VXWORKBB', controlSplit994: false, controlPrefixHex: '001104',
+    controlDefaults: { function_id: 5459, interface_id: 32, unit_id: 0 } });
+  const call = async (method: string, args: Record<string, unknown>) => {
+    assert.equal(method, 'communication.update');
+    return f.service.update(model.id, 'standard', args.configuration, String(args.expectedRevision), undefined, signal());
+  };
+  const initial = await saveInterface(call, model.id, { ...preset, controlPrefixHex: '00 11:04', controlSuffixHex: 'aa-bB' }, base.revision, false);
+  assert.equal(initial.status, 'OK');
+  const after = (await f.service.snapshot(model.id, signal()))!;
+  const saved = after.routes![0];
+  assert.equal(saved.controlPrefixHex, '001104');
+  assert.equal(saved.controlSuffixHex, 'AABB');
+  for (const key of ['controlPrefixHex', 'controlSuffixHex']) {
+    for (const invalid of ['f', 'FF:0X', null, 1, 'AA'.repeat(257)]) {
+      await assert.rejects(f.service.check(model.id, 'standard', { ...saved, [key]: invalid }, signal()),
+        (e: any) => e.status === 'INVALID_ENVELOPE');
+    }
+    for (const standardEnvelope of ['eb65', 'dms_eb90', 'zlq_eb90']) {
+      await assert.rejects(f.service.check(model.id, 'standard', { ...source, standardEnvelope, wrapStandard: true, [key]: '01' }, signal()),
+        (e: any) => e.status === 'INVALID_ENVELOPE');
+    }
+  }
+  const next = await f.service.update(model.id, 'standard', { ...saved, controlPrefixHex: 'aB '.repeat(256), controlSuffixHex: ' ' },
+    after.revision, undefined, signal());
+  const changed = next.settings!.routes![0];
+  assert.equal(changed.controlPrefixHex, 'AB'.repeat(256));
+  assert.equal('controlSuffixHex' in changed, false);
+  const custom = controlPreset(changed, 'custom');
+  assert.equal(custom.host, source.host);
+  assert.equal(custom.port, source.port);
+  await saveInterface(call, model.id, custom, next.settings!.revision, false);
+  const reset = (await f.service.snapshot(model.id, signal()))!.routes![0];
+  assert.equal('controlPrefixHex' in reset || 'controlSuffixHex' in reset || 'controlDefaults' in reset, false);
+  assert.equal(reset.controlNode, 'VXWORKBB');
+});
+
+test('closed-loop interface file imports separate layouts per terminal and cannot replace existing profiles', async t => {
+  const { planControlImport, importControlRoutes } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('闭环注入');
+  const base = (await f.service.get(model.id, signal())).settings!;
+  const file = await readFile(new URL('../examples/telecommand/closed-loop-interfaces.json', import.meta.url), 'utf8');
+  const plan = planControlImport(file, base);
+  assert.equal(plan.length, 7);
+  assert.ok(plan.every(row => row.selected && row.route.enabled && row.route.mode === 'simulation'));
+  const specialized = plan.filter(row => row.route.controlPrefixHex);
+  assert.deepEqual(specialized.map(r => r.route.controlPrefixHex).sort(), ['000301', '001101', '001104']);
+  for (const { route } of specialized) {
+    assert.equal(route.controlNode, 'VXWORKBB');
+    assert.equal(route.controlSplit994, false);
+    assert.deepEqual(route.controlDefaults, { function_id: 5459, interface_id: 32, unit_id: 0 });
+  }
+  const result = await importControlRoutes(async (method, args) => {
+    assert.equal(method, 'communication.importControlRoutes');
+    return f.service.importControlRoutes(model.id, args.entries, base.revision, signal());
+  }, model.id, plan, base.revision);
+  assert.equal(result.status, 'OK');
+  const after = (await f.service.snapshot(model.id, signal()))!;
+  assert.equal(after.routes!.filter(r => r.controlNode === 'VXWORKBB').length, 4);
+  assert.equal(after.routes!.filter(r => r.controlSplit994 === undefined && !r.controlDefaults && !r.controlPrefixHex).length, 4);
+  assert.ok(planControlImport(file, after).every(row => !row.selected && row.status === '已存在'));
+  const profile = JSON.parse(file).controlRoutes.find((p: any) => p.controlPrefixHex === '001104');
+  const read = (...controlRoutes: unknown[]) => planControlImport(JSON.stringify({ schemaVersion: 1, controlRoutes }), after)[0];
+  assert.equal(read({ ...profile, port: 30101 }).status, '地址冲突');
+  assert.equal(read({ ...profile, controlPrefixHex: 'FFFF' }).status, '名称冲突');
+  assert.equal(read({ ...profile, interfaceName: '另一个名称', controlPrefixHex: '00 11 04' }).status, '已存在');
+  assert.equal(read({ ...profile, interfaceName: '自定义', enabled: false, controlSuffixHex: 'ff' }).route.enabled, false);
+  assert.throws(() => read(profile, { ...profile, interfaceName: '相同规则' }));
+  for (const patch of [{ mode: 'real' }, { host: '192.0.2.1' }, { controlPrefixHex: 'A' }, { controlSuffixHex: 'XXXX' },
+    { interfaceId: randomUUID() }, { enabled: 1 }, { controlDefaults: { ...profile.controlDefaults, unit_id: 256 } }])
+    assert.throws(() => read({ ...profile, ...patch }));
+});
+
+test('real VX import keeps disabled routes disabled and binds each prefix to its own review', async t => {
+  const { planControlImport, importControlRoutes } = await import('../packages/vtsuite-library-ui/src/communication-settings.js');
+  const f = await fixture(t), model = await f.model('停用通道');
+  const base = (await f.service.get(model.id, signal())).settings!;
+  const controlRoutes = ['001104', '001101'].map(controlPrefixHex => ({
+    interfaceName: '测试 ' + controlPrefixHex, controlNode: 'VXWORKBB', mode: 'real', enabled: false,
+    host: '192.0.2.7', port: 31000, controlPrefixHex, controlSplit994: false,
+    controlDefaults: { function_id: 5459, interface_id: 32, unit_id: 0 },
+  }));
+  const file = JSON.stringify({ schemaVersion: 1, controlRoutes });
+  const plan = planControlImport(file, base);
+  const result = await importControlRoutes(async (method, args) => {
+    if (method === 'communication.review') return f.service.review(model.id, 'standard', args.configuration, base.revision, signal());
+    assert.equal(method, 'communication.importControlRoutes');
+    const changed = structuredClone(args.entries) as any[];
+    changed[0].configuration.controlPrefixHex = '000301';
+    const rejected = await f.service.importControlRoutes(model.id, changed, base.revision, signal());
+    assert.equal(rejected.status, 'HUMAN_APPROVAL_REQUIRED');
+    assert.deepEqual(await f.service.snapshot(model.id, signal()), base);
+    return f.service.importControlRoutes(model.id, args.entries, base.revision, signal());
+  }, model.id, plan, base.revision);
+  assert.equal(result.status, 'OK');
+  const after = (await f.service.snapshot(model.id, signal()))!;
+  assert.equal(after.routes!.length, 2);
+  assert.ok(after.routes!.every(r => r.mode === 'real' && r.enabled === false));
+  assert.ok(planControlImport(file, after).every(row => row.status === '已停用' && !row.selected));
+});

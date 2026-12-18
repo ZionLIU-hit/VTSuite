@@ -126,9 +126,9 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       }}>
       {stale && <option disabled value="stale">{row.defaultInterfaceId ? '默认接口需重选' : requiresRoute(row) ? '选择接口' : (row.interfaceName || builtin) + ' · 需重选'}</option>}
       {options.map(item => <option key={item.interfaceId ?? 'default'} value={item.interfaceId ?? ''} disabled={!item.enabled || !acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature)}>
-        {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode ? ' · 推荐' : ''}
+        {routeLabel(item, row.semantics)} · {item.port}{row.controlNode && item.controlNode === row.controlNode && !item.controlPrefixHex && !item.controlSuffixHex ? ' · 推荐' : ''}
         {!acceptsContent(item, row.semantics, row.controlNode, !!row.controlSignature) &&
-          (item.completeDatagramOnly ? ' · 仅完整报文' : row.semantics === 'full_datagram' ? ' · 不重复封装' : ' · 缺主控参数')}
+          (item.completeDatagramOnly ? ' · 仅完整报文' : row.semantics === 'full_datagram' ? ' · 不重复封装' : row.controlNode && (item.controlPrefixHex || item.controlSuffixHex) ? ' · 原指令已带数据区' : ' · 缺主控参数')}
       </option>)}
     </select>;
   };

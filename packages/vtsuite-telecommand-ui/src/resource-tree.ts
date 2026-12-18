@@ -107,7 +107,7 @@ export async function dispatchBinMenuAction(context: string, action: string, res
   if (context !== 'bin-file' || !resourceId) return false;
   if (action === 'bin-locate') { await handlers.locate(resourceId); return true; }
   if (action === 'bin-remove') { handlers.remove([resourceId], name); return true; }
-  if (!['bin-verify', 'bin-decode', 'bin-settings', 'bin-export'].includes(action)) return false;
+  if (!['bin-verify', 'bin-decode', 'bin-export'].includes(action)) return false;
   if (!await handlers.selectFile(resourceId)) return true;
   await handlers.runFileAction(action, resourceId, name);
   return true;

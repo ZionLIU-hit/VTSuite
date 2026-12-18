@@ -58,7 +58,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
     </div>
     <label>封装方式<select disabled={busy} value={injection ? 'inject' : 'route'}
       onChange={e => { reset(); setSelection(''); setInjection(e.target.value === 'inject'); }}>
-      <option value="inject">闭环注入 · ZLQ EB90</option><option value="route">按接口配置</option>
+      <option value="inject">闭环注入 · EB90</option><option value="route">按接口配置</option>
     </select></label>
     <label>默认发送接口<select disabled={busy} value={route ? endpointId(route) : ''}
       onChange={e => { reset(); setSelection(e.target.value); }}>
@@ -68,7 +68,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
       </option>)}
     </select></label>
     {loadError ? <p role="alert">{loadError}</p> : !options.length && interfaceRevision &&
-      <p className="vtc-warning">{injection ? '请在接口管理中启用 ZLQ 主控 · EB90（闭环注入）接口。'
+      <p className="vtc-warning">{injection ? '请在接口设置中启用主控 EB90 闭环注入预设或原 ZLQ 接口。'
         : '没有可用的源包接口。使用通用主控时，请先配置接口默认参数。'}</p>}
     <label className="vtc-checkbox"><input type="checkbox" disabled={busy} checked={replaceExisting}
       onChange={e => { reset(); setReplace(e.target.checked); }}/>替换已有的单条默认接口</label>

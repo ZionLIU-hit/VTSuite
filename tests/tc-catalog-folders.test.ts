@@ -28,8 +28,10 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
       import { renderToStaticMarkup } from 'react-dom/server';
       import { Explorer } from './packages/vtsuite-telecommand-ui/src/explorer';
       import { BinCatalog } from './packages/vtsuite-telecommand-ui/src/bin-catalog';
-      export function list() {
-        return renderToStaticMarkup(<BinCatalog controller={{}} state={{modelId:'m',page:'catalog'}}/>);
+      export function list(items = [], routes = []) {
+        const controller = { catalogSnapshot: () => ({fresh:true, data:{items,total:items.length}}) };
+        return renderToStaticMarkup(<BinCatalog controller={controller} state={{modelId:'m',page:'catalog'}}
+          interfaces={{routes,choice:()=>undefined}}/>);
       }
       export function render(folder) {
         const state = { modelId: 'm', page: 'catalog', commands: [], catalogFilter: { folder },
@@ -48,8 +50,16 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
   const { render, list } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
   const table = list();
   assert.match(table, /搜索编号、名称或标签/);
-  assert.match(table, /指令属性/);
+  assert.match(table, /编辑指令/);
+  assert.doesNotMatch(table, /指令属性/);
   assert.match(table, /调整内容列宽/);
+  const existing = list([{ resourceId:'bin', name:'indexed.bin', path:'x', size:3,
+    metadata:{ vtcNode:'VXWORK', sourceCommandId:'indexed', catalogHash:'a'.repeat(64), targetType:'standard',
+      payloadSemantics:'command_payload', vtcControl:{node:'VXWORK', function_id:1, interface_id:2, unit_id:3} } }],
+    [{ interfaceId:'prefix', interfaceName:'注入', revision:'r', standardEnvelope:'sunwise_control', targetType:'standard',
+      enabled:true, wrapStandard:true, controlNode:'VXWORK', controlPrefixHex:'001104', host:'example.invalid', port:1234 }]);
+  assert.match(existing, /原指令已带数据区/);
+  assert.doesNotMatch(existing, /推荐|缺主控参数/);
   assert.equal(table.match(/<header>/g)?.length, 1);
   assert.doesNotMatch(table, /仅重复|本页查重|VTC 指令库|导入 BIN/);
   assert.equal(table.match(/role="separator"/g)?.length, 5);

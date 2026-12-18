@@ -82,7 +82,8 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
             {"nextOffset",more ? QJsonValue(offset + edits.size()) : QJsonValue(QJsonValue::Null)}};
   }
   const bool save = method == "tc.bin.edit.save";
-  require(save || method == "tc.bin.edit.open", "METHOD_NOT_FOUND", "未知的指令编辑操作。");
+  const bool preview = method == "tc.bin.edit.preview";
+  require(save || preview || method == "tc.bin.edit.open", "METHOD_NOT_FOUND", "未知的指令编辑操作。");
   const auto file = scope.resolveKind(rid, "command_library");
   require(file.endsWith(".bin",Qt::CaseInsensitive), "BIN_EXTENSION_REQUIRED", "只能修改 BIN 指令。");
   const auto described = bin("tc.bin.metadata.get", {{"resourceId",rid}}, scope, m);
@@ -101,14 +102,17 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
           "INVALID_B_COMMAND", "源包不能无损还原为 B 令原码。");
   const auto target = meta.value("targetType").toString();
   const auto node = meta.value("vtcNode").toString();
-  if (!save) {
+  if (!save && !preview) {
     const auto payload = isB ? current.mid(3) : current;
     QJsonObject response{{"status","OK"},{"resourceId",rid},{"revision",revision},{"isB",isB},
       {"name",meta.value("commandName").toString(QFileInfo(file).fileName())},
       {"hex",QString::fromLatin1(payload.toHex().toUpper())},{"node",node},
       {"defaultInterfaceId",meta.value("defaultInterfaceId").toString()},
+      {"category",meta.value("category").toString()},{"file",described.value("file")},
+      {"sourceCommandId",meta.value("sourceCommandId")},{"payloadHash",hash},{"editableMetadata",!meta.contains("vtcNode")},
       {"targetType",target},{"payloadSemantics",meta.value("payloadSemantics")},
       {"commandCode",meta.value("commandCode").toString(meta.value("sourceCommandId").toString())}};
+    if (described.value("managedArtifact").toBool()) response["managedArtifact"] = true;
     if (meta.contains("vtcControl")) response["vtcControl"] = controlNumbers(meta.value("vtcControl").toObject());
     if (meta.contains("vtcControlOverride")) response["vtcControlOverride"] = meta.value("vtcControlOverride");
     return response;
@@ -140,13 +144,30 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
   // workbook edit, and leaves the original scene payload reusable.
   const bool controlOnly = p.contains("vtcControl") && !meta.contains("editRevision") &&
       name == meta.value("commandName").toString(QFileInfo(file).fileName()) && bytes == current && node == nextNode;
+  patchEditedBinMetadata(meta, p, rid, file, scope, hash);
+  require(!described.value("managedArtifact").toBool() ||
+          (meta.value("targetType") == target && meta.value("payloadSemantics") ==
+           described.value("metadata").toObject().value("payloadSemantics")),
+          "INVALID_BIN_CATALOG", "受管生成文件的类别和内容类型由生成结果确定。");
   assignCommandControl(meta, p);
+  require(!meta.contains("vtcControl") || (meta.value("targetType") == "standard" &&
+          meta.value("payloadSemantics") == "command_payload"), "INVALID_CONTROL_BINDING",
+          "请先取消主控封装参数，再修改发送目标或内容语义。");
   require(p.value("defaultInterfaceId").isString(), "INVALID_ARGUMENT", "缺少默认接口设置。");
   const auto route = p.value("defaultInterfaceId").toString();
   if (!controlOnly) meta["commandName"] = name;
   meta["catalogHash"] = digest(bytes);
   meta.remove("lastVerifiedHash");
   meta.remove("lastVerifiedAt");
+  if (preview) {
+    require(!route.isEmpty(), "INVALID_ARGUMENT", "请选择需要预览的接口。");
+    const auto frames = validateEditInterface(m.id, meta, bytes, route, p.value("interfaceRevision").toString());
+    QJsonArray sizes;
+    QByteArray wire;
+    for (const auto& frame : frames) { sizes.append(int(frame.size())); wire.append(frame); }
+    return {{"status","OK"},{"resourceId",rid},{"hex",QString::fromLatin1(wire.toHex().toUpper())},
+            {"datagramSizes",sizes}};
+  }
   if (route.isEmpty()) meta.remove("defaultInterfaceId");
   else {
     validateEditInterface(m.id, meta, bytes, route, p.value("interfaceRevision").toString());

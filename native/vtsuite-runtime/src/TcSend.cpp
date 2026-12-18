@@ -52,6 +52,12 @@ static void validateEnvelope(const QJsonObject& config, const QString& target) {
             "INVALID_INTERFACE", "专用接口仅接受完整报文，不能重复封装。");
   }
   require(config.value("wrapStandard").isBool(), "INVALID_INTERFACE", "外层封装开关无效。");
+  for (const auto key : {"controlPrefixHex","controlSuffixHex"}) {
+    if (!config.contains(key)) continue;
+    static const QRegularExpression hex(QStringLiteral("\\A(?:[0-9A-Fa-f]{2}){1,256}\\z"));
+    require(config.value("standardEnvelope") == "sunwise_control" && hex.match(config.value(key).toString()).hasMatch(),
+            "INVALID_ENVELOPE", "仅主控接口支持数据区前后缀，每项须为 1–256 个完整 HEX 字节。");
+  }
   if (config.value("standardEnvelope") == "sunwise_control") {
     const auto node = config.value("controlNode").toString();
     require(target == "standard" && config.value("wrapStandard").toBool()
@@ -157,21 +163,15 @@ static bool completeStandardFrame(const QByteArray& frame, const QByteArray& pre
     if (i < offset || i >= offset + 4) sum = quint16(sum + quint8(frame[i]));
   return sum == qFromBigEndian<quint16>(frame.constData() + frame.size() - 2);
 }
-static QByteArray wrapEb90(const QByteArray& payload, const QString& layout) {
-  // Both layouts have a 28-byte header. VTC ZlqCodec::wrap uses three
-  // LE32 words at 8/12/16; DMS BuildInjection uses LE16 + LE32 + LE32 + LE16.
+// The DMS variant has different counter offsets and a separate bus header.
+static QByteArray wrapDms(const QByteArray& payload) {
   QByteArray frame(28, char(0));
   frame.reserve(payload.size() + 32);
   frame.replace(0, 4, QByteArray::fromHex("EB90EB90"));
   qToLittleEndian<quint32>(quint32(payload.size() + 24), frame.data() + 4);
-  if (layout == "dms_eb90") {
-    qToLittleEndian<quint16>(0x00AA, frame.data() + 8);
-    qToLittleEndian<quint32>(1, frame.data() + 10);
-    qToLittleEndian<quint32>(1, frame.data() + 14);
-  } else {
-    qToLittleEndian<quint32>(1, frame.data() + 12);
-    qToLittleEndian<quint32>(1, frame.data() + 16);
-  }
+  qToLittleEndian<quint16>(0x00AA, frame.data() + 8);
+  qToLittleEndian<quint32>(1, frame.data() + 10);
+  qToLittleEndian<quint32>(1, frame.data() + 14);
   frame.replace(20, 8, QByteArray::fromHex("5315200000001104"));
   frame.append(payload);
   quint32 sum = 0;
@@ -205,6 +205,21 @@ static QJsonObject effectiveControl(const QJsonObject& metadata, const QJsonObje
   return {{"node", config.value("controlNode")}, {"function_id", binding.value("function_id")},
           {"interface_id", binding.value("interface_id")}, {"unit_id", binding.value("unit_id")},
           {"split_994", split}};
+}
+// SunwiseSendFile uses Bus A, RT 17, SA 4. Old ZLQ routes and the
+// customizable preset share the same wire encoder, including length and sum.
+static QJsonObject fileInjectionControl() {
+  return {{"function_id",5459},{"interface_id",32},{"unit_id",0},{"split_994",false}};
+}
+static bool fileInjectionRoute(const QJsonObject& config) {
+  if (standardEnvelope(config) == "zlq_eb90") return true;
+  if (!usesControlEnvelope(config) || config.value("controlPrefixHex").toString().compare("001104", Qt::CaseInsensitive)
+      || config.contains("controlSuffixHex") || !config.contains("controlDefaults")) return false;
+  const auto defaults = effectiveControl({}, config);
+  const auto expected = fileInjectionControl();
+  for (auto it = expected.begin(); it != expected.end(); ++it)
+    if (defaults.value(it.key()) != it.value()) return false;
+  return true;
 }
 static QByteArrayList controlDatagrams(const QByteArray& payload, const QJsonObject& binding) {
   const int function = binding.value("function_id").toInt();
@@ -276,8 +291,17 @@ static QByteArrayList wireDatagrams(const QByteArray& payload, const QString& ta
   require(!completeEb90(payload) && !completeStandardFrame(payload, QByteArray::fromHex("EB65EB65"))
       && !completeStandardFrame(payload, prefix), "ALREADY_WRAPPED",
     "检测到长度和校验均正确的完整外层报文，已阻止重复封装。请将 BIN 内容设为“完整报文”或改用未封装的源包。");
-  if (control) return controlDatagrams(payload, effectiveControl(metadata, config));
-  if (layout == "zlq_eb90" || layout == "dms_eb90") return {wrapEb90(payload, layout)};
+  if (control) {
+    const auto before = QByteArray::fromHex(config.value("controlPrefixHex").toString().toLatin1());
+    const auto after = QByteArray::fromHex(config.value("controlSuffixHex").toString().toLatin1());
+    // Imported, indexed commands already contain their data-area header.
+    // Never infer this from the first bytes of an arbitrary, untagged BIN.
+    require(!metadata.contains("vtcNode") || (before.isEmpty() && after.isEmpty()), "ALREADY_WRAPPED",
+            "索引指令已含主控数据区，请选择不附加前后缀的主控接口。");
+    return controlDatagrams(before + payload + after, effectiveControl(metadata, config));
+  }
+  if (layout == "zlq_eb90") return controlDatagrams(QByteArray::fromHex("001104") + payload, fileInjectionControl());
+  if (layout == "dms_eb90") return {wrapDms(payload)};
   QByteArray wrapped = prefix; wrapped.append(QByteArray(4, char(0))); wrapped.append(QByteArray::fromHex("0101")); wrapped.append(payload);
   // Match the VTC wire rule. The checksum covers the zero-length placeholder;
   // the computed legacy length starts immediately after the full replacement
@@ -295,8 +319,8 @@ QByteArrayList TcService::validateEditInterface(const QString& model, const QJso
           "INTERFACE_CHANGED", "默认接口已停用或发生变化，请重新选择。");
   if (injection)
     require(target == "standard" && config.value("wrapStandard").toBool()
-            && standardEnvelope(config) == "zlq_eb90" && meta.value("payloadSemantics") == "command_payload",
-            "INTERFACE_CHANGED", "闭环注入需要启用 ZLQ EB90 封装的标准接口。");
+            && fileInjectionRoute(config) && meta.value("payloadSemantics") == "command_payload",
+            "INTERFACE_CHANGED", "请选择闭环注入接口（主控 EB90、00 11 04、5459/32/0、单帧）或原 ZLQ 接口。");
   const auto frames = wireDatagrams(bytes, target, meta.value("payloadSemantics").toString(), config, meta);
   const int limit = QHostAddress(config.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
   for (const auto& frame : frames) require(frame.size() <= limit, "DATAGRAM_TOO_LARGE", "封装后超出接口数据报长度限制。");
@@ -326,7 +350,8 @@ QJsonObject TcService::interfaces(const QString& method, const QJsonObject& p, c
     for (const auto& key : {"host", "port", "mode", "enabled", "wrapStandard"}) if (patch.contains(key)) config[key] = patch[key];
     if (patch.contains("controlNode")) config["controlNode"] = patch["controlNode"];
     if (patch.contains("controlDefaults")) config["controlDefaults"] = patch["controlDefaults"];
-    if (patch.contains("controlSplit994")) config["controlSplit994"] = patch["controlSplit994"];
+    for (const auto key : {"controlSplit994", "controlPrefixHex", "controlSuffixHex"})
+      if (patch.contains(key)) config[key] = patch[key];
     if (patch.contains("standardEnvelope")) config["standardEnvelope"] = patch["standardEnvelope"];
     if (target == "standard") for (const auto& key : {"standardPrefix", "standardPrefixEncoding"}) if (patch.contains(key)) config[key] = patch[key];
     validateEnvelope(config, target);

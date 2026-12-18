@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
-import { catalogDraft, openCatalogEdit, saveCatalogEdit, type CatalogEdit } from '../packages/vtsuite-telecommand-ui/src/catalog-edit.js';
+import { catalogDraft, catalogEditArgs, catalogEditRoute, catalogFrames, openCatalogEdit, saveCatalogEdit, type CatalogEdit } from '../packages/vtsuite-telecommand-ui/src/catalog-edit.js';
 import { resourceMenuItems } from '../packages/vtsuite-telecommand-ui/src/resource-menus.js';
 import { pendingBin, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
@@ -107,7 +107,7 @@ test('ordinary BINs inherit control defaults without copying them into the comma
   assert.deepEqual(catalogDraft({ ...edit, original: full }, full).options, []);
   assert.deepEqual(catalogDraft(edit, picked, [{ ...control, controlNode: 'bad' }]).options, []);
   assert.equal(catalogDraft(edit, picked, [{ ...route, standardEnvelope: 'zlq_eb90', wrapStandard: true }]).issue, '');
-  assert.equal(resourceMenuItems('bin-file').find(item => item.id === 'bin-settings')?.label, '指令属性…');
+  assert.ok(!resourceMenuItems('bin-file').some(item => item.id === 'bin-settings'));
 });
 
 test('a missing main-control binding never reaches a save request', async t => {
@@ -125,4 +125,45 @@ test('a missing main-control binding never reaches a save request', async t => {
   assert.equal(c.getSnapshot().modal, modal);
   assert.equal(c.getSnapshot().catalogRevision, 0);
   assert.equal(c.getSnapshot().error, '');
+});
+
+test('merged BIN editor preserves protected fields, changes only edited values and filters interfaces', () => {
+  const edit: CatalogEdit = { model: 'm', saved() {}, original: { ...original, node: '', isB: false, editableMetadata: true,
+    category: 'old' }, routes: [route, { ...route, targetType: 'dynamics', interfaceId: 'd' }] };
+  const draft = (patch: Partial<typeof edit.original>) => catalogDraft(edit, { ...edit.original, ...patch });
+  assert.equal(draft({ commandCode: ' 7 ', category: ' old ' }).dirty, false);
+  assert.deepEqual(draft({ commandCode: ' bz2001 ', category: ' ' }).metadata, { commandCode: 'BZ2001', category: '' });
+  for (const patch of [{ commandCode: 'X Y' }, { commandCode: 'x'.repeat(49) }, { category: 'x'.repeat(65) },
+    { category: 'x\ny' }, { targetType: 'x' }, { payloadSemantics: 'x' }]) assert.ok(draft(patch).issue);
+  assert.match(draft({ targetType: 'dynamics', defaultInterfaceId: 'i' }).issue, /不可用/);
+  const changed = draft({ targetType: 'dynamics', payloadSemantics: 'full_datagram', defaultInterfaceId: 'd' });
+  assert.equal(changed.issue, '');
+  assert.deepEqual(changed.options, [edit.routes[1]]);
+  assert.deepEqual(catalogEditArgs(edit, changed), { resourceId: 'bin', revision: 'v1', name: 'sample', hex: '0002',
+    node: '', targetType: 'dynamics', payloadSemantics: 'full_datagram', defaultInterfaceId: 'd', interfaceRevision: 'r' });
+  const controlled = draft({ payloadSemantics: 'full_datagram', control: { function_id: '0', interface_id: '0', unit_id: '0' } });
+  assert.match(controlled.issue, /取消本条覆盖/);
+  const locked = catalogDraft({ ...edit, original }, { ...original, commandCode: 'xxx', category: 'changed',
+    targetType: 'dynamics', payloadSemantics: 'full_datagram' });
+  assert.deepEqual(locked.metadata, {});
+  assert.equal(locked.dirty, false);
+  const managed = catalogDraft({ ...edit, original: { ...edit.original, managedArtifact: true } },
+    { ...edit.original, commandCode: 'G1', category: 'new', targetType: 'dynamics', payloadSemantics: 'full_datagram' });
+  assert.deepEqual(managed.metadata, { commandCode: 'G1', category: 'new' });
+  assert.equal(managed.targetType, 'standard');
+  assert.equal(managed.payloadSemantics, 'command_payload');
+});
+
+test('preview resolves group settings without pinning them when saved and checks frame boundaries', () => {
+  const edit: CatalogEdit = { model: 'm', saved() {}, original: { ...original, node: '', isB: false }, routes: [route] };
+  const draft = catalogDraft(edit, { ...edit.original, name: 'new' });
+  const assigned = catalogEditRoute(draft, edit.routes, [
+    { node: '', targetType: 'standard', payloadSemantics: 'command_payload', interfaceId: 'i' }]);
+  assert.equal(assigned.assignment, '分组');
+  assert.equal(catalogEditArgs(edit, draft, assigned.route).defaultInterfaceId, 'i');
+  assert.equal(catalogEditArgs(edit, draft).defaultInterfaceId, '');
+  const frame = { status: 'OK', resourceId: 'bin', hex: 'EB90001104', datagramSizes: [2, 3] };
+  assert.deepEqual(catalogFrames(frame, 'bin'), ['EB 90', '00 11 04']);
+  for (const patch of [{ resourceId: 'other' }, { hex: 'EB 90' }, { hex: 'invalid' }, { datagramSizes: [0, 5] },
+    { datagramSizes: [] }, { datagramSizes: [2] }]) assert.throws(() => catalogFrames({ ...frame, ...patch }, 'bin'));
 });

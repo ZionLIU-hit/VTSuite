@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import path from 'node:path';
+import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from './control-envelope.js';
 import type { CatalogService } from './catalog.js';
 import { LibraryError } from '../types.js';
 
@@ -34,6 +35,8 @@ export interface CommunicationEndpoint {
   controlNode?: ControlNode;
   /** Explicitly set on new VX interfaces. Legacy routes retain their original indexed split policy. */
   controlSplit994?: boolean;
+  controlPrefixHex?: string;
+  controlSuffixHex?: string;
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   standardPrefixEncoding?: 'hex' | 'ascii';
   standardPrefix?: string;
@@ -63,7 +66,7 @@ const defaultEndpoint = (targetType: CommunicationTarget, fresh = true): Communi
   ...(fresh && targetType === 'standard' ? { standardEnvelope: 'zlq_eb90' as const } : {}),
   ...(targetType === 'standard' ? { standardPrefixEncoding: 'hex' as const, standardPrefix: 'EB65EB65' } : {}),
 });
-const endpointKeys = ['interfaceName', 'controlNode', 'controlSplit994', 'controlDefaults', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
+const endpointKeys = [...controlHexKeys, 'interfaceName', 'controlNode', 'controlSplit994', 'controlDefaults', 'completeDatagramOnly', 'targetType', 'host', 'port', 'mode', 'enabled', 'wrapStandard', 'standardEnvelope', 'standardPrefixEncoding', 'standardPrefix'] as const;
 const fail = (status: string, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const isNotFound = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 function prefixProblem(config: CommunicationEndpoint): [string, string] | undefined {
@@ -92,19 +95,23 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
       fail('INVALID_ENVELOPE', '主控专用封装需要独立的标准接口和有效的终端节点。');
     if ('controlSplit994' in result && typeof result.controlSplit994 !== 'boolean')
       fail('INVALID_ENVELOPE', '主控接口分帧设置无效。');
+    for (const key of controlHexKeys) {
+      if (!(key in result)) continue;
+      const hex = controlHex(result[key], key);
+      if (hex) result[key] = hex;
+      else delete result[key];
+    }
     if ('controlDefaults' in result) {
       const defaults = result.controlDefaults as CommunicationEndpoint['controlDefaults'];
-      const validId = (id: number, max = 65535) => Number.isInteger(id) && id >= 0 && id <= max;
-      if (!defaults || !validId(defaults.function_id) || !validId(defaults.interface_id)
-          || !validId(defaults.unit_id, 255)
+      if (!validControlDefaults(defaults)
           || ((!('controlSplit994' in result) || 'split_994' in defaults) && typeof defaults.split_994 !== 'boolean'))
         return fail('INVALID_ENVELOPE', '请填写普通 BIN 的功能号、接口号（0–65535）和部件号（0–255），或取消该选项。');
       const { function_id, interface_id, unit_id, split_994 } = defaults;
       result.controlDefaults = { function_id, interface_id, unit_id,
         ...(!('controlSplit994' in result) && { split_994 }) };
     }
-  } else if ('controlNode' in result || 'controlDefaults' in result || 'controlSplit994' in result) {
-    fail('INVALID_ENVELOPE', '只有主控专用封装可以指定终端节点。');
+  } else if (controlHexKeys.some(key => key in result) || 'controlNode' in result || 'controlDefaults' in result || 'controlSplit994' in result) {
+    fail('INVALID_ENVELOPE', '只有主控专用封装可以指定终端节点、分帧和主控参数。');
   }
   if ('completeDatagramOnly' in result && (result.completeDatagramOnly !== true || targetType !== 'standard' || result.wrapStandard !== false))
     fail('INVALID_ENVELOPE', '原主控接口只接受完整报文，不能追加外层封装。');
@@ -315,7 +322,8 @@ export class ModelCommunicationSettingsService {
           return fail('INVALID_INTERFACE', '请选择当前型号已启用的同类型接口。');
         if ((route.completeDatagramOnly && rule.payloadSemantics !== 'full_datagram') ||
             (route.standardEnvelope === 'sunwise_control' &&
-              (rule.payloadSemantics !== 'command_payload' || (!rule.node && !rule.hasControl && !route.controlDefaults))))
+              (rule.payloadSemantics !== 'command_payload' ||
+                (rule.node && (route.controlPrefixHex || route.controlSuffixHex)) || (!rule.node && !rule.hasControl && !route.controlDefaults))))
           return fail('INVALID_ENVELOPE', '该指令分组与所选接口的封装不匹配。');
       }
       signal.throwIfAborted();
@@ -384,7 +392,9 @@ export class ModelCommunicationSettingsService {
     // A complete layout selection replaces legacy flags. Editing IP alone never changes framing.
     const selectedLayout = !!identity && typeof fields.standardEnvelope === 'string' && typeof fields.wrapStandard === 'boolean';
     if (selectedLayout && !('completeDatagramOnly' in fields)) delete merged.completeDatagramOnly;
-    if (selectedLayout && !('controlDefaults' in fields)) delete merged.controlDefaults;
+    if (selectedLayout) {
+      for (const key of ['controlDefaults', ...controlHexKeys]) if (!(key in fields)) delete merged[key];
+    }
     if (selectedLayout && fields.standardEnvelope !== 'sunwise_control') {
       if (!('controlNode' in fields)) delete merged.controlNode;
       if (!('controlSplit994' in fields)) delete merged.controlSplit994;
@@ -442,7 +452,7 @@ export class ModelCommunicationSettingsService {
   }
 
   async importControlRoutes(modelId: string, entries: unknown, expectedRevision: string, signal: AbortSignal): Promise<SettingsResult> {
-    if (!Array.isArray(entries) || !entries.length || entries.length > controlNodes.length ||
+    if (!Array.isArray(entries) || !entries.length || entries.length > controlImportLimit ||
         entries.some(entry => !entry || entry.targetType !== 'standard' || !entry.configuration?.interfaceId))
       return fail('INVALID_ARGUMENT', '请选择需要新增的主控接口。');
     return this.saveEntries(modelId, entries, expectedRevision, signal, true);
@@ -463,10 +473,10 @@ export class ModelCommunicationSettingsService {
       for (const { targetType, configuration: raw, bindingMessage } of entries) {
         const { configuration, settings } = this.validateConfiguration(targetType, next, raw);
         if (addOnly && (configuration.standardEnvelope !== 'sunwise_control' || !configuration.controlNode ||
-            !configuration.wrapStandard || !configuration.enabled || configuration.controlDefaults ||
+            !configuration.wrapStandard ||
             (settings.routes?.length ?? 0) !== (next.routes?.length ?? 0) + 1 ||
-            next.routes?.some(r => r.controlNode === configuration.controlNode)))
-          return fail('INVALID_INTERFACE', '主控终端已存在或接口无效，未导入任何接口。');
+            next.routes?.some(r => controlProfileKey(r) === controlProfileKey(configuration))))
+          return fail('INVALID_INTERFACE', '主控终端的封装配置已存在或接口无效，未导入任何接口。');
         const review = await this.invokeRuntime(runtime, 'tc.interface.review', { modelId, targetType, configuration, expectedRevision, externalStorage: true }, signal);
         if (review.status !== 'REVIEW_REQUIRED') return { status: String(review.status ?? 'CONFIGURATION_REJECTED'), message: String(review.message ?? 'Native Runtime 拒绝此接口配置。') };
         const isReal = configuration.mode === 'real';

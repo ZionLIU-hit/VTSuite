@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <iostream>
 
 using namespace vtsuite;
@@ -24,7 +25,7 @@ int main(int argc, char** argv) {
     if (!temp.isValid() || !QDir(temp.path()).mkdir(".vtsuite"))
       throw std::runtime_error("Could not create temporary model");
     EventStore events(temp.path());
-    TcService tc(temp.path(), events, QString(64, 'a'), false,
+    TcService tc(temp.path(), events, QString(64, 'a'),
       [](const QByteArray&, const QString&, quint16, QString*) -> qint64 {
         qFatal("No datagram writer should be reached");
       });
@@ -38,9 +39,29 @@ int main(int argc, char** argv) {
     dms["standardEnvelope"] = "dms_eb90";
     dms["interfaceId"] = "37326d80-e26e-46c2-ba52-f470eda9276a";
     dms["interfaceName"] = "DMS";
-    const QJsonObject settings{{"schemaVersion",1}, {"revision","v1"}, {"standard",zlq}, {"routes",QJsonArray{dms}}};
+    const bool extended = argc == 3 && app.arguments().at(1) == "--settings";
+    if (!extended && argc != 1) throw std::runtime_error("Usage: vtsuite_wire_preview [--settings FILE]");
+    QJsonArray routes{dms};
+    if (extended) {
+      QFile file(app.arguments().at(2));
+      if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error("Cannot open interface presets");
+      const auto presets = QJsonDocument::fromJson(file.readAll()).object().value("controlRoutes").toArray();
+      if (presets.isEmpty()) throw std::runtime_error("Missing controlRoutes");
+      for (const auto& preset : presets) {
+        auto route = preset.toObject();
+        if (route.value("mode") != "simulation" || route.value("host") != "127.0.0.1")
+          throw std::runtime_error("Only loopback simulation fixtures are supported");
+        route["interfaceId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        route["standardEnvelope"] = "sunwise_control";
+        route["targetType"] = "standard";
+        route["wrapStandard"] = true;
+        routes.append(route);
+      }
+    }
+    const QJsonObject settings{{"schemaVersion",1}, {"revision","v1"}, {"standard",zlq}, {"routes",routes}};
     writeFile(temp.filePath(".vtsuite/communications.json"), QJsonDocument(settings).toJson());
     const QJsonObject scope{{"modelId","m"}, {"rootPath",temp.path()}, {"sources",QJsonArray{source}},
+                            {"actor",QJsonObject{{"kind","ui"}}},
                             {"interfaceConfigurations",settings}};
     QJsonObject input{{"modelId","m"}, {"scope",scope}, {"resourceId",ResourceScope::id("file","")},
                       {"metadata",QJsonObject{{"targetType","standard"},{"payloadSemantics","command_payload"}}}};
@@ -90,16 +111,51 @@ int main(int argc, char** argv) {
     std::string line;
     while (std::getline(std::cin, line)) {
       ++index;
-      const auto sourceHex = QByteArray::fromStdString(line).trimmed().toLower();
+      auto sourceHex = QByteArray::fromStdString(line).trimmed().toLower();
+      // Optional numeric route selector for large, mixed controller fixtures.
+      int selected = -1;
+      if (extended && sourceHex.contains(':')) {
+        bool valid = false;
+        selected = sourceHex.left(sourceHex.indexOf(':')).toInt(&valid);
+        if (!valid || selected < 0 || selected > routes.size()) throw std::runtime_error("Unknown route");
+        sourceHex.remove(0, sourceHex.indexOf(':') + 1);
+      }
       const auto raw = QByteArray::fromHex(sourceHex);
       if (raw.isEmpty() || raw.toHex() != sourceHex) throw std::runtime_error("Invalid input HEX");
-      writeFile(path, raw);
+      // Separate sample files keep saved command overrides local to this sample.
+      if (extended) {
+        auto file = source;
+        const auto id = QString("sample%1").arg(index);
+        file["id"] = id;
+        file["absolutePath"] = temp.filePath(id + ".bin");
+        auto current = scope;
+        current["sources"] = QJsonArray{file};
+        input["scope"] = current;
+        input["resourceId"] = ResourceScope::id(id, "");
+        writeFile(file.value("absolutePath").toString(), raw);
+      } else writeFile(path, raw);
       tc.call("tc.bin.metadata.update", input);
-      for (const bool useDms : {false,true}) {
+      QJsonArray outputs;
+      bool bound = false;
+      for (int i = 0; i <= routes.size(); ++i) {
+        if (selected >= 0 && i != selected) continue;
+        const auto route = i ? routes.at(i - 1).toObject() : zlq;
+        const bool useBinding = route.contains("controlNode") && !route.contains("controlDefaults");
+        if (useBinding != bound) {
+          auto edit = input;
+          tc.call("tc.bin.workset.openFile", input);
+          const auto current = tc.call("tc.bin.edit.open", input);
+          for (const auto key : {"revision", "name", "hex", "defaultInterfaceId"}) edit[key] = current.value(key);
+          edit["vtcControl"] = useBinding
+            ? QJsonValue(QJsonObject{{"function_id",0x1234},{"interface_id",0x5678},{"unit_id",0x9a}})
+            : QJsonValue(QJsonValue::Null);
+          tc.call("tc.bin.edit.save", edit);
+          bound = useBinding;
+        }
         auto params = input;
-        if (useDms) params["interfaceId"] = dms.value("interfaceId");
+        if (i) params["interfaceId"] = route.value("interfaceId");
         params["interfaceRevision"] = "v1";
-        params["requestId"] = QString::number(index) + (useDms ? "-dms" : "-zlq");
+        params["requestId"] = QString("%1-%2").arg(index).arg(i);
         const auto req = tc.call("tc.send.prepare", params).value("request").toObject();
         const auto preview = tc.previewForTesting(params);
         const auto wire = QByteArray::fromHex(req.value("hex").toString().toLatin1());
@@ -108,8 +164,23 @@ int main(int argc, char** argv) {
             || QByteArray::fromHex(preview.value("command_payload_hex").toString().toLatin1()) != raw
             || QByteArray::fromHex(preview.value("wire_hex").toString().toLatin1()) != wire)
           throw std::runtime_error("BIN, preparation or frozen preview mismatch");
-        std::cout << wire.toHex().constData() << (useDms ? '\n' : ' ');
+        if (!extended) {
+          std::cout << wire.toHex().constData() << (i ? '\n' : ' ');
+          continue;
+        }
+        const auto sizes = req.value("datagramSizes").toArray();
+        QJsonArray frames;
+        int offset = 0;
+        for (const auto& size : sizes) {
+          if (size.toInt() <= 0) throw std::runtime_error("Invalid datagram size");
+          frames.append(QString::fromLatin1(wire.mid(offset, size.toInt()).toHex()));
+          offset += size.toInt();
+        }
+        if (offset != wire.size() || preview.value("datagram_count").toInt() != sizes.size())
+          throw std::runtime_error("Datagram boundary mismatch");
+        outputs.append(frames);
       }
+      if (extended) std::cout << QJsonDocument(outputs).toJson(QJsonDocument::Compact).constData() << '\n';
     }
     return index ? 0 : 1;
   } catch (const std::exception& error) {

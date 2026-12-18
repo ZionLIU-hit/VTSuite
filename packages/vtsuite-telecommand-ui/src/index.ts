@@ -69,7 +69,7 @@ export class TelecommandGateway extends TypertRemoteService {
       }
       if (operation === 'catalog_edit') {
         if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
-        if (args.action !== 'open' && args.action !== 'save' && args.action !== 'routePreview' && args.action !== 'routeApply') throw new RuntimeFailure('INVALID_ARGUMENT','无效的指令编辑操作。');
+        if (args.action !== 'open' && args.action !== 'save' && args.action !== 'preview' && args.action !== 'routePreview' && args.action !== 'routeApply') throw new RuntimeFailure('INVALID_ARGUMENT','无效的指令编辑操作。');
         return service.editCatalogForOperator(args.action, scope, args, signal);
       }
       if (operation === 'vtc_catalog') {

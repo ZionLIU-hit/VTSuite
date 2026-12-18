@@ -1,4 +1,4 @@
-import { acceptsContent, catalogRoute, routeKey, routeOptions, type PendingItem, type PendingRoute } from './pending.js';
+import { acceptsContent, isFileInjection, catalogRoute, routeKey, routeOptions, type PendingItem, type PendingRoute } from './pending.js';
 
 type Source = {
   targetType: PendingRoute['targetType'];
@@ -53,5 +53,5 @@ export function listGroups(groups: RouteGroup[], rules: RouteRule[]): RouteGroup
 
 export function batchRoutes(routes: PendingRoute[], injection: boolean) {
   return routes.filter(r => r.enabled && !!r.revision && acceptsContent(r, 'command_payload') &&
-    (!injection || (r.targetType === 'standard' && r.wrapStandard && r.standardEnvelope === 'zlq_eb90')));
+    (!injection || isFileInjection(r)));
 }

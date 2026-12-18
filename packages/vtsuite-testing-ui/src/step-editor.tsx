@@ -298,7 +298,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   const routes = (resources.interfaces ?? []).filter(row => row.interfaceId && row.enabled !== false && !row.deleted &&
     (row.interfaceId !== payload.interface_id || !payload.target_type || row.targetType === payload.target_type) &&
     (row.standardEnvelope !== 'sunwise_control' || !!node || (source === 'bin' && !!row.controlDefaults)) &&
-    (!node || row.targetType === 'standard') &&
+    (!node || (row.targetType === 'standard' && !row.controlPrefixHex && !row.controlSuffixHex)) &&
     (!row.completeDatagramOnly || source === 'bin') &&
     (row.targetType === 'standard' || row.targetType === 'dynamics'));
   const channels: [string, string, boolean?][] = [];

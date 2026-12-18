@@ -262,7 +262,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       refreshDirectory: async resourceId => { await controller.work('刷新 BIN 文件夹', async modelId => { await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId); controller.catalogChanged(modelId); }); },
       runFileAction: async (action, resourceId, name) => {
         if (action === 'bin-verify') { await controller.verifyBin(); return; }
-        if (action === 'bin-settings') { controller.patch({ modal: { kind: 'bin-settings' } }); return; }
         if (action === 'bin-export') controller.patch({ modal: { kind: 'export', exportType: 'bin', directory: '', filename: name ?? 'command.bin' } });
       },
     });
@@ -500,7 +499,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>}
       </FolderBrowser>
     </div>
-    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => (!menu.vtcNode || item.id !== 'bin-settings') && (item.id !== 'bin-edit' || menu.edit)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
+    {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => item.id !== 'bin-edit' || menu.edit).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;
 }
 

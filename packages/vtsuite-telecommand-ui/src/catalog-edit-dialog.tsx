@@ -1,14 +1,42 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CommandControl, controlDraft } from './command-control.js';
-import { bDestinations, catalogDraft, saveCatalogEdit, type CatalogEdit, type CatalogValues } from './catalog-edit.js';
+import { bDestinations, catalogDraft, catalogEditArgs, catalogEditRoute, catalogFrames, saveCatalogEdit, type CatalogEdit, type CatalogValues } from './catalog-edit.js';
 import { ProtocolRoutes } from './protocol-interface.js';
 import { useTc } from './components.js';
 import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
-import { routeLabel } from './pending.js';
+import { routeLabel, type PendingRoute } from './pending.js';
 import { endpointId } from './route-defaults.js';
+import { suggestBinIdentity } from './bin-identity.js';
 
-export function CatalogEditDialog({ controller, edit }: { controller: TelecommandController; edit: CatalogEdit }) {
+type EditProps = { controller: TelecommandController; edit: CatalogEdit };
+function WirePreview({ controller, edit, draft, route }: EditProps & {
+    draft: ReturnType<typeof catalogDraft>; route: PendingRoute }) {
+  const [result, setResult] = useState<{ draft: typeof draft; route: PendingRoute; frames?: string[]; error?: string }>();
+  useEffect(() => {
+    const abort = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const data = await controller.request('catalog_edit', { action: 'preview', ...catalogEditArgs(edit, draft, route) },
+          edit.model, abort.signal);
+        if (!abort.signal.aborted) setResult({ draft, route, frames: catalogFrames(data, edit.original.resourceId) });
+      } catch (e) {
+        if (!abort.signal.aborted) setResult({ draft, route, error: e instanceof Error ? e.message : String(e) });
+      }
+    }, 200);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [controller, draft, edit, route]);
+  if (result?.draft !== draft || result.route !== route) return <small>正在计算报文…</small>;
+  if (!result.frames) return <div className="vtc-form-error" role="alert">预览失败 · {result.error}</div>;
+  const { frames } = result;
+  return <>
+    <div className="vtc-edit-line"><strong>最终报文 HEX</strong>
+      <small>{frames.length} 帧 · {frames.reduce((sum, f) => sum + (f.length + 1) / 3, 0)} B</small></div>
+    <pre aria-label="最终报文 HEX" tabIndex={0}>{frames.join('\n')}</pre>
+  </>;
+}
+
+export function CatalogEditDialog({ controller, edit }: EditProps) {
   const state = useTc(controller);
   const { original } = edit;
   const available = useContext(ProtocolRoutes);
@@ -35,52 +63,106 @@ export function CatalogEditDialog({ controller, edit }: { controller: Telecomman
     if (state.error) controller.patch({ error: '' }, edit.model);
     setValues(old => ({ ...old, ...patch }));
   };
-  const { hex, options, dirty, issue, selected } = catalogDraft(edit, values, routes);
-  const mainControl = selected?.standardEnvelope === 'sunwise_control';
-  const showControl = original.targetType === 'standard' && original.payloadSemantics === 'command_payload' &&
-    (mainControl || !selected || !!values.control || !!original.inherited);
+  const draft = useMemo(() => catalogDraft(edit, values, routes), [edit, values, routes]);
+  const { hex, options, dirty, issue, selected, targetType, payloadSemantics } = draft;
+  const { route, assignment } = catalogEditRoute(draft, routes, available.preferences?.rules ?? []);
+  const mainControl = route?.standardEnvelope === 'sunwise_control';
+  const showControl = !!values.control || !!original.inherited ||
+    (targetType === 'standard' && payloadSemantics === 'command_payload' && (mainControl || !route));
   const busy = !!state.busy;
+  const locked = !original.editableMetadata;
+  const typesLocked = locked || original.managedArtifact;
+  const typeHint = original.managedArtifact ? '类别和内容语义由生成记录管理。' : undefined;
+  const suggestion = !locked && suggestBinIdentity(original.file?.name ?? '');
+  const [review, setReview] = useState<'checked' | 'stale' | 'failed'>();
+  const recheck = () => controller.work('核对指令', async id => {
+    setReview(undefined);
+    try {
+      const data = await controller.request('catalog_edit', { action: 'open', resourceId: original.resourceId }, id);
+      setReview(data.resourceId === original.resourceId && data.revision === original.revision &&
+        data.payloadHash === original.payloadHash ? 'checked' : 'stale');
+    } catch (e) {
+      setReview('failed');
+      throw e;
+    }
+  }, true, edit.model);
   const close = () => { if (!busy) controller.patch({ modal: null, error: '' }, edit.model); };
-  const label = original.isB ? 'B 令原码' : original.payloadSemantics === 'full_datagram' ? '完整报文' : '指令码字';
+  const label = original.isB ? 'B 令原码' : payloadSemantics === 'full_datagram' ? '完整报文' : '指令码字';
   const title = '编辑指令' + (original.commandCode ? ' · ' + original.commandCode : '');
+  const error = review === 'stale' ? '文件或工作集已变化，请关闭后重新打开指令。'
+    : review === 'failed' ? '文件核对失败，请重新核对。' : issue;
   return <Frame title={title} controller={controller} className="vtc-catalog-edit" onClose={close} footer={<>
     <small>仅更新工作集，保留原文件</small>
     <button type="button" disabled={busy} onClick={close}>取消</button>
-    <button ref={saveButton} type="button" disabled={busy || !dirty || !!issue} className="vtc-primary"
+    <button ref={saveButton} type="button" disabled={busy || !dirty || !!error} className="vtc-primary"
       onClick={() => void saveCatalogEdit(controller, edit, values, routes)}>保存</button>
   </>}>
-    <label>指令名称<input autoFocus disabled={busy} maxLength={160} value={values.name}
-      onChange={e => update({ name: e.target.value })}/></label>
-    <label><span>{label}（HEX）{hex.length % 2 === 0 && !/[^A-F0-9]/.test(hex) &&
-      <small>{hex.length / 2} B</small>}</span>
-      <textarea aria-label={label + '（HEX）'} disabled={busy} spellCheck={false} rows={4}
-        value={values.hex} onChange={e => update({ hex: e.target.value })}/></label>
-    <div className="vtc-form-grid">
-      {original.isB && <label>发送方向<select disabled={busy} value={values.node}
-        onChange={e => update({ node: e.target.value })}>
-        {Object.entries(bDestinations).map(([key, text]) => <option key={key} value={key}>{text} · {key}</option>)}
-      </select></label>}
+    <div className="vtc-form-grid vtc-edit-identity">
+      <label>指令编号<input readOnly={locked} disabled={busy} maxLength={48} value={values.commandCode ?? ''}
+        placeholder={locked ? '—' : '可选，型号内唯一'} onChange={e => update({ commandCode: e.target.value })}/></label>
+      <label>指令名称<input autoFocus disabled={busy} maxLength={160} value={values.name}
+        onChange={e => update({ name: e.target.value })}/></label>
+      <label>分类<input readOnly={locked} disabled={busy} maxLength={64} list="vtc-bin-groups" value={values.category ?? ''}
+        placeholder={locked ? '—' : '可选'} onChange={e => update({ category: e.target.value })}/></label>
+      <datalist id="vtc-bin-groups">{Array.from(new Set(edit.categories)).filter(Boolean).map(name => <option key={name} value={name}/>)}</datalist>
+    </div>
+    <div className="vtc-form-grid vtc-edit-routing">
+      <label title={typeHint}>指令类别<select aria-label="BIN 指令类别" disabled={typesLocked || busy} value={targetType}
+        onChange={e => update({ targetType: e.target.value })}>
+        <option value="standard">标准指令</option><option value="dynamics">动力学指令</option>
+      </select></label>
+      <label title={typeHint}>内容语义<select aria-label="BIN 内容语义" disabled={typesLocked || busy} value={payloadSemantics}
+        onChange={e => update({ payloadSemantics: e.target.value })}>
+        <option value="command_payload">指令内容（按接口封装）</option>
+        <option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option>
+      </select></label>
       <label title="设置本条指令使用的通信接口，不改变报文内的接口号。">默认发送接口
         <select aria-label="默认发送接口" disabled={busy} value={values.defaultInterfaceId}
           onChange={e => update({ defaultInterfaceId: e.target.value })}>
           <option value="">按发送管理分配</option>
           {values.defaultInterfaceId && !selected && <option disabled value={values.defaultInterfaceId}>不可用，需重选</option>}
           {options.map(r => <option key={endpointId(r)} value={endpointId(r)} title={r.host + ':' + r.port}>
-            {routeLabel(r, original.payloadSemantics)} · {r.port}
+            {routeLabel(r, payloadSemantics)} · {r.port}
           </option>)}
         </select>
       </label>
     </div>
+    {original.isB && <label>发送方向<select disabled={busy} value={values.node}
+      onChange={e => update({ node: e.target.value })}>
+      {Object.entries(bDestinations).map(([key, text]) => <option key={key} value={key}>{text} · {key}</option>)}
+    </select></label>}
     {!routes.length && available.loadError && <div className="vtc-warning">读取接口失败，请关闭后刷新指令库。</div>}
-    {selected && <div className="vtc-help">{selected.mode === 'simulation' ? '仿真' : '真实设备'} · {selected.host}:{selected.port}</div>}
-    {showControl && <div className="vtc-command-control">
-      <CommandControl draft={values.control} inherited={original.inherited} disabled={busy}
-        defaults={mainControl ? controlDraft(selected.controlDefaults) : undefined}
-        change={control => update({ control })}/>
-      {selected && !mainControl && values.control && <div className="vtc-help">所选接口不使用主控参数。</div>}
-    </div>}
-    {original.isB && selected?.controlNode && selected.controlNode !== values.node &&
+    {route && <div className="vtc-edit-destination">{assignment} · {routeLabel(route, payloadSemantics)} · {
+      route.mode === 'simulation' ? '仿真' : '真实设备'} · {route.host}:{route.port}</div>}
+    {original.isB && route?.controlNode && route.controlNode !== values.node &&
       <div className="vtc-warning">默认接口节点与发送方向不同，发送时按所选接口封装。</div>}
-    {issue && <div className="vtc-form-error" role="alert">{issue}</div>}
+    <label><span>{label}（HEX）{hex.length % 2 === 0 && !/[^A-F0-9]/.test(hex) &&
+      <small>{hex.length / 2} B</small>}</span>
+      <textarea aria-label={label + '（HEX）'} disabled={busy} spellCheck={false} rows={3}
+        value={values.hex} onChange={e => update({ hex: e.target.value })}/></label>
+    {error ? <div className="vtc-form-error" role="alert">{error}</div>
+      : payloadSemantics === 'unknown' ? <small>请确认内容语义后预览报文。</small>
+      : route ? <WirePreview controller={controller} edit={edit} draft={draft} route={route}/>
+      : <small>请选择可用的默认发送接口以预览报文。</small>}
+    {showControl && <details className="vtc-command-control" open={!!values.control || !!(mainControl && !route.controlDefaults)}>
+      <summary>主控封装参数{!values.control && mainControl && route.controlDefaults ? ' · 沿用接口默认值' : ''}</summary>
+      <CommandControl draft={values.control} inherited={original.inherited} disabled={busy}
+        defaults={mainControl ? controlDraft(route.controlDefaults) : undefined}
+        change={control => update({ control })}/>
+      {route && !mainControl && values.control && <div className="vtc-help">所选接口不使用主控参数。</div>}
+    </details>}
+    <div className="vtc-edit-line vtc-edit-source">
+      <span title={original.file?.path}>{original.file?.name ?? original.resourceId}</span>
+      {suggestion && <button type="button" disabled={busy} onClick={() => update({ commandCode: suggestion.commandCode,
+        name: suggestion.commandName, category: suggestion.category })}>按文件名填写</button>}
+    </div>
+    {(original.sourceCommandId || original.node) && <div className="vtc-help">原始编号 {original.sourceCommandId || '—'}
+      {original.node && ' · 原节点 ' + original.node}</div>}
+    <div className="vtc-edit-line">
+      <small title={original.payloadHash}>{review === 'checked' ? '已核对 · ' : ''}
+        {original.payloadHash ? '工作集 SHA-256 ' + original.payloadHash.slice(0, 12) + '…' : '未读取到 SHA-256'}
+        {original.file && ' · ' + original.file.size + ' 字节'}</small>
+      <button type="button" disabled={busy || review === 'stale'} onClick={() => void recheck()}>重新核对</button>
+    </div>
   </Frame>;
 }

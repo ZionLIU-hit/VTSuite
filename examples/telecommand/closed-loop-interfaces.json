@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "controlRoutes": [
+    {
+      "interfaceName": "闭环注入 · RT17 SA04",
+      "controlNode": "VXWORKBB",
+      "host": "127.0.0.1",
+      "port": 50006,
+      "mode": "simulation",
+      "enabled": true,
+      "controlSplit994": false,
+      "controlPrefixHex": "001104",
+      "controlDefaults": {
+        "function_id": 5459,
+        "interface_id": 32,
+        "unit_id": 0
+      }
+    },
+    {
+      "interfaceName": "B 令原码 · RT17 SA01",
+      "controlNode": "VXWORKBB",
+      "host": "127.0.0.1",
+      "port": 50006,
+      "mode": "simulation",
+      "enabled": true,
+      "controlSplit994": false,
+      "controlPrefixHex": "001101",
+      "controlDefaults": {
+        "function_id": 5459,
+        "interface_id": 32,
+        "unit_id": 0
+      }
+    },
+    {
+      "interfaceName": "防尘装置 b 电机 · RT03 SA01",
+      "controlNode": "VXWORKBB",
+      "host": "127.0.0.1",
+      "port": 50006,
+      "mode": "simulation",
+      "enabled": true,
+      "controlSplit994": false,
+      "controlPrefixHex": "000301",
+      "controlDefaults": {
+        "function_id": 5459,
+        "interface_id": 32,
+        "unit_id": 0
+      }
+    },
+    {
+      "interfaceName": "前置站 VX · 指令自带参数",
+      "controlNode": "VXWORK",
+      "host": "127.0.0.1",
+      "port": 50007,
+      "mode": "simulation",
+      "enabled": true
+    },
+    {
+      "interfaceName": "综1模拟器 · 指令自带参数",
+      "controlNode": "VXWORKB",
+      "host": "127.0.0.1",
+      "port": 50008,
+      "mode": "simulation",
+      "enabled": true
+    },
+    {
+      "interfaceName": "系统管理单元 · 指令自带参数",
+      "controlNode": "VXWORKBB",
+      "host": "127.0.0.1",
+      "port": 50006,
+      "mode": "simulation",
+      "enabled": true
+    },
+    {
+      "interfaceName": "高通模拟器 · 指令自带参数",
+      "controlNode": "VXWORKC",
+      "host": "127.0.0.1",
+      "port": 50009,
+      "mode": "simulation",
+      "enabled": true
+    }
+  ]
+}

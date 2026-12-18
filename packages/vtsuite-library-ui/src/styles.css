@@ -1327,6 +1327,9 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 
 .vt-comm-grid.vt-comm-defaults { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l2); }
 
+.vt-comm-grid .vt-control-hex{font-family:ui-monospace,Consolas,monospace}
+@media(min-width:651px){.vt-route-editor .vt-comm-defaults{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
 .vt-route-editor input[hidden]{display:none}
 .vt-route-import{display:grid;gap:4px}
 .vt-route-import strong{padding:6px 0}

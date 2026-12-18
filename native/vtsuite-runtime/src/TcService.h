@@ -76,6 +76,8 @@ private:
   QJsonObject send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& model);
   vtc::PreviewResult preview(TcModel& model, const ResourceScope& scope, const QJsonObject& p);
   QJsonObject previewJson(const vtc::PreviewResult& result, const ProtocolDocument& document, int offset = 0, int length = 4096) const;
+  void patchEditedBinMetadata(QJsonObject& meta, const QJsonObject& input, const QString& rid,
+      const QString& file, const ResourceScope& scope, const QString& hash) const;
   QJsonObject generatedIdentity(const ResourceScope& scope, const QJsonObject& requested, const QString& commandId,
                                 const QString& name, const QString& category, const QString& outputPath) const;
   QJsonArray generate(TcModel& model, const QList<vtc::GeneratedMemoryCommand>& commands, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType = {}, const QJsonObject& saveTo = {});

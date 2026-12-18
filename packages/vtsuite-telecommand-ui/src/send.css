@@ -137,7 +137,25 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-route-rules span{font-variant-numeric:tabular-nums}
 .vtc-route-rules select{min-width:0;width:100%;text-overflow:ellipsis}
 
-.vtc-modal.vtc-catalog-edit{width:min(610px,100%)}
+.vtc-modal.vtc-catalog-edit{width:min(820px,100%);container-type:inline-size}
+.vtc-catalog-edit .vtc-modal-content .vtc-edit-identity{grid-template-columns:minmax(0,1fr) minmax(0,2.1fr) minmax(0,1fr)}
+.vtc-catalog-edit .vtc-modal-content .vtc-edit-routing{grid-template-columns:minmax(0,.85fr) minmax(0,1.4fr) minmax(0,1.85fr)}
+.vtc-catalog-edit .vtc-modal-content .vtc-form-grid>label{min-width:0}
+.vtc-catalog-edit .vtc-modal-content .vtc-edit-line{display:flex;align-items:center;justify-content:space-between;column-gap:8px;min-height:26px}
+.vtc-catalog-edit .vtc-edit-source{border-top:1px solid var(--tc-border);margin-top:10px;padding-top:8px}
+.vtc-catalog-edit .vtc-edit-line>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.vtc-catalog-edit .vtc-edit-line button{flex:none;min-height:26px}
+.vtc-catalog-edit .vtc-edit-destination{color:var(--tc-muted);margin-bottom:10px;overflow-wrap:anywhere}
+.vtc-catalog-edit .vtc-modal-content pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:16vh;overflow:auto;padding:8px 10px;margin:4px 0 0;border:1px solid var(--tc-border);border-radius:5px;font:14px/1.6 Consolas,monospace;user-select:text}
+.vtc-catalog-edit .vtc-command-control summary{cursor:pointer}
+.vtc-catalog-edit .vtc-command-control[open] summary{margin-bottom:8px}
+@container(max-width:680px){
+.vtc-catalog-edit .vtc-modal-content :is(.vtc-edit-routing,.vtc-edit-identity){grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}
+.vtc-catalog-edit .vtc-modal-content :is(.vtc-edit-routing,.vtc-edit-identity)>label:nth-child(3){grid-column:1/-1}
+}
+@container(max-width:440px){
+.vtc-catalog-edit .vtc-modal-content :is(.vtc-edit-routing,.vtc-edit-identity){grid-template-columns:minmax(0,1fr)}
+}
 .vtc-catalog-edit .vtc-form-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr))}
 .vtc-catalog-edit .vtc-modal-content textarea{font:14px/1.65 Consolas,monospace;overflow-wrap:anywhere;word-break:break-all;max-height:36vh}
 .vtc-catalog-edit .vtc-modal-content :is(input:not([type=checkbox]),textarea,select){width:100%;text-align:left}

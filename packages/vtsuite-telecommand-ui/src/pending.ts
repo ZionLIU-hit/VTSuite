@@ -6,7 +6,7 @@ type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
-  controlSplit994?: boolean;
+  controlSplit994?: boolean; controlPrefixHex?: string; controlSuffixHex?: string;
   standardPrefix?: string; standardPrefixEncoding?: string;
   controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean;
   completeDatagramOnly?: boolean; deleted?: boolean;
@@ -63,9 +63,18 @@ export function controlSignature(meta: Record<string, any>) {
 export function previewControlSignature(preview: TcResult) {
   return bindingSignature({ payloadSemantics: 'command_payload', ...preview }, preview.commandId, preview.payloadHash);
 }
+export function isFileInjection(route: PendingRoute) {
+  if (route.targetType !== 'standard' || !route.wrapStandard) return false;
+  if (route.standardEnvelope === 'zlq_eb90') return true;
+  const d = route.controlDefaults;
+  return route.standardEnvelope === 'sunwise_control' && d?.function_id === 5459 && d.interface_id === 32 &&
+    d.unit_id === 0 && (route.controlSplit994 ?? d.split_994) === false &&
+    route.controlPrefixHex === '001104' && !route.controlSuffixHex;
+}
 export function acceptsContent(route: PendingRoute, semantics: unknown, node?: string, hasControl = false) {
   if (route.deleted || (node && !controlNodes.has(node))) return false;
   if (route.standardEnvelope === 'sunwise_control') {
+    if (node && (route.controlPrefixHex || route.controlSuffixHex)) return false;
     const c = route.controlDefaults;
     const defaults = validControl(c) && (typeof route.controlSplit994 === 'boolean' || typeof c?.split_994 === 'boolean');
     return !!(node || defaults || hasControl) && !!route.interfaceId && controlNodes.has(route.controlNode ?? '') &&
@@ -81,8 +90,8 @@ export function routeOptions(routes: PendingRoute[], target: string) {
 export function routeLabel(route: PendingRoute, semantics: unknown) {
   const name = route.interfaceName || (route.targetType === 'standard' ? '标准' : '动力学');
   const format = semantics === 'full_datagram' || !route.wrapStandard ? '直发'
+    : isFileInjection(route) ? 'ZLQ 闭环注入'
     : route.standardEnvelope === 'sunwise_control' ? '主控 ' + route.controlNode
-    : route.standardEnvelope === 'zlq_eb90' ? 'ZLQ 闭环注入'
     : route.standardEnvelope === 'dms_eb90' ? 'DMS' : '标准封装';
   return (route.enabled ? '' : '停用 · ') + name + ' · ' + format;
 }
@@ -90,7 +99,8 @@ export function routeKey(route: PendingRoute) {
   const d = route.controlDefaults;
   return JSON.stringify([route.targetType, route.interfaceId, route.revision, route.host, route.port, route.mode,
     route.standardEnvelope, !!route.wrapStandard, route.standardPrefix, route.standardPrefixEncoding,
-    route.controlNode, d?.function_id, d?.interface_id, d?.unit_id, d?.split_994, ...(route.controlSplit994 === undefined ? [] : [route.controlSplit994])]);
+    route.controlNode, d?.function_id, d?.interface_id, d?.unit_id, d?.split_994, ...(route.controlSplit994 === undefined ? [] : [route.controlSplit994]),
+    ...(route.controlPrefixHex || route.controlSuffixHex ? [route.controlPrefixHex, route.controlSuffixHex] : [])]);
 }
 
 // The imported node recommends the initial route. An explicit operator choice

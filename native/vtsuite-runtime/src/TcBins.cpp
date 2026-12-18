@@ -354,6 +354,33 @@ void patchCatalog(QJsonObject& meta, const QJsonObject& patch, const QString& ri
   meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
 }
 }
+void TcService::patchEditedBinMetadata(QJsonObject& meta, const QJsonObject& input, const QString& rid,
+    const QString& file, const ResourceScope& scope, const QString& hash) const {
+  QJsonObject changes;
+  for (const auto key : {"commandCode", "category", "targetType", "payloadSemantics"}) {
+    const auto original = meta.value(key).toString(QString::fromLatin1(key) == "commandCode"
+        ? meta.value("sourceCommandId").toString() : QString());
+    if (!input.contains(key) || input.value(key) == original) continue;
+    require(!meta.contains("vtcNode"), "INVALID_BIN_CATALOG", "主控索引指令不能单独修改编号、分类或内容类型。");
+    changes[key] = input.value(key);
+  }
+  if (changes.contains("targetType")) {
+    const auto target = changes.value("targetType");
+    require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "无效的发送目标。");
+    meta["targetType"] = target;
+  }
+  if (changes.contains("payloadSemantics")) {
+    const auto content = changes.value("payloadSemantics");
+    require(content == "command_payload" || content == "full_datagram" || content == "unknown",
+            "INVALID_PAYLOAD_SEMANTICS", "BIN 内容语义无效。");
+    meta["payloadSemantics"] = content;
+  }
+  if (changes.contains("commandCode") || changes.contains("category")) {
+    changes["reviewedHash"] = hash;
+    patchCatalog(meta, changes, rid, file, binIndex(events_.database(), scope.modelId), scope);
+  }
+}
+
 QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJsonObject& requested,
     const QString& commandId, const QString& name, const QString& category, const QString& outputPath) const {
   RegisteredVtc registered(scope);
@@ -1035,7 +1062,10 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     require(out.commit(), "EXPORT_FAILED", out.errorString()); return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(destination)}};
   }
   if (method != "tc.bin.describe" && method != "tc.bin.metadata.get" && method != "tc.bin.metadata.update") throw RuntimeError("METHOD_NOT_FOUND", "未知 BIN API。");
-  return {{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"}, {"file", describeFile()}, {"metadata", meta}};
+  QJsonObject result{{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"},
+                     {"file", describeFile()}, {"metadata", meta}};
+  if (!managedArtifactId.isEmpty()) result["managedArtifact"] = true;
+  return result;
 }
 QJsonObject TcService::artifact(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   if (method == "tc.artifact.create") { auto q = p; return command("tc.command.generate", q, scope, m); }

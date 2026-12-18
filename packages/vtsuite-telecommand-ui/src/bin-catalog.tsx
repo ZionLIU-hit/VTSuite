@@ -117,17 +117,30 @@ export function BinCatalog({ controller, state, interfaces }: {
   const blocked = !!state.busy || !!state.modal || pending || page.revision !== state.catalogRevision || page.folder !== folder || !!issue;
   const hash = state.binVerifiedHash;
   const changed = selection === state.binId && !!hash && !!state.binSettings.catalogHash && state.binSettings.catalogHash !== hash;
-  const edit = async () => {
-    if (!selected) return;
-    if (!state.binSettingsDirty) await controller.selectBin(selected.resourceId);
-    const now = controller.getSnapshot();
-    if (current() && now.binId === selected.resourceId && now.binInfo && !now.error && !now.modal)
-      controller.patch({ modal: { kind: 'bin-settings', categories: page.groups } }, id);
-  };
-  const editCommand = (resourceId: string) => {
+  const editCommand = async (row: Row) => {
+    const { resourceId, metadata } = row;
     firstClick.current = undefined;
     select(resourceId);
-    void openCatalogEdit(controller, id, resourceId, interfaces?.routes ?? [], () => interfaces?.choose(resourceId, ''));
+    // Linked frames, containers, large files and changed originals still need
+    // the bounded read / SHA review path, never a truncated byte editor.
+    let reason = '';
+    if (!state.binSettingsDirty) {
+      if (invalidBinding(metadata) || metadata.vtcUnindexed) reason = '主控索引绑定无效，请重新加载指令库。';
+      else if (metadata.sceneFrame) reason = '关联场景分帧不能单独修改码字。';
+      else if (row.size > 65535) reason = '超过 65535 字节，仅可核对文件和设置属性。';
+      else {
+        await openCatalogEdit(controller, id, resourceId, interfaces?.routes ?? [],
+          () => interfaces?.choose(resourceId, ''), page.groups);
+        const now = controller.getSnapshot();
+        if (!current() || now.page !== 'catalog' || now.modal || now.busy || !now.error) return;
+        if (!/RESOURCE_CHANGED|INVALID_BIN_CATALOG|INVALID_B_COMMAND|FILE_TOO_LARGE/.test(now.error)) return;
+        reason = now.error;
+      }
+      await controller.selectBin(resourceId);
+    }
+    const now = controller.getSnapshot();
+    if (current() && now.page === 'catalog' && now.binId === resourceId && now.binInfo && !now.error && !now.modal)
+      controller.patch({ modal: { kind: 'bin-settings', categories: page.groups, reason } }, id);
   };
   return <CatalogTable mode="send" folder={shownFolder} query={query} onQuery={value => { setQuery(value); resetPage(); }}
     list={list} pending={pending} onResizeStart={() => { firstClick.current = undefined; }}
@@ -157,11 +170,8 @@ export function BinCatalog({ controller, state, interfaces }: {
     next={blocked || page.next == null ? undefined : () => setPages(previous => [...previous, page.next!])}
     actions={<>
       {!!picks.length && <button disabled={blocked} onClick={() => setPicks([])}>取消勾选</button>}
-      <button disabled={blocked || !selected || invalidBinding(selected.metadata) || state.binSettingsDirty}
-        onClick={() => editCommand(selection)}>编辑指令</button>
-      <button disabled={blocked || !selected}
-        title={selected?.metadata.vtcNode ? '查看原始编号、推荐节点和源包参数' : '设置编号、名称、标签和发送方式'}
-        onClick={() => void edit()}>指令属性{state.binSettingsDirty ? ' *' : ''}</button>
+      <button disabled={blocked || !selected || (state.binSettingsDirty && selection !== state.binId)}
+        onClick={() => selected && void editCommand(selected)}>编辑指令{state.binSettingsDirty ? ' *' : ''}</button>
       <button disabled={blocked || !selected || state.binSettingsDirty} onClick={() => void controller.inspectCommand({ resourceId: selection })}>反解指令</button>
       <button className="vtc-primary" disabled={blocked || state.binSettingsDirty || (!picks.length && (!selected || invalidBinding(selected.metadata) || changed))}
         onClick={() => void stage(picks.length ? picks : [selection])}>加入待发区{picks.length ? ' (' + picks.length + ')' : ''} →</button>
@@ -188,7 +198,7 @@ export function BinCatalog({ controller, state, interfaces }: {
               controller.patch({ modal: { kind: 'resource-menu', context: ids.length > 1 ? 'bin-files' : 'bin-file',
                 x: Math.max(4, Math.min(event.clientX, window.innerWidth - 226)), y: Math.max(4, Math.min(event.clientY, window.innerHeight - 320)),
                 resourceId: row.resourceId, resourceIds: ids, name: row.name, opened: true, vtcNode: node,
-                edit: invalid ? undefined : () => editCommand(row.resourceId), stage: () => stage(ids) } });
+                edit: () => void editCommand(row), stage: () => stage(ids) } });
             }} aria-selected={row.resourceId === selection}
             onClick={event => {
               if (blocked || state.binSettingsDirty || event.detail > 1 || event.button !== 0 || event.altKey) return;
@@ -239,9 +249,11 @@ export function BinCatalog({ controller, state, interfaces }: {
                   {!route && <option disabled value="">{choice || rule ? '需重选' : options.length ? '选择接口' : '无接口'}</option>}
                   {choice && <option value="reset">恢复默认分配</option>}
                   {options.map(r => <option key={routeKey(r)} value={routeKey(r)} title={r.host} disabled={!r.enabled || !acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl)}>
-                    {routeLabel(r, meta.payloadSemantics)} · {r.port}{node && r.controlNode === node ? ' · 推荐' : ''}
+                    {routeLabel(r, meta.payloadSemantics)} · {r.port}{node && r.controlNode === node &&
+                      acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl) ? ' · 推荐' : ''}
                     {!acceptsContent(r, meta.payloadSemantics, node, !!meta.vtcControl) && (r.completeDatagramOnly ? ' · 仅完整报文' :
-                      meta.payloadSemantics === 'full_datagram' ? ' · 不重复封装' : ' · 缺主控参数')}
+                      meta.payloadSemantics === 'full_datagram' ? ' · 不重复封装' :
+                      node && (r.controlPrefixHex || r.controlSuffixHex) ? ' · 原指令已带数据区' : ' · 缺主控参数')}
                   </option>)}
                 </select>}
             </td>
@@ -290,15 +302,11 @@ export function BinSettings({ controller }: { controller: TelecommandController 
     : !interfaces.interfaceRevision && !interfaces.routes.length ? '读取接口中…'
     : route ? routeLabel(route, meta.payloadSemantics) + (meta.defaultInterfaceId ? '' : rule ? '（分组）' : '（自动）')
     : rule ? '默认接口不可用，需重选' : '按发送管理分配';
-  const editCommand = () => {
-    if (state.busy || state.binSettingsDirty || !review || changed || state.page !== 'catalog') return;
-    close();
-    void openCatalogEdit(controller, id, resourceId, interfaces.routes, () => interfaces.choose?.(resourceId, ''));
-  };
-  return <Frame title="指令属性" controller={controller} onClose={close} className="vtc-catalog-settings" footer={<>
+  return <Frame title={indexed ? '查看指令' : '编辑指令'} controller={controller} onClose={close} className="vtc-catalog-settings" footer={<>
     <button disabled={!!state.busy} onClick={close}>{indexed ? '关闭' : '取消'}</button>
     {!indexed && <button className="vtc-primary" disabled={!review || !!state.busy || (!state.binSettingsDirty && !changed)} onClick={save}>保存设置</button>}
   </>}>
+    {state.modal?.reason && <div className="vtc-warning">{state.modal.reason}</div>}
     <div className="vtc-bin-source"><span title={state.binInfo?.file?.path}>{displayBinName(state.binInfo?.file?.name ?? '')}</span>
       {!indexed && suggestion && <button disabled={!!state.busy} onClick={() => update(suggestion)}>按文件名填写</button>}</div>
     {indexed ? <fieldset>
@@ -319,9 +327,6 @@ export function BinSettings({ controller }: { controller: TelecommandController 
     </fieldset>}
     <div className="vtc-bin-route">
       默认发送接口<span title={route ? routeName + ' · ' + route.host + ':' + route.port : routeName}>{routeName}</span>
-      {state.page === 'catalog' && !meta.sceneFrame && !invalidBinding(meta) &&
-        <button type="button" onClick={editCommand} disabled={!!state.busy || state.binSettingsDirty || !review || !!changed}
-          title={state.binSettingsDirty ? '请先保存指令属性' : '修改名称、码字、默认发送接口及主控参数'}>编辑指令…</button>}
     </div>
     {changed && <p className="vtc-form-error">原文件内容已变化，保存后将绑定当前校验结果。</p>}
     {error && <p role="alert">{error}</p>}

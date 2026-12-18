@@ -1,3 +1,4 @@
+import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
 import React, { useEffect, useState } from 'react';
 import type { UiModel, UiResult } from './remote.js';
 import type { ControlNode, CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings, CommunicationRoute } from '../../vtsuite-library/src/catalog/communication-settings.js';
@@ -26,7 +27,7 @@ const envelopeNames = {
   complete: '仅限完整报文（直发）',
   eb65: '标准前缀',
   zlq_eb90: 'ZLQ 主控 · EB90（闭环注入）',
-  sunwise_control: '主控专用封装 · VX',
+  sunwise_control: '主控 EB90 · VX',
   dms_eb90: 'DMS 注入 · EB90',
 } as const;
 const envelopeFor = (endpoint: CommunicationEndpoint) =>
@@ -38,11 +39,31 @@ type Draft = CommunicationEndpoint & Partial<Pick<CommunicationRoute, 'interface
 const label = (value: Draft) => value.interfaceName || (value.targetType === 'standard' ? '标准接口' : '动力学接口');
 const nodes: readonly ControlNode[] = ['VXWORK', 'VXWORKB', 'VXWORKC', 'VXWORKBB'];
 function changeEnvelope(draft: Draft, layout: keyof typeof envelopeNames): Draft {
-  const { completeDatagramOnly, controlNode, controlDefaults, controlSplit994, ...base } = draft;
+  const { completeDatagramOnly, controlNode, controlDefaults, controlSplit994, controlPrefixHex, controlSuffixHex, ...base } = draft;
   if (layout === 'complete') return { ...base, completeDatagramOnly: true, wrapStandard: false, standardEnvelope: 'eb65' };
   if (layout === 'sunwise_control')
     return { ...base, wrapStandard: true, standardEnvelope: layout, controlSplit994: true, ...(controlNode && { controlNode }) };
   return { ...base, wrapStandard: layout !== 'raw', standardEnvelope: layout === 'raw' ? 'eb65' : layout };
+}
+
+const closedLoop = {
+  controlNode: 'VXWORKBB', controlSplit994: false, controlPrefixHex: '001104',
+  controlDefaults: { function_id: 5459, interface_id: 32, unit_id: 0 },
+} as const;
+
+const presets = {
+  closedLoop, bCommand: { ...closedLoop, controlPrefixHex: '001101' },
+  dustMotor: { ...closedLoop, controlPrefixHex: '000301' },
+};
+type Preset = keyof typeof presets | 'custom';
+function currentPreset(draft: Draft): Preset {
+  const key = controlProfileKey(draft);
+  return (Object.keys(presets) as (keyof typeof presets)[]).find(k => controlProfileKey(presets[k]) === key) ?? 'custom';
+}
+
+export function controlPreset(draft: Draft, preset: Preset): Draft {
+  const base = changeEnvelope(draft, 'sunwise_control');
+  return preset === 'custom' ? base : { ...base, ...presets[preset] };
 }
 
 // randomUUID is unavailable on non-secure LAN origins.
@@ -63,6 +84,15 @@ export function newInterface(interfaceId: string, targetType: CommunicationTarge
 async function prepareInterface(call: CommunicationSettingsCall, modelId: string,
     draft: Draft, expectedRevision: string, restoring: boolean) {
   const mode = modeForTarget(draft.host);
+  if (draft.standardEnvelope === 'sunwise_control') {
+    draft = { ...draft };
+    for (const key of controlHexKeys) {
+      if (!(key in draft)) continue;
+      const hex = controlHex(draft[key], key);
+      if (hex) draft[key] = hex;
+      else delete draft[key];
+    }
+  }
   const args = { modelId, targetType: draft.targetType, expectedRevision,
     configuration: { ...draft, mode, ...(restoring ? { restoreDefault: true } : {}) } };
   if (mode !== 'real') return { ...args, bindingMessage: undefined };
@@ -78,33 +108,81 @@ export async function saveInterface(call: CommunicationSettingsCall, modelId: st
 }
 
 type ControlImport = { route: CommunicationRoute; status: string; selected: boolean };
+function readProfile(value: unknown): CommunicationRoute {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('主控接口配置无效。');
+  const data = value as Record<string, unknown>;
+  const allowed = ['interfaceName', 'controlNode', 'host', 'port', 'mode', 'enabled', 'controlSplit994', 'controlDefaults', ...controlHexKeys];
+  const unknown = Object.keys(data).find(key => !allowed.includes(key));
+  if (unknown !== undefined) throw Error('未知主控接口字段：' + unknown);
+  const { interfaceName, controlNode, host, port, mode, enabled = true, controlSplit994, controlDefaults } = data;
+  if (typeof interfaceName !== 'string' || !interfaceName.trim() || interfaceName.trim().length > 48 || /[\x00-\x1f\x7f]/.test(interfaceName))
+    throw Error('主控接口名称须为 1 至 48 个字符。');
+  if (!nodes.includes(controlNode as ControlNode)) throw Error('未知主控终端：' + controlNode);
+  if (typeof host !== 'string' || !host.trim() || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
+    throw Error(interfaceName + ' 的 IP 或端口无效。');
+  const targetMode = modeForTarget(host.trim());
+  if ((mode !== undefined && mode !== targetMode) || typeof enabled !== 'boolean')
+    throw Error(interfaceName + ' 的模式与目标不符，或启用状态无效。');
+  const route: CommunicationRoute = {
+    interfaceId: newId(), interfaceName: interfaceName.trim(), targetType: 'standard',
+    host: host.trim(), port, mode: targetMode, enabled, standardEnvelope: 'sunwise_control',
+    controlNode: controlNode as ControlNode, wrapStandard: true,
+  };
+  if (controlSplit994 !== undefined) {
+    if (typeof controlSplit994 !== 'boolean') throw Error(interfaceName + ' 的分帧设置无效。');
+    route.controlSplit994 = controlSplit994;
+  }
+  if (controlDefaults !== undefined) {
+    if (!validControlDefaults(controlDefaults) || controlSplit994 === undefined ||
+        Object.keys(controlDefaults).some(k => !['function_id', 'interface_id', 'unit_id'].includes(k)))
+      throw Error(interfaceName + ' 须明确分帧设置、功能号、接口号和部件号。');
+    route.controlDefaults = controlDefaults;
+  }
+  for (const key of controlHexKeys) {
+    if (!(key in data)) continue;
+    const hex = controlHex(data[key], key);
+    if (hex) route[key] = hex;
+  }
+  return route;
+}
+
 export function planControlImport(text: string, settings: ModelCommunicationSettings): ControlImport[] {
   let document;
   try { document = JSON.parse(text.replace(/^\uFEFF/, '')); }
   catch { throw Error('接口文件不是有效的 JSON。'); }
   const endpoints = document?.legacy_main_control_endpoints;
-  if (!endpoints || typeof endpoints !== 'object' || Array.isArray(endpoints) || !Object.keys(endpoints).length)
-    throw Error('未找到主控接口，请选择接口配置文件。');
   const names = new Set(activeRoutes(settings).map(r => label(r).trim().toLowerCase()));
-  return Object.entries(endpoints).map(([node, value]) => {
-    if (!nodes.includes(node as ControlNode) || !value || typeof value !== 'object') throw Error('未知主控终端：' + node);
-    const { name, host, port, split_994, controlSplit994 } = value as Record<string, unknown>;
-    const split = controlSplit994 === undefined ? split_994 : controlSplit994;
-    if (split !== undefined && typeof split !== 'boolean') throw Error(node + ' 的分帧设置无效。');
-    if (typeof host !== 'string' || !host.trim() || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
-      throw Error(node + ' 的 IP 或端口无效。');
-    const base = (typeof name === 'string' && name.trim() || node).slice(0, 44);
-    let interfaceName = base;
-    for (let n = 2; names.has(interfaceName.toLowerCase()); n++) interfaceName = base + ' ' + n;
-    names.add(interfaceName.toLowerCase());
-    const prior = settings.routes?.find(r => r.controlNode === node);
-    const status = !prior ? '新增' : !prior.enabled ? '已停用' :
-      prior.host === host.trim() && prior.port === port ? '已存在' : '地址冲突';
-    return { status, selected: !prior, route: {
-      interfaceId: newId(), interfaceName: prior?.interfaceName ?? interfaceName, targetType: 'standard',
-      host: host.trim(), port, mode: modeForTarget(host.trim()), enabled: true,
-      standardEnvelope: 'sunwise_control', controlNode: node as ControlNode, wrapStandard: true, controlSplit994: split ?? true,
-    } };
+  let routes: CommunicationRoute[];
+  if (document?.controlRoutes !== undefined) {
+    if (document.schemaVersion !== 1 || endpoints !== undefined || !Array.isArray(document.controlRoutes)
+        || !document.controlRoutes.length || document.controlRoutes.length > controlImportLimit)
+      throw Error('主控接口版本或数量无效。');
+    routes = document.controlRoutes.map(readProfile);
+  } else {
+    if (!endpoints || typeof endpoints !== 'object' || Array.isArray(endpoints) || !Object.keys(endpoints).length)
+      throw Error('未找到主控接口，请选择接口配置文件。');
+    routes = Object.entries(endpoints).map(([node, value]) => {
+      if (!nodes.includes(node as ControlNode) || !value || typeof value !== 'object') throw Error('未知主控终端：' + node);
+      const { name, host, port, split_994, controlSplit994 } = value as Record<string, unknown>;
+      const split = controlSplit994 === undefined ? split_994 : controlSplit994;
+      const base = (typeof name === 'string' && name.trim() || node).slice(0, 44);
+      let interfaceName = base;
+      for (let n = 2; names.has(interfaceName.toLowerCase()); n++) interfaceName = base + ' ' + n;
+      names.add(interfaceName.toLowerCase());
+      return readProfile({ interfaceName, host, port, controlNode: node, controlSplit994: split === undefined ? true : split });
+    });
+  }
+  const seen = new Set<string>(), labels = new Set<string>();
+  return routes.map(route => {
+    const key = controlProfileKey(route), name = route.interfaceName.toLowerCase();
+    if (seen.has(key) || labels.has(name)) throw Error('文件中有重复的接口名称或封装规则：' + route.interfaceName);
+    seen.add(key); labels.add(name);
+    const prior = settings.routes?.find(r => controlProfileKey(r) === key);
+    const status = prior ? !prior.enabled ? '已停用' :
+      prior.host === route.host && prior.port === route.port ? '已存在' : '地址冲突' :
+      endpoints === undefined && names.has(name) ? '名称冲突' : '新增';
+    if (prior) route.interfaceName = prior.interfaceName;
+    return { status, selected: status === '新增', route };
   });
 }
 
@@ -212,13 +290,9 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
       setError('请填写目标 IP 和 UDP 端口（1–65535）。');
       return;
     }
-    if (draft.controlDefaults) {
-      const { function_id, interface_id, unit_id } = draft.controlDefaults;
-      const valid = (n: number, max = 65535) => Number.isInteger(n) && n >= 0 && n <= max;
-      if (!valid(function_id) || !valid(interface_id) || !valid(unit_id, 255)) {
-        setError('请填写功能号、接口号（0–65535）和部件号（0–255）。');
-        return;
-      }
+    if (draft.controlDefaults && !validControlDefaults(draft.controlDefaults)) {
+      setError('请填写功能号、接口号（0–65535）和部件号（0–255）。');
+      return;
     }
     setBusy(true); setError(''); setNotice('');
     try {
@@ -258,8 +332,12 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
               {imports.map(({ route, selected, status }, i) => <label key={route.interfaceId}>
                 <input type="checkbox" checked={selected} disabled={busy || status !== '新增'}
                   onChange={() => setImports(rows => rows.map((row, j) => i === j ? { ...row, selected: !row.selected } : row))}/>
-                <span>{route.interfaceName}<small>{route.controlNode}</small></span>
-                <code>{route.host}:{route.port}</code>
+                <span>{route.interfaceName}<small>{route.controlNode} · {route.controlSplit994 === undefined ? '沿用指令分帧' : route.controlSplit994 ? '994 字节分帧' : '不分帧'}</small>
+                  {route.controlDefaults && <small>默认参数 {route.controlDefaults.function_id} / {route.controlDefaults.interface_id} / {route.controlDefaults.unit_id}</small>}
+                  {route.controlPrefixHex && <small>前缀 {route.controlPrefixHex}</small>}
+                  {route.controlSuffixHex && <small>后缀 {route.controlSuffixHex}</small>}
+                </span>
+                <code>{route.host}:{route.port}<small>{route.mode === 'real' ? '真实设备' : '仿真'}{!route.enabled && ' · 停用'}</small></code>
                 <small>{status}</small>
               </label>)}
               {imports.some(row => row.status !== '新增') && <p className="vt-form-help">保留已有终端的设置，仅新增勾选项。</p>}
@@ -284,6 +362,16 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                   if (saved?.completeDatagramOnly) return true;
                   return id !== 'complete' && (id !== 'sunwise_control' || !!draft.interfaceId);
                 }).map(([key, name]) => <option key={key} value={key}>{draft.targetType === 'dynamics' ? '直发（场景已预封装）' : name}</option>)}</select></label>
+                {envelope === 'sunwise_control' && <label>封装预设<select
+                  value={currentPreset(draft)}
+                  onChange={e => {
+                    setNotice(''); setError('');
+                    setDraft(controlPreset(draft, e.target.value as Preset));
+                  }}>
+                  <option value="custom">自定义</option><option value="closedLoop">闭环注入 · RT17 SA04</option>
+                  <option value="bCommand">B 令原码 · RT17 SA01</option>
+                  <option value="dustMotor">防尘装置 b 电机 · RT03 SA01</option>
+                </select></label>}
                 {envelope === 'sunwise_control' && <label>主控终端<select value={draft.controlNode ?? ''} required
                   onChange={e => patch({ controlNode: e.target.value as ControlNode })}>
                   <option value="" disabled>选择终端</option>
@@ -291,9 +379,14 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                 </select></label>}
                 {envelope === 'sunwise_control' && <label>分帧方式<select value={draft.controlSplit994 === undefined ? 'legacy' : draft.controlSplit994 ? 'split' : 'single'}
                   onChange={e => patch({ controlSplit994: e.target.value === 'split' })}>
-                  {draft.controlSplit994 === undefined && <option value="legacy" disabled>沿用旧分帧设置</option>}
+                  {draft.controlSplit994 === undefined && <option value="legacy" disabled>沿用指令或原有分帧设置</option>}
                   <option value="split">按 994 字节分帧</option><option value="single">不分帧</option>
                 </select></label>}
+                {envelope === 'sunwise_control' && controlHexKeys.map(key =>
+                  <label key={key}>{key === 'controlPrefixHex' ? '载荷前缀' : '载荷后缀'}（HEX）
+                    <input className="vt-control-hex" placeholder="可选，最多 256 字节" spellCheck={false}
+                      value={draft[key] ?? ''} onChange={e => patch({ [key]: e.target.value })}/>
+                  </label>)}
                 <label className="vt-checkbox"><input type="checkbox" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })}/>启用接口</label>
                 {envelope === 'sunwise_control' && <label className="vt-checkbox"><input type="checkbox" checked={!!draft.controlDefaults}
                   onChange={e => {
