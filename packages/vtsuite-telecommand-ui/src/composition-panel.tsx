@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
@@ -36,15 +37,19 @@ function SourcePicker({ bin, choices, close, accept }: {
 }) {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
-  const rows = filterCompositionSources(choices, query);
+  const highlight = useSearchHighlight(query);
+  const rows = React.useMemo(() => filterCompositionSources(choices, query), [choices, query]);
   const item = rows[selected];
   return <Sheet title={bin ? '选择兼容的单场景 BIN' : '选择已有场景'} close={close} busy={false}>
-    <input type="search" value={query} placeholder="搜索名称、原指令编号或场景编号" aria-label="搜索场景来源"
-      onChange={e => { setQuery(e.target.value); setSelected(0); }}/>
+    <div className="vtc-compose-inputs">
+      <input type="search" value={query} placeholder="搜索名称、原指令编号或场景编号" aria-label="搜索场景来源"
+        onChange={e => { setQuery(e.target.value); setSelected(0); }}/>
+      <ClearSearch value={query} onClear={() => { setQuery(''); setSelected(0); }} />
+    </div>
     <div className="vtc-compose-choices">
       {rows.map((s, i) => <button type="button" key={i} aria-pressed={i === selected} onClick={() => setSelected(i)}
         onDoubleClick={() => accept(s)} title={s.sources?.map(v => v.name + ' · ' + v.commandId).join('\n') || s.name}>
-        <span>{s.name}</span><small>编号 {s.values[0]}{(s.sources?.length ?? 0) > 1 ? ' · ' + s.sources!.length + ' 个来源' : ''}</small></button>)}
+        <span>{highlight(s.name)}</span><small>编号 {highlight(s.values[0])}{(s.sources?.length ?? 0) > 1 ? ' · ' + s.sources!.length + ' 个来源' : ''}</small></button>)}
       {!rows.length && <p>{choices.length ? '无匹配场景' : bin ? '未找到包含兼容参数快照的单场景 BIN。' : '当前协议库没有兼容的场景。'}</p>}
     </div>
     <footer><small>在选中位置后插入副本</small><button type="button" onClick={close}>取消</button>
@@ -80,6 +85,7 @@ export function CompositionPanel(props: CompositionProps) {
     props.remember?.(undefined);
     props.close();
   }
+  const highlight = useSearchHighlight(query);
   const matcher = createSearchMatcher(query);
   const visible = props.fields.map((field, i) => ({ field, i })).filter(({ field, i }) => matcher([i + 1, field.name, field.unit, field.type]));
   const full = items.length >= props.maxSlots;
@@ -181,6 +187,7 @@ export function CompositionPanel(props: CompositionProps) {
             onChange={e => edit({ type: 'name', value: e.target.value }, 'name')}/></label>
           <input type="search" value={query} disabled={reserved} onChange={e => setQuery(e.target.value)}
             placeholder="搜索参数名称或序号" aria-label="搜索场景参数" />
+          {!reserved && <ClearSearch value={query} onClear={() => setQuery('')} />}
         </div>
         {selected.kind === 'BIN' && <small>正在编辑 BIN 的参数副本，原文件保持不变。</small>}
         <div ref={editor} className="vtc-compose-scroll">
@@ -192,12 +199,12 @@ export function CompositionPanel(props: CompositionProps) {
                   title: problem || field.remark, onBlur: () => { typing.current = undefined; },
                   onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
                     edit({ type: 'value', index: i, value: e.target.value }, field.options.length ? undefined : String(i)) };
-                return <tr key={i}><td>{i + 1}</td><td title={field.remark}>{field.name}
-                  {field.unit && field.unit !== '无' && <small> {field.unit}</small>}</td>
+                return <tr key={i}><td>{highlight(String(i + 1))}</td><td title={field.remark}>{highlight(field.name)}
+                  {field.unit && field.unit !== '无' && <small> {highlight(field.unit)}</small>}</td>
                   <td>{field.options.length ? <select {...attrs}>
                     {problem && <option disabled value={value}>{value || '请选择'}</option>}
                     {field.options.map(o => <option value={o.value} key={o.value}>{o.label} ({o.value})</option>)}
-                  </select> : <input {...attrs} spellCheck={false}/>}</td><td>{field.type}</td></tr>;
+                  </select> : <input {...attrs} spellCheck={false}/>}</td><td>{highlight(field.type)}</td></tr>;
               })}{!visible.length && <tr><td colSpan={4}>无匹配参数</td></tr>}</tbody>
             </table>}
         </div>

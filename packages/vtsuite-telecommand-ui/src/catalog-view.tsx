@@ -1,3 +1,4 @@
+import { ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React from 'react';
 import { CatalogHead } from './catalog-head.js';
 import type { CatalogBranch } from './catalog-folders.js';
@@ -39,6 +40,7 @@ export function CatalogTable({ mode, folder, query, onQuery, toolbar, list, pend
       <input type="search" value={query} placeholder={picker ? '搜索编号、名称、文件、分类或目录' : '搜索编号、名称或标签'}
         aria-label={picker ? '搜索指令' : '搜索成品指令'} title={picker ? '多个关键词用空格分隔' : '搜索编号、名称、标签或源指令，多个关键词用空格分隔'}
         onChange={event => onQuery(event.target.value)}/>
+      <ClearSearch value={query} label="清空指令搜索" onClear={() => onQuery('')}/>
       {toolbar}
     </header>
     <div className="vtc-catalog-list" ref={list} aria-busy={pending}>

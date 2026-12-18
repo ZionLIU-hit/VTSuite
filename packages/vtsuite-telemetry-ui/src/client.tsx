@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { TableOwner, SizingTable, useColumnSizing } from './column-sizing.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
@@ -361,7 +362,8 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     setContext({ x: Math.max(4, Math.min(x, window.innerWidth - 220)), y: Math.max(4, Math.min(y, window.innerHeight - 315)), actions });
   };
   const state = useTm(controller);
-  const matches = createSearchMatcher(query);
+  const highlight = useSearchHighlight(query);
+  const matches = useMemo(() => createSearchMatcher(query), [query]);
   const searching = !!query.trim();
   const clearSearch = () => {
     setQuery('');
@@ -370,7 +372,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
   };
   const active = state.protocol?.setMetadata ?? state.protocol?.protocol;
   const packetsBySource = usePacketGroups(state);
-  const definitionsByReference = indexDefinitions(state.definitions);
+  const definitionsByReference = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
   const pageMatches = (page: Page) => {
     const category = String(page.layout?.category ?? '').trim() || (page.saved ? '未分类' : '临时页面');
     const referencedDefinitions = (page.references ?? []).flatMap(reference => {
@@ -381,8 +383,8 @@ function Explorer({ controller }: { controller: TelemetryController }) {
       ...(page.references ?? []).flatMap(reference => [reference.sourceId, reference.packetId, reference.telemetryId]),
       ...referencedDefinitions]);
   };
-  const hasMatchingPage = state.pages.some(pageMatches);
-  const hasMatchingLoadedItem = !!active && (
+  const hasMatchingPage = searching && state.pages.some(pageMatches);
+  const hasMatchingLoadedItem = useMemo(() => searching && !!active && (
     matches([state.protocol?.file?.name, active.protocolSetName, active.protocolName, active.protocolId])
     || active.telemetryModel?.packets?.some((packet: Definition) => matches([packet.id, packet.name]))
     || active.sources?.some((source: Definition) => matches([source.sourceId, source.groupName, source.protocol?.protocolName, source.originalFilename]))
@@ -394,7 +396,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     ]))
     || Object.values(state.packetOrganizations ?? {}).some((organization: Definition) =>
       (organization.folders ?? []).some((folder: Definition) => matches([folder.id, folder.name])))
-  );
+  ), [active, searching, matches, state.protocol, state.definitions, state.packetOrganizations]);
   const groupedPages = (saved: boolean) => {
     const groups = new Map<string, Page[]>();
     for (const page of state.pages.filter(item => item.saved === saved)) {
@@ -407,15 +409,15 @@ function Explorer({ controller }: { controller: TelemetryController }) {
     <div className="vtm-explorer-title">
       <strong>{active?.documentType === 'vtm.protocol-set' || !state.protocol ? '已加载协议集' : '已加载协议'}</strong>
     </div>
-    <label className="vtm-explorer-search-wrap">
+    <div className="vtm-explorer-search-wrap">
       <input aria-label="搜索分包或页面" placeholder="搜索分包或页面…" value={query}
         onChange={event => {
           const value = event.target.value;
           setQuery(value);
           if (!value.trim()) clearSearch();
         }} />
-      {query && <button type="button" aria-label="清空资源搜索" onClick={clearSearch}>清空</button>}
-    </label>
+      <ClearSearch value={query} onClear={clearSearch} label="清空资源搜索"/>
+    </div>
     {state.protocol ? <details className="vtm-loaded-tree" ref={tree} open><summary onContextMenu={event=>openContext(event,[
       ...(active?.documentType === 'vtm.protocol-set' && state.protocol ? [{label:'添加协议来源…',run:()=>controller.patch({modal:{kind:'add-set-source',resourceId:state.protocol!.resourceId,name:active.protocolSetName}})}] : []),
       ...(active?.documentType !== 'vtm.protocol-set' ? [{label:'新建分包文件夹…',run:()=>controller.patch({modal:{kind:'packet-organize',action:'create',protocolSourceId:state.protocol?.protocolSourceId??'',folderId:'',parentId:'',name:''}})}] : []),
@@ -424,7 +426,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
       {label:'展开全部',run:()=>tree.current?.querySelectorAll('details').forEach(node=>node.open=true)},
       {label:'折叠全部',run:()=>tree.current?.querySelectorAll('details').forEach(node=>node.open=false)},
       {label:'取消加载',run:()=>void controller.unloadProtocol()},
-    ])}><span className="vtm-loaded-tree-label" title={active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name}>{active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name ?? '遥测协议'}</span></summary>
+    ])}><span className="vtm-loaded-tree-label" title={active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name}>{highlight(active?.protocolSetName ?? active?.protocolName ?? state.protocol.file?.name ?? '遥测协议')}</span></summary>
       {[...packetsBySource].map(([sourceId, packets]) => {
         const source = active?.sources?.find((entry: Definition) => entry.sourceId === sourceId);
         const rootMatches = searching && matches([state.protocol?.file?.name, active?.protocolSetName, active?.protocolName, active?.protocolId]);
@@ -440,7 +442,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
             {label:'移动到同来源的位置…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'move-packet',protocolSourceId:sourceId,packetId:packetId(key)}})},
             ...(active?.documentType==='vtm.protocol-set'?[{label:'移动到其他来源…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'packet-organize',action:'move',protocolSourceId:sourceId,packetId:packetId(key),packetName:packet.name}})}]:[]),
             {label:'移入文件夹…',disabled:!packetId(key),run:()=>controller.patch({modal:{kind:'packet-organize',action:'assign',protocolSourceId:sourceId,packetId:packetId(key)}})},
-          ])} title={packet.name}>▤ <span className="vtm-tree-label">{packet.name}</span><small>{packet.count}</small></button>] as const));
+          ])} title={packet.name}>▤ <span className="vtm-tree-label">{highlight(packet.name)}</span><small>{packet.count}</small></button>] as const));
         const org=state.packetOrganizations?.[JSON.stringify([state.protocol?.resourceId,sourceId])]??{folders:[],assignments:{}};
         const folderDialog=(action:string,folder?:Definition)=>controller.patch({modal:{kind:'packet-organize',action,protocolSourceId:sourceId,folderId:folder?.id,parentId:action==='create'?folder?.id:folder?.parentId,name:action==='rename'?folder?.name:''}});
         const folders=org.folders as Definition[];
@@ -459,7 +461,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
             const isOpen=event.currentTarget.open;
             if(searching){setSearchCollapsedFolders(previous=>{const next=new Set(previous);isOpen?next.delete(key):next.add(key);return next;});return;}
             setCollapsedFolders(previous=>{const next=new Set(previous);isOpen?next.delete(key):next.add(key);return next;});
-          }}><summary title={folder.name} onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}><span className="vtm-tree-label">{folder.name}</span></summary>{nodes(String(folder.id))}</details>;
+          }}><summary title={folder.name} onContextMenu={event=>openContext(event,[{label:'新建子文件夹…',run:()=>folderDialog('create',folder)},{label:'重命名文件夹…',run:()=>folderDialog('rename',folder)},{label:'删除文件夹…',run:()=>folderDialog('remove',folder)}])}><span className="vtm-tree-label">{highlight(folder.name)}</span></summary>{nodes(String(folder.id))}</details>;
         })}{[...packets.keys()].filter(key=>(org.assignments[packetId(key)]??'')===parentId && (!searching || treeSearch.visiblePackets.has(key))).map(key=>buttons.get(key))}</>;
         const organized=<>{nodes('')}</>;
         const sourceOpen=!collapsedSources.has(String(sourceId));
@@ -477,7 +479,7 @@ function Explorer({ controller }: { controller: TelemetryController }) {
           {label:'导入分包 XLSX…',run:()=>void controller.importPacketInto(sourceId)},
           {label:'导出来源协议…',run:()=>void controller.openExport(state.protocol?.resourceId,sourceId)},
           {label:'导出完整协议集…',run:()=>void controller.openExport()},
-        ])} title={source.groupName ?? source.protocol?.protocolName ?? '协议来源'}><span className="vtm-tree-label">{source.groupName ?? source.protocol?.protocolName ?? '协议来源'}</span></summary>{organized}</details> : <React.Fragment key={sourceId}>{organized}</React.Fragment>;
+        ])} title={source.groupName ?? source.protocol?.protocolName ?? '协议来源'}><span className="vtm-tree-label">{highlight(source.groupName ?? source.protocol?.protocolName ?? '协议来源')}</span></summary>{organized}</details> : <React.Fragment key={sourceId}>{organized}</React.Fragment>;
       })}
     </details> : <p className="vtm-muted">尚未加载协议</p>}
     <div className="vtm-explorer-title" tabIndex={0} title="右键新建临时表页或绘图"
@@ -490,14 +492,14 @@ function Explorer({ controller }: { controller: TelemetryController }) {
       {groupedPages(saved).map(([category, pages]) => {
         const visiblePages = pages.filter(page => !searching || pageMatches(page));
         return visiblePages.length ? <React.Fragment key={category}>
-        {(saved || category !== '临时页面') && <div className="vtm-page-category">{category}</div>}
+        {(saved || category !== '临时页面') && <div className="vtm-page-category">{highlight(category)}</div>}
         {visiblePages.map(page => {
           const openPage = () => controller.patch({ page: page.id });
           const actions = [{ label: '打开页面', run: openPage }, ...telemetryPageActions(controller, state, page)];
           return <button className={state.page === page.id ? 'active' : ''} key={page.id}
             onContextMenu={event => openContext(event, actions)}
             onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openContext(event, actions); }}
-            onClick={openPage}>{page.layout?.kind === 'plot' ? '⌁' : '▦'} {page.name}{page.dirty ? ' *' : ''}</button>;
+            onClick={openPage}>{page.layout?.kind === 'plot' ? '⌁' : '▦'} {highlight(page.name)}{page.dirty ? ' *' : ''}</button>;
         })}
       </React.Fragment> : null; })}
     </React.Fragment>)}
@@ -538,6 +540,8 @@ function LiveTelemetry({ controller, state }: { controller: TelemetryController;
     controller.patch({ comparison: { left, right } });
   }}/>;
 }
+// Search metadata only. Never mark a changing reading, byte sequence or row number.
+const searchColumns = new Set(['id', 'name', 'variable', 'packet']);
 function TelemetryTable({ controller, state, singleColumn = false, onCompare }: { controller: TelemetryController; state: TmState; singleColumn?: boolean; onCompare?(): void }) {
   const consumerId = useId();
   const [cellSelection,setCellSelection] = useState<CellSelection>();
@@ -551,6 +555,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const root = useRef<HTMLDivElement>(null), toolbarRoot = useRef<HTMLDivElement>(null), currentPage = state.pages.find(p => p.id === state.page);
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
   const crossPacketSearch = state.query.trim().length > 0;
+  const highlight = useSearchHighlight(state.query);
   const candidates = useMemo<Definition[]>(() => currentPage ? currentPage.references.flatMap(reference => {
     const definition = definitionIndex.get(refKey(reference));
     return definition ? [{ ...definition, identity: reference }] : [];
@@ -689,7 +694,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   };
   const missing = useMemo(() => currentPage?.references.filter(ref => !definitionIndex.has(refKey(ref))) ?? [], [currentPage, definitionIndex]);
   const selectedKeys = useMemo(() => new Set(state.selected), [state.selected]);
-  const selectedRow = rows.find(row => selectedKeys.has(refKey(identity(row))));
+  const selectedRow = useMemo(() => selectedKeys.size ? rows.find(row => selectedKeys.has(refKey(identity(row)))) : undefined, [rows, selectedKeys]);
   const openTableMenu = (x: number, y: number, row: boolean) => setMenu({
     x: Math.max(4, Math.min(x, window.innerWidth - 255)),
     y: Math.max(4, Math.min(y, window.innerHeight - 355)),
@@ -763,14 +768,17 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           event.stopPropagation();
           openTableMenu(event.clientX, event.clientY, true);
         }}>
-        {cellText}
+        {crossPacketSearch && searchColumns.has(column.key) ? highlight(cellText) : cellText}
       </td>;
     });
   };
   return <section className="vtm-table-view">
     <div ref={toolbarRoot} className="vtm-toolbar">
-      <input aria-label="跨包搜索遥测" placeholder="搜索 ID、名称、变量名" title="多个关键词用空格分隔"
-        value={state.query} onChange={event => controller.patch({ query: event.target.value })}/>
+      <div className="vtm-search-field">
+        <input aria-label="跨包搜索遥测" placeholder="搜索 ID、名称、变量名" title="多个关键词用空格分隔"
+          value={state.query} onChange={event => controller.patch({ query: event.target.value })}/>
+        <ClearSearch value={state.query} onClear={() => controller.patch({ query: '' })} label="清空遥测搜索"/>
+      </div>
       <button className="vtm-pause-button vtm-toggle-action" title={state.paused ? '恢复显示' : '暂停显示'}
         aria-label={state.paused ? '恢复显示' : '暂停显示'} aria-pressed={state.paused}
         onClick={() => controller.patch({ paused: !state.paused })}>
@@ -1106,6 +1114,13 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
       }), 0);
     }
   }, [state.editorFocus, state.definitions, packets]);
+  const highlight = useSearchHighlight(query);
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    setSelected([]);
+    setScroll(0);
+    if (table.current) table.current.scrollTop = 0;
+  };
   const filtered = useMemo(() => {
     const matchesSearch = telemetrySearch(query);
     return state.definitions.map((d, index) => ({ d, index })).filter(({ d }) => (!packet || matchesPacket(d, packet)) && matchesSearch(d));
@@ -1256,7 +1271,10 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
     {state.editor?.offsetError && <div role="alert" className="vtm-offset-error">{state.editor.offsetError}</div>}
     {panel === 'settings' && <div className="vtm-editor-header">{!destination && !target && <fieldset className="vtm-protocol-meta"><legend>协议基本信息</legend>{[['protocolId', '协议 ID'], ['protocolName', '协议名称'], ['protocolVersion', '版本'], ['createdAt', '创建时间'], ['description', '协议说明']].filter(([key]) => !chooseTarget || key !== 'protocolName').map(([key, label]) => <label key={key}>{label}{key === 'description' ? <textarea rows={2} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/> : <input readOnly={key === 'createdAt'} value={String(state.metadata?.[key] ?? '')} onChange={e => controller.metadata({ ...state.metadata, [key]: e.target.value })}/>}</label>)}</fieldset>}<fieldset><legend>协议与分包设置</legend><ProtocolSettings value={state.metadata ?? {}} onChange={metadata=>controller.metadata(metadata)} definitions={state.definitions} packetIndex={packetIndex} setPacketIndex={selectPacket} onDefinitionsChange={definitions=>controller.patchEditor({definitions,dirty:true})} onRenumber={renumber} onError={message=>controller.patch({error:message})} externalPacketIds={externalPacketIds}/></fieldset></div>}
     {(draft || panel === 'table') && <div className="vtm-review-tools">
-      <input type="search" placeholder="搜索编号或名称" aria-label="筛选编辑列表" value={query} onChange={e => { setQuery(e.target.value); setSelected([]); setScroll(0); if (table.current) table.current.scrollTop = 0; }}/>
+      <div className="vtm-search-field">
+        <input type="search" placeholder="搜索编号或名称" aria-label="筛选编辑列表" value={query} onChange={e => updateQuery(e.target.value)}/>
+        <ClearSearch value={query} onClear={() => updateQuery('')} label="清空编辑列表搜索"/>
+      </div>
       {packets.length > 0 && <select aria-label="筛选分包" value={packetIndex} onChange={e => selectPacket(Number(e.target.value))}>
         <option value={-1}>全部分包</option>{packets.map((item, i) => <option key={item.id} value={i}>{item.name || item.id}</option>)}
       </select>}
@@ -1325,7 +1343,7 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
       {start > 0 && <tr style={{ height: start * 30 }}><td colSpan={visibleEditorColumns.length + 1}/></tr>}
       {shown.map(({ d, index }) => <tr data-definition-index={index} className={selected.includes(index) ? 'selected' : ''} key={index} onDoubleClick={() => editRow(index)} onClick={event => setSelected(event.ctrlKey || event.metaKey ? selected.includes(index) ? selected.filter(i => i !== index) : [...selected, index] : [index])} onContextMenu={event => { event.preventDefault(); if (!selected.includes(index)) setSelected([index]); setContext({ x: Math.min(event.clientX, window.innerWidth - 200), y: Math.min(event.clientY, window.innerHeight - 260) }); }}>
         <th scope="row" className="vtm-editor-row-number">{index + 1}</th>
-        {visibleEditorColumns.map(column => { const text = String(column.read(d) ?? ''); return <td key={column.key} data-column={column.key} title={text}>{text}</td>; })}
+        {visibleEditorColumns.map(column => { const text = String(column.read(d) ?? ''); return <td key={column.key} data-column={column.key} title={text}>{searchColumns.has(column.key) ? highlight(text) : text}</td>; })}
       </tr>)}
       {start + shown.length < filtered.length && <tr style={{ height: (filtered.length - start - shown.length) * 30 }}><td colSpan={visibleEditorColumns.length + 1}/></tr>}
     </tbody></table></div>

@@ -22,7 +22,7 @@
 .vtm-protocol-review .vtm-eds-offset button { color:var(--tm-accent); border:0; padding:3px; background:transparent; }
 .vtm-offset-error { color:var(--tm-error); margin:5px 16px 0; text-align:right; }
 .vtm-review-tools { padding:10px 16px; gap:6px; }
-.vtm-review-tools input[type=search] { width:clamp(150px,22vw,280px); }
+.vtm-review-tools .vtm-search-field { width:clamp(150px,22vw,280px); }
 .vtm-review-tools select { max-width:200px; }
 .vtm-review-tools .vtm-editor-column-menu > summary { box-sizing:border-box; padding:4px 9px; cursor:pointer; font-size:13px; line-height:18px; background:var(--tm-bg); }
 .vtm-review-tools .vtm-dropdown { left:auto; right:0; max-height:min(45vh,430px); z-index:12; }

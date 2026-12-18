@@ -91,8 +91,8 @@ function mount(root: Context) {
   const selection = {
     subscribe: controller.subscribe,
     getSnapshot() {
-      const { modelId, protocol, bins, binTotal } = controller.getSnapshot();
-      return { modelId, binTotal, bins: bins.map(({ resourceId }) => ({ resourceId })),
+      const { modelId, protocol, bins, binTotal, catalogRevision } = controller.getSnapshot();
+      return { modelId, binTotal, bins, catalogRevision,
         protocol: protocol && { resourceId: protocol.resourceId, version: protocol.version, file: { name: protocol.file?.name } } };
     },
   };

@@ -1,5 +1,5 @@
-.vt-command-combo { min-width: 0; flex: 1; }
-.vt-command-combo > input { width: 100%; text-overflow: ellipsis; }
+.vt-command-combo { min-width: 0; flex: 1; display:flex; align-items:center; gap:3px; }
+.vt-command-combo > input { width: 100%; min-width:0; text-overflow: ellipsis; }
 .vt-command-options {
   position: fixed; inset: auto; z-index: 100; margin: 0; padding: 0;
   box-sizing: border-box; overflow: hidden;

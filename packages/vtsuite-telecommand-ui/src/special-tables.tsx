@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { compileInjection, resolveInitial, type TableInfo, type ParameterDefinition, type ParameterItem } from './parameter-table.js';
@@ -32,10 +33,12 @@ export function useTable({ controller, modelId, search }: Partial<TableProps> & 
 export function ParameterList({ table, add, selected = [], disabled = false }: {
   table: ReturnType<typeof useTable>; add?(field: ParameterDefinition): void; selected?: ParameterItem[]; disabled?: boolean;
 }) {
+  const highlight = useSearchHighlight(table.pending ? '' : table.query);
   return <>
     <div className="vtc-pt-bar">
       <input type="search" placeholder="搜索名称、编码、变量符号或分组" aria-label="搜索参数总表" title="多个关键词用空格分隔"
         value={table.query} onChange={e => table.search(e.target.value)}/>
+      <ClearSearch value={table.query} onClear={() => table.search('')} />
       <span>{table.total ? (table.offset + 1) + '–' + (table.offset + table.rows.length) + ' / ' + table.total : '0 项'}</span>
       {table.total > 60 && <>
         <button disabled={table.pending || table.offset === 0} onClick={() => table.setOffset(table.offset - 60)}>上一页</button>
@@ -49,8 +52,8 @@ export function ParameterList({ table, add, selected = [], disabled = false }: {
           const blocked = present || table.pending || disabled;
           return <tr key={field.row} title={[field.variable, field.description, '第 ' + field.row + ' 行'].filter(Boolean).join(' · ')}
             onDoubleClick={() => { if (!blocked) add?.(field); }}>
-            <td><code>{field.code}</code></td><td>{field.name}</td><td>{field.symbol || field.variable || '—'}</td>
-            <td>{field.type}{field.little && ' LE'}</td><td>{field.group || '—'}</td>
+            <td><code>{highlight(field.code)}</code></td><td>{highlight(field.name)}</td><td>{highlight(field.symbol || field.variable || '—')}</td>
+            <td>{field.type}{field.little && ' LE'}</td><td>{highlight(field.group || '—')}</td>
             {add && <td><button disabled={blocked} onClick={() => add(field)}>{present ? '已选' : '加入'}</button></td>}
           </tr>;
         })}</tbody></table>

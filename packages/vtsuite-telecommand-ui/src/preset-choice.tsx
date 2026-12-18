@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { TelecommandController, TcState } from './controller.js';
@@ -57,6 +58,7 @@ export function PresetSearch({ members, selected, editing, disabled, choose }: S
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [index, setIndex] = useState(-1);
   const open = index >= 0 && !disabled;
   const matches = useMemo(() => filterPresets(options, query), [options, query]);
@@ -124,7 +126,7 @@ export function PresetSearch({ members, selected, editing, disabled, choose }: S
       onMouseDown={e => e.preventDefault()}>
       {matches.map((item, i) => <div role="option" key={item.id} id={id + '-' + i} title={item.id}
         aria-selected={item.id === selected} data-active={i === index}
-        onClick={() => select(item.id)}>{item.label}</div>)}
+        onClick={() => select(item.id)}>{highlight(item.label)}</div>)}
       {!matches.length && <div role="status">没有匹配的预设</div>}
     </div>, document.body)}
   </span>;

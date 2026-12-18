@@ -410,8 +410,38 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const SearchMatcher query(p.value("query").toString());
     const auto category = p.value("category").toString();
     const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100);
-    require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "BIN 分页参数无效。");
+    const bool summary = openedOnly && p.value("authoringSummary").toBool() && folder.isEmpty()
+        && query.empty() && !p.contains("category") && !p.value("duplicatesOnly").toBool();
+    require(offset >= 0 && limit > 0 && limit <= (summary ? 2000 : 500), "INVALID_ARGUMENT", "BIN 分页参数无效。");
     auto index = binIndex(events_.database(), m.id);
+    if (summary) {
+      // Authoring needs just the opened rows, not the folder tree, routing
+      // statistics or payload hashes. Keep the send manager's identity policy.
+      QJsonObject response{{"status", "OK"}, {"payloadsRead", 0}, {"total", all.size()}};
+      RpcPageBudget budget(response);
+      QJsonArray result;
+      for (qsizetype i = offset; i < all.size() && result.size() < limit; ++i) {
+        RequestGuard::checkpoint();
+        const auto row = all.at(i).toObject();
+        const auto id = row.value("resourceId").toString();
+        const auto path = row.value("path").toString();
+        const auto fresh = registered.lookup(path);
+        const auto saved = index.value(id);
+        const auto meta = withVtcPolicy(path, fresh.isEmpty() ? saved : mergedBinding(saved, fresh));
+        QJsonObject fields;
+        for (const auto key : {"commandName", "commandCode", "category", "vtcNode", "targetType",
+                               "defaultInterfaceId", "specialKind", "enabled"})
+          if (meta.contains(key)) fields.insert(key, meta.value(key));
+        QJsonObject item{{"resourceId", id}, {"path", path}, {"name", row.value("name")},
+                         {"state", "OPENED"}, {"metadata", fields}};
+        for (const auto key : {"status", "exists"}) if (row.contains(key)) item.insert(key, row.value(key));
+        if (!budget.append(result, item)) break;
+      }
+      response["items"] = result;
+      const auto next = offset + result.size();
+      response["nextOffset"] = next < all.size() ? QJsonValue(next) : QJsonValue(QJsonValue::Null);
+      return response;
+    }
     registered.apply(all, index);
     QHash<QString, int> hashes;
     QSet<QString> groups;
@@ -698,18 +728,29 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       bool cleared = false;
       require(db.transaction(), "STATE_STORE_ERROR", "无法开始 VTC 工作集登记。");
       try {
-        for (auto it = index.cbegin(); it != index.cend(); ++it) {
-          RequestGuard::checkpoint();
-          const auto saved = previous.value(it.key());
-          if (replaceWorkbook && saved.contains("editRevision")) {
+        if (replaceWorkbook) {
+          // An in-place XLSX update may remove rows. Export must not resolve edits
+          // for those missing files. Match this exact registered batch and serial,
+          // never a display code, another workbook or an ordinary command.
+          const auto prefix = relative.isEmpty() ? QString() : relative + '/';
+          for (auto old = previous.cbegin(); old != previous.cend(); ++old) {
+            RequestGuard::checkpoint();
+            if (!old->value("bWorkbook").toBool() || !old->contains("editRevision")) continue;
+            const auto serial = bSerial(old.value());
+            if (serial.isEmpty()) continue;
+            const auto file = prefix + QStringLiteral("B令/") + serial.rightJustified(4, '0') + ".bin";
+            if (!index.contains(old.key()) && old.key() != ResourceScope::id(sid, file)) continue;
             QSqlQuery remove(db);
             remove.prepare("DELETE FROM tc_state WHERE modelId=? AND key=?");
             remove.addBindValue(m.id);
-            remove.addBindValue("bin-edit:" + it.key());
+            remove.addBindValue("bin-edit:" + old.key());
             require(remove.exec(), "STATE_STORE_ERROR", remove.lastError().text());
             cleared = true;
           }
-          putState(m.id, "bin-meta:" + it.key(), replaceWorkbook ? it.value() : mergedBinding(saved, it.value()));
+        }
+        for (auto it = index.cbegin(); it != index.cend(); ++it) {
+          RequestGuard::checkpoint();
+          putState(m.id, "bin-meta:" + it.key(), replaceWorkbook ? it.value() : mergedBinding(previous.value(it.key()), it.value()));
         }
         if (cleared) putState(m.id, "bin-edit-version", {{"revision",QUuid::createUuid().toString(QUuid::WithoutBraces)}});
         putState(m.id, "bin-workset", state);

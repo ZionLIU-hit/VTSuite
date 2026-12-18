@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { MemoryGrid, MemorySplitter } from './memory-grid.js';
@@ -19,6 +20,7 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
   available: number; onAppend(rows: ReplacementRow[]): void;
 }) {
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
   const [matches, setMatches] = useState<SymbolResult[]>([]);
@@ -81,8 +83,11 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
       <strong className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title}>{activeFirmware?.name || '未选择固件'}</strong>
       <ResourceButton controller={controller} resourceType="firmware" action="open">选择固件…</ResourceButton>
       {firmwareId && <button disabled={disabled} onClick={() => void controller.selectFirmware(firmwareId, true, null, modelId)}>重新解析</button>}
-      <input type="search" aria-label="搜索固件变量" placeholder="搜索变量名或数据类型" title="多个关键词用空格分隔"
-        disabled={!firmwareId} value={query} onChange={event => search(event.target.value)}/>
+      <div className="vtc-replace-search">
+        <input type="search" aria-label="搜索固件变量" placeholder="搜索变量名或数据类型" title="多个关键词用空格分隔"
+          disabled={!firmwareId} value={query} onChange={event => search(event.target.value)}/>
+        <ClearSearch value={query} onClear={() => search('')} />
+      </div>
       <span>{loading ? '搜索中…' : selected.length > available ? '还可加入 ' + available + ' 条'
         : selected.length ? '已选 ' + selected.length + ' 项' : total + ' 项'}</span>
       <button disabled={disabled || !selected.length || selected.length > available} onClick={() => append(selected)}>加入所选变量</button>
@@ -92,8 +97,8 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
         {matches.map(({ row, issue }, index) => <tr key={index} aria-selected={selected.includes(index)}
           aria-disabled={!!issue} onClick={event => select(index, event)}
           onDoubleClick={() => append([index])}>
-          <td title={row.variable}>{row.variable}</td><td><code>{row.address}</code></td>
-          <td title={row.dataType}>{row.dataType}</td><td>{row.length}</td><td>{issue || '可读'}</td>
+          <td title={row.variable}>{highlight(row.variable ?? '')}</td><td><code>{highlight(row.address)}</code></td>
+          <td title={row.dataType}>{highlight(row.dataType ?? '')}</td><td>{highlight(row.length)}</td><td>{issue || '可读'}</td>
         </tr>)}
       </MemoryGrid>
       {!matches.length && <div className="vtc-replace-empty" role="status">

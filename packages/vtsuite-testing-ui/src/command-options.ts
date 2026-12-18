@@ -4,13 +4,26 @@ import type { Json, Payload } from './model.js';
 
 const lists = {
   'tc.protocol.list': { rows: 'protocols', limit: 500 },
-  'tc.bin.list': { rows: 'items', limit: 500 },
+  'tc.bin.list': { rows: 'items', limit: 2000 },
   'tc.command.list': { rows: 'commands', limit: 200 },
 } as const;
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
 export type CommandOption = { defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
-  code?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
+  code?: string; originalLabel?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
+
+// Picker labels may include a code and a disambiguating path. Neither belongs
+// in a new step title. Match only the catalog's actual code, never arbitrary digits.
+export function commandStepName(row: CommandOption, bin: boolean) {
+  const code = bin ? row.code : displayCommandCode(row.id, row.vtcNode);
+  let name = (row.originalLabel ?? row.label).trim();
+  if (bin && row.path === name) name = name.split(/[\\/]/).pop() || name;
+  if (code && name.startsWith(code + ' ')) name = name.slice(code.length).trim();
+  // Some B workbooks repeat the serial in the name itself (BZ2001转太阳定向).
+  if (code && /^[A-Za-z]{1,8}\d+$/.test(code) && name.startsWith(code) && /^[\s_\-—\u3400-\u9fff]/.test(name.slice(code.length)))
+    name = name.slice(code.length).replace(/^[\s_\-—]+/, '') || name;
+  return name || row.label;
+}
 
 // Apply once, on explicit insertion. A missing named endpoint stays selected
 // as unavailable instead of silently falling back to a built-in channel.
@@ -86,17 +99,22 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       names.add(label);
     }
     for (const item of options) {
-      if (item.path && duplicates.has(item.label)) item.label = item.path.endsWith(item.label) ? item.path : item.label + ' · ' + item.path;
+      if (item.path && duplicates.has(item.label)) {
+        item.originalLabel = item.label;
+        item.label = item.path.endsWith(item.label) ? item.path : item.label + ' · ' + item.path;
+      }
     }
   }
   return options;
 }
 
+export const loadProtocolFiles = (read: CommandRead, signal?: AbortSignal) =>
+  readList(read, 'tc.protocol.list', {}, signal);
+export const loadBinFiles = (read: CommandRead, signal?: AbortSignal) =>
+  readList(read, 'tc.bin.list', { openedOnly: true, authoringSummary: true }, signal);
+
 export async function loadCommandFiles(read: CommandRead, signal?: AbortSignal) {
-  const [protocols, bins] = await Promise.all([
-    readList(read, 'tc.protocol.list', {}, signal),
-    readList(read, 'tc.bin.list', {}, signal),
-  ]);
+  const [protocols, bins] = await Promise.all([loadProtocolFiles(read, signal), loadBinFiles(read, signal)]);
   return { protocols, bins };
 }
 
@@ -114,6 +132,10 @@ export function activeCommandSource(selection: VTSuiteWorkbench['telecommandSele
   const state = selection?.getSnapshot();
   if (!state || state.modelId !== modelId) return '';
   const protocol = state.protocol;
+  // A filtered TC page is neither a workset nor a change notification. Only
+  // older hosts without a revision need the fallback signature below.
+  if (state.catalogRevision !== undefined) return JSON.stringify([protocol?.resourceId ?? '',
+    protocol?.file?.name ?? '', protocol?.version ?? '']);
   const fields = [protocol?.resourceId ?? '', protocol?.file?.name ?? '', protocol?.version ?? '', state.binTotal];
   const header = JSON.stringify(fields);
   const last = sourceSignatures.get(state.bins);

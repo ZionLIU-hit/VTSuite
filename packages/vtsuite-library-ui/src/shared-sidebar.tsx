@@ -1,3 +1,4 @@
+import { useSearchHighlight } from './search-highlight.js';
 import { panelGroup } from './panel-ownership.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -77,6 +78,7 @@ function SharedSidebar(props: SidebarProps) {
   const pluginPanels = systemPanels.filter(p => !secondaryPanels.includes(p));
   const isDsh = !standalone && (selectedPanel === null || secondaryPanels.some(panel => panel.id === selectedPanel));
   useEffect(() => library.patch({ sidebarCollapsed: collapsed }), [collapsed]);
+  const highlight = useSearchHighlight(filter);
   const matches = createSearchMatcher(filter);
   const filtered = state.models.filter(model => matches([model.name, model.code, model.description]));
   const menuRef = useRef<HTMLDivElement>(null);
@@ -231,7 +233,7 @@ function SharedSidebar(props: SidebarProps) {
         <div className="vt-explorer-heading"><h2>型号</h2><span>{state.models.length}</span></div>
         <input aria-label="搜索型号" title="多个关键词用空格分隔" placeholder="搜索名称或编码" value={filter} onChange={event => setFilter(event.target.value)}/>
         <button className="vt-new-model" onClick={() => library.patch({ dialog: { kind: 'model' } })}>＋ 新建型号</button>
-        <div className="vt-model-list" onContextMenu={event => openModelMenu(event)}>{filtered.map(model => <button className={'vt-model-row ' + (state.selectedId === model.id ? 'is-selected' : '')} key={model.id} aria-pressed={state.selectedId === model.id} onClick={() => library.select(model.id)} onContextMenu={event => { event.stopPropagation(); openModelMenu(event, model); }}><span className="vt-model-mark"><SatelliteMark/></span><span className="vt-model-label"><strong>{model.name}</strong><small>{model.code || '未填写编码'}</small></span><span className="vt-count" title="已登记资料数量">{model.sourceCount}</span></button>)}
+        <div className="vt-model-list" onContextMenu={event => openModelMenu(event)}>{filtered.map(model => <button className={'vt-model-row ' + (state.selectedId === model.id ? 'is-selected' : '')} key={model.id} aria-pressed={state.selectedId === model.id} onClick={() => library.select(model.id)} onContextMenu={event => { event.stopPropagation(); openModelMenu(event, model); }}><span className="vt-model-mark"><SatelliteMark/></span><span className="vt-model-label"><strong>{highlight(model.name)}</strong><small>{highlight(model.code) || '未填写编码'}</small></span><span className="vt-count" title="已登记资料数量">{model.sourceCount}</span></button>)}
           {!filtered.length && <p className="vt-muted vt-list-empty">{state.loading ? '正在读取型号…' : state.models.length ? '没有匹配的型号' : '还没有型号，点击上方新建。'}</p>}
         </div>
         <footer><span>本机资料引用</span><button onClick={() => void library.refresh()} aria-label="刷新型号和资料">↻ 刷新</button></footer>

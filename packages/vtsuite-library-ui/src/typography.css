@@ -4,3 +4,34 @@
   --vtsuite-font-form:15px;
   font-family:inherit;
 }
+
+/* Match the test authoring picker without changing row metrics or hit targets. */
+mark.vt-search-hit {
+  background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2664c4) 14%,transparent);
+  color:var(--dsw-alias-state-business-primary,#2664c4);
+  font-weight:600; pointer-events:none;
+}
+/* Keep the clear action inside its own input, outside flex/grid sizing.
+   Scope each anchor to the local toolbar, including dialogs and floating panes. */
+:where(:has(> input + button.vt-search-clear)) {
+  position:relative;
+  anchor-scope:--vt-search-input;
+}
+:root input:has(+ button.vt-search-clear) {
+  anchor-name:--vt-search-input;
+  box-sizing:border-box;
+  padding-right:26px !important;
+}
+input[type=search]:has(+ button.vt-search-clear)::-webkit-search-cancel-button { display:none; }
+:root button.vt-search-clear.vt-search-clear {
+  position:absolute; position-anchor:--vt-search-input; z-index:1;
+  top:anchor(center); left:anchor(right); transform:translate(calc(-100% - 3px), -50%);
+  display:inline-flex; align-items:center; justify-content:center; box-sizing:border-box;
+  width:20px; min-width:20px; height:20px; min-height:20px;
+  padding:0; margin:0; border:0; border-radius:4px; cursor:pointer;
+  background:transparent; color:var(--dsw-alias-label-secondary,#687384);
+  font:16px/1 sans-serif;
+}
+:root button.vt-search-clear.vt-search-clear:is(:hover,:focus-visible) {
+  background:var(--dsw-alias-bg-layer-2,#e7edf4); color:var(--dsw-alias-label-primary,#263447);
+}

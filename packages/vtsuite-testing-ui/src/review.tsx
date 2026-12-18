@@ -19,6 +19,7 @@ export type ReviewTarget = {
   criterionIndex?: number;
 };
 type ReviewProps = {
+  browsing?: boolean;
   onViewingRelease?(value: boolean): void;
   onLocate?(target: ReviewTarget): void;
   specification?: Specification; dirty: boolean; preflight?: Preflight; diff?: Diff; publications: Publication[];
@@ -335,7 +336,7 @@ export function Review(props: ReviewProps) {
 }
 
 function VersionReview({
-  specification, dirty, preflight, publications, publication, resources, busy,
+  specification, dirty, preflight, publications, publication, resources, busy, browsing,
   onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication,
 }: ReviewProps) {
   // The controller also loads the latest release while reviewing an unpublished draft.
@@ -376,11 +377,12 @@ function VersionReview({
     }
   }
 
-  return <section className="vt-test-stage vt-test-review" aria-label="审核固化" aria-busy={busy}>
+  return <section className="vt-test-stage vt-test-review" aria-label={browsing ? '细则预览' : '审核固化'} aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
         <h2 title={document.name}>{document.name || '未命名细则'}</h2>
         <Status value={release || alreadyPublished ? 'APPROVED' : dirty ? 'DRAFT' : document.review_status}/>
+        {browsing && <span className="vt-test-muted">{dirty && !release ? '只读 · 有未保存修改' : '只读'}</span>}
         {publications.length > 0 && <select aria-label="查看版本" disabled={busy}
           title={release?.published_at_utc ? '发布于 ' + localTime(release.published_at_utc) : undefined}
           value={release?.publication_revision ?? 'draft'} onChange={event => {
@@ -394,7 +396,7 @@ function VersionReview({
         </select>}
       </div>
       <div className="vt-test-actions">
-        <button onClick={onAuthor}>返回编制</button>
+        {specification && <button onClick={onAuthor} disabled={busy}>{browsing ? '继续编辑' : '返回编制'}</button>}
         {release ? <>
           <button disabled={busy} onClick={() => onLaunch('queue')}>加入测试序列…</button>
           <button className="vt-test-primary" disabled={busy} onClick={() => onLaunch('direct')}>直接执行…</button>
@@ -403,7 +405,7 @@ function VersionReview({
             {onRestorePublication && <button disabled={busy || dirty} title={dirty ? '请先保存当前草稿' : undefined}
               onClick={() => onRestorePublication(release)}>恢复为草稿</button>}
           </MoreActions>
-        </> : <>
+        </> : !browsing && <>
           <button onClick={onCheck} disabled={busy || dirty || !document.revision}>重新预检</button>
           {!alreadyPublished && <button className="vt-test-primary" onClick={onApprove}
             disabled={busy || dirty || document.review_status !== 'PENDING_REVIEW' || !check || errors.length > 0}>
@@ -416,7 +418,7 @@ function VersionReview({
     <div className="vt-test-review-content">
       <section className="vt-test-review-section">
         <div className="vt-test-section-head">
-          <h3>{release ? '步骤总览' : '步骤总览与预检'}</h3>
+          <h3>{release || browsing ? '步骤总览' : '步骤总览与预检'}</h3>
           <div className="vt-test-check-pills">
             {check && <>
               <span data-tone={errors.length ? 'bad' : 'good'}><b>{errors.length}</b> 阻断</span>
@@ -430,7 +432,7 @@ function VersionReview({
             </button>}
           </div>
         </div>
-        {!release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
+        {!browsing && !release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
         {issues.has(-1) && <IssueList items={issues.get(-1)!} onLocate={onLocate} busy={busy}/>}
         {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
           : <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">

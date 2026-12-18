@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
-import { checkSendOwner } from '../packages/vtsuite-telecommand-ui/src/send-owner.js';
+import { checkSendOwner, checkTestingReader } from '../packages/vtsuite-telecommand-ui/src/send-owner.js';
 import { TelecommandService } from '../packages/vtsuite-telecommand/src/service.js';
 
 const identity = { windowId: 'w1', clientId: 'page', backendInstanceId: 'backend', modelRevision: 3 };
@@ -115,4 +115,15 @@ test('接口异步解析期间发生移交，准备和确认都必须在进入 R
   await assert.rejects(TelecommandService.prototype.forModel.call(service, 'tc.send.prepare', { modelId: 'A' }, signal, guard), /owner changed/);
   owner = true;
   await assert.rejects(TelecommandService.prototype.confirmForOperator.call(service, { modelId: 'A' }, signal, guard), /owner changed/);
+});
+
+test('细则窗口只读遥控选择，不能复用读取权限发送或跨型号读取', () => {
+  const manager = {
+    isOwner: (panel: string) => panel === 'vtsuite-testing',
+    getSharedState: () => ({ activeModelId: 'A', backendInstanceId: 'backend', modelRevision: 3 }),
+  } as any;
+  checkTestingReader(manager, 'A', identity);
+  assert.throws(() => checkTestingReader(manager, 'B', identity));
+  assert.throws(() => checkTestingReader(manager, 'A', { ...identity, modelRevision: 2 }));
+  assert.throws(() => checkSendOwner(manager, 'A', identity));
 });

@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useState, useSyncExternalStore } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { TelecommandController } from './controller.js';
@@ -18,19 +19,20 @@ export function SceneProtocols(props: Props & { current:boolean; query:string })
   const selected=useSyncExternalStore(workspace.subscribe,()=>workspace.get(model));
   const dynamics=useSyncExternalStore(workspace.subscribe,()=>workspace.get(model,'dynamics'));
   const obd=useSyncExternalStore(workspace.subscribe,()=>workspace.get(model,'obd'));
+  const highlight = useSearchHighlight(query);
   const match=createSearchMatcher(query);
   const drafts={dynamics,obd};
   const shown=kinds.filter(([kind,label])=>match([label,'场景协议','XLSX',kind==='obd'?'GNSS':'神州动力学',drafts[kind].baseName]));
   if (!shown.length) return null;
   return <section className="vs-protocols" aria-label="场景协议">
-    <header>场景协议<button type="button" disabled={!!controller.getSnapshot().busy}
+    <header>{highlight('场景协议')}<button type="button" disabled={!!controller.getSnapshot().busy}
       onClick={()=>controller.patch({modal:{kind:'scene-protocol'},error:''})}>导入 XLSX…</button></header>
     {shown.map(([kind,label])=>{
       const draft=drafts[kind];
       return <button key={kind} type="button" aria-pressed={current && selected.kind===kind}
         disabled={!!draft.busy || !!controller.getSnapshot().busy}
         onClick={()=>openScene(props,kind)} title={draft.baseName||label+'场景协议'}>
-        <span>{label}{draft.dirty?' *':''}</span><small>{draft.baseName||'XLSX'}</small>
+        <span>{highlight(label)}{draft.dirty?' *':''}</span><small>{highlight(draft.baseName||'XLSX')}</small>
       </button>;
     })}
   </section>;

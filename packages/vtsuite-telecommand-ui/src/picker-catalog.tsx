@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { catalogTree } from './catalog-folders.js';
@@ -64,6 +65,7 @@ function PickerPage({ items, bin, selected, onSelection, onActivate, loading, er
   const [folder, setFolder] = useState('');
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [start, setStart] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const folders = useMemo(() => pickerFolders(items, bin), [items, bin]);
@@ -114,9 +116,9 @@ function PickerPage({ items, bin, selected, onSelection, onActivate, loading, er
             <input type="checkbox" checked={checked.has(row.key)} disabled={blocked} aria-label={'选择 ' + row.name}
               onChange={event => onSelection(updatePicks(selected, [row.key], event.target.checked))}/>
           </td>
-          <td title={row.code}><code>{row.code || '—'}</code></td>
-          <td title={[row.name, row.path].filter(Boolean).join('\n')}>{row.name}</td>
-          <td title={path}>{label}</td>
+          <td title={row.code}><code>{highlight(row.code) || '—'}</code></td>
+          <td title={[row.name, row.path].filter(Boolean).join('\n')}>{highlight(row.name)}</td>
+          <td title={path}>{highlight(label)}</td>
         </tr>;
       })}
     </CatalogTable>

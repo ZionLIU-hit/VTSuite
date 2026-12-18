@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
@@ -283,6 +284,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     update({ notice: '已复制当前单元格。' });
   };
 
+  const highlight = useSearchHighlight(draft.query);
   const replaceQuery = (query: string) => {
     searchAbort.current?.abort();
     update({ query, symbols: [], searchedQuery: undefined, selected: [], nextOffset: undefined, total: 0 });
@@ -300,6 +302,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
         onChange={e => replaceQuery(e.target.value)}
         onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
         onKeyDown={event => { if (event.key === 'Enter' && !composing) setSearchRevision(x => x + 1); }}/>
+      <ClearSearch value={draft.query} onClear={() => replaceQuery('')} />
       <div className="vtc-mem-source">
         <ResourceButton controller={controller} resourceType="firmware" action="open">
           <span className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title}>{activeFirmware?.name ?? '选择固件…'}</span><span aria-hidden>▾</span>
@@ -330,7 +333,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
         <div className="vtc-memory-symbol-scroll" tabIndex={0} onCopyCapture={copySelectedCell} aria-label="固件符号表">
           <MemoryGrid name="固件变量" columns={[['变量', 160], ['地址', 112], ['数据类型', 105], ['长度（字节）', 112], ['权限', 60], ['状态', 80]]}>{draft.symbols.map(symbol => {
           const id = symbolId(symbol), permission = symbol.writable ? (symbol.readable ? '读写' : '可写') : (symbol.readable ? '只读' : '不可访问');
-          const cell = (key: string, value: string, title?: string) => <td key={key} tabIndex={0} title={title} className={(key.includes('-address') || key.includes('-length') ? 'vtc-mono ' : '') + (draft.selectedCellKey === key ? 'is-cell-selected' : '')} onClick={event => selectCell(key, value, event.currentTarget)}>{value}</td>;
+          const cell = (key: string, value: string, title?: string) => <td key={key} tabIndex={0} title={title} className={(key.includes('-address') || key.includes('-length') ? 'vtc-mono ' : '') + (draft.selectedCellKey === key ? 'is-cell-selected' : '')} onClick={event => selectCell(key, value, event.currentTarget)}>{highlight(value)}</td>;
           return <tr key={id} aria-selected={draft.selected.includes(id)} onClick={event => toggle(id, event)} onDoubleClick={() => append(symbol)} onContextMenu={event => { const target = event.target as HTMLElement, currentCell = target.closest('td'); if (!currentCell) return; if (!draft.selected.includes(id)) update({ selected: [id] }); const field = ['name', 'address', 'type', 'length', 'permission', 'status'][Math.max(0, Array.from(currentCell.parentElement?.children ?? []).indexOf(currentCell))]; const value = currentCell.innerText.trim(); selectCell(`symbol-${id}-${field}`, value, currentCell); event.preventDefault(); copyMenu[1]({ x: event.clientX, y: event.clientY, value }); }}>
             {cell(`symbol-${id}-name`, symbolName(symbol), symbolName(symbol))}{cell(`symbol-${id}-address`, addressText(symbol))}{cell(`symbol-${id}-type`, symbolType(symbol))}{cell(`symbol-${id}-length`, String(symbol.size ?? symbol.length ?? '—'))}{cell(`symbol-${id}-permission`, permission)}{cell(`symbol-${id}-status`, String(symbol.status ?? '已解析'))}
           </tr>;

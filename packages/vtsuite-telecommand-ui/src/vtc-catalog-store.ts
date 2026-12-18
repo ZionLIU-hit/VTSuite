@@ -6,6 +6,8 @@ import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resourc
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 
+const workbookCatalog = Buffer.from('{"commands":[]}');
+const workbookVersion = '.b-workbook-version';
 const batchPattern = /^VTC-(?:SW-)?[0-9A-F]{12}$/;
 const catalogName = 'command_catalog.json', settingsName = 'bin-settings.json';
 const invalid = (message: string): never => { throw new RuntimeFailure('INVALID_VTC_CATALOG', message); };
@@ -77,7 +79,7 @@ type ImportSource = 'file' | 'commands';
 async function inspect(file: string, signal: AbortSignal, source: ImportSource | 'managed' = 'file') {
   if (source === 'file' && path.extname(file).toLowerCase() === '.xlsx') {
     const {settings,payloads}=await readBWorkbook(await regular(file,signal),signal);
-    const catalog=Buffer.from('{"commands":[]}');
+    const catalog=workbookCatalog;
     return {id:batchId(catalog,settings),definitions:[] as Json[],catalog,rows:indexRows(settings),bins:'',settings,payloads};
   }
   // Only a managed legacy batch can contain both a protocol and a BIN index.
@@ -98,9 +100,19 @@ async function inspect(file: string, signal: AbortSignal, source: ImportSource |
     : undefined;
   const rows = settings ? indexRows(settings) : [];
   if (!rows.length && !definitions.length) invalid(settings ? '指令库索引中没有 BIN。' : '文件中没有遥控协议。');
-  const id = batchId(catalog, settings);
-  if (managed && path.basename(bins) !== id) invalid('本地目录的协议或索引已改变，请重新导入。');
-  return { id, definitions, catalog, rows, bins, settings, payloads:undefined };
+  const digest = batchId(catalog, settings);
+  const id = managed ? path.basename(bins) : digest;
+  // Only standalone workbooks can acquire a new content hash at a stable path.
+  const workbook = managed && catalog?.equals(workbookCatalog) && settings && rows.length &&
+    rows.every(([key, item]) => {
+      const serial = bNumber(item.resource_id);
+      return serial && key === 'B令/' + serial + '.bin';
+    }) &&
+    parse(settings, settingsName).b_commands === true;
+  const version = workbook ? await optionalVersion(bins, signal) : undefined;
+  if (version ? version !== workbookHash(settings!) : id !== digest)
+    invalid('本地目录的协议或索引已改变，请重新导入。');
+  return { id, definitions, catalog, rows, bins, settings, payloads:undefined, workbook: !!workbook, version };
 }
 type Bundle = Awaited<ReturnType<typeof inspect>>;
 type EditPage = (folderId: string, offset: number) => Promise<Json>;
@@ -204,6 +216,76 @@ export async function installCatalog(scope: NativeModelScope, file: string, sign
   return { ...describe(b), existing: exists };
 }
 
+function workbookHash(settings: Buffer) {
+  return createHash('sha256').update(settings).digest('hex');
+}
+
+async function optionalVersion(home: string, signal: AbortSignal) {
+  const data = await regular(path.join(home, workbookVersion), signal, 64).catch(e => {
+    if (!missing(e)) throw e;
+  });
+  if (data && !/^[a-f0-9]{64}$/.test(data.toString())) invalid('B 令版本记录无效。');
+  return data?.toString();
+}
+
+type WorkbookTarget = { id: string; hash: string };
+async function replaceBWorkbook(root: string, target: WorkbookTarget, next: Bundle, signal: AbortSignal,
+    activate: () => Promise<Json>) {
+  const home = await directory(path.join(root, target.id), signal);
+  const original = await inspect(path.join(home, catalogName), signal, 'managed');
+  if (!original.workbook || !original.settings || workbookHash(original.settings) !== target.hash ||
+      !next.payloads || !next.settings) return invalid('预览后原 B 令批次已变化，请重新选择。');
+  await verifyBins(original, signal);
+  if (original.settings.equals(next.settings)) return activate();
+
+  // These are the only files owned by the import. Leave siblings, the original
+  // workbook and any other catalog untouched. Do not overwrite unindexed BINs.
+  const previous = new Set(original.rows.map(([key]) => key));
+  const dir = await directory(path.join(home, 'B令'), signal);
+  for (const entry of await readdir(dir)) {
+    if (/\.bin$/i.test(entry) && !previous.has('B令/' + entry))
+      invalid('B 令目录包含未登记的 BIN，请先移出该文件：' + entry);
+  }
+  const model = path.dirname(root);
+  const stage = await mkdtemp(path.join(model, '.vtc-stage-'));
+  try {
+    await verifyBins(next, signal, stage);
+    await writeFile(path.join(stage, settingsName), next.settings, { flag: 'wx', signal });
+    await writeFile(path.join(stage, workbookVersion), workbookHash(next.settings), { flag: 'wx', signal });
+    const history = path.join(model, '.vtc-b-history');
+    await mkdir(history, {recursive:true});
+    await directory(history, signal);
+    const backup = await mkdtemp(path.join(history, target.id + '-'));
+    await mkdir(path.join(backup, 'B令'));
+    await writeFile(path.join(backup, catalogName), workbookCatalog, {flag:'wx', signal});
+    if (await directory(path.join(home, 'B令'), signal) !== dir ||
+        !original.settings.equals(await regular(path.join(home, settingsName), signal)))
+      return invalid('原 B 令目录已变化。');
+    const moved: string[] = [], published: string[] = [];
+    try {
+      const archive = [...previous, settingsName, ...(original.version ? [workbookVersion] : [])];
+      for (const key of archive) {
+        signal.throwIfAborted();
+        await rename(path.join(home, key), path.join(backup, key));
+        moved.push(key);
+      }
+      for (const key of [...next.payloads.keys(), settingsName, workbookVersion]) {
+        signal.throwIfAborted();
+        await rename(path.join(stage, key), path.join(home, key));
+        published.push(key);
+      }
+      return await activate();
+    } catch (error) {
+      // Roll back without the aborted signal. Keep the backup outside the workset.
+      for (const key of published.reverse()) await rename(path.join(home, key), path.join(stage, key));
+      for (const key of moved.reverse()) await rename(path.join(backup, key), path.join(home, key));
+      throw error;
+    }
+  } finally {
+    await rm(stage, { recursive:true, force:true });
+  }
+}
+
 function binRows(rows: Bundle['rows'], info: ReturnType<typeof describe>, cursor: unknown) {
   const start = Number(cursor ?? 0);
   if (!Number.isSafeInteger(start) || start < 0 || start > rows.length) invalid('无效的指令列表位置。');
@@ -230,7 +312,8 @@ export class VtcCatalogStore {
   // always revalidates its manifest against the current registered directory.
   private viewed?: { file: string; model: string; definitions: Json[] };
   private binPage?: { file: string; model: string; info: ReturnType<typeof describe>; rows: Bundle['rows'] };
-  private picked = new Map<string, {file: string; id: string; source: ImportSource}>();
+  private picked = new Map<string, {file: string; id: string; source: ImportSource; target?: WorkbookTarget}>();
+  private installing = new Set<string>();
   async request(scope: NativeModelScope, args: Json, signal: AbortSignal, pick: () => Promise<string | null>,
       open: (id: string, replaceWorkbook?: boolean) => Promise<Json>, register: (file: string) => Promise<string>, editPage?: EditPage): Promise<Json> {
     if (['startup','template_instances'].includes(args.action) && (!scope.rootPath || !scope.sources.some(s => s.type === 'directory' && s.resourceKind === 'command_library' &&
@@ -247,8 +330,21 @@ export class VtcCatalogStore {
         if (path.extname(file).toLowerCase() !== '.xlsx') invalid('请选择主控的发送指令集.xlsx。');
       } else if (kind === 'file' && path.extname(file).toLowerCase() !== '.json') invalid('请选择遥控协议 JSON 文件。');
       const b = await inspect(file, signal, kind);
-      this.picked.set(model, {file, id: b.id, source: kind});
-      return {status: 'OK', preview: describe(b)};
+      let target: WorkbookTarget | undefined;
+      if (args.action === 'pick_b') {
+        const { workbooks } = await this.request(scope, {action:'list'}, signal, pick, open, register);
+        if (args.workbookId && !workbooks.includes(args.workbookId)) invalid('原 B 令批次已变化，请刷新后重新选择。');
+        const chosen = args.workbookId || (workbooks.length === 1 ? workbooks[0] : undefined);
+        if (!chosen && workbooks.length) invalid('有多份 B 令，请先在已导入的批次中选择要更新的表。');
+        if (chosen) {
+          const home = await directory(path.join(root, chosen), signal);
+          const prior = await inspect(path.join(home, catalogName), signal, 'managed');
+          if (!prior.workbook || !prior.settings) return invalid('仅能更新单独导入的 B 令工作簿。');
+          target = {id: chosen, hash: workbookHash(prior.settings)};
+        }
+      }
+      this.picked.set(model, {file, id: b.id, source: kind, target});
+      return {status: 'OK', preview: {...describe(b), ...(target && {targetId: target.id})}};
     }
     if (args.action === 'template_instances') {
       // Only read an installed, content-addressed command batch. The protocol
@@ -298,6 +394,9 @@ export class VtcCatalogStore {
         if (!id.startsWith('VTC-SW-')) return null;
         const catalog = await lstat(path.join(dir, catalogName)).catch(e => { if (missing(e)) return; throw e; });
         if (!catalog) { directories.add(id); return null; }
+        if (catalog.size !== workbookCatalog.length || !(await regular(path.join(dir, catalogName), signal)).equals(workbookCatalog)) return null;
+        const version = await lstat(path.join(dir, workbookVersion)).catch(e => { if (!missing(e)) throw e; });
+        if (version?.isFile()) imported[id] = version.mtimeMs;
         return lstat(path.join(dir, 'B令')).then(s => s.isDirectory() ? id : null, e => {
           if (missing(e)) return null;
           throw e;
@@ -317,6 +416,32 @@ export class VtcCatalogStore {
     if (args.action === 'install') {
       const picked = this.picked.get(model);
       if (!picked || picked.id !== id) return invalid('请重新选择 VTC 文件。');
+      if (path.extname(picked.file).toLowerCase() === '.xlsx') {
+        if (this.installing.has(root)) return invalid('正在更新 B 令，请稍后再试。');
+        this.installing.add(root);
+        try {
+          const batch = picked.target?.id ?? id;
+          const incoming = await inspect(picked.file, signal);
+          if (incoming.id !== id) return invalid('预览后 VTC 资料已变化，请重新选择。');
+          const info = {...describe(incoming), id: batch};
+          const activate = async () => {
+            const response = await open(resourceId(source.id, batch), true);
+            if (response.status !== 'OK' || response.openedCount !== info.bins)
+              return invalid(response.message || 'B 令工作集与导入表数量不一致。');
+            return {status:'OK', loaded:info, folder:path.join(root, batch)};
+          };
+          let result: Json;
+          if (picked.target) {
+            result = await replaceBWorkbook(root, picked.target, incoming, signal, activate);
+          } else {
+            await installCatalog(scope, picked.file, signal, id, picked.source);
+            result = await activate();
+          }
+          if (this.picked.get(model) === picked) this.picked.delete(model);
+          this.binPage = undefined;
+          return result;
+        } finally { this.installing.delete(root); }
+      }
       await installCatalog(scope, picked.file, signal, id, picked.source);
       this.picked.delete(model);
     }

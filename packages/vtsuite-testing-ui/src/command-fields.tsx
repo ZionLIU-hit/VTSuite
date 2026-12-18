@@ -87,11 +87,11 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         parameters={parameters} change={onSpecial}/>}
       {visibleFields.length ? <ParameterPages className="vt-test-command-value-list"
         fields={visibleFields} control={definition.control} onNavigate={() => setInvalid([])}>
-        {(field, index) => {
+        {(field, index, highlight) => {
           const key = String(field.name ?? '');
           const automatic = field.input_type === '校验和' ? '校验自动计算' : field.input_type === '自动长度' ? '长度自动计算' : '';
           const label = packetRoleLabel(field) || '字段 ' + (index + 1);
-          return <div key={index}><span title={label}>{label}</span>
+          return <div key={index}><span title={label}>{highlight(label)}</span>
             {automatic ? <output>{automatic}</output> : field.input_mode === 'fixed' && !field.packet_field_automatic
               ? <FixedValue field={field} label={label}/> : <ValueEditor field={field} value={values[key]} onChange={value => onChange({ ...parameters, [key]: value })}
               onLookupValidity={valid => setInvalid(current => valid ? current.filter(item => item !== key) : Array.from(new Set([...current, key])))}

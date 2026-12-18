@@ -33,8 +33,6 @@
 .vh-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:2px 6px;border:1px solid var(--vh-line);border-radius:12px;background:var(--vh-bg);font-size:11px}
 .vh-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vh-variable-search{position:sticky;top:0;z-index:2;margin:6px 0;background:var(--vh-panel)}
-.vh-search-clear{flex:none;min-width:50px;min-height:28px;padding:2px 4px;border-color:transparent;background:transparent;color:var(--vh-text);white-space:nowrap}
-.vh-search-clear:hover:not(:disabled){border-color:var(--vh-line)}
 .vh-variables{max-height:31vh;min-height:70px;overflow:auto;border:1px solid var(--vh-line);border-radius:4px;background:var(--vh-bg)}
 .vh-variable-row{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:start;gap:5px;padding:5px 6px;border-bottom:1px solid color-mix(in srgb,var(--vh-line) 60%,transparent);cursor:pointer}
 .vh-variable-row:last-child{border-bottom:0}
@@ -329,8 +327,9 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
 .vh-locator-threshold>input{width:116px;min-height:28px;padding:3px 7px}
 
 .vh-axis-variable{position:relative;min-width:0}
+.vh-axis-variable:has(button) input{padding-right:6px}
 .vh-axis-variable input{box-sizing:border-box;width:100%;min-width:0;padding-right:22px;text-overflow:ellipsis}
-.vh-axis-variable::after{content:'▾';position:absolute;right:7px;top:50%;transform:translateY(-50%);color:var(--vh-muted);pointer-events:none}
+.vh-axis-variable:not(:has(button))::after{content:'▾';position:absolute;right:7px;top:50%;transform:translateY(-50%);color:var(--vh-muted);pointer-events:none}
 .vh-axis-menu{position:fixed;z-index:1900;background:var(--vh-bg);color:var(--vh-text);border:1px solid var(--vh-line);border-radius:5px;box-shadow:0 4px 16px #0002;overflow:auto;box-sizing:border-box}
 .vh-axis-menu>div{padding:6px 8px;overflow-wrap:anywhere;cursor:pointer}
 .vh-axis-menu>div:hover,.vh-axis-menu>div[aria-selected=true]{background:color-mix(in srgb,var(--vh-accent) 14%,var(--vh-bg))}

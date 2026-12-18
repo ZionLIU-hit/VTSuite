@@ -34,7 +34,7 @@ export interface VTSuiteWorkbench {
     subscribe(listener: () => void): () => void;
     getSnapshot(): {
       modelId: string; protocol?: { resourceId?: string; version?: string; file?: { name?: string } };
-      bins: { resourceId?: string }[]; binTotal: number;
+      bins: { resourceId?: string }[]; binTotal: number; catalogRevision?: number;
     };
   };
   telecommandResource?: (action: 'edit' | 'copy' | 'create' | 'import', resourceId: string, name?: string) => void;

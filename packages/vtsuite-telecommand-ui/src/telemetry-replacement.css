@@ -7,7 +7,8 @@
 .vtc-replace-tools > strong { font-weight:600; max-width:min(20%,240px); text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
 .vtc-replace-tools > strong.vtc-active-firmware { max-width:min(100%, 360px); }
 .vtc-replace-tools > span { color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px); white-space:nowrap; }
-.vtc-replace-tools > input { flex:1 1 150px; min-width:120px; }
+.vtc-replace-search { display:flex; gap:6px; align-items:center; flex:1 1 180px; min-width:min(120px,100%); }
+.vtc-replace-search > input { flex:1; min-width:0; }
 .vtc-replace-tools > .vtc-replace-alert {
   flex:1; overflow:hidden; text-overflow:ellipsis; color:var(--dsw-alias-state-error-primary,#c12934);
 }

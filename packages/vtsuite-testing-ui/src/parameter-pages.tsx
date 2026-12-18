@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useMemo, useState } from 'react';
 import { controlParameterRows, controlSceneGroups } from '../../vtsuite-telecommand-ui/src/control-parameters.js';
 import { valueText } from '../../vtsuite-telecommand-ui/src/command-value-editor.js';
@@ -22,11 +23,12 @@ export function parameterPage({ rows, groups }: ReturnType<typeof parameterIndex
 
 export function ParameterPages({ fields, control = false, className, children, onNavigate }: {
   fields: Json[]; control?: boolean; className: string;
-  children(field: Json, index: number): React.ReactNode; onNavigate?(): void;
+  children(field: Json, index: number, highlight: ReturnType<typeof useSearchHighlight>): React.ReactNode; onNavigate?(): void;
 }) {
   const index = useMemo(() => parameterIndex(fields, control), [fields, control]);
   const [group, setGroup] = useState(0);
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [requested, setPage] = useState(0);
   const { groups } = index;
   const { rows, total, pages, page } = useMemo(() => parameterPage(index, group, query, requested),
@@ -51,7 +53,7 @@ export function ParameterPages({ fields, control = false, className, children, o
           <button type="button" aria-label="下一页参数" disabled={page + 1 === pages} onClick={() => navigate(page + 1)}>›</button>
         </span>}
       </div>}
-    {rows.length ? <div className={className}>{rows.map(({ field, index }) => children(field, index))}</div>
+    {rows.length ? <div className={className}>{rows.map(({ field, index }) => children(field, index, highlight))}</div>
       : !!fields.length && <small className="vt-test-muted">没有匹配的参数</small>}
   </>;
 }

@@ -14,6 +14,12 @@ import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
 
+const pinKey = 'vtsuite.testing.command-drawer.pinned';
+function readDrawerPin() {
+  try { return localStorage.getItem(pinKey) === '1'; }
+  catch { return false; }
+}
+
 export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
@@ -58,8 +64,18 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const closeStepMenu = React.useCallback(() => setStepMenu(undefined), []);
   const [draggedStepId, setDraggedStepId] = useState('');
   const [drawer, setDrawer] = useState<'list' | 'library' | null>(null);
-  const inserting = drawer === 'library';
+  const [pinned, setPinned] = useState(readDrawerPin);
   const listOpen = drawer === 'list' && !listCollapsed;
+  // Opening the list temporarily covers a pinned drawer without clearing the preference.
+  const inserting = !listOpen && (pinned || drawer === 'library');
+  const setLibraryPin = (next: boolean) => {
+    setPinned(next);
+    try {
+      if (next) localStorage.setItem(pinKey, '1');
+      else localStorage.removeItem(pinKey);
+    } catch { /* Storage can be disabled. Keep the choice for this editor. */ }
+  };
+  const closeLibrary = () => { setLibraryPin(false); setDrawer(null); };
   const [batchOpen, setBatchOpen] = useState(false);
   React.useLayoutEffect(() => { setDrawer(null); setBatchOpen(false); }, [specification?.specification_id]);
   const hideList = !!specification && drawer !== 'list';
@@ -71,17 +87,20 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   React.useLayoutEffect(() => {
     const changed = lastCollapsed.current !== listCollapsed;
     lastCollapsed.current = listCollapsed;
+    if (changed && listCollapsed && pinned && drawer === 'list') { setDrawer(null); return; }
     if (!changed || !hideList || !editor.current?.getClientRects().length) return;
     setDrawer('list');
     if (listCollapsed) expandList?.();
-  }, [listCollapsed, hideList, expandList]);
+  }, [listCollapsed, hideList, expandList, pinned, drawer]);
   const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
   useEffect(() => {
     if (stepId && !target && !stepMenu) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
   }, [stepId, target]);
   const [commandProtocol, chooseProtocol] = useState('');
+  const currentProtocolId = resources.loadedProtocols?.[0]?.id;
+  useEffect(() => { chooseProtocol(''); }, [currentProtocolId]);
   const protocols = React.useMemo(() => drawerProtocols(resources), [resources.protocols, resources.loadedProtocols]);
-  const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol, inserting);
+  const protocol = drawerProtocol(protocols, resources.loadedProtocols, commandProtocol);
   const catalog = useCommandCatalog({ ...resources, loadedProtocols: protocol ? [protocol] : [] }, !!specification);
   const targets = useRef<CommandActions['targets']>(new Map());
   const hoverCard = useRef<HTMLElement>();
@@ -165,8 +184,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     setSelectedId(step.step_id);
   };
   const retainProtocol = (file?: string) => {
-    // The detached editor may be showing its first registered file as a fallback.
-    // Retain that source after closing the drawer if an assignment was accepted.
+    // Keep a manually selected source available after the picker closes.
     if (file && !resources.loadedProtocols?.length && !commandProtocol) chooseProtocol(file);
   };
   const commitSteps = (batch: Step[], at: number) => {
@@ -312,7 +330,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       </div>
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
-          title="协议指令与 BIN 指令" onClick={() => setDrawer(inserting ? null : 'library')}>指令库</button>
+          title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
         <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
           onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
@@ -437,7 +455,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
-      protocol={protocol} selectProtocol={chooseProtocol} close={() => setDrawer(null)} insert={assign}/>}
+      protocol={protocol} selectProtocol={chooseProtocol} close={closeLibrary} insert={assign}
+      pinned={pinned} togglePin={() => { setDrawer('library'); setLibraryPin(!pinned); }}/>}
     </div>
     <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;

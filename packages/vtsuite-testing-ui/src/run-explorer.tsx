@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useId, useRef, useState } from 'react';
@@ -44,6 +45,7 @@ export function RunExplorer({
 }) {
   const showingRecords = monitorTarget?.kind === 'record';
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [menu, setMenu] = useState<ContextMenuState>();
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState('');
@@ -205,8 +207,8 @@ export function RunExplorer({
                 <button type="button" className="vt-run-tree-item" title={`${name} · Rev #${item.publicationRevision} · ${item.selectedSteps.length} 步`}
                   disabled={busy} onClick={() => onEditQueueItem(item)}>
                   <span className="vt-run-seq-num">{index + 1}</span>
-                  <span className="vt-run-item-name">{name}</span>
-                  <small className="vt-run-item-meta">第 {item.publicationRevision} 版 · {item.selectedSteps.length} 步</small>
+                  <span className="vt-run-item-name">{highlight(name)}</span>
+                  <small className="vt-run-item-meta">{highlight('第 ' + item.publicationRevision + ' 版 · ' + item.selectedSteps.length + ' 步')}</small>
                 </button>
                 <div className="vt-run-row-actions">
                   <button type="button" className="vt-run-row-action vt-run-start" title={currentlySending ? '已有主动执行运行中' : '授权并立即启动 ' + name}

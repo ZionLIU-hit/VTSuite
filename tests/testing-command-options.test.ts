@@ -3,14 +3,18 @@ import test from 'node:test';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { loadCommandFiles, loadCommands, activeCommandSource, currentProtocols, type CommandRead } from '../packages/vtsuite-testing-ui/src/command-options.js';
 
-test('authoring lists all registered file pages with runtime IDs and no payload reads', async () => {
+test('authoring lists protocol files and only opened workset pages with runtime IDs and no payload reads', async () => {
   const protocol = resourceId('protocols', 'test/TC.json');
   const a = resourceId('library', 'dated/one.bin');
   const b = resourceId('single-file', '');
   const calls: string[] = [];
   const read: CommandRead = async (method, args) => {
     calls.push(method + '/' + args.offset);
-    assert.equal(args.limit, 500);
+    assert.equal(args.limit, method === 'tc.bin.list' ? 2000 : 500);
+    if (method === 'tc.bin.list') {
+      assert.equal(args.openedOnly, true);
+      assert.equal(args.authoringSummary, true);
+    }
     if (method === 'tc.protocol.list') return { protocols: [
       { resourceId: protocol, name: 'TC.json' },
       { resourceId: 'missing', name: 'old.json', exists: false },
@@ -82,4 +86,16 @@ test('authoring follows only the active model and saved TC protocol, ignoring pr
   assert.notEqual(activeCommandSource(tc, 'a'), key);
   state.protocol.resourceId = '';
   assert.deepEqual(currentProtocols(activeCommandSource(tc, 'a'), files), []);
+});
+
+test('TC search and page changes never switch protocols or trigger a workset re-read', () => {
+  const state = { modelId: 'M', protocol: { resourceId: 'p', version: '1' }, catalogRevision: 3,
+    bins: [{ resourceId: 'before' }], binTotal: 1 };
+  const tc = { getSnapshot: () => state, subscribe: () => () => {} };
+  const key = activeCommandSource(tc, 'M');
+  state.bins = [{ resourceId: 'another page' }];
+  state.binTotal = 500;
+  assert.equal(activeCommandSource(tc, 'M'), key);
+  state.protocol.version = '2';
+  assert.notEqual(activeCommandSource(tc, 'M'), key);
 });

@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import { parseComposition, type CompositionProps } from './composition.js';
 import { CompositionPanel } from './composition-panel.js';
@@ -174,6 +175,8 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
   const [resetKey, setResetKey] = useState(0);
   const [groupIndex, setGroupIndex] = useState(0);
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
+  const search = (value: string) => { setQuery(value); if (table.current) table.current.scrollTop = 0; };
   const parameters: Record<string, any>[] | undefined = state.definition?.parameters;
   // A loaded protocol holds every field even when its editor is paged. Filtering
   // affects the displayed rows only, never validation or the packet field indices.
@@ -256,7 +259,8 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
         {groups.map(({ start, label }, i) => <option key={start} value={i}>{label}</option>)}
       </select>}
       <input type="search" aria-label="搜索主控参数" placeholder="搜索参数、单位或说明" value={query}
-        onChange={event => { setQuery(event.target.value); if (table.current) table.current.scrollTop = 0; }}/>
+        onChange={event => search(event.target.value)}/>
+      <ClearSearch value={query} onClear={() => search('')}/>
       <span>{visibleRows.length} / {formRows.length} 项</span>
       {source && <span title={source} className="vtc-control-source">{source.split(/[\\/]/).pop()}</span>}
     </div>}
@@ -267,10 +271,10 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
         const field = row.field, index = row.index, meanings = [field.remark || field.description, field.min !== undefined || field.max !== undefined ? `${field.min ?? '不限'} ～ ${field.max ?? '不限'}` : ''].filter(Boolean).join(' · ');
         const invalid = !!state.error && (state.error.includes(String(field.name ?? '')) || state.error.includes(String(index)));
         return <tr key={row.fieldId} className={(state.highlightedField === index ? 'is-highlighted ' : '') + (invalid ? 'is-invalid' : '')} onClick={() => controller.patch({ highlightedField: index })}>
-          <td><strong>{packetRoleLabel(field)}</strong></td>
+          <td><strong>{highlight(packetRoleLabel(field))}</strong></td>
           <td>{editValue(row)}</td>
-          <td>{field.unit || '—'}</td>
-          <td><span className="vtc-field-output" title={meanings}>{meanings || '—'}</span></td>
+          <td>{highlight(field.unit || '—')}</td>
+          <td><span className="vtc-field-output" title={meanings}>{highlight(meanings || '—')}</span></td>
           {details && <><td>{resolvedEditorType(field)}</td><td><code className="vtc-parameter-hex">{fieldHexFromPreview(preview, index)}</code></td></>}
         </tr>;
       })}</tbody></table></div>}

@@ -11,6 +11,8 @@
 .vt-scenes-side {padding:0 10px 10px;gap:8px;height:100%;width:100%}
 .vt-scenes-side header,.vt-scenes-side>div>button {display:flex;align-items:center;justify-content:space-between;padding:8px 6px;gap:5px}
 .vt-scenes-side header {font-weight:600}
+.vt-scenes-side .vs-group-search {display:flex;align-items:center;gap:5px;flex:none}
+.vt-scenes-side .vs-group-search input {flex:1;min-width:0}
 .vt-scenes-side>div {min-height:0;overflow:auto}
 .vt-scenes-side>div>button {width:100%;border:0;background:transparent;text-align:left}
 .vt-scenes-side span,.vt-scenes .vs-source {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}

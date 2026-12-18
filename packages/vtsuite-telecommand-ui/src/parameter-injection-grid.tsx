@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { MemoryGrid, MemorySplitter } from './memory-grid.js';
 import type { useTable } from './special-tables.js';
@@ -16,6 +17,7 @@ function tooltip(field: ParameterDefinition) {
 }
 
 export function ParameterInjectionGrid({ table, items, setItems, encoded, disabled, restoring, manage }: Props) {
+  const highlight = useSearchHighlight(table.pending ? '' : table.query);
   const [ratio, setRatio] = useState(46);
   const [picked, setPicked] = useState<ParameterSelection>(new Map());
   const anchor = useRef<number>();
@@ -72,6 +74,7 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
           <strong title={source}>参数总表</strong>
           <input type="search" aria-label="搜索参数总表" placeholder="搜索名称、编码、变量符号、分组或说明…" value={table.query}
             disabled={disabled || !table.info} onChange={e => { clearPicked(); table.search(e.target.value); }}/>
+          {!disabled && table.info && <ClearSearch value={table.query} onClear={() => { clearPicked(); table.search(''); }} />}
           {source && <span className="vtc-pt-file" title={source}>{source}</span>}
           {table.info && <span className="vtc-pt-total">{page ? (table.offset + 1) + '–' + (table.offset + table.rows.length) + ' / ' : ''}{table.total} 项</span>}
           {page && <>
@@ -97,9 +100,9 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
                   if (e.key === ' ') { e.preventDefault(); choose(field, e.shiftKey, true); }
                   if (e.key === 'Enter') { e.preventDefault(); add(picked.has(field.row) ? picked : new Map([[field.row, field]])); }
                 }}>
-                <td>{present && <span className="vtc-pt-added" aria-label="已加入">✓</span>}{field.name}</td>
-                <td><code>{field.code}</code></td><td>{field.type}{field.little && ' LE'}</td>
-                <td>{field.unit}</td><td>{field.symbol || field.variable}</td><td>{field.description}</td>
+                <td>{present && <span className="vtc-pt-added" aria-label="已加入">✓</span>}{highlight(field.name)}</td>
+                <td><code>{highlight(field.code)}</code></td><td>{field.type}{field.little && ' LE'}</td>
+                <td>{field.unit}</td><td>{highlight(field.symbol || field.variable)}</td><td>{highlight(field.description)}</td>
               </tr>;
             })}
           </MemoryGrid>

@@ -520,6 +520,57 @@ private slots:
     QVERIFY(QFileInfo::exists(root+"/"+a+"/"+original));
   }
 
+  void replacingWorkbookDropsDeletedRowsEditsOnlyInThatBatch() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library"), dir = temp.filePath("state");
+    EventStore events(dir);
+    TcService service(dir, events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library", root)};
+    const QJsonObject scope{{"modelId", "demo"}, {"rootPath", temp.path()}, {"sources", sources},
+                            {"actor", QJsonObject{{"kind", "ui"}}}};
+    const QString current = "VTC-SW-0123456789AB", other = "VTC-SW-0123456789AC";
+    const auto call = [&](const QString& action, const QString& path, QJsonObject args = {}) {
+      args["scope"] = scope;
+      args["modelId"] = "demo";
+      args["resourceId"] = ResourceScope::id("library", path);
+      return service.call("tc.bin." + action, args);
+    };
+    auto install = [&](const QString& batch, const QString& serial) {
+      const QString leaf = "B令/" + serial + ".bin";
+      QFile bin(root + "/" + batch + "/" + leaf);
+      QVERIFY(QDir().mkpath(QFileInfo(bin).absolutePath()));
+      QVERIFY(bin.open(QIODevice::WriteOnly));
+      QCOMPARE(bin.write(QByteArray::fromHex("001101AB")), 4);
+      bin.close();
+      const QJsonObject control{{"function_id", 1}, {"interface_id", 2}, {"unit_id", 0}, {"node", "VXWORKBB"}};
+      const QJsonObject binding{{"name","sample"},{"sha256",fileVersion(bin.fileName())},{"sunwise_control",control}};
+      const QJsonObject item{{"resource_id","SW_XLSX_MENU_" + serial},{"target_type","standard"},
+                             {"binary_payload_semantics","command_payload"},{"main_control_binding",binding}};
+      QFile index(root + "/" + batch + "/bin-settings.json");
+      QVERIFY(index.open(QIODevice::WriteOnly));
+      index.write(QJsonDocument(QJsonObject{{"schema_version","1.0"},{"b_commands",true},
+        {"bins", QJsonObject{{leaf, item}}}}).toJson());
+      index.close();
+      QCOMPARE(call("workset.openDirectory", batch, {{"replaceWorkbook", true}}).value("openedCount").toInt(), 1);
+    };
+    QVERIFY(writeBin(root + "/other.bin"));
+    call("workset.openFile", "other.bin");
+    for (const auto& batch : {other, current}) {
+      install(batch, "0001");
+      const QString row = batch + "/B令/0001.bin";
+      const auto before = call("edit.open", row);
+      call("edit.save", row, {{"revision",before.value("revision")},{"name","changed"},{"hex","BB"},{"defaultInterfaceId",""}});
+      QCOMPARE(call("edit.changes", batch).value("items").toArray().size(), 1);
+    }
+    QVERIFY(QFile::remove(root + "/" + current + "/B令/0001.bin"));
+    install(current, "0002");
+    QVERIFY(call("edit.changes", current).value("items").toArray().isEmpty());
+    QCOMPARE(call("edit.changes", other).value("items").toArray().size(), 1);
+    QCOMPARE(query(service,sources,"list",{{"openedOnly",true}}).value("total").toInt(), 2);
+  }
+
   void bWorkbookUsesRemarkCodesWithoutLosingSerialOrDuplicateRows() {
     QTemporaryDir temp;
     const auto root = temp.filePath("library"), dir = temp.filePath("state");
@@ -807,6 +858,14 @@ private slots:
     QJsonObject args{{"openedOnly", true}, {"limit", 1}};
     QCOMPARE(query(service, {library}, "list", args).value("total").toInt(-1), 0);
     query(service, {library}, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", "a")}});
+    const auto summary = query(service, {library}, "list", {{"openedOnly", true}, {"authoringSummary", true}, {"limit", 2000}});
+    QCOMPARE(summary.value("total").toInt(), 2);
+    QCOMPARE(summary.value("payloadsRead").toInt(-1), 0);
+    QVERIFY(!summary.contains("folders"));
+    const auto summaryPage = query(service, {library}, "list", {{"openedOnly", true}, {"authoringSummary", true}, {"offset", 1}, {"limit", 1}});
+    QCOMPARE(summaryPage.value("items").toArray().first(), summary.value("items").toArray().last());
+    QVERIFY(summaryPage.value("nextOffset").isNull());
+
     const auto first = query(service, {library}, "list", args);
     QCOMPARE(first.value("total").toInt(), 2);
     QCOMPARE(first.value("folders").toArray().size(), 1);

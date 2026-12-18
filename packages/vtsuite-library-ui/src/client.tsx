@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from './search-highlight.js';
 import { createWindowBridge } from './window-bridge-client.js';
 import { PanelOwnership, panelGroup } from './panel-ownership.js';
 import { commandDragProps, libraryCommandDrag } from './command-drag.js';
@@ -289,13 +290,20 @@ export class LibraryController {
     } catch (error) { this.patch({ error: message(error) }); }
     finally { this.patch({ busy: false }); }
   }
+  get resultQuery() { return this.activeSearchQuery; }
+  clearSearch() {
+    this.searchEpoch++;
+    this.readEpoch++;
+    this.resourceQuery = this.activeSearchQuery = '';
+    this.patch({ searchOpen: false, results: [], searchStatus: '', nextOffset: null, preview: '', previewResourceId: '' });
+  }
   async search(query: string, offset = 0) {
     const epoch = ++this.searchEpoch;
     this.readEpoch++;
     if (offset) query = this.activeSearchQuery;
     else this.activeSearchQuery = query;
     const modelId = this.state.selectedId;
-    this.patch({ error: '', preview: '', previewResourceId: '', searchOpen: true });
+    this.patch({ error: '', preview: '', previewResourceId: '', searchOpen: true, ...(!offset && { results: [], searchStatus: '', nextOffset: null }) });
     try {
       const result = await this.call('resource_search', { query, modelId, limit: offset ? 100 : 50, offset });
       if (epoch !== this.searchEpoch || modelId !== this.state.selectedId) return;
@@ -527,6 +535,7 @@ function mountUi(root: Context) {
       childrenByCategory.set(parent, siblings);
     }
     const [agentExpanded, setAgentExpanded] = useState(controller.agentExpanded), [query, setQuery] = useState(controller.resourceQuery);
+    const highlight = useSearchHighlight(controller.resultQuery);
     const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
     const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set());
     const [directoryCounts, setDirectoryCounts] = useState<Map<string, number>>(() => new Map());
@@ -710,8 +719,8 @@ function mountUi(root: Context) {
         {!model ? <section className="vt-empty"><SatelliteMark size={40}/><h2>{state.loading ? '正在读取综合库' : '先创建一个型号'}</h2><p>选择主文件夹，集中管理资料与型号会话。</p><button className="vt-primary" onClick={() => controller.patch({ dialog: { kind: 'model' } })}>新建型号</button></section> : <>
           {model.description && <p className="vt-description">{model.description}</p>}
           <section className="vt-search vt-floating-search" ref={searchAnchor} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); controller.patch({ searchOpen: false }); } }}>
-            <form onSubmit={event => { event.preventDefault(); void controller.search(query); }}><input aria-label="搜索资料文件名" title="多个关键词用空格分隔" placeholder="搜索文件名、相对路径或标签" value={query} onChange={event => { setQuery(event.target.value); controller.resourceQuery = event.target.value; }}/><button className="vt-primary" type="submit">搜索文件</button></form>
-            {state.searchOpen && <section className="vt-search-popup" ref={searchPopup} {...{ popover: 'auto' }} aria-label="文件搜索结果" style={{ maxHeight: popupLayout.height, left: popupLayout.left, width: popupLayout.width, ...(popupLayout.above ? { top: 'auto', bottom: popupLayout.bottom } : { top: popupLayout.top, bottom: 'auto' }) }}><header><strong>{state.searchStatus || '正在搜索…'}</strong><button aria-label="关闭搜索结果" onClick={() => controller.patch({ searchOpen: false })}>×</button></header><div className="vt-search-scroll">{state.results.map(resource => <article className="vt-search-result" key={resource.resourceId}><div><strong>{resource.filename}</strong><small>{resource.extension || "文件"}</small></div><button onClick={() => void controller.read(resource)}>读取正文</button><button onClick={() => void controller.perform('resource_open', { resourceId: resource.resourceId }, '')}>打开文件</button><button onClick={() => void controller.perform('resource_locate', { resourceId: resource.resourceId, revealInExplorer: true }, '')}>定位文件</button>{state.previewResourceId === resource.resourceId && state.preview && <pre className="vt-preview" aria-label={`资料正文 ${resource.filename}`}>{state.preview}</pre>}</article>)}</div>{state.nextOffset !== null && <footer><span>已显示 {state.results.length} 项</span><button onClick={() => void controller.search(query, state.nextOffset!)}>查看全部 / 加载更多</button></footer>}</section>}
+            <form onSubmit={event => { event.preventDefault(); void controller.search(query); }}><input aria-label="搜索资料文件名" title="多个关键词用空格分隔" placeholder="搜索文件名、相对路径或标签" value={query} onChange={event => { setQuery(event.target.value); controller.resourceQuery = event.target.value; }}/><ClearSearch value={query} onClear={() => { setQuery(''); controller.clearSearch(); }}/><button className="vt-primary" type="submit">搜索文件</button></form>
+            {state.searchOpen && <section className="vt-search-popup" ref={searchPopup} {...{ popover: 'auto' }} aria-label="文件搜索结果" style={{ maxHeight: popupLayout.height, left: popupLayout.left, width: popupLayout.width, ...(popupLayout.above ? { top: 'auto', bottom: popupLayout.bottom } : { top: popupLayout.top, bottom: 'auto' }) }}><header><strong>{state.searchStatus || '正在搜索…'}</strong><button aria-label="关闭搜索结果" onClick={() => controller.patch({ searchOpen: false })}>×</button></header><div className="vt-search-scroll">{state.results.map(resource => <article className="vt-search-result" key={resource.resourceId}><div><strong title={resource.absolutePath}>{highlight(resource.filename)}</strong><small>{resource.extension || "文件"}</small></div><button onClick={() => void controller.read(resource)}>读取正文</button><button onClick={() => void controller.perform('resource_open', { resourceId: resource.resourceId }, '')}>打开文件</button><button onClick={() => void controller.perform('resource_locate', { resourceId: resource.resourceId, revealInExplorer: true }, '')}>定位文件</button>{state.previewResourceId === resource.resourceId && state.preview && <pre className="vt-preview" aria-label={`资料正文 ${resource.filename}`}>{state.preview}</pre>}</article>)}</div>{state.nextOffset !== null && <footer><span>已显示 {state.results.length} 项</span><button onClick={() => void controller.search(query, state.nextOffset!)}>查看全部 / 加载更多</button></footer>}</section>}
           </section>
           <section className="vt-resources">
             <header className="vt-section-title" onContextMenu={event => {

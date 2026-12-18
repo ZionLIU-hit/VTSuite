@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useState } from 'react';
 
 export type IssueSeverity = 'error' | 'warning' | 'all';
@@ -43,6 +44,7 @@ export function IssuePanel({ issues, severity, query, errorTotal, warningTotal,
   issueTotal, matchedTotal, offset, nextOffset, loading, onSeverity, onQuery,
   onNext, onLocate }: IssuePanelProps) {
   const [search, setSearch] = useState(query);
+  const highlight = useSearchHighlight(query);
   useEffect(() => setSearch(query), [query]);
   const commitSearch = () => onQuery(search.trim());
 
@@ -62,6 +64,7 @@ export function IssuePanel({ issues, severity, query, errorTotal, warningTotal,
       <input aria-label="筛选诊断" placeholder="ID、字段、错误码、说明"
         value={search} onChange={event => setSearch(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter') commitSearch(); }}/>
+      <ClearSearch label="清空诊断搜索" value={search || query} onClear={() => { setSearch(''); onQuery(''); }}/>
       <button type="button" disabled={loading} onClick={commitSearch}>筛选</button>
     </nav>
     <div className="vtm-diagnostic-scroll" aria-busy={!!loading}>
@@ -78,24 +81,24 @@ export function IssuePanel({ issues, severity, query, errorTotal, warningTotal,
             issue.row_index ?? issue.source_row_index, issue.code, index])}>
           <div className="vtm-diagnostic-summary">
             <span className="vtm-diagnostic-level">{label}</span>
-            <strong>{valueText(id)}</strong>
-            {name && <span>{String(name)}</span>}
-            {field && <span>字段 {String(field)}</span>}
-            {source && <span>{String(source)}</span>}
-            <small>{positionText(issue)}</small>
+            <strong>{highlight(valueText(id))}</strong>
+            {name && <span>{highlight(String(name))}</span>}
+            {field && <span>字段 {highlight(String(field))}</span>}
+            {source && <span>{highlight(String(source))}</span>}
+            <small>{highlight(positionText(issue))}</small>
           </div>
-          <p>{String(issue.message ?? issue.text ?? issue.code ?? '未提供问题说明。')}</p>
+          <p>{highlight(String(issue.message ?? issue.text ?? issue.code ?? '未提供问题说明。'))}</p>
           {(issue.functionCode || issue.functionName || issue.parameters)
             && <details><summary>原始换算信息</summary>
-              {issue.functionCode && <p>函数代码：{String(issue.functionCode)}</p>}
-              {issue.functionName && <p>函数名称：{String(issue.functionName)}</p>}
-              {issue.parameters && <p>函数参数：{JSON.stringify(issue.parameters)}</p>}
+              {issue.functionCode && <p>函数代码：{highlight(String(issue.functionCode))}</p>}
+              {issue.functionName && <p>函数名称：{highlight(String(issue.functionName))}</p>}
+              {issue.parameters && <p>函数参数：{highlight(JSON.stringify(issue.parameters))}</p>}
               {issue.originalValue !== undefined && issue.originalValue !== null
-                && <p>原始系数：{valueText(issue.originalValue)}</p>}
+                && <p>原始系数：{highlight(valueText(issue.originalValue))}</p>}
             </details>}
-          {issue.hint && <details><summary>修正建议</summary><p>{String(issue.hint)}</p></details>}
+          {issue.hint && <details><summary>修正建议</summary><p>{highlight(String(issue.hint))}</p></details>}
           {issue.suggestion && !issue.hint
-            && <details><summary>修正建议</summary><p>{String(issue.suggestion)}</p></details>}
+            && <details><summary>修正建议</summary><p>{highlight(String(issue.suggestion))}</p></details>}
           <footer>
             <button type="button" onClick={() => onLocate(issue, false)}>定位</button>
             <button type="button" onClick={() => onLocate(issue, true)}>定位并编辑</button>

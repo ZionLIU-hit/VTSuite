@@ -9,7 +9,7 @@ import { SecondsField } from './seconds-field.js';
 import { Dialog, NumberField, SelectField, TextField } from './components.js';
 import { CommandDialog, type CommandActions } from './command-dialog.js';
 import type { PickerItem } from './command-choices.js';
-import { initialCommandRoute } from './command-options.js';
+import { commandStepName, initialCommandRoute } from './command-options.js';
 import { ParameterPages } from './parameter-pages.js';
 import { CommandFields, type TcRead } from './command-fields.js';
 import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, stepKinds, switchValueSource, telemetryAtom, telemetryIdentity, type Atom, type Branch, type Dispatch, type Expectation, type Json, type Payload, type Step, type StepKind } from './model.js';
@@ -17,7 +17,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
-export type EditorResources = { commandActions?: CommandActions; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { commandActions?: CommandActions; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -90,7 +90,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         {step.step_kind === 'TEXT' && <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>}
       </div>
       {showCommand && <PayloadEditor payload={step.payload ?? {}} update={(payload, label, previous) => {
-        const autoName = !step.step_name.trim() || step.step_name === previous;
+        const autoName = !step.step_name.trim() || previous?.includes(step.step_name);
         patch({ payload, ...(autoName && label !== undefined ? { step_name: label } : {}) });
       }} resources={resources}/>}
       {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') &&
@@ -181,7 +181,7 @@ function ResourceField({ label, value, options, onChange }: { label: string; val
     options={ [['', options.length ? '请选择' : '暂无可用资源'], ...(value && !options.some(item => item.id === value) ? [[value, '已引用的资源不在列表中'] as [string, string]] : []), ...options.map(item => [item.id, item.label] as [string, string])] } onChange={onChange}/>;
   return <TextField label={label + '标识'} value={value} onChange={onChange}/>;
 }
-function PayloadEditor({ payload, update, resources, branch }: { branch?: number; payload: Payload; update(value: Payload, label?: string, previous?: string): void; resources: EditorResources }) {
+function PayloadEditor({ payload, update, resources, branch }: { branch?: number; payload: Payload; update(value: Payload, label?: string, previous?: string[]): void; resources: EditorResources }) {
   const patch = (change: Partial<Payload>) => update({ ...payload, ...change });
   const source = payload.command_source === 'bin_artifact' ? 'bin' : payload.command_source === 'firmware_memory' ? 'memory_write' : payload.command_source ?? 'protocol_command';
   const memory = source === 'memory_write';
@@ -208,12 +208,14 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     ? resources.bins.find(row => row.id === payload.bin_resource_id) : undefined, [payload.bin_resource_id, resources.bins]);
   // Switching the displayed protocol can remove the old row from the catalog
   // before the next assignment. Keep its label only for this exact reference.
-  const lastCommand = useRef<{ key: string; label: string }>();
+  const lastCommand = useRef<{ key: string; row: ResourceChoice }>();
   useEffect(() => {
-    if (selected) lastCommand.current = { key: currentKey, label: selected.label };
+    if (selected) lastCommand.current = { key: currentKey, row: selected };
   }, [currentKey, selected]);
-  const previous = source === 'bin' ? selectedBin?.label : selected?.label ??
-    (lastCommand.current?.key === currentKey ? lastCommand.current.label : undefined);
+  const prior = source === 'bin' ? selectedBin : selected ??
+    (lastCommand.current?.key === currentKey ? lastCommand.current.row : undefined);
+  // Keep older, auto-generated titles in sync too. Never overwrite a custom title.
+  const previous = prior && [prior.label, commandStepName(prior, source === 'bin')];
   type Replacement = { value: Payload; label?: string };
   const [next, setNext] = useState<Replacement>();
   const apply = ({ value, label }: Replacement) => {
@@ -233,14 +235,15 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   // fields onto BIN payloads or replace a manually chosen route on same-type edits.
   const chooseCommand = (item: PickerItem) => {
     const { row } = item;
+    const label = commandStepName(row, item.kind === 'bin');
     if (item.kind === 'bin') {
       if (source === 'bin') {
         if (row.id === payload.bin_resource_id) return;
         apply({ value: { ...payload, bin_resource_id: row.id, scene_frame: undefined, ...routeFor(row) },
-          label: row.label });
+          label });
       } else {
         replace({ command_source: 'bin', dispatch_mode: 'FIXED', bin_resource_id: row.id,
-          ...initialCommandRoute(row, resources.interfaces) }, row.label);
+          ...initialCommandRoute(row, resources.interfaces) }, label);
       }
       return;
     }
@@ -249,7 +252,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     const binding = { protocol_resource_id: item.protocolResourceId, command_id: row.id, ...route };
     if (memory && !row.specialKind) replace({ ...payload, ...binding, header_parameters: {} });
     else replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
-      ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) }, row.label);
+      ...(row.specialKind ? { special_command: emptySpecial(row.specialKind) } : {}) }, label);
   };
   // Expose the live field handler to the drawer. A branch and the enclosing
   // command step must never receive the same assignment.
@@ -361,6 +364,9 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     {source === 'bin' && <>
       <CommandPicker label="BIN 指令文件" bin resources={resources} value={payload.bin_resource_id ?? ''}
         onChange={chooseCommand} onBrowse={openBrowser}/>
+      {!resources.loadingBins && (resources.binError || (payload.bin_resource_id && !selectedBin)) &&
+        <p className="vt-test-full vt-test-inline-alert">{resources.binError || '此步骤引用的 BIN 未在遥控工作集中加载，原引用已保留。'}
+          {resources.refreshFiles && <button type="button" onClick={resources.refreshFiles}>刷新</button>}</p>}
       {payload.scene_frame && <span title={payload.scene_frame.sha256}>场景帧 {payload.scene_frame.number}/{payload.scene_frame.total} · 完整报文 · <code>{payload.scene_frame.sha256.slice(0, 8)}</code></span>}
     </>}
     {['firmware_memory', 'memory_write'].includes(source) && <>

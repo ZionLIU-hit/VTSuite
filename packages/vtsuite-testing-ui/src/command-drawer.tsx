@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { choices, filterChoices, type PickerItem } from './command-choices.js';
-import { nameHighlighter } from './command-combo.js';
+import { ClearSearch, useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { buildDrawerTree, type DrawerFolder } from './drawer-folders.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
 
@@ -14,8 +14,8 @@ export function drawerProtocols(resources: Pick<EditorResources, 'protocols' | '
 }
 
 export function drawerProtocol(files: ResourceChoice[], current: ResourceChoice[] | undefined,
-    choice: string, visible: boolean) {
-  return files.find(file => file.id === choice) ?? current?.[0] ?? (visible ? files[0] : undefined);
+    choice: string) {
+  return files.find(file => file.id === choice) ?? current?.[0];
 }
 
 const batch = 80;
@@ -47,7 +47,7 @@ function ProtocolMenu({ files, protocol, disabled, choose }: {
     <button type="button" className="vt-command-file" aria-label="遥控协议文件" ref={toggle} aria-expanded={open}
       aria-controls={open ? id : undefined} aria-haspopup="listbox" data-tooltip={protocol?.label}
       disabled={disabled || !files.length} onClick={() => setOpen(!open)}>
-      <span>{protocol?.label || '暂无协议'}</span><span aria-hidden="true">▾</span>
+      <span>{protocol?.label || (files.length ? '选择协议' : '暂无协议')}</span><span aria-hidden="true">▾</span>
     </button>
     {open && <div id={id} role="listbox" aria-label="遥控协议文件" ref={popup}>
       {files.map(file => <button type="button" role="option" key={file.id} tabIndex={-1}
@@ -136,9 +136,10 @@ function Directory({ root, paths, setPaths, render }: {
   </>;
 }
 
-export function CommandDrawer({ modelId, resources, protocol, selectProtocol, busy, close, insert }: {
+export function CommandDrawer({ modelId, resources, protocol, selectProtocol, busy, close, insert, pinned = false, togglePin }: {
   modelId: string; resources: EditorResources; protocol?: ResourceChoice;
   selectProtocol(id: string): void; busy: boolean; close(): void; insert(item: PickerItem): void;
+  pinned?: boolean; togglePin?(): void;
 }) {
   const [source, setSource] = useState<boolean>();
   const bins = source ?? (!resources.protocols.length && !!resources.bins.length);
@@ -157,9 +158,9 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
   const items = rows ? choices(rows) : empty;
   const tree = useMemo(() => buildDrawerTree(items), [items]);
   const matches = useMemo(() => filterChoices(items, query), [items, query]);
-  const highlight = useMemo(() => nameHighlighter(query), [query]);
-  const loading = resources.loadingFiles || (!bins && resources.catalog?.loading);
-  const error = resources.fileError || (!bins && resources.catalog?.error);
+  const highlight = useSearchHighlight(query);
+  const loading = bins ? resources.loadingBins : resources.catalog?.loading;
+  const error = bins ? resources.binError : resources.fileError || resources.catalog?.error;
   const blocked = !!(busy || loading || error || pending);
   const tooltip = useDrawerTip();
   const render = (item: PickerItem) => {
@@ -199,11 +200,19 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
       <span>{query ? matches.length + ' / ' : ''}{items.length} 条</span>
       <button aria-label="刷新指令库" title="刷新指令库" disabled={!resources.refreshFiles || busy || loading}
         onClick={() => resources.refreshFiles?.()}>↻</button>
+      {togglePin && <button type="button" className="vt-drawer-pin" aria-pressed={pinned}
+        aria-label="固定指令库" title={pinned ? '取消固定指令库' : '固定指令库'} onClick={togglePin}>
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 2h8M7 2v5l-3 4v1h12v-1l-3-4V2M10 12v6"/>
+        </svg>
+      </button>}
       <button aria-label="收起指令库" title="收起指令库" onClick={close}>×</button>
     </header>
     <div className="vt-command-filters">
       <input type="search" aria-label="搜索指令" placeholder={bins ? '编号、名称、目录或分类' : '编号、名称、分类'} value={search}
         onChange={event => { setSearch(event.target.value); if (!event.target.value.trim()) setQuery(''); }}/>
+      <ClearSearch value={search} onClear={() => { setSearch(''); setQuery(''); }}/>
       {!bins && <ProtocolMenu files={resources.protocols} protocol={protocol} disabled={busy || !!resources.loadingFiles}
         choose={id => { reset(); selectProtocol(id); }}/>}
     </div>
@@ -213,7 +222,7 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
         ? matches.length ? <Rows key={query} items={matches} render={render}/> : <p>未找到匹配项</p>
         : <>
           <Directory root={tree} paths={paths} setPaths={setPaths} render={render}/>
-          {!items.length && !error && <p>{bins ? '没有已登记的 BIN 文件' : protocol ? '该协议没有可用指令' : '当前型号未登记遥控协议'}</p>}
+          {!items.length && !error && <p>{bins ? '没有已登记的 BIN 文件' : protocol ? '该协议没有可用指令' : resources.protocols.length ? '请选择遥控协议文件' : '当前型号未登记遥控协议'}</p>}
         </>}
     </div>
     <div className="vt-drawer-tooltip" role="tooltip" ref={tooltip.tip}/>

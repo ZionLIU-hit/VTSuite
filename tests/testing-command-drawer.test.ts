@@ -11,11 +11,10 @@ const commands = Array.from({ length: 3100 }, (_, i) => ({ id: 'BZ' + i, label: 
 test('a detached editor can browse registered protocols without a local TC selection', () => {
   const files = drawerProtocols({ protocols, loadedProtocols: [] });
   assert.deepEqual(files, protocols);
-  assert.equal(drawerProtocol(files, [], '', false), undefined);
-  assert.equal(drawerProtocol(files, [], '', true)?.id, 'a');
-  assert.equal(drawerProtocol(files, [], 'b', true)?.id, 'b');
-  assert.equal(drawerProtocol(files, [files[1]], '', true)?.id, 'b');
-  assert.equal(drawerProtocol(files, [files[1]], 'a', true)?.id, 'a');
+  assert.equal(drawerProtocol(files, [], ''), undefined);
+  assert.equal(drawerProtocol(files, [], 'b')?.id, 'b');
+  assert.equal(drawerProtocol(files, [files[1]], '')?.id, 'b');
+  assert.equal(drawerProtocol(files, [files[1]], 'a')?.id, 'a');
   assert.deepEqual(drawerProtocols({ protocols, loadedProtocols: [files[0]] }), protocols);
 });
 

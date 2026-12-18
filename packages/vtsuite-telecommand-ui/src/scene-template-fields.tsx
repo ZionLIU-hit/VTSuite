@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import React, { useMemo, useState } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
@@ -13,6 +14,7 @@ export function SceneTemplateFields({ state, controller }: {
   const parsed = useMemo(() => parseComposition(definition), [definition]);
   const [active, setActive] = useState(0);
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   if (!parsed) return <div role="alert">场景结构有变化，请重新打开协议库。</div>;
   const blocks = sceneFieldIndices(definition.parameters);
   const current = blocks[active] ?? blocks[0];
@@ -37,6 +39,7 @@ export function SceneTemplateFields({ state, controller }: {
       </select>
       <small>{parsed.initial.length} 个位置 · 每个 276 B</small>
       <input type="search" aria-label="搜索场景字段" placeholder="搜索字段、单位或备注" value={query} onChange={e => setQuery(e.target.value)}/>
+      <ClearSearch value={query} onClear={() => setQuery('')} />
     </div>
     <div className="vtc-original-editor-table-scroll">
       <table className="vtc-original-editor-table vtc-scene-template-table">
@@ -47,7 +50,7 @@ export function SceneTemplateFields({ state, controller }: {
             : item.metadata?.xlsx_initial_value != null ? { metadata: { ...item.metadata, xlsx_initial_value: value } }
             : { output_value: value });
           return <tr key={index} data-field-index={index}>
-            <td>{column + 1}</td><td title={shared.name}>{shared.name}</td><td>{shared.input_type}</td>
+            <td>{highlight(String(column + 1))}</td><td title={shared.name}>{highlight(shared.name)}</td><td>{shared.input_type}</td>
             <td>{options.length ?
               <select aria-label={shared.name + ' 初值'} value={String(initial)} disabled={!!state.busy} onChange={e => set(e.target.value)}>
                 {!options.some(o => String(o.value) === String(initial)) && <option disabled value={String(initial)}>未知值 {initial}</option>}

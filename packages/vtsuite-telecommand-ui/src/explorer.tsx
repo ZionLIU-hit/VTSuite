@@ -1,3 +1,6 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
+import { findCatalogFolders } from './folder-search.js';
+import type { CatalogBranch } from './catalog-folders.js';
 import { presetCommands, protocolStructures, structureCategory, protocolSections } from './protocol-structures.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { displayCommandCode } from './bin-identity.js';
@@ -15,6 +18,39 @@ import { SceneSidebar } from './scene-page.js';
 import { ZlqSplitSidebar } from './zlq-split-modal.js';
 
 interface MenuState { kind: 'resource-menu'; edit?(): void; stage?(): Promise<void>; vtcNode?: string; context: ResourceContext; x: number; y: number; commandId?: string; commandIds?: string[]; category?: string; resourceId?: string; resourceIds?: string[]; name?: string }
+
+function FolderBrowser({ folders, children, onLocate }: {
+  folders: Map<string, CatalogBranch>; children: React.ReactElement<{ hidden?: boolean }>; onLocate(path: string): void;
+}) {
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(80);
+  const active = !!query.trim();
+  const highlight = useSearchHighlight(query.replaceAll('\\', '/'));
+  const { rows, total } = React.useMemo(() => findCatalogFolders(folders, query, limit), [folders, query, limit]);
+  const search = (value: string) => { setQuery(value); setLimit(80); };
+  const locate = (path: string) => { onLocate(path); search(''); };
+  return <>
+    <div className="vtc-explorer-search">
+      <input type="search" aria-label="搜索指令文件夹" title="搜索文件夹名或完整路径，多个关键词用空格分隔" placeholder="搜索文件夹或路径" value={query}
+        onChange={e => search(e.target.value)} onKeyDown={e => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Escape') search('');
+          else if (e.key === 'Enter' && rows.length) locate(rows[0].path);
+        }}/>
+      <ClearSearch value={query} label="清空文件夹搜索" onClear={() => search('')}/>
+    </div>
+    {React.cloneElement(children, { hidden: active })}
+    {active && <div className="vtc-catalog-filters vtc-folder-hits" key={query}>
+      {rows.map(row => <button key={row.path} title={row.path} onClick={() => locate(row.path)}>
+        {FolderIcon}<span><span>{highlight(row.name)}</span>
+          {row.name !== row.path && <span>{highlight(/[\\/]/.test(query) ? row.path : row.path.slice(0, row.path.lastIndexOf('/')))}</span>}
+        </span><small>{row.count}</small>
+      </button>)}
+      {!total && <p className="vtc-empty-note" role="status">没有匹配的文件夹。</p>}
+      {rows.length < total && <button onClick={() => setLimit(limit + 80)}>更多文件夹（{rows.length} / {total}）</button>}
+    </div>}
+  </>;
+}
 
 export function Explorer({ controller, library, active }: { controller: TelecommandController; library: LibraryController; active: boolean }) {
   const state = useTc(controller), protocolList = useRef<HTMLDivElement>(null), binList = useRef<HTMLDivElement>(null);
@@ -113,6 +149,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', key); };
   }, [state.modal?.kind]);
 
+  const highlight = useSearchHighlight(state.commandQuery ?? '');
   const searchingCommands = !!state.commandQuery?.trim();
   const shownCategories = [...new Set(state.commands.map(command => String(command.category || '未分类')))];
   const categories: string[] = searchingCommands ? shownCategories
@@ -234,8 +271,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
           openMenu(event, 'protocol-command', row);
         }
       }}>
-      <span className="vtc-command-name">{command.name}</span>
-      <span className="vtc-command-id">{displayCommandCode(command.command_id, command.vtcNode ?? command.metadata?.sunwise_control)}</span>
+      <span className="vtc-command-name">{highlight(command.name)}</span>
+      <span className="vtc-command-id">{highlight(displayCommandCode(command.command_id, command.vtcNode ?? command.metadata?.sunwise_control))}</span>
     </button>;
   };
   const renderCategory = (category: string): React.ReactNode => {
@@ -250,7 +287,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       <button className="vtc-category" data-category={category} title={category} aria-expanded={!collapsed} onClick={() => toggleCategory(category)}>
         <span className="vtc-tree-chevron" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
         <span className="vtc-tree-folder-icon" aria-hidden="true">{FolderIcon}</span>
-        <span className="vtc-category-name">{categoryName}</span>
+        <span className="vtc-category-name">{highlight(categoryName ?? '')}</span>
         <small className="vtc-folder-count">{direct.length}</small>
       </button>
       {!collapsed && <div role="group">
@@ -259,12 +296,38 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>}
     </section>;
   };
-  const catalogFolders = <CatalogFolders folders={presetView ? presetFolders : folders} selected={selectedFolder}
+  const activeFolders = presetView ? presetFolders : folders;
+  const selectFolder = (path: string) => controller.patch(presetView ? { presetFolder: path } : { catalogFilter: { folder: path, openedOnly: true } });
+  const reveal = useRef<string>();
+  const locateFolder = (path: string) => {
+    // Open only ancestors. Rows retain their original case and full path.
+    const parents: Record<string, boolean> = {};
+    let level = activeFolders;
+    const key = path.toLowerCase();
+    while (level.size) {
+      const ancestor = [...level.values()].find(row => key.startsWith(row.path.toLowerCase() + '/'));
+      if (!ancestor) break;
+      parents[folderKey(ancestor.path)] = false;
+      controller.scrollPositions.set(folderKey(ancestor.path), 0);
+      level = ancestor.children;
+    }
+    setFolderCollapsed(previous => ({ ...previous, ...parents }));
+    reveal.current = path;
+    selectFolder(path);
+  };
+  useLayoutEffect(() => {
+    if (!reveal.current || reveal.current !== selectedFolder) return;
+    const button = binList.current?.querySelector<HTMLButtonElement>('.vtc-filter-row[data-active=true] button[aria-pressed=true]');
+    button?.scrollIntoView({ block: 'nearest' });
+    button?.focus({ preventScroll: true });
+    reveal.current = undefined;
+  });
+  const catalogFolders = <CatalogFolders folders={activeFolders} selected={selectedFolder}
     isCollapsed={isCollapsed} onToggle={(path, collapsed) => {
       const key = folderKey(path);
       setFolderCollapsed(current => ({ ...current, [key]: collapsed }));
       controller.scrollPositions.set(key, collapsed ? 1 : 0);
-    }} onSelect={path => controller.patch(presetView ? { presetFolder: path } : { catalogFilter: { folder: path, openedOnly: true } })}/>;
+    }} onSelect={selectFolder}/>;
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (!protocolPage || grouped) return;
     const target = event.target as HTMLElement;
@@ -307,7 +370,10 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         {grouped && <button className="vtc-clear-open" title="跨目录的基础协议只列一次。原分类见指令库中的预设指令" onClick={() => setByCategory(!byCategory)}>
           {byCategory ? '平铺' : '按分类'}</button>}
       </div>
-      <input aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
+      <div className="vtc-explorer-search">
+        <input type="search" aria-label="遥控指令搜索" title="多个关键词用空格分隔" placeholder="搜索编号、名称、分类或说明" value={state.commandQuery} onChange={event => controller.patch({ commandQuery: event.target.value })}/>
+        <ClearSearch value={state.commandQuery ?? ''} label="清空指令搜索" onClear={() => controller.patch({ commandQuery: '' })}/>
+      </div>
       {grouped ? <div className="vtc-command-tree" ref={protocolList} aria-label="协议结构" onContextMenu={e => openMenu(e,'protocol-empty')}
           onKeyDown={e => {
             const row = (e.target as HTMLElement).closest('button');
@@ -331,7 +397,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
               }}
               onClick={() => toggleCategory(key)}>
               <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>{FolderIcon}
-              <span className="vtc-category-name">{folder}</span><small className="vtc-folder-count">{groups.length}</small>
+              <span className="vtc-category-name">{highlight(folder)}</span><small className="vtc-folder-count">{groups.length}</small>
             </button>}
             {!collapsed && groups.map(group => {
               const selected = group.members.some(row => row.command_id === state.commandId);
@@ -355,12 +421,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
                         void controller.selectCommand(row.command_id, true);
                       }
                     }}>
-                    <span>{group.name}</span>
+                    <span>{highlight(group.name)}</span>
                   </button>
                   <button className="vtc-template-instances" aria-expanded={open}
                     title={group.preset ? '展开匹配的实例，可右键操作或拖入测试细则' : '展开指令操作'}
                     onClick={() => setExpanded(open ? '' : group.key)}>
-                    {group.preset ? group.members.length + ' 实例' : code} {open ? '▴' : '▾'}
+                    {group.preset ? group.members.length + ' 实例' : highlight(code)} {open ? '▴' : '▾'}
                   </button>
                 </div>
                 {open && <div role="group" aria-label={group.name + '的实例'}>{group.choices.map(renderCommand)}</div>}
@@ -380,6 +446,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     <div className="vtc-explorer-mode" hidden={!catalog}>
       <div className="vtc-tree-heading">
         <strong>指令工作集</strong>
+        {!presetView && <button type="button" className="vtc-clear-open" title="加载文件或加载目录" aria-haspopup="menu"
+          onClick={event => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            controller.patch({ modal: { kind: 'resource-menu', context: 'bin-empty', x: rect.left, y: rect.bottom } });
+          }}>加载 ▾</button>}
         {!presetView && <button className="vtc-clear-open" disabled={!!state.busy || !index?.opened}
           onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>}
       </div>
@@ -387,11 +458,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         <button aria-pressed={!presetView} onClick={() => controller.patch({ presetFolder: undefined })}>BIN{index ? ' · ' + index.opened : ''}</button>
         <button aria-pressed={presetView} onClick={() => controller.patch({ presetFolder: '' })}>预设指令 · {presets.length}</button>
       </div>}
-      {!presetView && <div className="vtc-explorer-actions">
-        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-file' } })}>加载文件</button>
-        <button onClick={() => controller.patch({ modal: { kind: 'resource', resourceType: 'bin', path: '', action: 'open-directory' } })}>加载目录</button>
-      </div>}
-      {presetView ? <div className="vtc-catalog-filters">
+      <FolderBrowser key={state.modelId + ':' + presetView} folders={activeFolders} onLocate={locateFolder}>
+      {presetView ? <div className="vtc-catalog-filters" ref={binList}>
         <button aria-pressed={!state.presetFolder} onClick={() => controller.patch({ presetFolder: '' })}>
           全部预设<small>{presets.length}</small></button>
         <div className="vtc-filter-divider"/>
@@ -403,6 +471,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         {!!folders.size && <div className="vtc-filter-divider"/>}
         {catalogFolders}
       </div>}
+      </FolderBrowser>
     </div>
     {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => (!menu.vtcNode || item.id !== 'bin-settings') && (item.id !== 'bin-edit' || menu.edit)).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}
   </section>;

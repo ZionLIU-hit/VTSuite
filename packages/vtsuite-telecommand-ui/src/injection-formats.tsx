@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useState } from 'react';
 import { useTc } from './components.js';
 import type { TelecommandController } from './controller.js';
@@ -66,6 +67,7 @@ export function InjectionFormats({controller:c}:{controller:TelecommandControlle
   const [error,setError]=useState('');
   const [loadError,setLoadError]=useState('');
   const [query,setQuery]=useState('');
+  const highlight=useSearchHighlight(query);
   const custom=formats.find(item=>'custom:'+item.name===id);
   const layout=id==='current'?current.layout:custom?.layout??(builtin?.packet_format===id?builtin:undefined);
   useEffect(()=>{
@@ -120,7 +122,7 @@ export function InjectionFormats({controller:c}:{controller:TelecommandControlle
     } catch(e) {setError((e as Error).message);} finally {setBusy(false);}
   };
   const option=(key:string,label:string)=><button type="button" key={key} title={label} aria-pressed={id===key}
-    disabled={busy} onClick={()=>choose(key)}>{label}</button>;
+    disabled={busy} onClick={()=>choose(key)}>{key.startsWith('custom:') ? highlight(label) : label}</button>;
   const footer=action?<><span>{action==='delete'?'删除“'+title+'”？':action==='replace'?'用当前协议覆盖“'+title+'”？':
     action==='apply'?'替换当前协议的头尾和填充，保留业务字段和接口。':''}</span>
     {(action==='save'||action==='rename')&&<input autoFocus aria-label="格式名称" maxLength={64} value={name} disabled={busy}
@@ -140,7 +142,10 @@ export function InjectionFormats({controller:c}:{controller:TelecommandControlle
         <small>内置格式</small>
         {option('custom',builtinNames[0])}{option('tw2',builtinNames[1])}{option('zlq',builtinNames[2])}
         <small title={s.protocol?.file?.name}>本库格式 · {formats.length}</small>
-        {formats.length>5&&<input type="search" aria-label="搜索格式" placeholder="搜索格式" value={query} onChange={e=>setQuery(e.target.value)}/>}
+        {formats.length>5&&<div className="vtc-format-search">
+          <input type="search" aria-label="搜索格式" placeholder="搜索格式" value={query} onChange={e=>setQuery(e.target.value)}/>
+          <ClearSearch value={query} onClear={()=>setQuery('')} />
+        </div>}
         {formats.filter(f=>f.name.toLowerCase().includes(query.trim().toLowerCase())).map(f=>option('custom:'+f.name,f.name))}
         {!formats.length&&<small>{resourceId?'暂无自定义格式':'请先打开协议库'}</small>}
       </nav>

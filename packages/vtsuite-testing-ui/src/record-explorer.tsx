@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { statusLabels, statusTone, type Call } from './model.js';
@@ -38,6 +39,7 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
   onReport?(ids: string[]): Promise<void>;
 }) {
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [checked, setChecked] = useState<string[]>([]);
   const [offset, setOffset] = useState(0);
   const [revision, refresh] = useState(0);
@@ -131,11 +133,11 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
               ? [...checked, item.runId] : checked.filter(id => id !== item.runId))}/>}
           <button type="button" title={details} aria-current={selected ? 'true' : undefined}
             onClick={() => select(item.runId, precedingRecord(records, index))}>
-            <span className="vt-record-line"><strong>{title(item)}</strong><b data-tone={statusTone(item.status)}>{result(item)}</b></span>
-            <small>{time && <span>{time}</span>}<span>{mode(item)}</span></small>
+            <span className="vt-record-line"><strong>{highlight(title(item))}</strong><b data-tone={statusTone(item.status)}>{highlight(result(item))}</b></span>
+            <small>{time && <span>{highlight(time)}</span>}<span>{highlight(mode(item))}</span></small>
             {(tag || !!item.abnormalCount || item.publicationRevision != null) && <small>
               {item.publicationRevision != null && <span>第 {item.publicationRevision} 版</span>}
-              {tag && <span className="vt-record-attribution">{tag}{attribute?.kind === 'SPEC_DEFECT' && '（作废）'}</span>}
+              {tag && <span className="vt-record-attribution">{highlight(tag)}{attribute?.kind === 'SPEC_DEFECT' && '（作废）'}</span>}
               {!!item.abnormalCount && <span className="vt-record-alert">异常 {item.abnormalCount}</span>}
             </small>}
           </button>

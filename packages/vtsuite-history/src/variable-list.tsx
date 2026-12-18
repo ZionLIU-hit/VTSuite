@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 
@@ -16,13 +17,16 @@ export function VariableList<T>({ rows, selected, query, onQuery, onToggle, onAc
     return () => cancelAnimationFrame(frame);
   }, []);
   const [count, setCount] = useState(120);
+  const highlight = useSearchHighlight(query);
   const filtered = useMemo(() => {
+    if (!query.trim()) return rows;
     const match = createSearchMatcher(query);
     return rows.filter(row => match([row.id, row.name, row.unit, row.detail, ...row.search]));
   }, [rows, query]);
   return <>
     <div className="vh-input-row vh-variable-search"><input ref={search} aria-label={'搜索' + label} value={query}
       onChange={event => { setCount(120); onQuery(event.target.value); }} placeholder="ID / 名称 / 变量名"/>
+      <ClearSearch value={query} onClear={() => { setCount(120); onQuery(''); }}/>
       <span className="vh-muted">{filtered.length}</span></div>
     <div className="vh-variables" role="listbox" aria-label={label + '目录'} aria-multiselectable="true" key={query}
       onScroll={event => {
@@ -40,8 +44,8 @@ export function VariableList<T>({ rows, selected, query, onQuery, onToggle, onAc
           onDoubleClick={() => { if (!locked) onAccept(row.value); }}>
           <input type="checkbox" aria-label={[row.id, row.name, row.detail].filter(Boolean).join(' ')}
             checked={checked} disabled={locked} onChange={() => onToggle(row.value)}/>
-          <span className="vh-variable-main"><strong>{row.name || row.id}{row.unit ? ' (' + row.unit + ')' : ''}</strong>
-            <small>{row.id}{row.detail ? ' · ' + row.detail : ''}</small></span>
+          <span className="vh-variable-main"><strong>{highlight(row.name || row.id)}{row.unit && <> ({highlight(row.unit)})</>}</strong>
+            <small>{highlight(row.id)}{row.detail && <> · {highlight(row.detail)}</>}</small></span>
         </div>;
       })}
       {count < filtered.length && <button type="button" className="vh-btn" onClick={() => setCount(count + 120)}>继续加载</button>}

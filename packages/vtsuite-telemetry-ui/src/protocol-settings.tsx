@@ -1,3 +1,4 @@
+import { OptionSearch } from './option-search.js';
 import { SizingTable } from './column-sizing.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useState } from 'react';
@@ -149,13 +150,20 @@ function ExactPositionEditor({ value, focus, onApply }: { value: Definition[]; f
 }
 function FormulaSettings({ value, onChange, title, definitions, focusField }: { title: string; value: Definition; onChange(value: Definition): void; definitions: Definition[]; focusField?: string }) {
   const [search, setSearch] = useState('');
-  const matchesVariable = createSearchMatcher(search);
-  const choices = definitions.filter(item=>item.id!==value.id && (
-    item.id === value.signTelemetryId || matchesVariable([item.id, item.name, item.variableName, item.sourceSymbol])
-  ));
-  const visible = choices.slice(0,60);
-  const current = choices.find(item=>item.id===value.signTelemetryId);
-  if (current && !visible.includes(current)) visible.push(current);
+  const { visible, first, count } = React.useMemo(() => {
+    const matches = createSearchMatcher(search);
+    const visible: Definition[] = [];
+    let first: Definition | undefined, current: Definition | undefined, count = 0;
+    for (const item of definitions) {
+      if (item.id === value.id) continue;
+      const matched = matches([item.id, item.name, item.variableName, item.sourceSymbol]);
+      if (matched) { first ??= item; count++; }
+      if (item.id === value.signTelemetryId) current = item;
+      if (visible.length < 60 && (matched || item === current)) visible.push(item);
+    }
+    if (current && !visible.includes(current)) visible.push(current);
+    return { visible, first, count };
+  }, [definitions, value.id, value.signTelemetryId, search]);
   const conversion = value.conversion ?? {}, formula = conversion.formula ?? value.formula;
   const update = (patch: Definition) => { const next: Definition = { ...value, conversion: { ...conversion, formula: { ...formula, ...patch } } }; delete next.formula; onChange(next); };
   const append = (token: string, dependency?: string) => {
@@ -173,7 +181,7 @@ function FormulaSettings({ value, onChange, title, definitions, focusField }: { 
     if (expression.trim()) update({type:'ArithmeticExpression',expression,dependencies:formula?.dependencies??['raw']});
     else if (formula?.type==='ArithmeticExpression') { const next: Definition={...value,conversion:{...conversion}};delete next.formula;delete next.conversion.formula;onChange(next); }
   }}/></label></div><details><summary>换算参数与公式类型</summary><div className="vtm-form-grid"><label>比例系数<input type="number" value={conversion.scale ?? 1} onChange={e => onChange({ ...value, conversion: { ...conversion, scale: Number(e.target.value) } })}/></label><label>偏移量<input type="number" value={conversion.bias ?? 0} onChange={e => onChange({ ...value, conversion: { ...conversion, bias: Number(e.target.value) } })}/></label><label>公式类型<select value={formula?.type ?? 'none'} onChange={e => { if (e.target.value === 'none') { const next: Definition = { ...value, conversion: { ...conversion } }; delete next.formula; delete next.conversion.formula; onChange(next); } else update({ type: e.target.value, dependencies: formula?.dependencies ?? ['raw'] }); }}><option value="none">不使用公式</option>{[['Direct','直接值'],['Linear','线性'],['Polynomial','多项式'],['LookupTable','查找表'],['PiecewiseLinear','分段线性'],['ArithmeticExpression','算术表达式']].map(([type,label])=><option key={type} value={type}>{label}</option>)}</select></label>{formula && <><label>依赖遥测 / raw<input value={(formula.dependencies ?? []).join(',')} onChange={e => update({ dependencies: e.target.value.split(',').map(v => v.trim()).filter(Boolean) })}/></label><label>依赖最长有效期（ms）<input type="number" min={0} value={formula.maxAgeMs ?? 0} onChange={e => update({ maxAgeMs: Number(e.target.value) })}/></label><label>缺失值策略<select value={formula.missingPolicy ?? 'Invalid'} onChange={e => update({ missingPolicy: e.target.value })}><option value="Invalid">标记无效</option><option value="KeepLast">保持上次值</option><option value="UseDefault">使用默认值</option></select></label>{formula.type === 'Linear' && ['k','b'].map(key => <label key={key}>{key}<input type="number" value={formula.parameters?.[key] ?? (key === 'k' ? 1 : 0)} onChange={e => update({ parameters: { ...formula.parameters, [key]: Number(e.target.value) } })}/></label>)}{formula.type === 'Polynomial' && <label>系数（常数项到高次项）<input value={(formula.parameters?.coefficients ?? []).join(',')} onChange={e => update({ parameters: { ...formula.parameters, coefficients: e.target.value.split(',').map(Number) } })}/></label>}{formula.missingPolicy === 'UseDefault' && <label>缺失默认值<input type="number" value={formula.parameters?.default ?? 0} onChange={e => update({ parameters: { ...formula.parameters, default: Number(e.target.value) } })}/></label>}</>}</div>{formula && ['LookupTable','PiecewiseLinear'].includes(formula.type) && <><SizingTable id="conversion" labels={['原始值 X','工程值 Y','']} sizes={[128,128,68]}><tbody>{(formula.parameters?.points ?? []).map((point: Definition,index: number) => <tr key={index}>{['x','y'].map(key => <td key={key}><input type="number" value={point[key]} onChange={e => update({ parameters: { ...formula.parameters, points: formula.parameters.points.map((p: Definition,i: number) => i === index ? { ...p, [key]: Number(e.target.value) } : p) } })}/></td>)}<td><button onClick={() => update({ parameters: { ...formula.parameters, points: formula.parameters.points.filter((_: unknown,i: number) => i !== index) } })}>删除点</button></td></tr>)}</tbody></SizingTable><button onClick={() => update({ parameters: { ...formula.parameters, points: [...(formula.parameters?.points ?? []),{x:0,y:0}] } })}>添加换算点</button></>}</details><div className="vtm-detail-fields vtm-formula-tools">
-      <label>搜索遥测<input value={search} onChange={event=>setSearch(event.target.value)} placeholder="按 ID 或名称筛选"/></label>
+      <OptionSearch label="公式变量搜索" value={search} onChange={setSearch} placeholder="按 ID 或名称筛选" count={count} first={first}/>
       <label>变量助手<select value="" onChange={event => append(event.target.value, event.target.value === 'raw' ? undefined : event.target.value)}><option value="">插入变量…</option><option value="raw">raw</option>{visible.map((item,index)=><option key={index} value={item.id}>{item.id} · {item.name}</option>)}</select></label>
       <label>函数助手<select value="" onChange={event => append(event.target.value)}><option value="">插入函数…</option>{['abs', 'min', 'max', 'sqrt', 'pow'].map(fn=><option key={fn} value={fn+'('}>{fn}</option>)}</select></label>
       <label>符号快捷设置<span className="vtm-inline-check"><input type="checkbox" checked={!!value.bitFieldSigned} onChange={event=>onChange({...value,bitFieldSigned:event.target.checked})}/>补码解释</span></label>

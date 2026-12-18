@@ -1,3 +1,4 @@
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useState, useRef } from 'react';
 import { openCatalogEdit } from './catalog-edit.js';
 import { CatalogTable } from './catalog-view.js';
@@ -31,6 +32,7 @@ export function BinCatalog({ controller, state, interfaces }: {
   const list = useRef<HTMLDivElement>(null);
   const [selection, select] = useState('');
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const lastQuery = useRef(query);
   const [pages, setPages] = useState([0]);
   const offset = pages.at(-1)!;
@@ -62,7 +64,7 @@ export function BinCatalog({ controller, state, interfaces }: {
   }, [pending, id, state.page, folder]);
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0;
-  }, [page.folder]);
+  }, [page.folder, query, offset]);
   useEffect(() => () => {
     firstClick.current = undefined;
   }, [id, state.page, query, offset, filter, page, state.modal]);
@@ -221,8 +223,8 @@ export function BinCatalog({ controller, state, interfaces }: {
             <td className="vtc-bin-code" data-zlq-code={node && code.startsWith('ZLQ_') ? '' : undefined} title={code + ' · ' + binCodeSource(meta)}>{!invalid && <span className="vtc-drag-grip" title="拖到待发区" aria-label="拖动指令"
               {...commandDragProps(!blocked && !state.binSettingsDirty
                 ? { kind: 'bin', modelId: id, resourceId: row.resourceId, name: label } : undefined)}
-              onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>⠿</span>}<span className={code.length>8?'vtc-code-long':undefined}>{code}</span></td>
-            <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}>{displayBinName(label)}</button></td>
+              onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>⠿</span>}<span className={code.length>8?'vtc-code-long':undefined}>{highlight(code)}</span></td>
+            <td><button className="vtc-bin-link" disabled={blocked} title={row.path + ' · ' + row.size + ' 字节' + (meta.category ? ' · ' + meta.category : '')}>{highlight(displayBinName(label))}</button></td>
             <td className="vtc-bin-content" title={node ? '原始节点 ' + node + '，实际路径以所选接口为准' : meta.category || undefined}>{semantics[meta.payloadSemantics] || '源包'}</td>
             <td className="vtc-route" title={destination} onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
               {invalid ? <small>索引无效</small> : options.length === 1 && route && !choice ? routeLabel(route, meta.payloadSemantics) :

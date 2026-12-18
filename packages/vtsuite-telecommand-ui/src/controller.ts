@@ -1,3 +1,4 @@
+import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
 import { bitDefinitionsIssue, resolvedEditorType, resolvedWireType } from './field-rules.js';
 import { headerOptions, isZlqCommand, serviceRoles } from './zlq-header.js';
@@ -534,6 +535,7 @@ export class TelecommandController {
     if (!this.library.windowContext || this.activeId !== id) return;
     try {
       await this.request('protocol_selection', { action: 'save', resourceId, windowContext: this.library.windowContext() }, id);
+      notifyCommandChange(id, 'protocol');
       if (id === this.panelModel) this.resumePending = false;
     } catch (error) {
       this.patch({ error: '无法保存遥控协议加载记录：' + (error instanceof Error ? error.message : String(error)) }, id);
@@ -1522,6 +1524,7 @@ export class TelecommandController {
       if (page.modelId === modelId) this.catalogPages.delete(key);
     const s = this.states.get(modelId);
     if (s) this.patch({ catalogRevision: s.catalogRevision + 1 }, modelId);
+    notifyCommandChange(modelId, 'bins');
   }
   async refreshBins(offset = 0, preserveLoaded = false) {
     const state = this.getSnapshot(), id = state.modelId; if (!id) return;

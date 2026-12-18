@@ -34,8 +34,8 @@ export function CommandDialog({ resources, rows, initialBin, fill, close }: {
   const stale = selected.length !== keys.length;
   const actions = resources.commandActions;
   const insert = actions?.insert;
-  const loading = resources.loadingFiles || (!bin && resources.catalog?.loading);
-  const error = resources.fileError || (!bin ? resources.catalog?.error : undefined);
+  const loading = bin ? resources.loadingBins : resources.catalog?.loading;
+  const error = bin ? resources.binError : resources.fileError || resources.catalog?.error;
   const disabled = !!(loading || error || stale);
   const single = !!fill && keys.length === 1 && current.has(keys[0]);
   const primaryFill = single && !actions?.toolbar;

@@ -1,0 +1,10 @@
+.vt-test-explorer[aria-label="测试细则资源"] { min-height: 100%; flex: 1 0 auto; }
+.vt-test-explorer .vt-test-spec-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  padding: 5px 12px;
+}
+.vt-test-explorer .vt-test-spec-menu .vt-test-remove-spec,
+.vt-test-main .vt-test-spec-menu .vt-test-remove-spec { color: var(--vt-test-bad); }

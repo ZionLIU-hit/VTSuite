@@ -1,5 +1,5 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { SelectionBasket } from '../../vtsuite-telemetry-ui/src/selection-basket.js';
 import { asJson, type Json } from './model.js';
 import { telemetryCatalog } from './resource-focus.js';
@@ -27,8 +27,10 @@ export function browserCatalog(definitions: Json[]) {
     info.count++;
     const variable = String(d.variableName || d.sourceSymbol || '');
     const unit = String(d.unit || '');
+    // Terms cannot span whitespace. Index the static fields once per catalog.
+    const fields = [entry.id, entry.name, variable, unit, info.source, info.packet, sourceId, packetId, d.subsystem, d.sourceSymbol];
     return { ...entry, group, packet: info.packet, source: info.source, unit, variable,
-      fields: [entry.id, entry.name, variable, unit, info.source, info.packet, sourceId, packetId, d.subsystem, d.sourceSymbol] };
+      fields, searchText: fields.join('\t').toLocaleLowerCase() };
   });
   return { groups, rows, byKey: new Map(rows.map(row => [row.key, row])) };
 }
@@ -39,14 +41,19 @@ export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, t
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
+  const highlight = useSearchHighlight(query);
   const [group, setGroup] = useState('');
   const [count, setCount] = useState(pageSize);
+  const table = useRef<HTMLDivElement>(null);
+  const resetPage = () => { setCount(pageSize); if (table.current) table.current.scrollTop = 0; };
+  const search = (value: string) => { setQuery(value); resetPage(); };
   const [keys, setKeys] = useState<string[]>([]);
   const [message, setMessage] = useState('');
   const catalog = useMemo(() => browserCatalog(definitions), [definitions]);
   const visible = useMemo(() => {
-    const matches = createSearchMatcher(query);
-    return catalog.rows.filter(row => (!group || row.group === group) && matches(row.fields));
+    const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+    if (!terms.length && !group) return catalog.rows;
+    return catalog.rows.filter(row => (!group || row.group === group) && terms.every(term => row.searchText.includes(term)));
   }, [catalog, group, query]);
   const selected = new Set(keys.filter(key => catalog.byKey.has(key)));
   const basket = Array.from(selected, key => catalog.byKey.get(key)!);
@@ -70,7 +77,7 @@ export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, t
     setKeys([...selected].filter(key => !excluded.has(key)));
     setMessage('');
   }
-  const switchGroup = (key: string) => { setGroup(key); setCount(pageSize); };
+  const switchGroup = (key: string) => { setGroup(key); resetPage(); };
   return <dialog className="vt-telemetry-browser" aria-label="浏览选取遥测" ref={dialog}
     onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
     <nav aria-label="遥测分包">
@@ -86,10 +93,11 @@ export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, t
       <div className="vt-browser-tools">
         <strong>浏览选取遥测</strong>
         <input type="search" aria-label="搜索遥测参数" value={query} placeholder="搜索编号、名称、变量名、分包"
-          onChange={event => { setQuery(event.currentTarget.value); setCount(pageSize); }}/>
+          onChange={event => search(event.currentTarget.value)}/>
+        <ClearSearch value={query} onClear={() => search('')}/>
         <small>{visible.length} 项</small>
       </div>
-      <div className="vt-browser-table" key={JSON.stringify([group, query])} onScroll={event => {
+      <div className="vt-browser-table" ref={table} onScroll={event => {
         const node = event.currentTarget;
         if (count < visible.length && node.scrollTop + node.clientHeight >= node.scrollHeight - 300) setCount(count + pageSize);
       }}>
@@ -98,9 +106,9 @@ export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, t
           <tbody>{visible.slice(0, count).map(row =>
             <tr key={row.key} aria-selected={selected.has(row.key)} onClick={event => { if (event.detail <= 1) add(row.key); }}
               onDoubleClick={() => add(row.key, true)}>
-              <td><button type="button" aria-pressed={selected.has(row.key)} title={row.id}>{row.id}</button></td>
-              <td title={row.name}>{row.name || '—'}</td><td title={row.unit}>{row.unit || '—'}</td>
-              <td title={row.variable}>{row.variable || '—'}</td><td title={row.packet}>{row.packet}</td><td title={row.source}>{row.source || '—'}</td>
+              <td><button type="button" aria-pressed={selected.has(row.key)} title={row.id}>{highlight(row.id)}</button></td>
+              <td title={row.name}>{highlight(row.name) || '—'}</td><td title={row.unit}>{highlight(row.unit) || '—'}</td>
+              <td title={row.variable}>{highlight(row.variable) || '—'}</td><td title={row.packet}>{highlight(row.packet)}</td><td title={row.source}>{highlight(row.source) || '—'}</td>
             </tr>)}</tbody>
         </table>
         {count < visible.length && <button type="button" onClick={() => setCount(count + pageSize)}>继续加载</button>}

@@ -1,3 +1,4 @@
+import { createSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { filterChoices, type PickerItem } from './command-choices.js';
 
@@ -9,13 +10,7 @@ export function comboResults(items: PickerItem[], query: string) {
   return { rows: matches.slice(0, limit), more: matches.length > limit };
 }
 
-export function nameHighlighter(query: string) {
-  const terms = query.trim().split(/\s+/u).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!terms.length) return (name: string) => name;
-  const pattern = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const matcher = new RegExp('(' + pattern + ')', 'iu');
-  return (name: string) => name.split(matcher).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part);
-}
+export const nameHighlighter = createSearchHighlight;
 
 interface ComboProps {
   label: string;
@@ -124,6 +119,7 @@ export function CommandCombo({ label, selected, title, items, onSelect, loading 
         else if (event.key === 'ArrowDown') setActive((active + 1) % options.length);
         else setActive(active <= 0 ? options.length - 1 : active - 1);
       }}/>
+    <ClearSearch value={draft ?? ''} onClear={() => edit('')}/>
     {open && <div className="vt-command-options" ref={popup} onMouseDown={event => event.preventDefault()}>
       <div role="listbox" aria-label={label} id={listId} aria-busy={pending || !!loading}>
         {rows.map((item, index) => {
@@ -132,7 +128,7 @@ export function CommandCombo({ label, selected, title, items, onSelect, loading 
           return <div role="option" aria-selected={active === index} id={listId + '-' + index} key={item.key}
             title={[item.name, item.code, group, item.path].filter(Boolean).join(' · ')} onClick={() => choose(item)}>
             <span>{highlight(item.name)}</span>
-            <small>{[item.code, group].filter(Boolean).join(' · ')}</small>
+            <small>{highlight([item.code, group].filter(Boolean).join(' · '))}</small>
           </div>;
         })}
       </div>

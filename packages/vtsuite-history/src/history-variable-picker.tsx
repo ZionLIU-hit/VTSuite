@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { historyVariableKey, MAX_HISTORY_VARIABLES, type HistoryController, type HistoryState, type HistoryVariable } from './controller.js';
@@ -43,6 +44,7 @@ export function HistoryVariablePicker({ state, controller, onBrowse }: {
   const hovering = useRef(false);
   const [position, setPosition] = useState<React.CSSProperties>();
   const { variableQuery: query, variables, selectedVariables, selectedSourceIds, sources } = state;
+  const highlight = useSearchHighlight(query);
   const matches = useMemo(() => historyMatches(variables, query), [variables, query]);
   const selected = useMemo(() => new Set(selectedVariables.map(historyVariableKey)), [selectedVariables]);
   const sourceNames = useMemo(() => new Map(sources.map(s => [String(s.id), s.displayName || s.name])), [sources]);
@@ -150,8 +152,7 @@ export function HistoryVariablePicker({ state, controller, onBrowse }: {
             else if (cursor >= 0 && !event.repeat) select(matches[cursor]!, event.ctrlKey || event.metaKey);
           }
         }}/>
-      <button type="button" className="vh-btn small vh-search-clear" aria-label="清空搜索"
-        onMouseDown={event => event.preventDefault()} onClick={clear}>清空</button>
+      <ClearSearch value={query} onClear={clear}/>
     </div>
     {open && <div className="vh-variable-matches" style={position} onMouseDown={event => event.preventDefault()}>
       <div id={id} className="vh-variable-matches-list" ref={list} role="listbox" aria-label="匹配的遥测变量" aria-multiselectable="true">
@@ -175,9 +176,9 @@ export function HistoryVariablePicker({ state, controller, onBrowse }: {
             <input type="checkbox" tabIndex={-1} aria-label={label} disabled={disabled} checked={checked}
               onChange={() => select(variable, true)}/>
             <span className="vh-variable-main">
-              <strong><code>{telemetryId}</code>{variable.name && variable.name !== telemetryId && ' — ' + variable.name}
-                {variable.unit && ' (' + variable.unit + ')'}</strong>
-              {detail && <small>{detail}</small>}
+              <strong><code>{highlight(telemetryId)}</code>{variable.name && variable.name !== telemetryId && <> — {highlight(variable.name)}</>}
+                {variable.unit && <> ({highlight(variable.unit)})</>}</strong>
+              {detail && <small>{highlight(detail)}</small>}
             </span>
           </div>;
         })}

@@ -1,8 +1,9 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { displayBinName } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
-import { initialCommandRoute, loadCommandFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
+import { commandStepName, initialCommandRoute, loadBinFiles, loadProtocolFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
 import { choices, commandKey, type PickerItem } from './command-choices.js';
 import { CommandCombo } from './command-combo.js';
 import { Dialog } from './components.js';
@@ -11,25 +12,34 @@ import type { EditorResources, ResourceChoice } from './step-editor.js';
 import { makeStep, type Payload, type Step } from './model.js';
 
 type CommandChoice = CommandOption;
-type Files = Awaited<ReturnType<typeof loadCommandFiles>>;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const emptyFiles: CommandOption[] = [];
 
-export function useCommandFiles(read: CommandRead, active: boolean, revision: string | number) {
-  const [version, setVersion] = useState(0);
-  const [result, setResult] = useState<{ read: CommandRead; files?: Files; error?: string }>();
+// Ignore old pages immediately, including the render before effect cleanup.
+// A protocol change must never re-read thousands of BIN rows or vice versa.
+function useFileList(read: CommandRead, active: boolean, revision: string, load: typeof loadBinFiles) {
+  const [result, setResult] = useState<{ read: CommandRead; revision: string; rows?: CommandOption[]; error?: string }>();
   useEffect(() => {
     if (!active) return;
     const request = new AbortController();
-    setResult({ read });
-    loadCommandFiles(read, request.signal).then(files => {
-      if (!request.signal.aborted) setResult({ read, files });
+    load(read, request.signal).then(rows => {
+      if (!request.signal.aborted) setResult({ read, revision, rows });
     }, error => {
-      if (!request.signal.aborted) setResult({ read, error: message(error) });
+      if (!request.signal.aborted) setResult({ read, revision, error: message(error) });
     });
     return () => request.abort();
-  }, [active, revision, read, version]);
-  return { files: result?.read === read ? result.files : undefined,
-    fileError: result?.read === read ? result.error : undefined, refreshFiles: () => setVersion(v => v + 1) };
+  }, [active, revision, load, read]);
+  return result?.read === read && result.revision === revision ? result : undefined;
+}
+
+export function useCommandFiles(read: CommandRead, active: boolean, directory: number, workset: string | number) {
+  const [version, setVersion] = useState(0);
+  const protocols = useFileList(read, active, directory + '/' + version, loadProtocolFiles);
+  const bins = useFileList(read, active, workset + '/' + version, loadBinFiles);
+  return { protocols: protocols?.rows ?? emptyFiles, bins: bins?.rows ?? emptyFiles,
+    loadingProtocols: active && !protocols, loadingBins: active && !bins,
+    protocolError: protocols?.error, binError: bins?.error, version,
+    refreshFiles: () => setVersion(v => v + 1) };
 }
 
 export type CatalogCommand = CommandChoice & { protocolResourceId: string };
@@ -46,14 +56,15 @@ export function catalogRows(groups: { protocol: ResourceChoice; commands: Comman
   }
   return groups.flatMap(({ protocol, commands }) => commands.map(row => ({
     ...row, protocolResourceId: protocol.id,
-    label: duplicate.has(row.id) ? row.label + ' · ' + protocol.label.replace(/\.json$/i, '') : row.label,
+    ...(duplicate.has(row.id) ? { originalLabel: row.label,
+      label: row.label + ' · ' + protocol.label.replace(/\.json$/i, '') } : {}),
   })));
 }
 
 export function useCommandCatalog(resources: EditorResources, active: boolean): CommandCatalog {
-  const { readCommand: read, fileRevision } = resources;
+  const { readCommand: read, protocolRevision: fileRevision } = resources;
   const protocols = resources.loadedProtocols ?? resources.protocols;
-  const key = JSON.stringify(protocols.map(row => [row.id, row.label]));
+  const key = JSON.stringify([fileRevision, protocols.map(row => row.id)]);
   const [state, setState] = useState<{ read: CommandRead; key: string; catalog: CommandCatalog }>();
   useEffect(() => {
     if (!active || !read || !protocols.length) return;
@@ -69,7 +80,7 @@ export function useCommandCatalog(resources: EditorResources, active: boolean): 
     return () => request.abort();
   }, [active, read, key, fileRevision]);
   return state && state.read === read && state.key === key ? state.catalog
-    : { rows: [], loading: resources.loadingFiles || !!(active && read && protocols.length) };
+    : { rows: [], loading: !!(active && read && protocols.length) || (!protocols.length && resources.loadingFiles) };
 }
 
 // Only take the reference from the drag. Resolve names and targets from this model.
@@ -94,7 +105,7 @@ function stepForResource(file: CommandOption, command: CommandOption | undefined
     if (command) payload.command_id = command.id;
     if (command?.specialKind) payload.special_command = emptySpecial(command.specialKind);
   }
-  return { ...makeStep('COMMAND'), step_name: command?.label || file.label, payload };
+  return { ...makeStep('COMMAND'), step_name: command || bin ? commandStepName(command ?? file, bin) : file.label, payload };
 }
 
 // Resolve the complete selection before updating the draft. List summaries already
@@ -140,14 +151,15 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
   const [by, groupBy] = useState<GroupBy>(bin ? 'folder' : 'category');
   const [group, selectGroup] = useState('');
   const [search, setSearch] = useState('');
+  const highlight = useSearchHighlight(search);
   const [limit, setLimit] = useState(80);
   const choose = (group: string) => { selectGroup(group); setLimit(80); };
   const switchTo = (bin: boolean) => { showBins(bin); groupBy(bin ? 'folder' : 'category'); choose(''); setSearch(''); };
   const catalog = resources.catalog;
   const items = bin ? resources.bins : rows ?? catalog?.rows;
   const { groups, found, total } = useMemo(() => commandGroups(items || [], by, search, group), [items, by, search, group]);
-  const error = resources.fileError || (!bin && catalog?.error);
-  const loading = resources.loadingFiles || (!bin && catalog?.loading);
+  const error = bin ? resources.binError : resources.fileError || catalog?.error;
+  const loading = bin ? resources.loadingBins : catalog?.loading;
   return <Dialog className="vt-command-browser" title={mode ? (bin ? '选择 BIN 指令' : '选择协议指令') : '插入指令'}
     nonModal={!mode} close={close} actions={<><span>{found.length} 条</span><button onClick={close}>取消</button></>}>
     <div className="vt-test-actions">
@@ -160,6 +172,7 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
       </select>}
       <input type="search" value={search} aria-label="搜索指令" placeholder="搜索编号、名称或分类"
         onChange={e => { setSearch(e.target.value); choose(''); }}/>
+      <ClearSearch value={search} onClear={() => { setSearch(''); choose(''); }}/>
       {resources.refreshFiles && <button disabled={loading} onClick={() => { choose(''); resources.refreshFiles?.(); }}>刷新</button>}
     </div>
     {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
@@ -167,7 +180,7 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
       <nav aria-label={by === 'folder' ? '指令目录' : '指令分类'}>
         <button aria-pressed={!group} onClick={() => choose('')}>全部<small>{total}</small></button>
         {groups.map(([name, count]) => <button key={name} title={name} aria-pressed={group === name} onClick={() => choose(name)}>
-          <span>{name}</span><small>{count}</small>
+          <span>{highlight(name)}</span><small>{count}</small>
         </button>)}
       </nav>
       <div key={JSON.stringify([bin, by, search, group])} className="vt-command-results">
@@ -178,7 +191,7 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
           const detail = by === 'folder' && row.category ? row.category : group;
           return <button key={key} disabled={busy} aria-current={value === key || undefined}
             {...commandDragProps(!mode && !busy ? item : undefined)} onClick={() => insert(item)} title={row.path ?? row.label}>
-            <span>{row.label}</span><small>{detail}</small><b>{mode ? '选择' : '插入'}</b>
+            <span>{highlight(row.label)}</span><small>{highlight(detail)}</small><b>{mode ? '选择' : '插入'}</b>
           </button>;
         })}
         {found.length > limit && <button onClick={() => setLimit(limit + 80)}>加载更多</button>}
@@ -203,7 +216,7 @@ export function CommandPicker({ label, resources, rows, bin, value, fallback, re
   return <div className="vt-test-field vt-command-picker">
     <span>{label}</span>
     <CommandCombo label={label} selected={value ? selected : ''} title={title} items={items}
-      loading={resources.loadingFiles || (!bin && resources.catalog?.loading)} onSelect={onChange}/>
+      loading={bin ? resources.loadingBins : resources.catalog?.loading} onSelect={onChange}/>
     <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected}
       onClick={onBrowse}>浏览…</button>
   </div>;

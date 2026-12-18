@@ -76,3 +76,16 @@ test('counter wrap settings follow a telemetry identity, never another field or 
     assert.equal(next.increment, 3);
   }
 });
+
+test('drag uses only the command name and keeps the real binding, even for duplicate labels', () => {
+  const bins = [{ id: 'bin-a', label: 'BZ2001 BZ2001转太阳定向 · C:/A.bin',
+    originalLabel: 'BZ2001 BZ2001转太阳定向', code: 'BZ2001' }];
+  const bin = commandStep({ ...source, resourceId: 'bin-a', kind: 'bin' }, { ...files, bins }, []);
+  assert.equal(bin.step_name, '转太阳定向');
+  assert.equal(bin.payload?.bin_resource_id, 'bin-a');
+  const rows = catalogRows(['a', 'b'].map(id => ({ protocol: { id, label: id + '.json' },
+    commands: [{ id: 'TC1', label: 'TC1 100s 快速下降' }] })));
+  assert.equal(commandStep(command, files, rows).step_name, '100s 快速下降');
+  assert.equal(commandStep(command, files, [{ id: 'TC1', label: 'TC1 TC12模式' }]).step_name, 'TC12模式');
+  assert.equal(commandStep(command, files, [{ id: 'TC1', label: 'TC1' }]).step_name, 'TC1');
+});

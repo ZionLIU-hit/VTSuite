@@ -5,6 +5,7 @@ import type { Diff, ReviewTarget } from './review.js';
 export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; runId: string; previousRunId?: string };
 type Specialized = (modelId: string, method: 'approvePublication' | 'startExecution' | 'confirmStep', args: Json) => Promise<object>;
 export type TestingState = {
+  authorEntry?: number;
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; authorStepId: string;
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
@@ -70,8 +71,32 @@ export function explorerVersion(draft: Specification, releases: Publication[], d
   const revision = (matching.length ? matching : own).reduce((last, item) => Math.max(last, item.publication_revision), 0);
   return { revision: revision || undefined, status: dirty ? 'DRAFT' : matching.length ? 'APPROVED' : draft.review_status };
 }
+// A list item is a summary, not necessarily the draft that is open in the editor.
+export function listedDeletionBlock(state: TestingState, target: Specification) {
+  const id = target.specification_id;
+  const listed = state.listed.find(row => row.specification_id === id);
+  if (!id || !target.revision || target.model_id !== state.modelId || listed?.revision !== target.revision)
+    return '细则已变化，请刷新后重试。';
+  if (isPublished(listed, state.catalogPublications) || listed.review_status === 'APPROVED')
+    return '已发布的细则不能删除。';
+  if (listed.review_status !== 'DRAFT') return '仅可删除未送审的草稿。';
+  const current = state.draft;
+  if (current?.specification_id === id) {
+    if (state.dirty) return '请先保存当前修改。';
+    if (current.revision !== target.revision || state.viewingRelease) return '请先返回当前草稿。';
+  } else if (current && state.dirty && current.steps.some(step => {
+    const payload = step.payload;
+    const version = payload?.publication_revision ?? payload?.target_publication_revision;
+    return step.step_kind === 'CALL' && !(typeof version === 'number' && version > 0)
+      && (payload?.specification_id ?? payload?.call_specification_id ?? step.target_specification_id) === id;
+  })) return '当前未保存的细则仍引用该草稿。';
+  return '';
+}
+
 export class TestingController {
   private snapshot = initial('');
+  private authorVisit = 0;
+  private authorEntry = 0;
   private readonly listing = new Map<string, number>();
   private readonly models = new Map<string, TestingState>();
   private readonly listeners = new Set<() => void>();
@@ -81,6 +106,10 @@ export class TestingController {
   private emit() { for (const listener of this.listeners) listener(); }
   patch(change: Partial<TestingState>, modelId = this.snapshot.modelId) {
     const state = { ...(this.models.get(modelId) ?? initial(modelId)), ...change };
+    // An explicit navigation into authoring opens a new editor session. Returning
+    // to the panel alone keeps the draft and its selected step in preview.
+    if (!state.draft || state.phase !== 'author') state.authorEntry = undefined;
+    else if (change.phase === 'author' && !('authorEntry' in change)) state.authorEntry = ++this.authorEntry;
     // Undo is scoped to the unchanged draft and must never roll back a later edit or save.
     if (state.commandUndo && !change.commandUndo && ('draft' in change || 'notice' in change || state.busy || state.phase !== 'author')) {
       state.commandUndo = undefined;
@@ -95,8 +124,13 @@ export class TestingController {
     this.selectModel('');
     this.models.clear();
   }
+  leaveAuthoring() {
+    ++this.authorVisit;
+    if (this.snapshot.authorEntry) this.patch({ authorEntry: undefined });
+  }
   selectModel(modelId: string) {
     if (modelId === this.snapshot.modelId) return;
+    this.leaveAuthoring();
     if (this.snapshot.modelId) this.patch({ pendingNavigation: undefined });
     this.snapshot = this.models.get(modelId) ?? initial(modelId);
     this.models.set(modelId, this.snapshot);
@@ -135,11 +169,14 @@ export class TestingController {
     const stepId = draft.steps.find(step => step.step_id === target.stepId)?.step_id ?? '';
     this.patch({ phase: 'author', authorStepId: stepId, reviewTarget: { ...target, stepId }, notice: '', error: '' });
   }
-  open(specificationId: string) {
-    if (this.snapshot.draft?.specification_id === specificationId) { this.patch({ phase: 'author' }); return; }
+  open(specificationId: string, phase: 'author' | 'review' = 'author') {
+    if (this.snapshot.draft?.specification_id === specificationId) { this.patch({ phase }); return; }
     this.guarded(() => void this.act(async (id, call) => {
+      const visit = this.authorVisit;
       const { specification } = await call<{ specification: Specification }>('test.spec.get', { specificationId });
-      this.patch({ draft: specification, authorStepId: '', dirty: false, phase: 'author', preflight: undefined, diff: undefined, publications: [], publication: undefined }, id);
+      this.patch({ draft: specification, authorStepId: '', dirty: false, phase,
+        ...(visit !== this.authorVisit ? { authorEntry: undefined } : {}),
+        preflight: undefined, diff: undefined, publications: [], publication: undefined }, id);
       await this.loadPublications(id, specificationId);
     }));
   }
@@ -152,14 +189,24 @@ export class TestingController {
       this.patch({ draft: undefined, dirty: false, phase: 'review', preflight: undefined, diff: undefined, publication, publications }, id);
     }));
   }
-  removeDraft(close: () => void) {
-    const draft = this.snapshot.draft;
+  removeDraft(close: () => void, listed?: Specification) {
+    const before = this.snapshot;
+    const draft = listed ?? before.draft;
     if (!draft) return;
     return this.act(async (id, call) => {
+      const blocked = listed && listedDeletionBlock(before, listed);
+      if (blocked) throw new Error(blocked);
       if (draft.revision) await call('test.spec.delete', this.idArgs(draft));
       close();
-      this.patch({ draft: undefined, dirty: false, phase: this.models.get(id)?.publication ? 'review' : 'author',
-        preflight: undefined, diff: undefined, notice: '已删除草稿。' }, id);
+      const current = this.models.get(id);
+      if (!current) return;
+      const deletingOpenDraft = current.draft === before.draft && current.draft?.specification_id === draft.specification_id;
+      this.patch({
+        listed: current.listed.filter(row => row.specification_id !== draft.specification_id),
+        ...(deletingOpenDraft ? { draft: undefined, authorStepId: '', dirty: false,
+          phase: current.publication ? 'review' as const : 'author' as const, preflight: undefined, diff: undefined } : {}),
+        notice: '已删除草稿。',
+      }, id);
       await this.list(id);
     });
   }

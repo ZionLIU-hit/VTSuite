@@ -8,6 +8,8 @@
   display: flex; align-items: center; gap: 4px;
 }
 .vt-command-drawer > header { padding: 7px 9px 0; }
+.vt-command-drawer > header .vt-drawer-pin { display: inline-grid; place-items: center; }
+.vt-drawer-pin[aria-pressed=false] svg { transform: rotate(36deg); }
 .vt-command-drawer header > div { gap: 0; padding: 2px; border-radius: 6px; background: var(--vt-test-panel); }
 .vt-command-drawer header button {
   min-height: 26px; padding: 1px 10px; background: transparent; border-color: transparent;
@@ -16,10 +18,11 @@
   color: var(--vt-test-accent); background: var(--vt-test-selection);
   border-color: color-mix(in srgb, var(--vt-test-accent) 42%, var(--vt-test-line));
 }
+.vt-command-drawer header > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .vt-command-drawer header > span, .vt-drawer-folder small {
   margin-left: auto; color: var(--vt-test-muted); font-variant-numeric: tabular-nums; font-size: .9em; white-space: nowrap;
 }
-.vt-command-drawer header > button { width: 26px; padding: 0; font-size: 19px; line-height: 1; color: var(--vt-test-muted); }
+.vt-command-drawer header > button { flex: none; width: 26px; padding: 0; font-size: 19px; line-height: 1; color: var(--vt-test-muted); }
 .vt-command-filters { gap: 7px; padding: 7px 10px 9px; border-bottom: 1px solid var(--vt-test-line); }
 .vt-command-filters input { flex: 1; width: 0; font-size: .92em; }
 .vt-drawer-files { position: relative; max-width: 40%; min-width: 0; }

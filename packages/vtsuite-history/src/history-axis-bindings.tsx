@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { HistoryColumn } from './controller.js';
@@ -32,11 +33,13 @@ function VariablePicker({ value, label, options, change }: {
   const [search, setSearch] = useState<string>();
   const [index, setIndex] = useState(0);
   const open = search !== undefined;
+  const highlight = useSearchHighlight(search ?? '');
   const current = options.find(option => option.id === value);
   const matches = useMemo(() => {
     if (!search) return options;
     const match = createSearchMatcher(search);
-    return options.filter(c => match([c.name, c.origin, c.id]));
+    return options.filter(c => match([c.name, c.origin, c.id])).map(c =>
+      match([c.label]) ? c : { ...c, label: c.name + ' · ' + c.origin });
   }, [options, search]);
   function show() {
     if (open) return;
@@ -63,7 +66,7 @@ function VariablePicker({ value, label, options, change }: {
     win.addEventListener('resize', place);
     win.addEventListener('scroll', place, true);
     return () => { win.removeEventListener('resize', place); win.removeEventListener('scroll', place, true); };
-  }, [open]);
+  }, [open, Boolean(search)]);
   useLayoutEffect(() => {
     const menu = list.current, row = menu?.children[index] as HTMLElement | undefined;
     if (!row || !menu) return;
@@ -71,12 +74,14 @@ function VariablePicker({ value, label, options, change }: {
     if (row.offsetTop + row.offsetHeight > menu.scrollTop + menu.clientHeight)
       menu.scrollTop = row.offsetTop + row.offsetHeight - menu.clientHeight;
   }, [open, index, matches]);
-  return <div className="vh-axis-variable">
+  return <div className="vh-axis-variable vh-input-row" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) close();
+  }}>
     <input ref={input} role="combobox" autoComplete="off" aria-autocomplete="list" aria-label={label}
       aria-expanded={open} aria-controls={open ? uid : undefined}
       aria-activedescendant={open && matches[index] ? uid + '-' + index : undefined}
       value={search ?? current?.label ?? value} title={current?.label}
-      placeholder="搜索名称、ID 或来源" onFocus={show} onClick={show} onBlur={close}
+      placeholder="搜索名称、ID 或来源" onFocus={show} onClick={show}
       onChange={event => { setIndex(0); setSearch(event.target.value); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
@@ -92,10 +97,11 @@ function VariablePicker({ value, label, options, change }: {
           else if (matches.length) setIndex((index + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
         }
       }}/>
+    <ClearSearch value={search ?? ''} onClear={() => { setSearch(''); setIndex(0); }}/>
     {open && <div role="listbox" ref={list} id={uid} className="vh-axis-menu" aria-label={label}
       onMouseDown={event => event.preventDefault()}>
       {matches.map((c,i) => <div key={c.id} id={uid + '-' + i} role="option" aria-selected={index === i}
-        title={c.label} onClick={() => choose(c.id)}>{c.label}</div>)}
+        title={c.label} onClick={() => choose(c.id)}>{highlight(c.label)}</div>)}
       {!matches.length && <div>没有匹配的变量</div>}
     </div>}
   </div>;

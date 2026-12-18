@@ -452,6 +452,35 @@ private slots:
     QCOMPARE(fixture.failure("test.execute.reviewGrant", request), QStringLiteral("INVALID_GUARD_SELECTION"));
     QCOMPARE(fixture.sentCount, 0);
   }
+  void referencedDraftCannotBeDeletedUntilCallerPinsPublication() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto call = [&](const QString& method, QJsonObject args) {
+      const auto params = fixture.arguments(args);
+      return specs.call(method, params, ResourceScope(params));
+    };
+    const QJsonObject child{{"specification_id", "child"}, {"name", "Child"}, {"steps", QJsonArray{}}};
+    const auto saved = call("test.spec.saveDraft", {{"specification", child}}).value("specification").toObject();
+    const QJsonObject remove{{"specificationId", "child"}, {"expectedRevision", saved.value("revision")}};
+    QJsonObject payload{{"call_specification_id", "child"}};
+    QJsonObject step{{"step_kind", "CALL"}, {"payload", payload}};
+    QJsonObject parent{{"specification_id", "parent"}, {"name", "Parent"}, {"steps", QJsonArray{step}}};
+    const auto caller = call("test.spec.saveDraft", {{"specification", parent}}).value("specification").toObject();
+    try {
+      call("test.spec.delete", remove);
+      QFAIL("A live CALL must protect its target draft");
+    } catch (const RuntimeError& error) {
+      QCOMPARE(error.code, QStringLiteral("TEST_SPEC_IN_USE"));
+    }
+    QCOMPARE(call("test.spec.get", remove).value("specification").toObject(), saved);
+    payload["publication_revision"] = 1;
+    step["payload"] = payload;
+    parent["steps"] = QJsonArray{step};
+    call("test.spec.saveDraft", {{"specification", parent}, {"expectedRevision", caller.value("revision")}});
+    QVERIFY(call("test.spec.delete", remove).value("deleted").toBool());
+    QCOMPARE(fixture.sentCount, 0);
+  }
   void datedDraftsReadBothLocationsAndMoveOnlyOnExplicitWrite() {
     Fixture fixture;
     QVERIFY(fixture.setup());

@@ -13,9 +13,9 @@ export function MonitorMark() {
     <path d="M7 11.5h2.5l1.6-3.2 2.2 5.2 1.5-2H17M8 20h8M12 17v3"/>
   </svg>;
 }
-export function Status({ value }: { value?: string }) {
+export function Status({ value, highlight }: { value?: string; highlight?(text: string): ReactNode }) {
   if (!value) return <span className="vt-test-dash">—</span>;
-  return <span className="vt-test-status" data-tone={statusTone(value)}><i/>{statusLabels[value] ?? value}</span>;
+  return <span className="vt-test-status" data-tone={statusTone(value)}><i/>{highlight?.(statusLabels[value] ?? value) ?? statusLabels[value] ?? value}</span>;
 }
 export function Empty({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
   return <div className="vt-test-empty"><Mark/><strong>{title}</strong>{children && <p>{children}</p>}{actions && <div className="vt-test-actions">{actions}</div>}</div>;

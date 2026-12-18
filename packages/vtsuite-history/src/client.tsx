@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
@@ -627,11 +628,13 @@ function mount(root: Context) {
     const [query, setQuery] = useState('');
     const [directoryInput, setDirectoryInput] = useState(state.sourceDirectory);
     useEffect(() => setDirectoryInput(state.sourceDirectory), [state.sourceDirectory]);
-    const visibleSources = state.sources.filter(source => {
-      const text = [source.displayName, source.name, source.id, source.recordingId, source.sessionId,
-        source.startedNs, source.endedNs, source.databasePath].join(' ').toLocaleLowerCase();
-      return query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean).every(word => text.includes(word));
-    });
+    const highlight = useSearchHighlight(query);
+    const visibleSources = useMemo(() => {
+      if (!query.trim()) return state.sources;
+      const matches = createSearchMatcher(query);
+      return state.sources.filter(source => matches([source.displayName, source.name, source.id, source.recordingId,
+        source.sessionId, source.startedNs, source.endedNs, source.databasePath]));
+    }, [query, state.sources]);
     const toggle = (sourceId: string) => {
       controller.setSelectedSources(state.selectedSourceIds.includes(sourceId)
         ? state.selectedSourceIds.filter(id => id !== sourceId) : [...state.selectedSourceIds, sourceId]);
@@ -678,7 +681,8 @@ function mount(root: Context) {
             <button className="vh-btn" disabled={!!state.loading} onClick={() => void chooseDirectory()}>浏览…</button>
             <button className="vh-btn" disabled={!!state.loading} onClick={() => void controller.loadSources()}>刷新</button></div>
           <p className="vh-info vh-space">每条录制由 `.sqlite` 与同 ID 的 `.protocol.json` 组成。来源按目录中的本地录制文件列出。</p>
-          <div className="vh-input-row vh-space"><input aria-label="筛选来源" value={query} onChange={event => setQuery(event.target.value)} placeholder="按名称、标识或时间搜索"/></div>
+          <div className="vh-input-row vh-space"><input aria-label="筛选来源" value={query} onChange={event => setQuery(event.target.value)} placeholder="按名称、标识或时间搜索"/>
+            <ClearSearch value={query} onClear={() => setQuery('')}/></div>
           <div className="vh-source-list" role="listbox" aria-multiselectable="true">
             {visibleSources.map(source => {
               const id = String(source.id ?? source.recordingId ?? source.sessionId ?? '');
@@ -693,10 +697,10 @@ function mount(root: Context) {
                   else if (event.key === ' ') { event.preventDefault(); toggle(id); }
                 }}>
                 <input type="checkbox" checked={selected} readOnly aria-label={'选择 ' + name}/>
-                <strong>{name}</strong>
-                <small>{[source.recordingState,
+                <strong>{highlight(name)}</strong>
+                <small>{highlight([source.recordingState,
                   rangeStart ? nsToLocalInput(String(rangeStart)) : '',
-                  source.toExclusiveNs ? nsToLocalInput(String(source.toExclusiveNs)) : ''].filter(Boolean).join(' · ')}</small>
+                  source.toExclusiveNs ? nsToLocalInput(String(source.toExclusiveNs)) : ''].filter(Boolean).join(' · '))}</small>
               </div>;
             })}
             {!visibleSources.length && <div className="vh-empty"><strong>{state.loading ? '正在读取录制…' : '未找到本地录制'}</strong></div>}
@@ -1085,6 +1089,8 @@ function mount(root: Context) {
       controller.appendTemplateVariables(monitoringTemplateReferences(template));
       setMonitorPicker(undefined);
     };
+    const monitorSearchId = React.useId();
+    const highlightTemplate = useSearchHighlight(monitorPicker?.query ?? '');
     const matchesTemplate = createSearchMatcher(monitorPicker?.query ?? '');
     const monitorTemplates = (monitorPicker?.templates ?? []).filter(template => matchesTemplate([template.name, template.folder]));
     const selectedMonitorTemplate = monitorPicker?.templates.find(template => String(template.templateId) === monitorPicker.selectedId);
@@ -1335,8 +1341,10 @@ function mount(root: Context) {
       </>}>
         {monitorPicker.loading && <p className="vh-info" role="status">正在读取监视模板…</p>}
         {monitorPicker.error && <p className={monitorPicker.loading ? 'vh-info' : 'vh-error'} role={monitorPicker.loading ? 'status' : 'alert'}>{monitorPicker.error}</p>}
-        {!monitorPicker.error && <label className="vh-field">搜索模板<input aria-label="搜索监视模板" value={monitorPicker.query}
-          onChange={event => setMonitorPicker(current => current ? { ...current, query: event.target.value } : current)} placeholder="模板名称或文件夹"/></label>}
+        {!monitorPicker.error && <div className="vh-field"><label htmlFor={monitorSearchId}>搜索模板</label><div className="vh-input-row"><input id={monitorSearchId} aria-label="搜索监视模板" value={monitorPicker.query}
+          onChange={event => setMonitorPicker(current => current ? { ...current, query: event.target.value } : current)} placeholder="模板名称或文件夹"/>
+          <ClearSearch value={monitorPicker.query} onClear={() => setMonitorPicker(current => current ? { ...current, query: '' } : current)}/>
+        </div></div>}
         {!monitorPicker.error && <div className="vh-monitor-template-picker">
           <div className="vh-monitor-template-list" role="listbox" aria-label="监视模板列表">
             {monitorTemplates.map(template => {
@@ -1345,7 +1353,7 @@ function mount(root: Context) {
               return <button key={id} role="option" aria-selected={monitorPicker.selectedId === id}
                 className={monitorPicker.selectedId === id ? 'selected' : ''}
                 onClick={() => setMonitorPicker(current => current ? { ...current, selectedId: id } : current)}>
-                <strong>{template.name ?? id}</strong><small>{template.folder ? `${template.folder} · ` : ''}{count} 项</small>
+                <strong>{highlightTemplate(template.name ?? id)}</strong><small>{template.folder && <>{highlightTemplate(template.folder)} · </>}{count} 项</small>
               </button>;
             })}
           </div>

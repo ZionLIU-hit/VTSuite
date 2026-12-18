@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
 import { historyReading, historyEnum } from './history-readings.js';
 import { AxisBindings, type AxisBinding } from './history-axis-bindings.js';
@@ -967,6 +968,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
   const [activeTab, setActiveTab] = useState<'curves' | 'axes'>(initialTab);
   const [varPickerOpen, setVarPickerOpen] = useState(false);
   const [varFilter, setVarFilter] = useState('');
+  const highlightVariable = useSearchHighlight(varFilter);
   const showCurvePanel = config.panels.some((_, index) => acceptsCurve(config, activeIndex, index));
   const showReferencePanel = panel.ids.some(id => config.panels.some((_, index) => canReferenceCurve(config, activeIndex, index, id)));
   useEffect(() => { setActiveTab(initialTab); }, [initialTab]);
@@ -1065,6 +1067,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
       {varPickerOpen && panel.type !== 'xyz' && <div className="vh-curve-var-picker">
         <div className="vh-curve-var-picker-head">
           <input aria-label="筛选子图变量" placeholder="搜索变量名或 ID" value={varFilter} onChange={event => setVarFilter(event.target.value)}/>
+          <ClearSearch value={varFilter} onClear={() => setVarFilter('')}/>
           <button type="button" className="vh-btn small" onClick={() => changeVariables(columns.map(column => column.id))}>全选</button>
           <button type="button" className="vh-btn small" onClick={() => onPanelChange({ ids: [], type: 'time' })}>清空</button>
         </div>
@@ -1073,7 +1076,9 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
             <input type="checkbox" checked={panel.ids.includes(column.id)} onChange={event => {
               const next = event.target.checked ? [...panel.ids, column.id] : panel.ids.filter(id => id !== column.id);
               changeVariables(next);
-            }}/><span>{column.name || column.id}</span>
+            }}/><span>{highlightVariable(column.name || column.id)}
+              {varFilter.trim() && column.name && !matchesVariable([column.name]) &&
+                <> · {highlightVariable(column.telemetryId || column.id)}</>}</span>
           </label>)}
         </div>
       </div>}

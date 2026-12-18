@@ -1,3 +1,5 @@
+import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
@@ -20,6 +22,7 @@ import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { Authoring } from './authoring.js';
+import { useSpecMenu } from './spec-menu.js';
 import { Dialog, Empty, Mark, Status } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
@@ -171,6 +174,19 @@ function mount(ctx: Context) {
       reports.select(modelId);
     };
     const off = library.subscribe(sync); sync();
+    let wasVisible = false;
+    const panelChanged = () => {
+      const visible = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
+      if (visible === wasVisible) return;
+      wasVisible = visible;
+      if (!visible) c.leaveAuthoring();
+      else if (!c.getSnapshot().authorEntry && library.isPanelOwner(PANEL)) {
+        setListHidden(false);
+        if (library.getSnapshot().sidebarCollapsed) expandList();
+      }
+    };
+    const offPanel = ctx.layout.panelInfo.subscribe(panelChanged);
+    panelChanged();
     // The run workspace may unmount while the test continues on the host.
     let checkingRun = false;
     const watchRun = setInterval(async () => {
@@ -202,7 +218,7 @@ function mount(ctx: Context) {
     const warnUnsaved = (event: BeforeUnloadEvent) => { if (guard()) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', warnUnsaved);
     return () => {
-      off(); unregister(); clearInterval(watchRun); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
+      offPanel(); off(); unregister(); clearInterval(watchRun); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
       reports.dispose();
       if (workbench.report === reports) workbench.report = previousReports;
       if (workbench.testing === actions) workbench.testing = previous;
@@ -211,8 +227,11 @@ function mount(ctx: Context) {
 
   function Explorer() {
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const create = () => { c.newDraft(); select(); };
+    const menu = useSpecMenu(c, state, create);
     const [query, setQuery] = useState('');
     useEffect(() => setQuery(''), [state.modelId]);
+    const highlight = useSearchHighlight(query);
     const matches = createSearchMatcher(query);
     const drafts = state.listed.map(item => ({
       item, ...explorerVersion(item, state.catalogPublications, state.draft?.specification_id === item.specification_id && state.dirty),
@@ -221,24 +240,27 @@ function mount(ctx: Context) {
     const released = Array.from(new Map(state.catalogPublications.slice().sort((a, b) => a.publication_revision - b.publication_revision)
       .filter(item => !state.listed.some(draft => draft.specification_id === item.specification_id)).map(item => [item.specification_id, item])).values())
       .filter(item => matches([item.name || '未命名细则', item.specification_id, '第' + item.publication_revision + '版', 'APPROVED', statusLabels.APPROVED]));
-    return <nav className="vt-test-explorer" aria-label="测试细则资源">
+    return <nav className="vt-test-explorer" aria-label="测试细则资源" onContextMenu={event => menu.open(event)}>
       <div className="vt-test-explorer-head"><strong>测试细则</strong><button className="vt-test-icon" title="新建细则" aria-label="新建细则" disabled={!state.modelId || state.busy}
-        onClick={() => { c.newDraft(); select(); }}>＋</button></div>
+        onClick={create}>＋</button></div>
       <input className="vt-test-spec-search" type="search" aria-label="搜索测试细则" placeholder="搜索名称、版本或状态" title="多个关键词用空格分隔"
         value={query} onChange={e => setQuery(e.target.value)}/>
       {drafts.map(({item, revision, status}) => {
         const current = state.draft?.specification_id === item.specification_id;
         return <button key={item.specification_id} className="vt-test-explorer-item" aria-current={current ? 'true' : undefined}
-          disabled={state.busy} onClick={() => { c.open(item.specification_id); select(); }}>
-          <Mark/><span><strong>{item.name || '未命名细则'}</strong>
-            <small>{revision && (status === 'APPROVED' ? '第 ' : '上次发布第 ') + revision + ' 版 '}<Status value={status}/></small></span>
+          onContextMenu={event => menu.open(event, item)}
+          disabled={state.busy} onClick={() => { c.open(item.specification_id, status === 'DRAFT' ? 'author' : 'review'); select(); }}>
+          <Mark/><span><strong>{highlight(item.name || '未命名细则')}</strong>
+            <small>{revision && highlight((status === 'APPROVED' ? '第 ' : '上次发布第 ') + revision + ' 版 ')}<Status value={status} highlight={highlight}/></small></span>
         </button>;
       })}
       {released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
+        onContextMenu={event => menu.open(event, 'released')}
         disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
-        <Mark/><span><strong>{String(item.name || '未命名细则')}</strong><small>第 {item.publication_revision} 版 <Status value="APPROVED"/></small></span>
+        <Mark/><span><strong>{highlight(String(item.name || '未命名细则'))}</strong><small>{highlight('第 ' + item.publication_revision + ' 版 ')}<Status value="APPROVED" highlight={highlight}/></small></span>
       </button>)}
       {!drafts.length && !released.length && <small className="vt-test-explorer-empty">{query.trim() ? '没有匹配的细则' : state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
+      {menu.popup}
     </nav>;
   }
 
@@ -274,14 +296,50 @@ function mount(ctx: Context) {
     const sources = shared.sources.filter(item => item.modelId === modelId && item.exists);
     const files = sources.filter(item => item.type === 'file');
     const choices = files.map(item => ({ id: uiResourceId(item.sourceId), label: item.displayName || item.absolutePath.split(/[\\/]/).at(-1) || item.absolutePath, item }));
-    const tc = workbench.telecommandSelection;
+    const editing = !!state.authorEntry && !!state.draft && state.phase === 'author';
+    const browsing = !editing && state.phase !== 'review';
+    const active = !!modelId && !!state.draft && !browsing;
+    const owner = library.isPanelOwner('vtsuite-telecommand');
+    const tc = owner ? workbench.telecommandSelection : undefined;
     const commandSource = useSyncExternalStore(tc?.subscribe ?? noSelection, () => activeCommandSource(tc, modelId));
-    const options = useCommandFiles(readCommand, !!modelId && !!state.draft && state.phase !== 'run',
-      shared.directoryRevision + '/' + commandSource);
-    const loadedProtocols = useMemo(() => currentProtocols(commandSource, options.files?.protocols), [commandSource, options.files]);
+    const workset = useSyncExternalStore(tc?.subscribe ?? noSelection, () => {
+      const current = tc?.getSnapshot();
+      return current?.modelId === modelId ? current.catalogRevision ?? commandSource : '';
+    });
+    const [remote, setRemote] = useState({ protocol: 0, bins: 0 });
+    const activeId = commandSource && JSON.parse(commandSource)[0];
+    useEffect(() => {
+      if (!modelId || (owner && activeId)) return;
+      return watchCommandChanges(modelId, kind => {
+        // Closing a local protocol clears the UI before its saved selection is cleared.
+        // Re-read once that write finishes. Local BIN edits already have a revision.
+        if (!owner || kind === 'protocol') setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
+      });
+    }, [modelId, owner, activeId]);
+    const options = useCommandFiles(readCommand, active, shared.directoryRevision,
+      JSON.stringify([owner, workset, remote.bins, shared.directoryRevision]));
+    // A detached panel or a fresh session may not have mounted the TC UI.
+    // Read only the saved selection. Never pick a historical file by list order.
+    const [saved, setSaved] = useState<{ key: string; id: string }>();
+    const selectionKey = JSON.stringify([modelId, owner, remote.protocol, commandSource, options.version, shared.directoryRevision]);
+    useEffect(() => {
+      if (!active || activeId || !library.isPanelOwner(PANEL)) return;
+      const request = new AbortController();
+      const service = ctx.get('remote.vtsuiteTc') as { request(operation: string, args: Json, signal?: AbortSignal): Promise<unknown> } | undefined;
+      if (service) void service.request('protocol_selection', rpcArgs({ action: 'read', reader: PANEL,
+        modelId, windowContext: library.windowContext() }), request.signal).then(result => {
+          if (request.signal.aborted) return;
+          const id = getResult(result).resourceId;
+          setSaved({ key: selectionKey, id: typeof id === 'string' ? id : '' });
+        }).catch(() => { if (!request.signal.aborted) setSaved({ key: selectionKey, id: '' }); });
+      return () => request.abort();
+    }, [active, activeId, modelId, selectionKey]);
+    const source = activeId ? commandSource : saved?.key === selectionKey && saved.id ? JSON.stringify([saved.id]) : '';
+    const loadedProtocols = useMemo(() => currentProtocols(source, options.protocols), [source, options.protocols]);
+    const fileRevision = useMemo(() => [source, options.bins, options.version], [source, options.bins, options.version]);
     const [interfaces, setInterfaces] = useState<{ read: TcRead; rows: Json[] }>();
     useEffect(() => {
-      if (!modelId || !options.files) return;
+      if (!active) return;
       const request = new AbortController();
       void readCommand('tc.interface.list', {}, request.signal).then(result => {
         if (request.signal.aborted) return;
@@ -289,14 +347,14 @@ function mount(ctx: Context) {
         setInterfaces({ read: readCommand, rows });
       }).catch(() => { if (!request.signal.aborted) setInterfaces(undefined); });
       return () => request.abort();
-    }, [modelId, readCommand, options.files, shared.communicationRevisionByModel?.[modelId]]);
+    }, [active, modelId, readCommand, options.version, shared.communicationRevisionByModel?.[modelId]]);
     const resources = {
       interfaces: interfaces?.read === readCommand ? interfaces.rows : undefined,
-      readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision: options.files,
-      fileError: options.fileError, loadingFiles: !options.files && !options.fileError,
-      loadedProtocols,
-      protocols: options.files?.protocols ?? choices.filter(item => item.item.resourceKind === 'tc_protocol'),
-      bins: options.files?.bins ?? [],
+      readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision,
+      protocolRevision: JSON.stringify([source, remote.protocol, options.version]),
+      fileError: loadedProtocols.length ? undefined : options.protocolError, loadingFiles: options.loadingProtocols,
+      loadingBins: options.loadingBins, binError: options.binError, loadedProtocols,
+      protocols: options.protocols, bins: options.bins,
       firmware: choices.filter(item => /\.(elf|out)$/i.test(item.item.absolutePath)),
       specifications: Array.from(new Map(state.catalogPublications.filter(item => item.specification_id !== state.draft?.specification_id)
         .map(item => [item.specification_id, { id: item.specification_id, label: String(item.name || '未命名细则') }])).values()),
@@ -310,7 +368,9 @@ function mount(ctx: Context) {
         c.patch({ error: '请先在遥测显示中加载协议。' });
         return;
       }
-      const request = authoringSelection(state, () => c.getSnapshot(), complete, select, limit, title);
+      const request = authoringSelection(state, () => c.getSnapshot(), complete, () => {
+        c.patch({ phase: 'author' }); select();
+      }, limit, title);
       const error = telemetry.browse(request);
       if (error) c.patch({ error });
     };
@@ -333,10 +393,11 @@ function mount(ctx: Context) {
       <main className="vt-test-main vt-message-anchor">
         <WorkbenchHeader kind="testing" model={model?.name}><button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新细则</button>
             <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
-        <div className="vt-test-phases" aria-label="测试细则工作步骤">
+        {!browsing && <div className="vt-test-phases" aria-label="测试细则工作步骤">
           {phases.map(([key, title], index) => <button key={key} aria-current={state.phase === key ? 'step' : undefined}
-            disabled={!modelId || state.busy} onClick={() => setPhase(key)}><span>{index + 1}</span>{title}</button>)}
-        </div>
+            disabled={!modelId || state.busy || (key === 'author' && !state.draft)}
+            onClick={() => setPhase(key)}><span>{index + 1}</span>{title}</button>)}
+        </div>}
         <FloatingMessages>
           {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
           <FloatingMessage text={state.notice} timeout={state.commandUndo ? undefined : 3500} dismiss={() => c.patch({ notice: '' })}>
@@ -344,24 +405,22 @@ function mount(ctx: Context) {
           </FloatingMessage>
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>细则、发布版本与历史记录按型号管理。</Empty>
-          : state.phase === 'author' ? <Authoring key={modelId} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+          : !state.draft && !state.publication ? <Empty title="选择测试细则" actions={<>
+            <button className="vt-test-primary" disabled={state.busy} onClick={() => c.newDraft()}>新建细则</button>
+            <button disabled={state.busy} onClick={showImport}>导入细则…</button>
+          </>}>从左侧列表选择草稿进行编制，或选择已发布的细则查看和执行。</Empty>
+          : editing ? <Authoring key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
             target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>
-          : state.phase === 'review' ? <Review onViewingRelease={viewingRelease => c.patch({ viewingRelease })} resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
+          : <Review browsing={browsing} onViewingRelease={browsing ? undefined : viewingRelease => c.patch({ viewingRelease })} resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
-            onLocate={target => c.locate(target)} onApprove={() => void c.publish()}
+            onLocate={browsing ? undefined : target => c.locate(target)} onApprove={() => void c.publish()}
             onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
-            onRestorePublication={pub => c.restoreFromPublication(pub)}/>
-          : <Authoring key={modelId} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
-            specification={state.draft} dirty={state.dirty} busy={state.busy}
-            onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
-            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
-            published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
-            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>}
+            onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
       {agentOpen && <NativeAgentPane attachContext={attachContext} controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
@@ -369,7 +428,7 @@ function mount(ctx: Context) {
         openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}
         onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
       {state.pendingNavigation && <Dialog title="草稿有未保存的修改" close={() => c.patch({ pendingNavigation: undefined })} actions={<>
-        <button onClick={() => c.patch({ pendingNavigation: undefined })}>继续编辑</button>
+        <button onClick={() => c.patch({ pendingNavigation: undefined, phase: 'author' })}>继续编辑</button>
         <button onClick={() => { const next = state.pendingNavigation; c.patch({ pendingNavigation: undefined }); next?.(); }}>放弃修改并切换</button>
         <button className="vt-test-primary" disabled={state.busy || !state.draft?.name.trim()} onClick={async () => {
           await c.save();

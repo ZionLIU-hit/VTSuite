@@ -1,3 +1,4 @@
+import { OptionSearch } from './option-search.js';
 import { useColumnSizing } from './column-sizing.js';
 import { LivePlotLabels, livePlotState, type LiveLabelMenu, type LiveLabelTarget, type LiveReading } from './live-plot-labels.js';
 import { formatCalloutValue } from './plot-callout.js';
@@ -340,6 +341,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     else setLocalSettings(update);
   };
   const [manualQuery, setManualQuery] = useState('');
+  const [curveSelectionOpen, setCurveSelectionOpen] = useState(false);
   const [manualSelection, setManualSelection] = useState<string[]>(() => settings.references.map(refKey));
   const [templateName, setTemplateName] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState('');
@@ -557,8 +559,12 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const ticksX = lastX-firstX < tickSpacingX*2 ? [tickSet[0]]
     : tickSet.filter((tick,i) => !i || i===tickSet.length-1 ||
       (screenX(tick)-firstX >= tickSpacingX*1.45 && lastX-screenX(tick) >= tickSpacingX*1.45));
-  const matchesManualSearch = telemetrySearch(manualQuery);
-  const manualOptions = definitions.filter(item => matchesManualSearch(item.definition));
+  const manualOptions = useMemo(() => {
+    if (!curveSelectionOpen) return [];
+    if (!manualQuery.trim()) return definitions;
+    const matches = telemetrySearch(manualQuery);
+    return definitions.filter(item => matches(item.definition));
+  }, [curveSelectionOpen, definitions, manualQuery]);
   const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
   const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
     [source.sourceId, source.groupName || source.displayName || source.sourceId]));
@@ -579,6 +585,18 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     if (!duplicateNames.has(name)) return label;
     return [sourceNames.get(reference.sourceId) ?? reference.sourceId, definition?.subsystem || reference.packetId, label].filter(Boolean).join(' · ');
   };
+  // Live samples change every frame. Reuse the option nodes until the search,
+  // protocol or selection changes instead of rebuilding thousands per sample.
+  const curveOptions = useMemo(() => <select aria-label="绘图遥测列表" multiple size={9}
+    value={manualSelection} onChange={event => {
+      const selected = Array.from(event.target.selectedOptions, option => option.value);
+      const visible = Array.from(event.target.options, option => option.value);
+      setManualSelection(previous => retainPlotSelectionOrder(previous, selected, visible));
+    }}>
+    {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>
+      {seriesLabel(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]
+    </option>)}
+  </select>, [manualOptions, manualSelection, state.protocol, duplicateNames]);
   const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
   const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
   const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
@@ -1038,16 +1056,15 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       {settingsOpen && error && <div role="alert" className="vtm-error">{error}</div>}
       {settingsOpen && notice && <div role="status" className="vtm-notice">{notice}</div>}
       {containsUnsafeInteger && <div className="vtm-muted">超出安全绘图范围的 UInt64 在图例中显示精确原始值。</div>}
-      <footer className="vtm-plot-settings-footer"><button onClick={()=>curveSelectionDialog.current?.show()}>当前图曲线…</button><button onClick={()=>settingsDialog.current?.close()}>关闭</button></footer>
+      <footer className="vtm-plot-settings-footer"><button onClick={()=>{setCurveSelectionOpen(true);curveSelectionDialog.current?.show();}}>当前图曲线…</button><button onClick={()=>settingsDialog.current?.close()}>关闭</button></footer>
     </dialog>
 
-    <dialog ref={curveSelectionDialog} className="vtm-modal vtm-plot-tool-dialog" aria-label="当前图曲线">
+    <dialog ref={curveSelectionDialog} onClose={()=>setCurveSelectionOpen(false)} className="vtm-modal vtm-plot-tool-dialog" aria-label="当前图曲线">
       <header><strong>当前图曲线 · {manualSelection.length} 项</strong><button aria-label="关闭当前图曲线" onClick={()=>curveSelectionDialog.current?.close()}>×</button></header>
       <div className="vtm-plot-tool-body">
-        <label>搜索遥测<input aria-label="搜索绘图遥测" value={manualQuery} onChange={event=>setManualQuery(event.target.value)} placeholder="ID、名称、变量名、分包"/></label>
-        <select aria-label="绘图遥测列表" multiple size={9} value={manualSelection} onChange={event=>{const selected=Array.from(event.target.selectedOptions,option=>option.value),visible=Array.from(event.target.options,option=>option.value);setManualSelection(previous=>retainPlotSelectionOrder(previous,selected,visible));}}>
-          {manualOptions.map(item=><option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>{seriesLabel(item.definition,item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem??item.reference.packetId}]</option>)}
-        </select>
+        <OptionSearch label="搜索绘图遥测" value={manualQuery} onChange={setManualQuery}
+          placeholder="ID、名称、变量名、分包" count={manualOptions.length} first={manualOptions[0]?.definition}/>
+        {curveOptions}
         {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
         <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y。XYZ 依次使用 X、Y、Z。</small>
       </div>

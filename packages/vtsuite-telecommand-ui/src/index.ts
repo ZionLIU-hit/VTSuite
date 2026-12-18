@@ -14,7 +14,7 @@ import { telecommandRemote } from './remote.js';
 import type { WindowManager } from '../../vtsuite-library-ui/src/window-manager.js';
 import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
 import { protocolSelection } from './protocol-selection.js';
-import { checkSendOwner } from './send-owner.js';
+import { checkSendOwner, checkTestingReader } from './send-owner.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { prepareBinDirectory } from './bin-directory.js';
 import { injectionFormats } from './injection-format-store.js';
@@ -46,8 +46,9 @@ export class TelecommandGateway extends TypertRemoteService {
       if (operation === 'protocol_selection') {
         const ui = this.ctx.get('vtsuiteLibraryUi') as { windowManager?: WindowManager } | undefined;
         access.checkReferences(scope, args);
+        const verify = args.action === 'read' && args.reader === 'vtsuite-testing' ? checkTestingReader : checkSendOwner;
         return await protocolSelection(library.catalog.filename, scope, args, signal,
-          () => checkSendOwner(ui?.windowManager, scope.modelId, args.windowContext));
+          () => verify(ui?.windowManager, scope.modelId, args.windowContext));
       }
       if (operation === 'injection_formats') return await injectionFormats(scope, args, signal);
       if (operation === 'scene') {

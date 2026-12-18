@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import { displayCommandCode } from './bin-identity.js';
 import React, {useEffect, useRef, useState} from 'react';
@@ -5,7 +6,7 @@ import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 
-type Info = { id: string; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
+type Info = { id: string; targetId?: string; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
 type Row = { code: string; serial?: string; resourceId?: string; originalName?: string; control?: boolean; name: string; group: string; node: string; count: number };
 type Parameter = { name: string; type: string; order?: string; value: string; unit: string; note: string };
 export type DirectoryPreview = { path: string; info: Info };
@@ -49,7 +50,14 @@ export function VtcCatalog({controller, model, directory, close}: {
   const [items, setItems] = useState<Row[]>([]);
   const [current, select] = useState<Row>();
   const [fields, setFields] = useState<Parameter[]>([]);
-  const [query, search] = useState('');
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(120);
+  const table = useRef<HTMLDivElement>(null);
+  const search = (value: string) => {
+    setQuery(value);
+    setLimit(120);
+    if (table.current) table.current.scrollTop = 0;
+  };
   const [group, filter] = useState('');
   const [error, message] = useState('');
   const [busy, pending] = useState('');
@@ -98,7 +106,8 @@ export function VtcCatalog({controller, model, directory, close}: {
       if (controller.getSnapshot().modelId !== model) return;
       if (b.bins && (install || part === 'load_bins')) {
         controller.catalogChanged(model);
-        controller.patch({page:'catalog', mode:'bin', catalogFilter:{folder: result.folder, openedOnly:true}}, model);
+        const folder = String(result.folder).replaceAll('\\', '/') + (b.bWorkbook ? '/B令' : '');
+        controller.patch({page:'catalog', mode:'bin', presetFolder:undefined, catalogFilter:{folder, openedOnly:true}}, model);
       }
       if (result.protocolId) {
         close();
@@ -108,25 +117,34 @@ export function VtcCatalog({controller, model, directory, close}: {
         controller.patch({ notice: b.bWorkbook ? '工作集已更新 ' + b.bCount + ' 条 B 令。' :
           '已加载 ' + (b.bins - (result.skippedB ?? 0)) + ' 个 BIN。' + (result.skippedB ? '已保留单独导入的 B 令。' : '') }, model);
         if (directory || !install) return close();
-        setIds(old => [b.id, ...old.filter(i => i !== b.id)]);
+        const installedId = result.loaded?.id ?? b.id;
+        setIds(old => [installedId, ...old.filter(i => i !== installedId)]);
         setPreview(undefined);
         if (b.bWorkbook) {
-          setWorkbooks(old => old.includes(b.id) ? old : [...old,b.id]);
-          if (install) setImported(old => ({...old, [b.id]:old[b.id] ?? Date.now()}));
+          setWorkbooks(old => old.includes(installedId) ? old : [...old,installedId]);
+          setImported(old => ({...old, [installedId]: Date.now()}));
         }
-        await browse(b.id);
+        await browse(installedId);
       }
     });
   }
-  const matcher = createSearchMatcher(query);
-  const visible = items.filter(r => (!group || r.group === group) && matcher([
-    r.code, r.serial, r.resourceId, r.originalName, r.name, r.node, r.group,
-    displayCommandCode(r.resourceId || r.code, r.control), displayCommandCode(r.resourceId || r.code, r.control, false),
-  ]));
+  const highlight = useSearchHighlight(query);
+  const visible = React.useMemo(() => {
+    if (!query.trim() && !group) return items;
+    const matcher = createSearchMatcher(query);
+    return items.filter(r => (!group || r.group === group) && matcher([
+      r.code, r.serial, r.resourceId, r.originalName, r.name, r.node, r.group,
+      displayCommandCode(r.resourceId || r.code, r.control), displayCommandCode(r.resourceId || r.code, r.control, false),
+    ]));
+  }, [items, query, group]);
   const hasNotes = info?.bWorkbook && items.some(r => r.node && r.node.toUpperCase() !== r.code);
   const selected = preview ?? info;
   const pickWorkbook = () => void run('选择文件…', async () => {
-    const result = await request('pick_b');
+    const folders = controller.getSnapshot().catalogIndex?.folders ?? [];
+    const active = workbooks.find(id => folders.some(({path}) =>
+      path.replaceAll('\\', '/').toUpperCase().endsWith('/' + id + '/B令')));
+    const workbookId = active ?? (info?.bWorkbook ? info.id : undefined);
+    const result = await controller.request('vtc_catalog', {action:'pick_b', ...(workbookId && {workbookId})}, model);
     if (!result.cancelled) { setPreview(result.preview); setExported(''); }
   });
   return <Frame title={directory ? '导入指令库' : '导入记录与 B 令'} wide={!directory} controller={controller} className="vtc-vtc-dialog"
@@ -154,28 +172,34 @@ export function VtcCatalog({controller, model, directory, close}: {
     {error && <p className="vtc-form-error" role="alert">{error}</p>}
     {exported&&<p role="status" style={{overflowWrap:'anywhere'}}>已导出至 {exported}</p>}
     {directory ? <strong style={{overflowWrap:'anywhere'}}>{directory.path}</strong>
-      : preview ? <p>整表替换当前 B 令及其本地编辑。需要保留修改时，请先导出。其他指令和原文件不变。</p>
+      : preview ? <p>整表替换当前 B 令及其本地编辑。{preview.targetId && <>更新原目录 {preview.targetId}/B令。 </>}需要保留修改时，请先导出。其他指令不变。</p>
       : info && !info.count ? <>
-        <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/><span>{visible.length} 条</span></div>
-        <div className="vtc-b-table">
+        <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/>
+          <ClearSearch value={query} onClear={() => search('')}/><span>{visible.length} 条</span></div>
+        <div className="vtc-b-table" ref={table} onScroll={event => {
+          const pane = event.currentTarget;
+          if (limit < visible.length && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 180) setLimit(limit + 120);
+        }}>
           <table><TableHead name={info.bWorkbook ? 'b-workbook' : 'vtc-files'} titles={['编号','名称',info.bWorkbook ? '序号' : '文件夹',...(hasNotes ? ['备注'] : [])]} bases={[128,225,114,158]} grow={[1,3,0,2]}/>
-            <tbody>{visible.map(r => <tr key={r.resourceId ?? r.code}>
-              <td><code>{displayCommandCode(r.code, r.control)}</code></td><td>{r.name}</td>
-              <td>{info.bWorkbook ? r.serial : r.group}</td>
-              {hasNotes && <td>{r.node.toUpperCase() === r.code ? '' : r.node}</td>}
+            <tbody>{visible.slice(0, limit).map(r => <tr key={r.resourceId ?? r.code}>
+              <td><code>{highlight(displayCommandCode(r.code, r.control))}</code></td><td>{highlight(r.name)}</td>
+              <td>{highlight(info.bWorkbook ? r.serial : r.group)}</td>
+              {hasNotes && <td>{highlight(r.node.toUpperCase() === r.code ? '' : r.node)}</td>}
             </tr>)}</tbody>
           </table>
+          {limit < visible.length && <button type="button" onClick={() => setLimit(limit + 120)}>加载更多（{limit} / {visible.length}）</button>}
         </div>
       </> : info ? <>
       <div className="vtc-bundle-bar"><input type="search" placeholder="搜名称、代号、分类、节点" value={query} onChange={e => search(e.target.value)}/>
+        <ClearSearch value={query} onClear={() => search('')}/>
         <select aria-label="协议分类" value={group} onChange={e => filter(e.target.value)}><option value="">全部分类</option>
           {[...new Set(items.map(i=>i.group).filter(Boolean))].sort().map(s => <option key={s}>{s}</option>)}</select>
         <span>{visible.length} 条</span></div>
       <div className="vtc-bundle-body">
         <div>{visible.map(r => <button key={r.code} title={r.group + ' · ' + r.code} aria-pressed={r.code===current?.code}
-          onClick={() => void detail(r)}><span>{r.name}</span><small>{r.node}</small></button>)}</div>
-        <div>{current && visible.includes(current) ? <><strong>{current.name}</strong>
-          <p>{current.group} · {current.count} 个参数</p><code title={current.code}>{displayCommandCode(current.code, current.control)}</code>
+          onClick={() => void detail(r)}><span>{highlight(r.name)}</span><small>{highlight(r.node)}</small></button>)}</div>
+        <div>{current && visible.includes(current) ? <><strong>{highlight(current.name)}</strong>
+          <p>{highlight(current.group)} · {current.count} 个参数</p><code title={current.code}>{highlight(displayCommandCode(current.code, current.control))}</code>
           <div className="vtc-local-table-scroll"><table><TableHead name="vtc-parameters" titles={['参数','类型','初值 / 固定值','单位','备注']} bases={[165,106,144,78,185]}/>
           <tbody>{fields.map((f,i)=><tr key={i}><td>{f.name}</td><td title={f.order === 'little' ? '小端' : f.order === 'big' ? '大端' : f.order}>{f.type}</td><td>{f.value}</td><td>{f.unit}</td><td>{f.note}</td></tr>)}</tbody></table></div>
         </> : visible.length ? null : <p>没有匹配的协议</p>}</div>

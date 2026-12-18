@@ -65,6 +65,7 @@
 .vtc-compose-sheet::backdrop {background:#152c4854}
 .vtc-compose-sheet header {justify-content:space-between;font-size:16px}
 .vtc-compose-sheet footer {justify-content:flex-end;flex-wrap:wrap}
+.vtc-compose-sheet .vtc-compose-inputs {margin-bottom:0}
 .vtc-compose-sheet p {margin:0}
 .vtc-compose-sheet pre {margin:0;padding:10px;font:14px/1.55 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:35vh;min-height:70px;overflow:auto;background:var(--tc-layer)}
 .vtc-compose-choices {min-height:80px;max-height:48vh;overflow:auto}
@@ -76,7 +77,7 @@
   .vtc-compose .vtc-compose-actions button {padding:4px;font-size:13px}
   .vtc-compose .vtc-compose-bar small,.vtc-compose :is(th,td):nth-child(4) {display:none}
   .vtc-compose .vtc-compose-inputs {flex-wrap:wrap}
-  .vtc-compose .vtc-compose-inputs>* {flex-basis:160px}
+  .vtc-compose .vtc-compose-inputs>:is(label,input) {flex-basis:160px}
   .vtc-compose :is(th,td) {padding-inline:5px}
   .vtc-compose th:first-child {width:42px}
 }

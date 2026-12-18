@@ -1,3 +1,4 @@
+import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {createSearchMatcher} from '../../vtsuite-library/src/search/matcher.js';
@@ -18,15 +19,19 @@ function groupsOf(rows:SceneRow[]){
 export function SceneSidebar(props:Props){
   const d=useDraft(props), [query,search]=useState('');
   const groups=useMemo(()=>groupsOf(d.rows),[d.rows]);
+  const highlight=useSearchHighlight(query);
   const match=createSearchMatcher(query);
   return <section className="vt-scenes-side">
     <button className="vs-all-protocols" onClick={()=>props.controller.patch({page:'generate',mode:'protocol',protocolTab:'generate'})}>‹ 全部遥控协议</button>
     <header>参数分组 <small>{groups.length}</small></header>
-    {d.rows.length>0 && <input type="search" aria-label="搜索分组" placeholder="搜索分组" value={query} onChange={e=>search(e.target.value)}/>}
+    {d.rows.length>0 && <span className="vs-group-search">
+      <input type="search" aria-label="搜索分组" placeholder="搜索分组" value={query} onChange={e=>search(e.target.value)}/>
+      <ClearSearch value={query} onClear={()=>search('')} />
+    </span>}
     <div>{d.rows.length===0?<p>加载底表后显示分组</p>:[['',d.rows.length] as const,...groups].map(([name,count])=>
       name&&!match([name])?null:<button type="button" disabled={!!d.busy||!!d.preview} key={name} aria-pressed={d.group===name}
         onClick={()=>props.controller.scenes.patch(props.model,{group:name,query:'',cursor:0})}>
-        <span title={name}>{name||'全部分组'}</span><small>{count}</small></button>)}</div>
+        <span title={name}>{name?highlight(name):'全部分组'}</span><small>{count}</small></button>)}</div>
   </section>;
 }
 function Value({r,value,onChange}:{r:SceneRow;value:string;onChange:(v:string)=>void}){
@@ -53,6 +58,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
   useEffect(()=>{run('get');setSaving(false);},[model,d.kind]);
   useEffect(()=>{setSaving(false);},[d.key]);
   const groups=useMemo(()=>groupsOf(d.rows),[d.rows]);
+  const highlight=useSearchHighlight(d.preview?'':d.query);
   const {visible,changed}=useMemo(()=>{
     const match=createSearchMatcher(d.query);
     let changed=0;
@@ -123,6 +129,7 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
           </div>}
           <div className="vs-bar vs-filter">
             <input type="search" aria-label="搜索参数" placeholder="搜索参数、分组、备注" value={d.query} onChange={e=>set({query:e.target.value,cursor:0})}/>
+            <ClearSearch value={d.query} onClear={()=>set({query:'',cursor:0})} />
             {groups.length>1&&<select aria-label="分组" value={d.group} onChange={e=>set({group:e.target.value,cursor:0})}>
               <option value="">全部分组</option>{groups.map(([name])=><option key={name}>{name}</option>)}
             </select>}
@@ -136,11 +143,11 @@ export function ScenePage(props:Props & { testing?:TestBridge }) {
           <tbody>{visible.slice(start,start+PAGE).map(i=>{
             const r=d.rows[i],value=d.edits.get(i)??r.value,diff=value!==r.base;
             return <tr key={i} data-changed={diff}>
-              <td title={'序号 '+r.index+' · 字节位置 '+r.offset+' · '+r.name}>{r.alias||r.name}{r.alias&&r.alias!==r.name&&<small>{r.name}</small>}</td>
-              <td title={r.group}>{r.group}</td><td title={display(r,r.base)}>{display(r,r.base)}</td>
+              <td title={'序号 '+r.index+' · 字节位置 '+r.offset+' · '+r.name}>{highlight(r.alias||r.name)}{r.alias&&r.alias!==r.name&&<small>{highlight(r.name)}</small>}</td>
+              <td title={r.group}>{highlight(r.group)}</td><td title={display(r,r.base)}>{display(r,r.base)}</td>
               <td>{d.preview?<strong>{display(r,value)}</strong>:<div className="vs-value"><Value r={r} value={value} onChange={v=>workspace.edit(model,i,v)}/>
                 <button className="vs-link" title="恢复本项底表值" aria-label={'恢复 '+r.name} disabled={!diff} onClick={()=>workspace.edit(model,i,r.base)}>↶</button></div>}</td>
-              <td>{r.unit}</td><td>{r.type}</td><td title={r.note}>{r.note}</td></tr>;
+              <td>{highlight(r.unit)}</td><td>{highlight(r.type)}</td><td title={r.note}>{highlight(r.note)}</td></tr>;
           })}</tbody></table>:<div className="vs-empty">{d.preview?'与底表一致，将生成完整场景。':'没有匹配的参数'}</div>}
         </div>
         <footer className="vs-bar">

@@ -220,6 +220,30 @@ QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) 
   return drafts;
 }
 
+// Keep the deletion check and expansion in sync, including legacy CALL fields.
+QPair<QString, QJsonValue> callReference(const QJsonObject& step) {
+  const auto payload = step.value("payload").toObject();
+  const auto target = payload.value("specification_id").toString(payload.value("call_specification_id").toString(
+    step.value("target_specification_id").toString()));
+  auto version = payload.value("publication_revision");
+  if (version.isUndefined()) version = payload.value("target_publication_revision");
+  return {target, version};
+}
+
+void ensureDraftUnreferenced(const ResourceScope& scope, const QString& id) {
+  for (const auto& entry : draftFiles(scope)) {
+    if (entry.content.value("specification_id") == id) continue;
+    for (const auto& value : entry.content.value("steps").toArray()) {
+      const auto step = value.toObject();
+      if (step.value("step_kind") != "CALL") continue;
+      const auto [target, version] = callReference(step);
+      // A pinned call resolves a frozen publication, not the draft being removed.
+      require(target != id || version.toInt() > 0, "TEST_SPEC_IN_USE",
+        "细则「" + entry.content.value("name").toString() + "」仍引用该草稿，请先移除引用或改用发布版本。");
+    }
+  }
+}
+
 DraftFile findDraft(const ResourceScope& scope, const QString& id) {
   return draftFiles(scope, checkedId(id)).value(0);
 }
@@ -812,10 +836,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
         step["target_step_id"] = ids.value(target);
       }
       if (kind == "CALL") {
-        const auto target = payload.value("specification_id").toString(payload.value("call_specification_id").toString(
-          step.value("target_specification_id").toString()));
-        auto version = payload.value("publication_revision");
-        if (version.isUndefined()) version = payload.value("target_publication_revision");
+        const auto [target, version] = callReference(step);
         step["step_kind"] = "TEXT";
         step["expanded_call"] = QJsonObject{{"specification_id", target},
           {"publication_revision", version.isUndefined() ? QJsonValue::Null : version}};
@@ -1201,6 +1222,7 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
     auto draft = existing.content;
     versionMatches(draft, expected);
     if (method == "test.spec.delete") {
+      ensureDraftUnreferenced(scope, id);
       require(QFile::remove(existing.path), "TEST_STORAGE_FAILED", "无法删除测试细则草稿。");
       return {{"status", "OK"}, {"deleted", true}};
     }

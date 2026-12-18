@@ -175,7 +175,7 @@ test('Standalone ordinary VTC JSON uses the existing protocol editor without ope
   assert.equal(f.opened.length,0);
 });
 
-test('B command workbook preserves distinct codes with equal bytes and replaces names by snapshot',async t=>{
+test('B command workbook preserves distinct codes with equal bytes and replaces names in the same folder',async t=>{
   const f=await fixture(t), file=path.join(f.root,'发送指令集.xlsx');
   const book=new ExcelJS.Workbook(),sheet=book.addWorksheet('sheet1');
   sheet.addRow(['序号','名称','功能ID（十进制）','功能子ID（十进制）','内容（十六进制）','发送方向','备注']);
@@ -207,12 +207,14 @@ test('B command workbook preserves distinct codes with equal bytes and replaces 
   await book.xlsx.writeFile(file);
   await assert.rejects(run('install',preview.id),/变化/);
   const next=(await run('pick_b')).preview;
-  await run('install',next.id);
-  const changed = (await run('browse',next.id)).items;
+  const updated = await run('install',next.id);
+  assert.equal(updated.loaded.id,preview.id);
+  assert.deepEqual((await run('list')).workbooks,[preview.id]);
+  const changed = (await run('browse',updated.loaded.id)).items;
   assert.equal(changed[0].name,'改名');
   assert.deepEqual(changed.map((x:any)=>x.code), ['BZ3002','BZ3002']);
   assert.notEqual(changed[0].resourceId,changed[1].resourceId);
-  assert.equal((await run('browse',preview.id)).items[0].name,'样例');
+  assert.equal((await run('browse',preview.id)).items[0].name,'改名');
   sheet.getCell('A3').value=7;
   await book.xlsx.writeFile(file);
   await assert.rejects(run('pick_b'),/重复/);
