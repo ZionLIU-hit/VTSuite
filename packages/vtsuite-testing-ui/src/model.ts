@@ -47,6 +47,7 @@ export type Step = Json & {
   step_name: string;
   description?: string;
   require_manual_confirm?: boolean;
+  initial_state?: boolean;
   establishes_anchor?: string;
   target_step_id?: string;
   dispatch?: Dispatch;

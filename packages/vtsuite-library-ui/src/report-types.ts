@@ -16,11 +16,12 @@ export interface ReportItem {
   variables: ReportVariable[]; thresholds?: number[]; violationNs?: string;
   options?: ReportOptions; selected: boolean; plot: boolean;
   png?: string; warning?: string; caption?: string;
+  trigger?: string; initialState?: boolean;
 }
 export interface ReportRun {
   modelId: string; runId: string; name: string; kind: 'testing'|'monitoring'; status: string;
   startedAtUtc?: string; finishedAtUtc?: string; databasePath?: string;
-  version?: string; mode?: string; evidenceSha256?: string; notes?: string;
+  version?: string; mode?: string; evidenceSha256?: string; notes?: string; initialStateSummary?: string;
   commands: {timeNs: string; name: string}[]; items: ReportItem[]; anomalies: string[];
 }
 export interface ReportExport {

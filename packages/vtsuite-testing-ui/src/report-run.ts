@@ -1,7 +1,8 @@
 import type { ReportItem, ReportRun, ReportVariable, ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { monitorReportItems } from '../../vtsuite-monitoring/src/report-items.js';
-import { evidenceIdentity, normalizeHistoryEvidence, statusLabels, type Call, type Expectation } from './model.js';
-import { describeExpectation } from './review-text.js';
+import { evidenceIdentity, normalizeHistoryEvidence, statusLabels, type Call, type Dispatch, type Expectation } from './model.js';
+import { formatDuration } from './duration.js';
+import { describeExpectation, summarizeDispatch } from './review-text.js';
 import { readRunMetaStore } from './run-meta.js';
 
 type Row = Record<string, any>;
@@ -49,6 +50,21 @@ function samples(atoms: Row[], diagnostics: unknown) {
     values: [...values.values()] };
 }
 
+function describeTrigger(dispatch?: Dispatch, branches?: Row[]) {
+  if (branches?.length && (!dispatch || (dispatch.mode ?? 'IMMEDIATE') === 'IMMEDIATE')) return '等待分支条件满足';
+  const summary = summarizeDispatch(dispatch);
+  if (dispatch?.mode !== 'CONDITION') return summary;
+  const criteria = describeExpectation(dispatch.criteria_group);
+  if (!criteria.length) return summary;
+  const anchor = dispatch.anchor ?? 'TEST_STARTED';
+  const delay = dispatch.delay_ms ?? 0;
+  const start = anchor === 'ANCHOR_T0' ? 'T0' : anchor === 'ANCHOR_F0' ? 'F0'
+    : anchor === 'PREVIOUS_STEP' ? '上一步结束' : anchor === 'STEP_STARTED' ? '本步开始' : '测试开始';
+  const prefix = delay ? start + '后 ' + formatDuration(delay) : anchor.startsWith('ANCHOR_') ? start + ' 时刻' : '';
+  const after = dispatch.after_condition_delay_ms ? '再延时 ' + formatDuration(dispatch.after_condition_delay_ms) : '';
+  return [prefix, '条件：' + criteria.join('；'), after].filter(Boolean).join('，');
+}
+
 function stepOutcome(step: Row, stopped: boolean) {
   if (stopped && (step.status === 'NOT_RUN' || step.status === 'STOPPED')) {
     if (['DISPATCH','TRIGGER','WAITING_TRIGGER'].includes(step.phase)) return '等待触发时停止，未进入结果判读';
@@ -92,10 +108,14 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
       : unstarted === 'NOT_RUN' ? '运行结束前未进入该步骤'
       : step.status === 'SKIPPED_BY_FLOW' ? '流程跳转越过该步骤' : '已跳过');
   } else if (!j || !actual.length) actual.push(stepOutcome(step, stopped));
+  const plan = step.stepPlan as (Row & { dispatch?: Dispatch; initial_state?: boolean; branches?: Row[] }) | undefined;
+  const trigger = plan?.dispatch || plan?.branches?.length ? describeTrigger(plan.dispatch, plan.branches) : undefined;
+  const initialState = !!plan?.initial_state;
   const selected = options.include !== false;
   return {id:'step-' + index, name:step.name || step.stepName || '步骤 ' + (index + 1),
     verdict, requirement:requirement.join('，') || (variables.length ? '原档案未保存判据' : '步骤记录'),
     actual:actual.join('，'), variables, options, selected, thresholds:thresholds(atoms),
+    ...(trigger ? {trigger} : {}), ...(initialState ? {initialState:true} : {}),
     ...(raw ? {warning:'原码判据，曲线显示工程值。'} : {}),
     ...(stepTime ? {stepTime:true} : {}),
     startNs:j?.startNs ?? ns(step.startedAtUtc),endNs:j?.endNs ?? ns(step.finishedAtUtc),
@@ -105,7 +125,7 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
 
 /** Read the authoritative section pages. Other sections in the same RPC are only short previews. */
 export async function readReportRun(call: Call, modelId: string, runId: string): Promise<ReportRun> {
-  const first = await call<Row>('test.record.get',{runId,section:'steps',limit:100});
+  const first = await call<Row>('test.record.get',{runId,section:'steps',limit:100,includeStepPlans:true});
   const {summary,run,evidenceSha256} = first;
   if (!summary || summary.runId !== runId || summary.modelId && summary.modelId !== modelId || !evidenceSha256)
     throw new Error('试验档案与当前运行不匹配，无法生成报告。');
@@ -114,7 +134,7 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
     let offset = 0;
     if (section !== 'steps' && first[section]?.length === total && !array(first[section]).some(row => row.detailsDeferred)) return array(first[section]);
     for (;;) {
-      const page = !offset && section === 'steps' ? first : await call<Row>('test.record.get',{runId,section,offset,limit:100});
+      const page = !offset && section === 'steps' ? first : await call<Row>('test.record.get',{runId,section,offset,limit:100,...(section === 'steps' ? {includeStepPlans:true} : {})});
       if (page.evidenceSha256 !== evidenceSha256) throw new Error('归档版本变化，请重新打开报告。');
       items.push(...array(page[section]));
       if (page.nextOffset == null) break;
@@ -140,9 +160,15 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
     const label = kind === 'SPEC_DEFECT' ? '细则误设，已作废' : kind === 'SW_DEFECT' ? '软件缺陷，待回归' : '待查';
     anomalies.push([label,reason].filter(Boolean).join('，'));
   }
+  const calledParents = new Set(steps.map(s => s.stepPlan?.call_step_id).filter(Boolean));
+  const initialSteps = steps.filter(s => s.stepPlan?.initial_state && !(s.stepPlan?.step_id && calledParents.has(s.stepPlan.step_id)));
+  const initialStateSummary = initialSteps.length
+    ? initialSteps.map((s, i) => `${i + 1}. ${s.name || s.stepName || '步骤 ' + (i + 1)}`).join('；')
+    : undefined;
   return {modelId,runId,kind:'testing',name:summary.name || run.name || '测试运行',status:summary.status,
     startedAtUtc:summary.startedAtUtc,finishedAtUtc:summary.finishedAtUtc, databasePath:run.recordingContext?.databasePath,
     version:[summary.publicationRevision != null ? '细则第 ' + summary.publicationRevision + ' 版' : '',meta?.dutVersion && '软件 ' + meta.dutVersion].filter(Boolean).join(' · '),
     mode:summary.mode === 'JUDGE' ? '伴随判读' : summary.mode === 'EXECUTE' ? '主动执行' : summary.mode,
+    ...(initialStateSummary ? {initialStateSummary} : {}),
     evidenceSha256,commands,items,anomalies};
 }

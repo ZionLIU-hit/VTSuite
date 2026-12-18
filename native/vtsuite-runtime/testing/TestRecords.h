@@ -11,6 +11,7 @@ class TestRecords final {
 public:
   QJsonObject archive(const ResourceScope& scope, const QJsonObject& run, const QJsonObject& publication) const;
   QJsonObject acknowledge(const ResourceScope& scope, const QJsonObject& parameters) const;
+  QJsonObject remove(const ResourceScope& scope, const QJsonObject& parameters) const;
   QJsonObject call(const QString& method, const QJsonObject& parameters, const ResourceScope& scope) const;
 };
 }

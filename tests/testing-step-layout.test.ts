@@ -134,3 +134,8 @@ test('offline browser indexes archive-only fields and all packet bindings indepe
   assert.deepEqual(data.rows.filter(row => match(row.fields)).map(row => row.source), ['仪器二']);
   assert.equal(data.rows.find(row => row.id === 'B')?.packet, '状态包');
 });
+
+test('step editor includes a lightweight initial_state checkbox inside advanced options', () => {
+  const html = render({ ...makeStep('COMMAND'), initial_state: true });
+  assert.match(html, /高级设置.*<input type="checkbox"[^>]*checked=""\/>\s*初态.*建立 T0/s);
+});

@@ -2,7 +2,7 @@ import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highligh
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { statusLabels, statusTone, type Call } from './model.js';
-import { readRunMetaStore, readableRunText, type FailureAttributionKind } from './run-meta.js';
+import { deleteRunMeta, readRunMetaStore, readableRunText, type FailureAttributionKind } from './run-meta.js';
 import type { MonitorTarget } from './controller.js';
 
 export type RecordSummary = {
@@ -46,7 +46,9 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
   const [list, setList] = useState<RecordList>({ records: [] });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const busy = exporting || deleting;
   const meta = useMemo(() => readRunMetaStore(modelId).runs, [modelId, refreshTick, revision]);
   useEffect(() => {
     let stale = false;
@@ -105,11 +107,40 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
   }, [active, keyword, error, loading, offset, list.nextOffset, visible.length]);
 
   async function exportSelection() {
-    if (!onReport || exporting || !checked.length) return;
+    if (!onReport || busy || !checked.length) return;
     setExporting(true);
     try { await onReport(checked); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setExporting(false); }
+  }
+  async function deleteSelection(ids: string[]) {
+    if (busy || !ids.length) return;
+    const prompt = ids.length === 1
+      ? '确认删除这条历史记录？删除后将移除对应归档文件且无法恢复。'
+      : `确认删除选中的 ${ids.length} 条历史记录？删除后将移除对应归档文件且无法恢复。`;
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(prompt)) return;
+    setDeleting(true);
+    setError('');
+    try {
+      const response = await call<{ deleted?: string[] }>('test.record.delete', { runIds: ids });
+      const deletedSet = new Set(response.deleted?.length ? response.deleted : ids);
+      deleteRunMeta(modelId, [...deletedSet]);
+      const remaining = records.filter(item => !deletedSet.has(item.runId));
+      setList(prior => ({
+        ...prior,
+        records: remaining,
+        ...(prior.total != null ? { total: Math.max(0, prior.total - deletedSet.size) } : {}),
+      }));
+      setChecked(prior => prior.filter(id => !deletedSet.has(id)));
+      if (deletedSet.has(target.runId)) {
+        if (remaining.length) select(remaining[0].runId, precedingRecord(remaining, 0));
+        else select('', undefined);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDeleting(false);
+    }
   }
   return <section className="vt-record-explorer" aria-label="历史记录" aria-busy={loading}>
     <div className="vt-run-explorer-search">
@@ -128,9 +159,9 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
         const details = [title(item), mode(item), time, result(item), tag, attribute?.reason,
           meta[item.runId]?.dutVersion, item.stepCount && item.stepCount + ' 步'].filter(Boolean).join('　');
         return <div key={item.runId} className={'vt-run-tree-row vt-record-row' + (selected ? ' is-selected' : '')}>
-          {onReport && <input type="checkbox" title="选择此记录生成报告" aria-label={'选择报告 ' + title(item) + ' ' + time}
-            checked={checked.includes(item.runId)} disabled={exporting} onChange={e => setChecked(e.currentTarget.checked
-              ? [...checked, item.runId] : checked.filter(id => id !== item.runId))}/>}
+          <input type="checkbox" title="选择此记录" aria-label={'选择记录 ' + title(item) + ' ' + time}
+            checked={checked.includes(item.runId)} disabled={busy} onChange={e => setChecked(e.currentTarget.checked
+              ? [...checked, item.runId] : checked.filter(id => id !== item.runId))}/>
           <button type="button" title={details} aria-current={selected ? 'true' : undefined}
             onClick={() => select(item.runId, precedingRecord(records, index))}>
             <span className="vt-record-line"><strong>{highlight(title(item))}</strong><b data-tone={statusTone(item.status)}>{highlight(result(item))}</b></span>
@@ -141,6 +172,8 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
               {!!item.abnormalCount && <span className="vt-record-alert">异常 {item.abnormalCount}</span>}
             </small>}
           </button>
+          <button type="button" className="vt-record-delete" title="删除此历史记录" aria-label={'删除记录 ' + title(item) + ' ' + time}
+            disabled={busy} onClick={() => void deleteSelection([item.runId])}>删除</button>
         </div>;
       })}
       {loading ? <p role="status" className="vt-run-explorer-hint">正在读取…</p> :
@@ -150,10 +183,12 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
         }}>
           加载更多（{records.length}{list.total != null ? ' / ' + list.total : ''}）</button>}
     </div>
-    {onReport && checked.length > 0 && <div className="vt-record-report-actions">
-      <button type="button" disabled={exporting} onClick={() => void exportSelection()}>
-        {checked.length > 1 ? '合并报告' : '查看报告'}（{checked.length}）</button>
-      <button type="button" disabled={exporting} onClick={() => setChecked([])}>清空</button>
+    {checked.length > 0 && <div className="vt-record-report-actions">
+      {onReport && <button type="button" disabled={busy} onClick={() => void exportSelection()}>
+        {checked.length > 1 ? '合并报告' : '查看报告'}（{checked.length}）</button>}
+      <button type="button" className="vt-record-batch-delete" disabled={busy} onClick={() => void deleteSelection(checked)}>
+        删除（{checked.length}）</button>
+      <button type="button" disabled={busy} onClick={() => setChecked([])}>清空</button>
     </div>}
   </section>;
 }

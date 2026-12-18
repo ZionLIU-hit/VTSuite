@@ -129,6 +129,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         <summary>高级设置</summary>
         {step.step_kind !== 'TEXT' && <TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/>}
         <div className="vt-test-step-row">
+          <label className="vt-test-check"><input type="checkbox" checked={!!step.initial_state} onChange={event => patch({ initial_state: event.target.checked })}/>初态</label>
           <label className="vt-test-check"><input type="checkbox" checked={step.establishes_anchor === 'T0'} onChange={event => patch({ establishes_anchor: event.target.checked ? 'T0' : '' })}/>建立 T0</label>
           <label className="vt-test-check"><input type="checkbox" checked={!!step.require_manual_confirm} onChange={event => patch({ require_manual_confirm: event.target.checked })}/>执行前人工确认</label>
           {step.step_kind === 'CALL' && <NumberField label="发布版本号（可选）" optional minimum={1} value={step.payload?.publication_revision}

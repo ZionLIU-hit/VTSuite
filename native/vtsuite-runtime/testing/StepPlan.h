@@ -9,7 +9,7 @@ namespace vtsuite {
 inline QJsonObject monitorStepPlan(const QJsonObject& step, const QJsonArray& compiled) {
   QJsonObject result;
   for (const auto* key : {"step_id", "step_kind", "dispatch", "expectation", "description",
-                          "require_manual_confirm", "establishes_anchor", "target_step_id"})
+                          "require_manual_confirm", "initial_state", "call_step_id", "establishes_anchor", "target_step_id"})
     if (step.contains(key)) result[key] = step.value(key);
   const auto payload = step.value("payload").toObject();
   if (!result.contains("target_step_id") && payload.contains("target_step_id"))

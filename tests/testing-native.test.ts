@@ -83,6 +83,14 @@ test('one immutable publication drives authorized loopback execution and three p
     assert.equal(datagrams.length, 1, 'passive judges must never emit a datagram');
     assert.equal(datagrams[0].toString('hex').toUpperCase(), publication.frozen_steps[0].compiled_commands[0].wire_hex);
     assert.equal((await invoke('test.record.get', { runId: active.runId })).status, 'OK');
+    const beforeDelete = (await invoke('test.record.list', { limit: 20 })).records as Array<{ runId: string }>;
+    assert.equal(beforeDelete.length, 4);
+    const delSingle = await invoke('test.record.delete', { runId: passives[0] });
+    assert.deepEqual(delSingle.deleted, [passives[0]]);
+    const delBatch = await invoke('test.record.delete', { runIds: passives.slice(1) });
+    assert.deepEqual(delBatch.deleted, passives.slice(1));
+    const afterDelete = (await invoke('test.record.list', { limit: 20 })).records as Array<{ runId: string }>;
+    assert.deepEqual(afterDelete.map(r => r.runId), [active.runId]);
   } finally {
     try { socket.close(); } catch { /* Binding may have failed. */ }
     await f.dispose();

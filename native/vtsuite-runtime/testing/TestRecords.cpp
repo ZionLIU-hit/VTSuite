@@ -492,6 +492,49 @@ QJsonObject TestRecords::acknowledge(const ResourceScope& scope, const QJsonObje
   return body;
 }
 
+QJsonObject TestRecords::remove(const ResourceScope& scope, const QJsonObject& parameters) const {
+  require(scope.actor.value("kind") == "ui", "OPERATOR_REQUIRED", "删除历史记录须由工作台操作员确认。");
+  QStringList ids;
+  QSet<QString> seen;
+  const auto incoming = parameters.value("runIds").toArray();
+  if (!incoming.isEmpty()) {
+    for (const auto& entry : incoming) {
+      const auto id = checkedRunId(entry.toString());
+      if (!seen.contains(id)) { seen.insert(id); ids.append(id); }
+    }
+  } else if (parameters.contains("runId")) {
+    const auto id = checkedRunId(parameters.value("runId").toString());
+    seen.insert(id);
+    ids.append(id);
+  }
+  require(!ids.isEmpty() && ids.size() <= 100, "INVALID_ARGUMENT", "请选择 1 至 100 条需删除的历史记录。");
+  const auto directory = recordDirectory(scope, "records", false);
+  if (directory.isEmpty()) return {{"deleted", QJsonArray{}}};
+  QLockFile lock(QDir(directory).filePath(".write.lock"));
+  lockRecords(lock);
+  QJsonArray deleted;
+  for (const auto& runId : ids) {
+    RequestGuard::checkpoint();
+    const auto path = recordPath(directory, runId);
+    const QFileInfo fileInfo(path);
+    if (fileInfo.exists()) {
+      require(fileInfo.isFile() && !fileInfo.isSymLink() && !fileInfo.isJunction(),
+              "OUTSIDE_REGISTERED_SCOPE", "测试档案文件不能是链接。");
+      require(QFile::remove(path), "TEST_RECORD_DELETE_FAILED", "无法删除测试档案文件。");
+      deleted.append(runId);
+    }
+    const auto ackPath = QDir(directory).filePath("ack-" + runId);
+    const QFileInfo ackInfo(ackPath);
+    if (ackInfo.exists()) {
+      require(ackInfo.isDir() && !ackInfo.isSymLink() && !ackInfo.isJunction(),
+              "OUTSIDE_REGISTERED_SCOPE", "异常解除目录不能是链接。");
+      QDir ackDir(ackPath);
+      require(ackDir.removeRecursively(), "TEST_RECORD_DELETE_FAILED", "无法清理异常解除记录。");
+    }
+  }
+  return {{"deleted", deleted}};
+}
+
 QJsonObject TestRecords::call(const QString& method, const QJsonObject& parameters, const ResourceScope& scope) const {
   const auto ok = [](QJsonObject result) {
     result["status"] = "OK";
@@ -500,6 +543,7 @@ QJsonObject TestRecords::call(const QString& method, const QJsonObject& paramete
   if (method == "test.record.list") return ok(listRecords(scope, parameters));
   if (method == "test.record.exportChunk") return ok(exportChunk(scope, parameters));
   if (method == "test.record.ackAbnormal") return ok(acknowledge(scope, parameters));
+  if (method == "test.record.delete") return ok(remove(scope, parameters));
   require(method == "test.record.get" || method == "test.record.exportCsv" || method == "test.record.exportXlsx"
           || method == "test.record.exportDocx", "METHOD_NOT_FOUND", "未知测试档案操作。");
   const auto runId = checkedRunId(parameters.value("runId").toString());

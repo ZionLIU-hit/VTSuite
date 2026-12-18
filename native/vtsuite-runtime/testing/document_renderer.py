@@ -411,38 +411,68 @@ def preserve_original(original, rendered, destination):
 
 
 def render_report(report, inputs, destination):
+    from collections import Counter
     from datetime import datetime, timezone, timedelta
     from docx import Document
+    from docx.enum.section import WD_ORIENT
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt, RGBColor
 
     runs = report["runs"]
     appending = bool(report.get("append"))
+    labels = REPORT_VERDICTS
     original = destination.with_name("original.docx")
     if appending:
         check_package(original)
     doc = Document(str(original) if appending else None)
     section = doc.sections[-1]
     title = report.get("title") or (runs[0]["name"] if len(runs) == 1 else "多工况测试报告")
-    navy, blue, gray = "193652", "1F5F82", "4B6275"
-    labels = REPORT_VERDICTS
-    colors = {"通过": "116950", "失败": "AE2828", "未完成": "915F0B"}
+
+    def apply_fonts(run, size=10.0, color="000000", bold=False):
+        run.bold = bold
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(size)
+        run.font.color.rgb = RGBColor.from_string(color)
+        r_pr = run._element.get_or_add_rPr()
+        r_fonts = r_pr.get_or_add_rFonts()
+        r_fonts.set(qn("w:ascii"), "Times New Roman")
+        r_fonts.set(qn("w:hAnsi"), "Times New Roman")
+        r_fonts.set(qn("w:cs"), "Times New Roman")
+        r_fonts.set(qn("w:eastAsia"), "宋体")
+
     if not appending:
         doc.core_properties.title = plain_xml(title)[:255]
-        section.page_width, section.page_height = Cm(21), Cm(29.7)
-        section.top_margin, section.bottom_margin = Cm(2), Cm(1.9)
-        section.left_margin = section.right_margin = Cm(2)
+        section.orientation = WD_ORIENT.LANDSCAPE
+        section.page_width, section.page_height = Cm(29.7), Cm(21.0)
+        section.top_margin, section.bottom_margin = Cm(1.8), Cm(1.8)
+        section.left_margin = section.right_margin = Cm(1.8)
+        normal = doc.styles["Normal"]
+        normal.font.name = "Times New Roman"
+        normal.font.size = Pt(10.5)
+        normal.font.color.rgb = RGBColor.from_string("000000")
+        n_fonts = normal.element.get_or_add_rPr().get_or_add_rFonts()
+        n_fonts.set(qn("w:ascii"), "Times New Roman")
+        n_fonts.set(qn("w:hAnsi"), "Times New Roman")
+        n_fonts.set(qn("w:cs"), "Times New Roman")
+        n_fonts.set(qn("w:eastAsia"), "宋体")
         head = section.header.paragraphs[0]
-        head.text = "VTSuite    /    测试报告"
+        head.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        apply_fonts(head.add_run("VTSuite  /  测试报告"), 9, "595959")
         footer = section.footer.paragraphs[0]
-        footer.alignment = 2
-        footer.add_run("第 ")
+        footer.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        apply_fonts(footer.add_run("第 "), 9, "595959")
         field = OxmlElement("w:fldSimple")
         field.set(qn("w:instr"), "PAGE")
         footer._p.append(field)
-        footer.add_run(" 页")
-    width = (section.page_width or Cm(21)) - (section.left_margin or Cm(2)) - (section.right_margin or Cm(2))
+        apply_fonts(footer.add_run(" 页"), 9, "595959")
+
+    content_width = (section.page_width or Cm(29.7)) - (section.left_margin or Cm(1.8)) - (section.right_margin or Cm(1.8))
+    page_height = section.page_height or Cm(21.0)
+    top_margin = section.top_margin or Cm(1.8)
+    bottom_margin = section.bottom_margin or Cm(1.8)
 
     def stamp(value):
         if not value:
@@ -455,105 +485,278 @@ def render_report(report, inputs, destination):
         except ValueError:
             return value
 
-    def style(run, size, color, bold):
-        run.bold = bold
-        run.font.name = "Calibri"
-        run.font.size = Pt(size)
-        run.font.color.rgb = RGBColor.from_string(color)
-        run._element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "微软雅黑")
+    def period_text(run):
+        start = stamp(run.get("startedAtUtc"))
+        end = stamp(run.get("finishedAtUtc"))
+        if start == "—" and end == "—":
+            return "—"
+        if end == "—":
+            return start
+        if start == "—":
+            return end
+        if start[:10] == end[:10]:
+            return f"{start} 至 {end[11:]}"
+        return f"{start} 至 {end}"
 
-    def line(value, size=10.5, color=navy, bold=False, new_page=False, keep=False):
+    def add_line(value, size=10.5, color="000000", bold=False, new_page=False, keep=False, align=None, after=4, before=0):
         p = doc.add_paragraph()
         fmt = p.paragraph_format
         fmt.page_break_before = new_page
         fmt.keep_with_next = keep
-        fmt.space_after = Pt(5)
-        fmt.space_before = Pt(9 if bold else 0)
+        fmt.space_before = Pt(before)
+        fmt.space_after = Pt(after)
         fmt.line_spacing = 1.2
-        style(p.add_run(plain_xml(value)), size, color, bold)
+        if align is not None:
+            p.alignment = align
+        apply_fonts(p.add_run(plain_xml(value)), size, color, bold)
         return p
 
-    def table(headers, rows, widths):
-        t = doc.add_table(rows=1, cols=len(headers))
-        t.autofit = False
-        for col, weight in zip(t.columns, widths, strict=True):
-            col.width = round(width * weight / sum(widths))
-        for index, row in enumerate([headers, *rows]):
-            current = t.add_row() if index else t.rows[0]
-            if not index:
-                current._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-            current._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
-            for cell, column, value in zip(current.cells, t.columns, row, strict=True):
-                cell.width = column.width
-                shade = OxmlElement("w:shd")
-                shade.set(qn("w:fill"), navy if not index else ("EDF3F8" if index % 2 else "F9FBFD"))
-                cell._tc.get_or_add_tcPr().append(shade)
-                p = cell.paragraphs[0]
-                fmt = p.paragraph_format
-                fmt.space_before = fmt.space_after = Pt(4)
-                fmt.line_spacing = 1.1
-                value = plain_xml(value)
-                style(p.add_run(value), 9.5, colors.get(value, navy) if index else "FFFFFF",
-                      not index or value in colors)
-        return t
+    def configure_table(tbl, col_twips):
+        tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tbl.autofit = False
+        tbl_pr = tbl._tbl.tblPr
+        tbl_w = tbl_pr.find(qn("w:tblW"))
+        if tbl_w is None:
+            tbl_w = OxmlElement("w:tblW")
+            tbl_pr.append(tbl_w)
+        tbl_w.set(qn("w:w"), str(sum(col_twips)))
+        tbl_w.set(qn("w:type"), "dxa")
+        layout = tbl_pr.find(qn("w:tblLayout"))
+        if layout is None:
+            layout = OxmlElement("w:tblLayout")
+            tbl_pr.append(layout)
+        layout.set(qn("w:type"), "fixed")
 
-    line(title, 19, navy, True, appending, True)
-    line(f'型号 {runs[0]["modelId"]}    ·    {len(runs)} 次运行    ·    北京时间', 10, gray)
-    if report.get("notes"):
-        line(report["notes"])
-    line("判读汇总", 13, blue, True, keep=True)
-    summary = [(r["name"], *result_counts(r["items"])) for r in runs]
-    if len(runs) > 1:
-        summary.append(("合计", *result_counts([i for r in runs for i in r["items"]])))
-    table(("运行", *REPORT_VERDICTS.values(), "通过率"), summary, [20, 8, 8, 10, 10, 10, 10, 8, 16])
-    line("汇总统计全部条目。通过率仅计入已有通过或失败结论的判读项。", 9, gray)
+        borders = tbl_pr.find(qn("w:tblBorders"))
+        if borders is not None:
+            tbl_pr.remove(borders)
+        borders = OxmlElement("w:tblBorders")
+        for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            el = OxmlElement(f"w:{side}")
+            el.set(qn("w:val"), "single")
+            el.set(qn("w:sz"), "4")
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), "000000")
+            borders.append(el)
+        tbl_pr.append(borders)
+
+        mar = tbl_pr.find(qn("w:tblCellMar"))
+        if mar is not None:
+            tbl_pr.remove(mar)
+        mar = OxmlElement("w:tblCellMar")
+        for side, val in (("top", "80"), ("bottom", "80"), ("left", "110"), ("right", "110")):
+            el = OxmlElement(f"w:{side}")
+            el.set(qn("w:w"), val)
+            el.set(qn("w:type"), "dxa")
+            mar.append(el)
+        tbl_pr.append(mar)
+
+        grid = tbl._tbl.tblGrid
+        for child in list(grid):
+            grid.remove(child)
+        for w in col_twips:
+            col = OxmlElement("w:gridCol")
+            col.set(qn("w:w"), str(w))
+            grid.append(col)
+
+    def prepare_cell(row, start, end, col_twips, shade=None, cant_split=True):
+        if cant_split:
+            tr_pr = row._tr.get_or_add_trPr()
+            if tr_pr.find(qn("w:cantSplit")) is None:
+                tr_pr.append(OxmlElement("w:cantSplit"))
+        cell = row.cells[start]
+        if end > start:
+            cell.merge(row.cells[end])
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
+        tc_pr = cell._tc.get_or_add_tcPr()
+        tc_w = tc_pr.find(qn("w:tcW"))
+        if tc_w is None:
+            tc_w = OxmlElement("w:tcW")
+            tc_pr.append(tc_w)
+        tc_w.set(qn("w:w"), str(sum(col_twips[start:end + 1])))
+        tc_w.set(qn("w:type"), "dxa")
+        if shade:
+            shd = tc_pr.find(qn("w:shd"))
+            if shd is None:
+                shd = OxmlElement("w:shd")
+                tc_pr.append(shd)
+            shd.set(qn("w:val"), "clear")
+            shd.set(qn("w:color"), "auto")
+            shd.set(qn("w:fill"), shade)
+        return cell
+
+    def write_cell(cell, segments, align=WD_ALIGN_PARAGRAPH.LEFT, size=9.5, default_color="000000", bold=False):
+        p = cell.paragraphs[0]
+        p.text = ""
+        for idx, line_parts in enumerate(segments):
+            target = p if idx == 0 else cell.add_paragraph()
+            target.alignment = align
+            fmt = target.paragraph_format
+            fmt.space_before = Pt(1 if idx else 0)
+            fmt.space_after = Pt(1 if idx + 1 < len(segments) else 0)
+            fmt.line_spacing = 1.15
+            if isinstance(line_parts, str):
+                apply_fonts(target.add_run(plain_xml(line_parts)), size, default_color, bold)
+            else:
+                for text_val, part_size, part_color, part_bold in line_parts:
+                    apply_fonts(target.add_run(plain_xml(text_val)), part_size, part_color, part_bold)
+
+    verdict_display = {
+        "PASS": ("正常", "116950", True),
+        "FAIL": ("异常", "AE2828", True),
+        "INCOMPLETE": ("未完成", "915F0B", True),
+        "NOT_RUN": ("未执行", "4B6275", False),
+        "SKIPPED_BY_SELECTION": ("未选择", "4B6275", False),
+        "SKIPPED": ("已跳过", "4B6275", False),
+        "INFO": ("正常", "116950", True),
+    }
+
+    total_twips = round(content_width / 635)
+    weights = (6, 8, 8, 16, 6, 6, 18, 14, 18)
+    col_twips = [round(total_twips * w / 100) for w in weights]
+    col_twips[-1] += total_twips - sum(col_twips)
+
     for chapter, run in enumerate(runs, 1):
-        title = f'{chapter}    {run["name"]}' if len(runs) > 1 else "运行信息"
-        line(title, 15, navy, True, new_page=chapter > 1, keep=True)
-        mode = {"EXECUTE": "主动执行", "JUDGE": "伴随判读"}.get(run.get("mode"), run.get("mode") or ("独立监视" if run["kind"] == "monitoring" else "测试细则"))
-        line(f'{mode}    ·    {run["status"]}    ·    {stamp(run.get("startedAtUtc"))} 至 {stamp(run.get("finishedAtUtc"))}')
-        line(f'运行编号    {run["runId"]}' + (f'    ·    版本 {run["version"]}' if run.get("version") else ""), 9.5, gray)
-        line("数据记录    " + (run.get("databasePath") or "未关联数据库"), 9.5, gray)
-        if run.get("evidenceSha256"):
-            line("证据 SHA-256    " + run["evidenceSha256"], 8, gray)
-        if run.get("notes"):
-            line(run["notes"])
-        items = [item for item in run["items"] if item["selected"]]
-        if items:
-            line("判读明细", 13, blue, True, keep=True)
-            rows = []
-            for item in items:
-                result = item["actual"]
+        heading = f'{chapter}.  {run["name"]}' if len(runs) > 1 else run["name"]
+        add_line(heading, size=14, color="000000", bold=True, new_page=(chapter > 1 or appending), keep=True, before=2, after=4)
+        if chapter == 1 and report.get("notes"):
+            add_line(report["notes"], size=10, color="333333", keep=True, after=4)
+
+        selected_items = [item for item in run["items"] if item["selected"]]
+        detail_items = [
+            item for item in selected_items
+            if not item.get("initialState") or item.get("verdict") == "FAIL" or item.get("png")
+        ]
+        if not detail_items and selected_items:
+            detail_items = selected_items
+
+        # 5 header rows + detail rows (at least 1) + 3 footer rows
+        body_count = max(len(detail_items), 1)
+        tbl = doc.add_table(rows=5 + body_count + 3, cols=9)
+        configure_table(tbl, col_twips)
+
+        # Row 0: Table title
+        write_cell(prepare_cell(tbl.rows[0], 0, 8, col_twips), ["测试用例执行结果记录表"], WD_ALIGN_PARAGRAPH.CENTER, 11, "000000", True)
+
+        # Row 1: Case ID / Software version / Test platform (intentionally left blank per template)
+        write_cell(prepare_cell(tbl.rows[1], 0, 1, col_twips, "D9D9D9"), ["用例编号"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[1], 2, 3, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 10)
+        write_cell(prepare_cell(tbl.rows[1], 4, 5, col_twips, "D9D9D9"), ["应用软件版本"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[1], 6, 6, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 10)
+        write_cell(prepare_cell(tbl.rows[1], 7, 7, col_twips, "D9D9D9"), ["测试平台"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[1], 8, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 10)
+
+        # Row 2: Tested function (intentionally left blank)
+        write_cell(prepare_cell(tbl.rows[2], 0, 1, col_twips, "D9D9D9"), ["被测功能"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[2], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 10)
+
+        # Row 3: Initial state summary (auto-aggregated from initial-state steps)
+        write_cell(prepare_cell(tbl.rows[3], 0, 1, col_twips, "D9D9D9"), ["设置初始状态"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[3], 2, 8, col_twips), [run.get("initialStateSummary") or ""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+
+        # Row 4: Step table column headers
+        tbl.rows[4]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+        for start, end, label in ((0, 0, "序号"), (1, 2, "触发条件"), (3, 4, "测试步骤"), (5, 7, "测试结果"), (8, 8, "测试结果说明")):
+            write_cell(prepare_cell(tbl.rows[4], start, end, col_twips, "D9D9D9"), [label], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+
+        # Detail rows
+        if detail_items:
+            for idx, item in enumerate(detail_items):
+                row = tbl.rows[5 + idx]
+                write_cell(prepare_cell(row, 0, 0, col_twips), [str(idx + 1)], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
+                write_cell(prepare_cell(row, 1, 2, col_twips), [item.get("trigger") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                write_cell(prepare_cell(row, 3, 4, col_twips), [item["name"]], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+
+                actual_text = item.get("actual") or "—"
+                if item.get("png"):
+                    actual_text += f'（曲线见图 {item["png"]}）'
+                result_lines = []
+                if item.get("requirement"):
+                    result_lines.append([("预期：", 9.5, "193652", True), (item["requirement"], 9.5, "000000", False)])
+                result_lines.append([("实测：", 9.5, "193652", True), (actual_text, 9.5, "000000", False)])
+                write_cell(prepare_cell(row, 5, 7, col_twips), result_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+
+                status_text, status_color, status_bold = verdict_display.get(
+                    item["verdict"], (labels.get(item["verdict"], str(item["verdict"])), "000000", False)
+                )
+                note_parts = []
                 if item.get("warning"):
-                    result += "\n数据提示  " + item["warning"]
+                    note_parts.append(item["warning"])
                 if item.get("caption") and not item.get("png"):
-                    result += "\n" + item["caption"]
-                rows.append((item["name"], item["requirement"], result, labels[item["verdict"]],
-                             f'图 {item["png"]}' if item.get("png") else ""))
-            table(("判读项", "判读要求", "实测结果", "结论", "关联图"), rows, [21, 28, 30, 11, 10])
+                    note_parts.append(item["caption"])
+                status_lines = [[(status_text, 9.5, status_color, status_bold)]]
+                for extra in note_parts:
+                    status_lines.append([(extra, 9.0, "4B6275", False)])
+                status_align = WD_ALIGN_PARAGRAPH.LEFT if note_parts else WD_ALIGN_PARAGRAPH.CENTER
+                write_cell(prepare_cell(row, 8, 8, col_twips), status_lines, status_align, 9.5)
+        else:
+            row = tbl.rows[5]
+            write_cell(prepare_cell(row, 0, 0, col_twips), ["—"], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
+            write_cell(prepare_cell(row, 1, 2, col_twips), ["—"], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
+            write_cell(prepare_cell(row, 3, 4, col_twips), ["无明细记录"], WD_ALIGN_PARAGRAPH.LEFT, 9.5, "4B6275")
+            write_cell(prepare_cell(row, 5, 7, col_twips), ["—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+            write_cell(prepare_cell(row, 8, 8, col_twips), ["—"], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
+
+        # Footer rows: 测试结论, 测试日期, 测试人员
+        counts = Counter(item["verdict"] for item in run["items"])
+        pass_count, fail_count, incomplete_count = counts["PASS"], counts["FAIL"], counts["INCOMPLETE"]
+        eval_total = pass_count + fail_count
+        pass_rate = f"{pass_count / eval_total:.2%}" if eval_total else "—"
+        if fail_count > 0 or run.get("anomalies"):
+            conclusion = f"异常（通过 {pass_count}/{eval_total} 项，失败 {fail_count} 项，通过率 {pass_rate}）" if eval_total else "异常"
+            conclusion_color, conclusion_bold = "AE2828", True
+        elif incomplete_count > 0 or run.get("status") in ("STOPPED", "ABORTED", "ERROR"):
+            conclusion = (f"未完成（通过 {pass_count}/{eval_total} 项，未完成 {incomplete_count} 项，通过率 {pass_rate}）"
+                          if eval_total else f"未完成（未完成 {incomplete_count} 项）")
+            conclusion_color, conclusion_bold = "915F0B", True
+        elif eval_total > 0:
+            conclusion = f"正常（通过 {pass_count}/{eval_total} 项，通过率 {pass_rate}）"
+            conclusion_color, conclusion_bold = "116950", True
+        else:
+            conclusion = f'正常（共 {len(run["items"])} 项记录）' if run["items"] else "正常"
+            conclusion_color, conclusion_bold = "116950", True
+
+        conclusion_lines = [[(conclusion, 9.5, conclusion_color, conclusion_bold)]]
         if run.get("anomalies"):
-            line("异常及处置", 13, blue, True, keep=True)
-            for note in run["anomalies"]:
-                line(note, 10, "903636")
-        for item in items:
-            if not item.get("png"):
-                continue
+            conclusion_lines.append([("异常说明：" + "；".join(run["anomalies"]), 9.0, "903636", False)])
+        if run.get("notes"):
+            conclusion_lines.append([("备注：" + run["notes"], 9.0, "4B6275", False)])
+
+        footer_base = 5 + body_count
+        write_cell(prepare_cell(tbl.rows[footer_base], 0, 1, col_twips, "D9D9D9"), ["测试结论"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[footer_base], 2, 8, col_twips), conclusion_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+
+        write_cell(prepare_cell(tbl.rows[footer_base + 1], 0, 1, col_twips, "D9D9D9"), ["测试日期"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[footer_base + 1], 2, 8, col_twips), [period_text(run)], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+
+        write_cell(prepare_cell(tbl.rows[footer_base + 2], 0, 1, col_twips, "D9D9D9"), ["测试人员"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
+        write_cell(prepare_cell(tbl.rows[footer_base + 2], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+
+        # Option A: full-width telemetry plots immediately below the table
+        plotted = [item for item in selected_items if item.get("png")]
+        if plotted:
+            add_line("附图（遥测实测曲线）", size=11.5, color="000000", bold=True, keep=True, before=8, after=4)
+        for item in plotted:
             index = int(item["png"])
             image = inputs / f"{index}.png"
             with image.open("rb") as stream:
                 if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise ValueError("曲线图像格式无效。")
             label = (item.get("options") or {}).get("title") or item["name"]
-            line(f'图 {index}    {label}', 12, blue, True, keep=True)
+            add_line(f"图 {index}  {label}", size=10.5, color="000000", bold=True, keep=True, align=WD_ALIGN_PARAGRAPH.CENTER, before=4, after=3)
             p = doc.add_paragraph()
             p.paragraph_format.keep_with_next = True
-            p.alignment = 1
-            shape = p.add_run().add_picture(str(image), width=width)
-            max_height = (section.page_height or Cm(29.7)) - (section.top_margin or Cm(2)) - (section.bottom_margin or Cm(2)) - Cm(3)
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(3)
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            shape = p.add_run().add_picture(str(image), width=content_width)
+            max_height = page_height - top_margin - bottom_margin - Cm(2.8)
             if 0 < max_height < shape.height:
                 shape.width = round(shape.width * max_height / shape.height)
                 shape.height = max_height
-            line(item.get("caption") or f'{item["requirement"]}    ·    {item["actual"]}    ·    {labels[item["verdict"]]}', 9.5, gray)
+            caption = item.get("caption") or f'{item["requirement"]} · {item["actual"]} · {verdict_display.get(item["verdict"], (labels.get(item["verdict"], ""),))[0]}'
+            add_line(caption, size=9.5, color="4B6275", align=WD_ALIGN_PARAGRAPH.CENTER, after=6)
+
     if appending:
         rendered = destination.with_name("appended.docx")
         doc.save(str(rendered))

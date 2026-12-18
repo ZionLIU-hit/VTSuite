@@ -192,10 +192,20 @@
 .vt-record-row input[type=checkbox] {
   flex: none; margin: 9px 6px 0 0; accent-color: var(--vt-test-accent); cursor: pointer;
 }
-.vt-record-row > button {
+.vt-record-row > button:not(.vt-record-delete) {
   flex: 1; min-width: 0; padding: 6px 0; border: 0; background: transparent;
   font: inherit; color: inherit; text-align: left; cursor: pointer;
 }
+.vt-record-delete {
+  flex: none; margin: 5px 0 0 4px; padding: 2px 6px; border: 1px solid transparent;
+  border-radius: 4px; background: transparent; color: var(--vt-test-muted);
+  font: inherit; font-size: 12px; cursor: pointer; opacity: 0;
+}
+.vt-record-row:hover .vt-record-delete,
+.vt-record-row:focus-within .vt-record-delete,
+.vt-record-delete:focus-visible { opacity: 1; }
+.vt-record-delete:hover { color: var(--vt-test-bad); border-color: var(--vt-test-line); }
+.vt-record-batch-delete:hover { color: var(--vt-test-bad); border-color: var(--vt-test-bad); }
 .vt-record-row + .vt-record-row:not(.is-selected) { border-top: 1px solid var(--vt-test-line); }
 .vt-record-line { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
 .vt-record-line strong {

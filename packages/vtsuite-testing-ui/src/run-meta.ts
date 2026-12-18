@@ -79,6 +79,23 @@ export function clearRunAttribution(modelId: string, runId: string): ModelRunMet
   return nextStore;
 }
 
+export function deleteRunMeta(modelId: string, runIds: string[]): ModelRunMetaStore {
+  const store = readRunMetaStore(modelId);
+  if (!runIds.length) return store;
+  const nextRuns = { ...store.runs };
+  let changed = false;
+  for (const id of runIds) {
+    if (Object.hasOwn(nextRuns, id)) {
+      delete nextRuns[id];
+      changed = true;
+    }
+  }
+  if (!changed) return store;
+  const nextStore: ModelRunMetaStore = { ...store, runs: nextRuns };
+  writeRunMetaStore(modelId, nextStore);
+  return nextStore;
+}
+
 export function failedStepIdsOf(steps: RunStep[] = []): string[] {
   // A stop before the trigger is not a failed check. Keep the original execution order.
   return [...new Set(steps.filter(step => FAIL_SET.has(step.status)).map(step => step.stepId))];

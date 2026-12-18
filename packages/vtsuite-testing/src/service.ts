@@ -22,7 +22,7 @@ const uiMethods = new Set([
   'test.execute.reviewGrant', 'test.execute.pause', 'test.execute.resume', 'test.execute.stop',
   'test.judge.start', 'test.judge.stop', 'test.judge.list', 'test.judge.state',
   'test.run.snapshot', 'test.run.ackAbnormal',
-  'test.record.list', 'test.record.get', 'test.record.ackAbnormal',
+  'test.record.list', 'test.record.get', 'test.record.ackAbnormal', 'test.record.delete',
   'test.record.exportCsv', 'test.record.exportXlsx', 'test.record.exportDocx', 'test.record.exportChunk',
   'test.report.locations', 'test.report.begin', 'test.report.chunk', 'test.report.finish', 'test.report.cancel',
 ]);

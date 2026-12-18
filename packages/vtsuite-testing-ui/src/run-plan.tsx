@@ -49,7 +49,7 @@ export function PlanRules({ plan, target, selected }: { plan: Plan; target?: Run
   const conditional = dispatch?.mode === 'CONDITION' || !!describeExpectation(dispatch?.criteria_group).length || !!branches.length;
   const timing = summarizeDispatch(dispatch);
   const trigger = branches.length && timing === '立即执行' ? '等待唯一分支满足' : timing;
-  const flags = [plan.require_manual_confirm && '人工确认', plan.establishes_anchor && '建立 ' + plan.establishes_anchor,
+  const flags = [plan.initial_state && '初态', plan.require_manual_confirm && '人工确认', plan.establishes_anchor && '建立 ' + plan.establishes_anchor,
     plan.target_step_id && ('跳转至 ' + (target?.name || '目标步骤'))].filter(Boolean);
   return <div className="vt-run-plan" aria-label="固化步骤设定">
     <Rule label="步骤触发" group={dispatch?.criteria_group}
