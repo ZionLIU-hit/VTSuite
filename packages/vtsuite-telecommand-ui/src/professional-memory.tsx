@@ -1,7 +1,7 @@
 import { TableHead } from './catalog-head.js';
 import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
-import { ResourceButton } from './shared-controls.js';
+import { ResourceButton, useCurrentFirmware } from './shared-controls.js';
 import type { TcResult } from './remote.js';
 import { ZlqHeaderInput } from './zlq-header-input.js';
 import { cellClipboardValue, nativePreviewSendability, packetRoleLabel } from './workspace-actions.js';
@@ -248,7 +248,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     return () => { clearTimeout(timer); abort.abort(); previewSerial.current++; };
   }, [activeDraftKey, draft.operations, draft.headerEdits, previewDisabled, state.communicationRevision, state.firmwareParseRevision, retry]);
   const artifactIds: string[] = (draft.result?.artifacts ?? []).map((file: any) => String(file.resourceId ?? ''));
-  const firmwareName = state.firmwareInfo?.firmware?.file_name ?? state.firmwareInfo?.firmware?.firmware_name ?? state.firmwareInfo?.firmware?.name;
+  const activeFirmware = useCurrentFirmware(controller, state);
   const firmware = state.firmwareInfo?.firmware ?? {};
   const firmwareArchitecture = firmware.architecture || '架构未知';
   const firmwareEndianness = firmware.endianness === 'big' ? '大端' : firmware.endianness === 'little' ? '小端' : '字节序未知';
@@ -302,7 +302,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
         onKeyDown={event => { if (event.key === 'Enter' && !composing) setSearchRevision(x => x + 1); }}/>
       <div className="vtc-mem-source">
         <ResourceButton controller={controller} resourceType="firmware" action="open">
-          <span title={firmwareName}>{firmwareName ?? '选择固件…'}</span><span aria-hidden>▾</span>
+          <span className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title}>{activeFirmware?.name ?? '选择固件…'}</span><span aria-hidden>▾</span>
         </ResourceButton>
         <button disabled={!state.firmwareId} onClick={() => setDetails(!details)} aria-expanded={details}>详情</button>
       </div>
@@ -316,7 +316,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
       </fieldset>}
     </header>
     {details && <div className="vtc-mem-details">
-      <strong>{firmwareName}</strong>
+      <strong className="vtc-active-firmware" title={activeFirmware?.title}>{activeFirmware?.name}</strong>
       <span>{firmwareArchitecture} · {firmwareEndianness} · {firmwareParseLabel[firmwareParseState] ?? firmwareParseState} · {firmwareSymbolCount} 个符号</span>
       <button disabled={!state.firmwareId || !!state.busy} onClick={() => void controller.selectFirmware(state.firmwareId, true, null, state.modelId)}>重新解析</button>
       <span>版本 {firmware.firmware_version || '—'} · {firmware.file_size ?? '—'} 字节 · Build ID {firmware.build_id || '—'}</span>

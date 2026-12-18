@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { currentFirmware, firmwareLabel } from '../packages/vtsuite-telecommand-ui/src/firmware-label.js';
+import { uiResourceId } from '../packages/vtsuite-library-ui/src/remote.js';
 import { TelecommandController } from '../packages/vtsuite-telecommand-ui/src/controller.js';
 
 test('firmware reparse calls Native with forceReparse and advances the workspace invalidation revision', async () => {
@@ -29,4 +31,17 @@ test('firmware reparse calls Native with forceReparse and advances the workspace
     if (originalWindow === undefined) delete (globalThis as any).window;
     else (globalThis as any).window = originalWindow;
   }
+});
+
+test('firmware label uses the current model registration even for identical a.out filenames', () => {
+  const source = { id: 's', sourceId: 's', modelId: 'A', type: 'file' as const, displayName: '飞控 03 版', absolutePath: 'D:\\flight\\03\\a.out' };
+  const state = { modelId: 'A', firmwareId: uiResourceId('s'), firmwareInfo: { status: 'OK', firmware: { file_name: 'a.out', original_file_path: '/old/a.out' } } };
+  const sources = [{ ...source, modelId: 'B', displayName: '其他型号' }, { ...source, id: 's2', sourceId: 's2', displayName: '备机' }, source];
+  assert.deepEqual(currentFirmware(sources, state), { name: '飞控 03 版', title: '飞控 03 版\nD:\\flight\\03\\a.out' });
+  assert.equal(currentFirmware(sources, { ...state, firmwareId: uiResourceId('s2') })?.name, '备机');
+  assert.equal(currentFirmware(sources, { ...state, firmwareId: '' }), undefined);
+  assert.equal(currentFirmware([], state)?.name, 'old / a.out');
+  assert.equal(firmwareLabel(source.absolutePath, 'a.out'), '03 / a.out');
+  assert.equal(firmwareLabel('/联试版本/固件库/a.out'), '联试版本 / 固件库 / a.out');
+  assert.equal(firmwareLabel('/fw/control.elf'), 'control.elf');
 });

@@ -5,6 +5,7 @@
 .vtc-replace-pane { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:auto; }
 .vtc-replace-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 0 7px; }
 .vtc-replace-tools > strong { font-weight:600; max-width:min(20%,240px); text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.vtc-replace-tools > strong.vtc-active-firmware { max-width:min(100%, 360px); }
 .vtc-replace-tools > span { color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px); white-space:nowrap; }
 .vtc-replace-tools > input { flex:1 1 150px; min-width:120px; }
 .vtc-replace-tools > .vtc-replace-alert {

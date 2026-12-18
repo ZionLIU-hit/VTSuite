@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { pickDesktopFile } from '../../vtsuite-library-ui/src/pickers.js';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
 import { useTc } from './components.js';
+import { firmwareLabel } from './firmware-label.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 
 const fileResourceId = (sourceId: string) => uiResourceId(sourceId);
@@ -17,7 +18,7 @@ export function RegisteredResourcePicker({ controller, library, pickDirectory }:
       return;
     }
     if (firmware) {
-      const candidates = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'file' && /\.(elf|out|axf)$/i.test(source.absolutePath)).map(source => ({ resourceId: fileResourceId(source.id), name: source.displayName || source.absolutePath.split(/[\\/]/).at(-1), path: source.absolutePath, exists: source.exists }));
+      const candidates = library.getSnapshot().sources.filter(source => source.modelId === state.modelId && source.type === 'file' && /\.(elf|out|axf)$/i.test(source.absolutePath)).map(source => ({ resourceId: fileResourceId(source.id), name: firmwareLabel(source.absolutePath, source.displayName), path: source.absolutePath, exists: source.exists }));
       controller.modal({ candidates });
       return;
     }

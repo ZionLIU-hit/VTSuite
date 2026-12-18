@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { MemoryGrid, MemorySplitter } from './memory-grid.js';
-import { ResourceButton } from './shared-controls.js';
+import { ResourceButton, useCurrentFirmware } from './shared-controls.js';
 import { compileReplacement, replacementName, type ReplacementRow } from './telemetry-replacement.js';
 import { removeReplacementRow, replacementSymbol } from './telemetry-replacement-symbols.js';
 import styles from './telemetry-replacement.css';
@@ -29,8 +29,8 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
   const [selected, setSelected] = useState<number[]>([]);
   const anchor = useRef(-1);
   const { firmwareId, modelId, firmwareInfo } = state;
-  const version = firmwareInfo?.version, firmware = firmwareInfo?.firmware;
-  const firmwareName = firmware?.file_name || firmware?.firmware_name || firmware?.name || firmwareInfo?.file?.name;
+  const version = firmwareInfo?.version;
+  const activeFirmware = useCurrentFirmware(controller, state);
   const disabled = !!state.busy || !!state.modal;
   const search = (value: string) => {
     setQuery(value); setOffset(0); setMatches([]); setNext(undefined); setTotal(0);
@@ -78,7 +78,7 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
   };
   return <section className="vtc-replace-pane" aria-label="固件变量">
     <div className="vtc-replace-tools">
-      <strong title={firmwareName}>{firmwareName || '当前固件'}</strong>
+      <strong className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title}>{activeFirmware?.name || '未选择固件'}</strong>
       <ResourceButton controller={controller} resourceType="firmware" action="open">选择固件…</ResourceButton>
       {firmwareId && <button disabled={disabled} onClick={() => void controller.selectFirmware(firmwareId, true, null, modelId)}>重新解析</button>}
       <input type="search" aria-label="搜索固件变量" placeholder="搜索变量名或数据类型" title="多个关键词用空格分隔"
