@@ -133,6 +133,86 @@ private slots:
     }
   }
 
+  void compositionLengthAndUnitRoundTrip() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("protocols"), library = temp.filePath("指令"), state = temp.filePath("state");
+    QVERIFY(QDir().mkpath(root) && QDir().mkpath(library));
+    EventStore events(state);
+    TcService service(state, events, "offline",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    auto protocols = source("protocols", root);
+    protocols["resourceKind"] = "tc_protocol";
+    const QJsonObject scope{{"modelId", "demo"}, {"rootPath", temp.path()},
+                            {"sources", QJsonArray{protocols, source("library", library)}},
+                            {"actor", QJsonObject{{"kind", "ui"}}}};
+    auto call = [&](const QString& method, QJsonObject args) {
+      args["modelId"] = "demo";
+      args["scope"] = scope;
+      return service.call(method, args);
+    };
+    const auto def = call("tc.protocol.template", {{"packetFormat", "sunwise_control"},
+                                                  {"controlLayout", "scene_optional"}}).value("definition").toObject();
+    const auto doc = call("tc.protocol.create", {{"sourceId", "protocols"}, {"relativePath", "scene.json"},
+                                                 {"commands", QJsonArray{def}}});
+    QJsonObject args{{"protocolResourceId", doc.value("resourceId")}, {"commandId", def.value("command_id")}};
+    args["expectedVersion"] = call("tc.protocol.open", args).value("version");
+    QJsonArray values;
+    for (auto field : def.value("parameters").toArray())
+      values.append(field.toObject().value("metadata").toObject().value("xlsx_initial_value"));
+    const QJsonArray sequence{values, values, values, values};
+    args["slots"] = sequence;
+    auto preview = [&](QJsonObject p) { return call("tc.composition.preview", p); };
+    const auto raw = preview(args);
+    const auto bytes = QByteArray::fromHex(raw.value("hex").toString().toLatin1());
+    QCOMPARE(bytes.size(), 1104);
+    QCOMPARE(raw.value("vtcControl").toObject().value("unit_id").toInt(), 4);
+    for (auto invalid : QJsonArray{1103, 65536, 1104.5, -1, "1200", true, QJsonValue::Null}) {
+      auto bad = args;
+      bad["totalLength"] = invalid;
+      QVERIFY_EXCEPTION_THROWN(preview(bad), RuntimeError);
+    }
+    for (auto invalid : QJsonArray{256, -1, 2.5, "2", false, QJsonValue::Null}) {
+      auto bad = args;
+      bad["unitId"] = invalid;
+      QVERIFY_EXCEPTION_THROWN(preview(bad), RuntimeError);
+    }
+    args["unitId"] = 0;
+    QCOMPARE(preview(args).value("vtcControl").toObject().value("unit_id").toInt(-1), 0);
+    args["totalLength"] = 65535;
+    QCOMPARE(preview(args).value("totalBytes").toInt(), 65535);
+    args["totalLength"] = 2004;
+    args["unitId"] = 17;
+    const auto padded = preview(args);
+    QCOMPARE(padded.value("vtcControl").toObject().value("unit_id").toInt(), 17);
+    QCOMPARE(QByteArray::fromHex(padded.value("hex").toString().toLatin1()), bytes + QByteArray(900, 0));
+    args["name"] = "padded";
+    args["slotNames"] = QJsonArray{"a", "b", "c", "d"};
+    args["expectedHash"] = padded.value("payloadHash");
+    args["expectedUnitId"] = 4;
+    QVERIFY_EXCEPTION_THROWN(call("tc.composition.save", args), RuntimeError);
+    args["expectedUnitId"] = 17;
+    const auto saved = call("tc.composition.save", args);
+    QVERIFY(!saved.value("sent").toBool(true));
+    const auto verified = call("tc.bin.verify", {{"resourceId", saved.value("resourceId")}});
+    QCOMPARE(verified.value("metadata").toObject().value("vtcControl"), padded.value("vtcControl"));
+    QJsonObject list{{"protocolResourceId", doc.value("resourceId")}, {"commandId", def.value("command_id")},
+                     {"compositions", true}};
+    const auto items = call("tc.composition.list", list).value("items").toArray();
+    QCOMPARE(items.size(), 1);
+    const auto restored = items.first().toObject();
+    for (const auto key : {"slots", "slotNames", "unitId", "totalLength"}) {
+      QCOMPARE(restored.value(key), args.value(key));
+      list[key] = restored.value(key);
+    }
+    list.remove("compositions");
+    list["expectedVersion"] = args.value("expectedVersion");
+    QCOMPARE(preview(list).value("payloadHash"), padded.value("payloadHash"));
+    QVERIFY(writeBin(saved.value("file").toObject().value("path").toString()));
+    list["compositions"] = true;
+    QCOMPARE(call("tc.composition.list", list).value("items").toArray().size(), 0);
+  }
+
   void sceneCompositionIsOfflineAndRetainsOnlyVerifiedSingleSnapshots() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

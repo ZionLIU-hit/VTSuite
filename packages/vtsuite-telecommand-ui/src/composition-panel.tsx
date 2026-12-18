@@ -2,17 +2,37 @@ import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/se
 import { TableHead } from './catalog-head.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
-import { filterCompositionSources, type CompositionProps, type CompositionSlot } from './composition.js';
+import { compositionBytes, checkOptions, type CompositionOptions, type SavedComposition, filterCompositionSources, type CompositionProps, type CompositionSlot } from './composition.js';
 import { createComposition, currentSlot, editComposition, fieldError, type CompositionEdit } from './composition-editor.js';
 
 type Modal =
   | { type: 'source'; bin: boolean; choices: CompositionSlot[] }
-  | { type: 'review'; slots: CompositionSlot[]; preview: Awaited<ReturnType<CompositionProps['preview']>> }
+  | { type: 'open'; choices: SavedComposition[] }
+  | { type: 'review'; options: CompositionOptions; slots: CompositionSlot[]; preview: Awaited<ReturnType<CompositionProps['preview']>> }
   | { type: 'discard' };
 const pad = (n: number) => String(n).padStart(2, '0');
-function describe(slots: CompositionSlot[]) {
+function describe(slots: CompositionSlot[], options: CompositionOptions) {
   const reserved = slots.filter(s => s.kind === '预留').length;
-  return [slots.length + ' 个位置', reserved ? reserved + ' 个预留' : '', (slots.length * 276).toLocaleString('en-US') + ' B'].filter(Boolean).join(' · ');
+  const total = options.totalLength ?? slots.length * compositionBytes;
+  return [slots.length + ' 个位置', reserved ? reserved + ' 个预留' : '', total + ' B', '部件号 ' + (options.unitId ?? slots.length)].filter(Boolean).join(' · ');
+}
+
+function OpenComposition({ choices, close, accept }: {
+  choices: SavedComposition[]; close(): void; accept(value: SavedComposition): void;
+}) {
+  const [query, setQuery] = useState('');
+  const matcher = createSearchMatcher(query);
+  const rows = choices.filter(row => matcher([row.name, ...row.initial.map(slot => slot.name)]));
+  return <Sheet title="打开已保存的组合" close={close} busy={false}>
+    <input type="search" aria-label="搜索已保存的组合" placeholder="搜索指令名或场景名称" value={query} onChange={e => setQuery(e.target.value)}/>
+    <div className="vtc-compose-choices">
+      {rows.map(row => <button key={row.resourceId} type="button" onClick={() => accept(row)}>
+        <span>{row.name}</span><small>{describe(row.initial, row.options)}</small>
+      </button>)}
+      {!rows.length && <p>{choices.length ? '无匹配组合' : '还没有与当前协议兼容的已保存组合。'}</p>}
+    </div>
+    <small>选中后替换当前组合，可撤销。再次保存将生成新文件。</small>
+  </Sheet>;
 }
 
 // Native modal focus trapping also prevents an edit or a reorder between the
@@ -58,7 +78,7 @@ function SourcePicker({ bin, choices, close, accept }: {
 }
 
 export function CompositionPanel(props: CompositionProps) {
-  const [base] = useState(() => createComposition(props.initial));
+  const [base] = useState(() => createComposition(props.initial, props.options));
   const [draft, setDraft] = useState(() => props.restored ?? base);
   const { items, combo, position, single } = draft;
   const selected = currentSlot(draft), reserved = selected.kind === '预留';
@@ -73,9 +93,10 @@ export function CompositionPanel(props: CompositionProps) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const list = useRef<HTMLDivElement>(null), editor = useRef<HTMLDivElement>(null);
-  const lastSaved = useRef({ items: base.items, single: base.single });
+  const lastSaved = useRef(base);
   function dirty(next: typeof draft) {
-    return JSON.stringify([next.items, next.single]) !== JSON.stringify([lastSaved.current.items, lastSaved.current.single]);
+    const content = (d: typeof draft) => JSON.stringify([d.items, d.single, d.totalLength, d.unitId]);
+    return content(next) !== content(lastSaved.current);
   }
   function update(next: typeof draft) {
     setDraft(next);
@@ -91,6 +112,28 @@ export function CompositionPanel(props: CompositionProps) {
   const full = items.length >= props.maxSlots;
   const saving = !!busy;
   const active = combo ? items : [single];
+  const used = active.length * compositionBytes;
+  const parseInteger = (s?: string) => s === undefined ? undefined : /^\d+$/.test(s) ? Number(s) : NaN;
+  let options: CompositionOptions = {};
+  let layoutError = '';
+  if (combo) {
+    try {
+      options = checkOptions(items.length, { totalLength:parseInteger(draft.totalLength), unitId:parseInteger(draft.unitId) });
+    } catch (e) { layoutError = (e as Error).message; }
+  }
+  function layoutControl(label: string, field: 'unitId' | 'totalLength', auto: number) {
+    const custom = draft[field] !== undefined;
+    return <div>
+      <label>{label}<select value={custom ? 'custom' : 'auto'} aria-label={label + '设置'}
+        onChange={e => edit({ type:'layout', field, value:e.target.value === 'custom' ? String(auto) : undefined })}>
+        <option value="auto">自动</option><option value="custom">指定</option>
+      </select></label>
+      {custom ? <input aria-label={'指定' + label} inputMode="numeric" value={draft[field]}
+        aria-invalid={!!layoutError && layoutError.startsWith(label)}
+        onBlur={() => { typing.current = undefined; }}
+        onChange={e => edit({ type:'layout', field, value:e.target.value }, field)}/> : <output>{auto}</output>}
+    </div>;
+  }
   const clear = () => { setError(''); setNotice(''); };
   const closeModal = () => { setModal(undefined); setError(''); };
 
@@ -107,7 +150,7 @@ export function CompositionPanel(props: CompositionProps) {
       if (history.current.length > 50) history.current.shift();
     }
     typing.current = group;
-    if (change.type !== 'value' && change.type !== 'name') setQuery('');
+    if (change.type !== 'value' && change.type !== 'name' && change.type !== 'layout') setQuery('');
     update(next);
     clear();
   }
@@ -136,6 +179,7 @@ export function CompositionPanel(props: CompositionProps) {
   }
   function review() {
     clear();
+    if (layoutError) return setError(layoutError);
     if (active.every(s => s.kind === '预留')) return setError('请至少添加一个有效场景。');
     for (const [n, s] of active.entries()) {
       if (s.kind === '预留') continue;
@@ -149,17 +193,17 @@ export function CompositionPanel(props: CompositionProps) {
       }
     }
     void act('预览中…', async () => {
-      const preview = await props.preview(active);
-      setFilename((combo ? props.name + '_组合' : single.name).replace(/[\\/:*?"<>|]/g, '_').slice(0, 116));
-      setModal({ type: 'review', slots: active, preview });
+      const preview = await props.preview(active, options);
+      setFilename((combo ? (draft.sourceName || props.name) + '_组合' : single.name).replace(/[\\/:*?"<>|]/g, '_').slice(0, 116));
+      setModal({ type: 'review', slots: active, preview, options });
     });
   }
   function save() {
     if (modal?.type !== 'review' || busy) return;
-    const { slots, preview } = modal;
+    const { slots, preview, options } = modal;
     void act('保存中…', async () => {
-      const saved = await props.save(slots, filename.trim(), preview.payloadHash);
-      lastSaved.current = { ...lastSaved.current, ...(combo ? { items } : { single }) };
+      const saved = await props.save(slots, filename.trim(), preview.payloadHash, options, preview.unitId);
+      lastSaved.current = { ...lastSaved.current, ...(combo ? { items, totalLength:draft.totalLength, unitId:draft.unitId } : { single }) };
       props.remember?.(dirty(draft) ? draft : undefined);
       setNotice('已保存 ' + saved.name);
       closeModal();
@@ -210,12 +254,14 @@ export function CompositionPanel(props: CompositionProps) {
         </div>
       </div>
       {combo && <aside>
-        <div className="vtc-compose-bar"><strong>组合顺序</strong><small>{items.length} 项</small>
+        <div className="vtc-compose-bar"><strong>组合顺序</strong>
+          {props.loadCompositions && <button type="button" className="vtc-compose-link" onClick={() => void act('读取组合…', async () =>
+            setModal({type:'open', choices:await props.loadCompositions!()}))}>打开组合</button>}
           <button type="button" className="vtc-compose-link" disabled={full} onClick={() => void act('读取 BIN…', async () =>
             setModal({ type: 'source', bin: true, choices: await props.loadBins() }))}>从 BIN 添加</button>
         </div>
         <div ref={list} className="vtc-compose-list" role="group" aria-label="组合顺序">
-          {items.map((slot, i) => <button type="button" key={i} draggable={!saving} title={slot.name}
+          {items.map((slot, i) => <button type="button" key={i} draggable={!saving} title={slot.name + ' · 字节 ' + i * compositionBytes + '–' + ((i + 1) * compositionBytes - 1)}
             aria-pressed={position === i} data-over={over === i} onClick={() => {
               typing.current = undefined;
               setDraft({ ...draft, position: i }); setQuery(''); clear();
@@ -244,17 +290,25 @@ export function CompositionPanel(props: CompositionProps) {
           <button type="button" disabled={items.length === 1} onClick={() => edit({ type: 'remove' })}>移除</button>
           <button type="button" disabled={!history.current.length} onClick={undo}>撤销</button>
         </div>
+        <div className="vtc-compose-layout">
+          {layoutControl('总长度', 'totalLength', used)}
+          {layoutControl('部件号', 'unitId', items.length)}
+          {layoutError ? <small role="alert">{layoutError}</small> :
+            <small>已占用 {used} B · 尾部补零 {(options.totalLength ?? used) - used} B</small>}
+        </div>
       </aside>}
     </fieldset>
     <footer>
-      <strong>{combo ? describe(items) : '单场景 · 276 B'}</strong>
+      <strong>{combo ? (layoutError ? '组合设置无效' : describe(items, options)) : '单场景 · 276 B'}</strong>
       {!modal && error ? <small role="alert">{error}</small> :
         <small role="status">{busy || notice || (full ? '已达 ' + props.maxSlots + ' 个位置' :
           combo ? '选中一行编辑，拖动排序' : '当前组合有 ' + items.length + ' 项')}</small>}
       {!combo && <><button type="button" disabled={saving || !history.current.length} onClick={undo}>撤销</button>
         <button type="button" disabled={saving || full} onClick={() => edit({ type: 'join' })}>加入组合</button></>}
-      <button type="button" className="vtc-primary" disabled={saving} onClick={review}>{combo ? '保存组合 BIN' : '保存 BIN'}</button>
+      <button type="button" className="vtc-primary" disabled={saving || !!layoutError} onClick={review}>{combo ? '保存组合 BIN' : '保存 BIN'}</button>
     </footer>
+    {modal?.type === 'open' && <OpenComposition choices={modal.choices} close={closeModal}
+      accept={source => { edit({ type:'open', source }); closeModal(); }}/>}
     {modal?.type === 'source' && <SourcePicker bin={modal.bin} choices={modal.choices} close={closeModal}
       accept={value => { edit({ type: 'insert', value }); closeModal(); }}/>}
     {modal?.type === 'discard' && <Sheet title="返回指令生成" busy={false} close={closeModal}>
@@ -262,7 +316,8 @@ export function CompositionPanel(props: CompositionProps) {
       <footer><button type="button" onClick={closeModal}>继续编辑</button><button type="button" onClick={discard}>丢弃并返回</button></footer>
     </Sheet>}
     {modal?.type === 'review' && <Sheet title="生成预览" close={closeModal} busy={saving}>
-      <p>{describe(modal.slots)}，输出 1 个 BIN。</p>
+      <p>{describe(modal.slots, modal.options)}，输出 1 个 BIN。</p>
+      <small>功能号 221 · 接口号 91 · 已占用 {modal.slots.length * compositionBytes} B · 尾部补零 {modal.preview.totalBytes - modal.slots.length * compositionBytes} B</small>
       <label>文件名<input value={filename} maxLength={120} aria-invalid={invalidName}
         onChange={e => { setFilename(e.target.value); setError(''); }} disabled={saving}/></label>
       <small>独立指令 / 当天目录　·　源包 HEX {modal.preview.totalBytes} B</small>

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { CompositionProps, CompositionSlot } from '../packages/vtsuite-telecommand-ui/src/composition.js';
+import { checkOptions, savedComposition, type CompositionProps, type CompositionSlot } from '../packages/vtsuite-telecommand-ui/src/composition.js';
 import { CompositionPanel } from '../packages/vtsuite-telecommand-ui/src/composition-panel.js';
 import { createComposition, currentSlot, editComposition, fieldError } from '../packages/vtsuite-telecommand-ui/src/composition-editor.js';
 
@@ -76,4 +76,33 @@ test('panel mounts real field editors, reserved position, optional restored draf
   assert.equal(combo.match(/<tbody>(.*?)<\/tbody>/)?.[1].split('<tr>').length, 39);
   assert.match(combo, /<option/);
   assert.doesNotMatch(combo, /立即发送/);
+  const custom = render({...props, initial:[scene(1), scene(2), scene(3), scene(4)], options:{totalLength:2004, unitId:0}, loadCompositions:never});
+  assert.match(custom, /打开组合/);
+  assert.match(custom, /2004 B · 部件号 0/);
+  assert.match(custom, /已占用 1104 B · 尾部补零 900 B/);
+  const invalid = render({...props, restored: {...createComposition([scene(1), scene(2)]), totalLength:'551'}});
+  assert.match(invalid, /不能截断场景/);
+  assert.match(invalid, /disabled="">保存组合 BIN/);
+});
+
+test('optional tail padding and unit overrides survive loading, reordering and draft edits without mutating prior revisions', () => {
+  const initial = createComposition([scene(1)]);
+  const source = savedComposition(fields, { name:'测试', resourceId:'id1', slots:[scene(2).values,null,scene(7).values],
+    slotNames:['A','预留','B'], totalLength:1001, unitId:0 });
+  const restored = editComposition(initial,{type:'open',source},10);
+  assert.deepEqual(restored.items.map(s => s.name), ['A','预留位置','B']);
+  assert.equal(restored.totalLength,'1001');
+  assert.equal(restored.unitId,'0');
+  const moved = editComposition(restored,{type:'move',from:0,to:2},10);
+  assert.equal(moved.totalLength,'1001');
+  const cleared = editComposition(moved,{type:'layout',field:'totalLength'},10);
+  assert.equal(cleared.totalLength,undefined);
+  assert.equal(cleared.unitId,'0');
+  assert.equal(restored.items[0].name,'A');
+  assert.equal(initial.combo,false);
+  for (const totalLength of [827,65536,900.5,NaN]) assert.throws(()=>checkOptions(3,{totalLength}),/总长度/);
+  for (const unitId of [-1,256,2.5,NaN]) assert.throws(()=>checkOptions(3,{unitId}),/部件号/);
+  assert.deepEqual(checkOptions(3,{totalLength:65535,unitId:255}),{totalLength:65535,unitId:255});
+  assert.deepEqual(checkOptions(3,{}),{});
+  assert.equal(createComposition([scene(1)],{unitId:0}).combo,true);
 });

@@ -38,6 +38,29 @@ async function fixture(t: {after(fn:()=>Promise<void>):void}, openedCount=2) {
   return {root,dir,file,settings,prepare,entry,opened,registered,make,req:make(),json,scope};
 }
 
+test('separate scene batches share a template without masking instances or colliding on snapshot names', async t => {
+  const f=await fixture(t);
+  await f.prepare();
+  for (const id of ['SW_A','SW_B']) {
+    const row = { ...f.entry(id),template_id:'T06' };
+    const instances = [{ command_id:id, name:'示例', category:'甲', template_id:'T06', scene_slots:['S1'],
+      ...(id==='SW_B' && {totalLength:340,unitId:0}) }];
+    const preset_instances = {template_ids:{T06:'template'}, instances,
+      scene_snapshots:{S1:{template_id:'T06',enum_profile:0,values:[id]}},enum_profiles:[[]]};
+    await writeFile(f.settings,JSON.stringify({schema_version:'1.0',bins:{'甲/a.bin':row,'甲/b.bin':f.entry('SW_X')},preset_instances}));
+    await f.req('install',(await f.req('pick_commands')).preview.id);
+  }
+  const result=await new VtcCatalogStore().request(f.scope,{action:'template_instances',templateId:'T06',commandId:'template'},
+    new AbortController().signal, async()=>null, async()=>({status:'OK'}), async()=>'p') as any;
+  assert.equal(result.instances.length,2);
+  assert.equal(result.profiles.length,1);
+  for (const item of result.instances) {
+    assert.equal(result.snapshots[item.scene_slots[0]].values[0],item.command_id);
+    assert.equal(item.totalLength,item.command_id==='SW_B'?340:undefined);
+    assert.equal(item.unitId,item.command_id==='SW_B'?0:undefined);
+  }
+});
+
 test('command directories preserve BIN bindings without importing protocols or requiring a catalog',async t=>{
   const f=await fixture(t); await f.prepare();
   await rm(f.file);

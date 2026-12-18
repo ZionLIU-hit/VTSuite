@@ -1,13 +1,18 @@
-import type { CompositionField, CompositionSlot } from './composition.js';
+import type { CompositionField, CompositionSlot, CompositionOptions, SavedComposition } from './composition.js';
 
 export type CompositionDraft = {
   single: CompositionSlot;
   items: CompositionSlot[];
   position: number;
   combo: boolean;
+  totalLength?: string;
+  unitId?: string;
+  sourceName?: string;
 };
 export type CompositionEdit =
   | { type: 'insert'; value: CompositionSlot }
+  | { type: 'layout'; field: 'totalLength' | 'unitId'; value?: string }
+  | { type: 'open'; source: SavedComposition }
   | { type: 'join' | 'copy' | 'remove' }
   | { type: 'move'; from: number; to: number }
   | { type: 'mode'; combo: boolean }
@@ -17,12 +22,14 @@ export type CompositionEdit =
 const clone = (slot: CompositionSlot) => ({ ...slot, values: [...slot.values] });
 export const currentSlot = (d: CompositionDraft) => d.combo ? d.items[d.position] : d.single;
 
-export function createComposition(initial: CompositionSlot[]): CompositionDraft {
+export function createComposition(initial: CompositionSlot[], options: CompositionOptions = {}): CompositionDraft {
   const position = initial.findIndex(slot => slot.kind !== '预留');
   if (position < 0) throw Error('找不到可编辑的场景。');
+  const combo = initial.length > 1 || options.totalLength !== undefined || options.unitId !== undefined;
   return {
-    single: clone(initial[position]), combo: initial.length > 1,
-    items: initial.length > 1 ? initial.map(clone) : [], position,
+    totalLength: options.totalLength?.toString(), unitId: options.unitId?.toString(),
+    single: clone(initial[position]), combo,
+    items: combo ? initial.map(clone) : [], position,
   };
 }
 
@@ -37,6 +44,12 @@ export function editComposition(d: CompositionDraft, change: CompositionEdit, ma
     return { ...d, items, position: index, combo: true };
   };
   switch (change.type) {
+    case 'layout': return { ...d, [change.field]: change.value };
+    case 'open': {
+      const source = change.source;
+      const next = createComposition(source.initial, source.options);
+      return { ...next, combo:true, items:source.initial.map(clone), single:d.single, sourceName:source.name };
+    }
     case 'insert': return insert(change.value, d.items.length ? d.position + 1 : 0);
     case 'join': return insert(d.single, d.items.length);
     case 'mode': return change.combo && !d.items.length ? insert(d.single, 0) : { ...d, combo: change.combo };

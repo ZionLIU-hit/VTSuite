@@ -11,7 +11,7 @@
 .vtc-compose :is(.vtc-compose-editor,aside) {
   display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; padding:0 16px 8px;
 }
-.vtc-compose aside {border-left:1px solid var(--tc-border);padding:0 10px 10px}
+.vtc-compose aside {overflow:auto;border-left:1px solid var(--tc-border);padding:0 10px 10px}
 .vtc-compose :is(.vtc-compose-bar,.vtc-compose-inputs,.vtc-compose-actions,footer),
 .vtc-compose-sheet header {display:flex;align-items:center;gap:8px;flex:none}
 .vtc-compose .vtc-compose-bar {min-height:54px}
@@ -19,7 +19,15 @@
 .vtc-compose .vtc-compose-bar small {white-space:nowrap}
 .vtc-compose small {font-size:var(--vtsuite-font-detail,14px);color:var(--tc-muted)}
 .vtc-compose button.vtc-compose-link {padding:4px;border:0;color:var(--tc-accent);background:transparent}
-.vtc-compose aside .vtc-compose-link {margin-left:auto}
+.vtc-compose aside .vtc-compose-link:first-of-type {margin-left:auto}
+.vtc-compose aside .vtc-compose-bar {gap:3px}
+.vtc-compose aside .vtc-compose-list {min-height:65px}
+.vtc-compose-layout {margin-top:10px;border-top:1px solid var(--tc-border);padding-top:8px;display:grid;gap:6px;flex:none}
+.vtc-compose-layout>div {display:grid;grid-template-columns:minmax(0,1fr) 6em;gap:8px;align-items:center}
+.vtc-compose-layout :is(select,input,output) {min-width:0;padding:3px 6px;font-variant-numeric:tabular-nums}
+.vtc-compose-layout select {flex:1}
+.vtc-compose-layout output {color:var(--tc-muted)}
+.vtc-compose-layout small {font-size:13px}
 .vtc-compose-switch {display:flex;flex:none;margin-left:auto;background:var(--tc-layer2);border-radius:6px;padding:3px}
 .vtc-compose .vtc-compose-switch button {background:transparent;border:0;min-height:26px;padding:3px 12px;color:var(--tc-muted)}
 .vtc-compose .vtc-compose-switch [aria-pressed=true] {background:var(--tc-bg);color:var(--tc-accent);font-weight:600;box-shadow:0 1px 3px #26364d24}
@@ -84,7 +92,7 @@
 @container (max-width:630px) {
   .vtc-compose .vtc-compose-main[data-combo=true] {display:flex;flex-direction:column}
   .vtc-compose .vtc-compose-editor {flex:1;min-height:230px}
-  .vtc-compose aside {order:-1;height:clamp(185px,36%,250px);flex:none;border-left:0;border-bottom:1px solid var(--tc-border)}
+  .vtc-compose aside {order:-1;height:clamp(315px,47%,405px);flex:none;border-left:0;border-bottom:1px solid var(--tc-border)}
   .vtc-compose .vtc-compose-bar {min-height:40px}
   .vtc-compose .vtc-compose-actions {margin-top:4px}
   .vtc-compose>footer {padding:6px 10px}

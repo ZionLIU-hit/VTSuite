@@ -353,6 +353,11 @@ export class VtcCatalogStore {
       const key = String(args.templateId ?? '');
       if (!/^T[0-9]{2,6}$/.test(key)) invalid('协议模板编号无效。');
       const batches = await this.request(scope, {action:'list'}, signal, pick, open, register, editPage) as Json;
+      // A model may open the main scene library and a small add-on together.
+      // Snapshot identifiers are local to one batch, as are enum profile indices.
+      const merged = new Map<string, Json>();
+      const snapshots: Json = {};
+      const profiles: Json[] = [];
       for (const id of batches.directories) {
         const home = await directory(path.join(root, id), signal);
         const settings = await regular(path.join(home, settingsName), signal);
@@ -363,26 +368,37 @@ export class VtcCatalogStore {
         if (!Array.isArray(catalog.instances)) invalid('指令实例索引无效。');
         const rows = new Map(indexRows(settings).filter(([,item]) => item.template_id === key)
           .map(([file,item]) => [item.resource_id, { file, binding:item.main_control_binding }]));
-        const snapshots: Json = {};
         const instances = catalog.instances.filter((c: Json) => c.template_id === key).map((c: Json) => {
           const row = rows.get(c.command_id);
           if (!row || row.binding.name !== c.name || path.posix.dirname(row.file) !== c.category)
             return invalid('指令实例的名称、编号或目录与 BIN 不匹配。');
           rows.delete(c.command_id);
-          for (const ref of c.scene_slots ?? []) {
-            if (ref === null) continue;
+          const slots = c.scene_slots?.map((ref: string | null) => {
+            if (ref === null) return null;
             const snapshot = catalog.scene_snapshots?.[ref];
             if (!/^S[0-9]+$/.test(ref) || snapshot?.template_id !== key) invalid('场景快照与模板不匹配。');
-            snapshots[ref] = snapshot;
-          }
+            const localKey = id + '/' + ref;
+            if (!snapshots[localKey]) {
+              const options = catalog.enum_profiles?.[snapshot.enum_profile];
+              if (!Array.isArray(options)) invalid('场景枚举配置无效。');
+              let index = profiles.findIndex(p => JSON.stringify(p) === JSON.stringify(options));
+              if (index < 0) index = profiles.push(options) - 1;
+              snapshots[localKey] = { ...snapshot, enum_profile:index };
+            }
+            return localKey;
+          });
           return { command_id:c.command_id, name:c.name, category:c.category, values:c.values,
-            scene_slots:c.scene_slots, resourceId:resourceId(source.id, id + '/' + row.file),
+            scene_slots:slots, totalLength:c.totalLength, unitId:c.unitId,
+            resourceId:resourceId(source.id, id + '/' + row.file),
             control:row.binding.sunwise_control, hash:row.binding.sha256 };
         });
         if (rows.size || !instances.length) invalid('指令实例与 BIN 索引数量不符。');
-        return { status:'OK', instances, snapshots, profiles:catalog.enum_profiles };
+        if (!instances.some((item: Json) => item.scene_slots)) return { status:'OK', instances, snapshots, profiles };
+        for (const item of instances) {
+          if (!merged.has(item.command_id)) merged.set(item.command_id, item);
+        }
       }
-      return {status:'OK', instances:[]};
+      return { status:'OK', instances:[...merged.values()], snapshots, profiles };
     }
     if (args.action === 'list') {
       const ids = (await readdir(root, {withFileTypes: true})).filter(e => e.isDirectory() && batchPattern.test(e.name)).map(e => e.name);

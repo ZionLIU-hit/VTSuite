@@ -121,10 +121,10 @@ function GenerationWorkspace({ controller, state }: { controller: TelecommandCon
       if (!current()) return;
       if (parsed) {
         const scene = instanceScene(parsed, catalog, item);
-        if (!sameControl(state.definition.metadata.sunwise_control, item.control, scene.initial.length))
+        if (!sameControl(state.definition.metadata.sunwise_control, item.control, scene.options.unitId ?? scene.initial.length))
           throw Error('场景指令与模板接口不匹配。');
         const editor = controller.compositionSession({...parsed, fields:scene.fields}, () => setSession(undefined), item.resourceId);
-        const preview = await editor.preview(scene.initial);
+        const preview = await editor.preview(scene.initial, scene.options);
         if (preview.payloadHash !== item.hash) throw Error('场景参数与指令库原码不一致。');
         if (current()) {
           controller.patch({error:''},modelId);

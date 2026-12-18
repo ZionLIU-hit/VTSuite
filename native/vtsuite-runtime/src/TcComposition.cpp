@@ -92,6 +92,34 @@ QByteArray encodeUnit(const SceneTemplate& schema, const QJsonArray& values) {
   return result.encoded;
 }
 
+// Whole reserved slots keep their positions. An explicit total can add a
+// separate, non-slot-aligned zero tail. It never changes the unit number.
+QByteArray encodeComposition(const SceneTemplate& schema, const QJsonObject& request, QJsonObject& control) {
+  const auto sequence = request.value("slots").toArray();
+  require(!sequence.isEmpty() && sequence.size() <= maxSlots, "INVALID_ARGUMENT", "组合位置数量应为 1–237。");
+  const int minimum = int(sequence.size()) * sceneBytes;
+  const int length = request.contains("totalLength") ? request.value("totalLength").toInt(-1) : minimum;
+  const int unit = request.contains("unitId") ? request.value("unitId").toInt(-1) : int(sequence.size());
+  require(length >= minimum && length <= 65535, "INVALID_ARGUMENT",
+          QStringLiteral("总长度应为 %1–65535 字节，不能截断场景或预留位置。").arg(minimum));
+  require(unit >= 0 && unit <= 255, "INVALID_ARGUMENT", "部件号应为 0–255 的整数。");
+  QByteArray payload;
+  payload.reserve(length);
+  bool populated = false;
+  for (const auto& item : sequence) {
+    RequestGuard::checkpoint();
+    if (item.isNull()) payload.append(QByteArray(sceneBytes, char(0)));
+    else {
+      payload.append(encodeUnit(schema, item.toArray()));
+      populated = true;
+    }
+  }
+  require(populated, "INVALID_ARGUMENT", "请至少保留一个有效场景。");
+  payload.append(QByteArray(length - minimum, char(0)));
+  control["unit_id"] = unit;
+  return payload;
+}
+
 QString outputSource(const ResourceScope& scope) {
   const auto commands = QDir(QFileInfo(scope.rootPath).canonicalFilePath()).filePath("指令");
   require(!scope.rootPath.isEmpty() && !QFileInfo(scope.rootPath).canonicalFilePath().isEmpty()
@@ -156,6 +184,7 @@ QJsonObject TcService::composition(const QString& method, const QJsonObject& p, 
   auto control = schema.unit.metadata.value("sunwise_control").toObject();
 
   if (list) {
+    const bool compositions = p.value("compositions").toBool();
     const auto offset = p.value("offset").toInt(0), limit = p.value("limit").toInt(100);
     require(offset >= 0 && limit > 0 && limit <= 100, "INVALID_ARGUMENT", "无效的快照分页参数。");
     QSqlQuery q(events_.database());
@@ -169,14 +198,22 @@ QJsonObject TcService::composition(const QString& method, const QJsonObject& p, 
     QSet<QString> indexed;
     auto append = [&](const QString& rid, const QJsonObject& row) {
       const auto sequence = row.value("slots").toArray();
-      if (sequence.size() != 1 || !sequence.first().isArray() || row.value("signature") != schema.signature) return;
+      if (row.value("signature") != schema.signature) return;
+      if (compositions) {
+        // Legacy multi-slot saves predate the explicit composition marker.
+        if (!row.value("composition").toBool() && sequence.size() <= 1) return;
+      } else if (sequence.size() != 1 || !sequence.first().isArray()
+                 || row.value("totalLength").toInt(sceneBytes) != sceneBytes
+                 || row.value("unitId").toInt(1) != 1) return;
       const auto meta = getState(m.id, "bin-meta:" + rid);
-      if (meta.value("vtcControl") != control || meta.value("catalogHash") != row.value("sha256")
+      if (meta.value("catalogHash") != row.value("sha256") || meta.contains("vtcControlOverride")
           || meta.value("sourceCommandId") != row.value("commandId")) return;
       try {
         const auto file = scope.resolveKind(rid, "command_library");
-        const auto bytes = workingBin(m.id, rid, file, meta, sceneBytes);
-        if (sha(bytes) != row.value("sha256") || encodeUnit(schema, sequence.first().toArray()) != bytes) return;
+        const auto bytes = workingBin(m.id, rid, file, meta, compositions ? 65535 : sceneBytes);
+        auto expectedControl = control;
+        if (sha(bytes) != row.value("sha256") || encodeComposition(schema, row, expectedControl) != bytes
+            || meta.value("vtcControl") != expectedControl) return;
       } catch (const RuntimeError& error) {
         // Deleted, reclassified and externally changed files are no longer choices.
         RequestGuard::checkpoint();
@@ -184,8 +221,12 @@ QJsonObject TcService::composition(const QString& method, const QJsonObject& p, 
         return;
       }
       if (count++ < offset) return;
-      if (items.size() == limit || !budget.append(items, {{"resourceId", rid}, {"name", meta.value("commandName")},
-                                                    {"values", sequence.first()}})) more = true;
+      QJsonObject option{{"resourceId", rid}, {"name", meta.value("commandName")}};
+      if (compositions) {
+        for (auto key : {"slots", "slotNames", "totalLength", "unitId"})
+          if (row.contains(key)) option[key] = row.value(key);
+      } else option["values"] = sequence.first();
+      if (items.size() == limit || !budget.append(items, option)) more = true;
     };
     while (!more && q.next()) {
       RequestGuard::checkpoint();
@@ -197,7 +238,7 @@ QJsonObject TcService::composition(const QString& method, const QJsonObject& p, 
     // when no dedicated snapshot exists. A bare exported BIN is never decoded
     // into an inferred configuration. Require the exact registered source and
     // revision, then re-encode and compare its bytes, signature and binding.
-    if (!more && !scope.rootPath.isEmpty()) {
+    if (!compositions && !more && !scope.rootPath.isEmpty()) {
       const auto& context = m.catalog.binaryContext();
       const auto artifacts = m.catalog.generatedArtifacts();
       for (const auto& a : artifacts) {
@@ -221,27 +262,23 @@ QJsonObject TcService::composition(const QString& method, const QJsonObject& p, 
     return {{"status", "OK"}, {"items", items}, {"nextOffset", more ? QJsonValue(offset + items.size()) : QJsonValue::Null}};
   }
 
-  const auto sequence = p.value("slots").toArray();
-  require(!sequence.isEmpty() && sequence.size() <= maxSlots, "INVALID_ARGUMENT", "组合位置数量应为 1–237。");
-  QByteArray payload;
-  payload.reserve(sequence.size() * sceneBytes);
-  bool populated = false;
-  for (const auto& item : sequence) {
-    RequestGuard::checkpoint();
-    if (item.isNull()) payload.append(QByteArray(sceneBytes, char(0)));
-    else {
-      payload.append(encodeUnit(schema, item.toArray()));
-      populated = true;
-    }
-  }
-  require(populated, "INVALID_ARGUMENT", "请至少保留一个有效场景。");
-  control["unit_id"] = sequence.size();
+  const auto payload = encodeComposition(schema, p, control);
   const auto digest = sha(payload);
   if (!save) {
     return {{"status", "OK"}, {"totalBytes", payload.size()}, {"hex", vtc::CommandEncoder::hex(payload)},
             {"payloadHash", digest}, {"vtcControl", control}, {"protocolVersion", doc.version}, {"sent", false}};
   }
-  require(p.value("expectedHash") == digest, "PREVIEW_CHANGED", "组合内容已变化，请重新预览后保存。");
+  require(p.value("expectedHash") == digest &&
+          ((!p.contains("unitId") && !p.contains("expectedUnitId")) ||
+           p.value("expectedUnitId") == control.value("unit_id")),
+          "PREVIEW_CHANGED", "组合内容或部件号已变化，请重新预览后保存。");
+  const auto sequence = p.value("slots").toArray();
+  if (p.contains("slotNames")) {
+    const auto names = p.value("slotNames").toArray();
+    require(names.size() == sequence.size(), "INVALID_ARGUMENT", "场景名称数量与位置数量不符。");
+    for (const auto& name : names)
+      require(name.isString() && name.toString().size() <= 160, "INVALID_ARGUMENT", "场景名称最多 160 个字符。");
+  }
   const auto filename = outputName(p.value("name").toString());
   const auto sid = outputSource(scope);
   QString relative;
@@ -269,8 +306,11 @@ QJsonObject TcService::composition(const QString& method, const QJsonObject& p, 
   require(db.transaction(), "STATE_STORE_ERROR", "无法开始场景登记。");
   try {
     putState(m.id, "bin-meta:" + rid, meta);
-    putState(m.id, "scene-snapshot:" + rid, {{"signature", schema.signature}, {"slots", sequence},
-             {"sha256", digest}, {"protocolResourceId", doc.resourceId}, {"version", doc.version}, {"commandId", id}});
+    QJsonObject snapshot{{"signature", schema.signature}, {"slots", sequence}, {"composition", true},
+                         {"sha256", digest}, {"protocolResourceId", doc.resourceId}, {"version", doc.version}, {"commandId", id}};
+    for (auto key : {"slotNames", "totalLength", "unitId"})
+      if (p.contains(key)) snapshot[key] = p.value(key);
+    putState(m.id, "scene-snapshot:" + rid, snapshot);
     auto workset = getState(m.id, "bin-workset");
     auto items = workset.value("items").toArray();
     if (!items.contains(rid)) items.append(rid);

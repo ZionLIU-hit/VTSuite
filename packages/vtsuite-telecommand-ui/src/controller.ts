@@ -8,7 +8,7 @@ import { presetCommands, protocolStructures, structuralFieldChange } from './pro
 import { applySceneDocumentation } from './scene-template.js';
 import { controlInitial, controlInputValue, isControlProtocol } from './control-parameters.js';
 import type { CompositionDraft } from './composition-editor.js';
-import { compositionBytes, compositionInputs, compositionPresets, compositionValues, maxCompositionSlots, type Composition, type CompositionProps, type CompositionSlot } from './composition.js';
+import { checkOptions, savedComposition, compositionBytes, compositionInputs, compositionPresets, compositionValues, maxCompositionSlots, type Composition, type CompositionProps, type CompositionSlot } from './composition.js';
 import { SceneWorkspace } from './scene-workspace.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
@@ -1439,16 +1439,32 @@ export class TelecommandController {
           offset = page.nextOffset;
         }
       },
-      preview: async slots => {
-        const result = await call('preview', { slots: compositionValues(parsed.fields, slots) });
+      loadCompositions: async () => {
+        const choices: ReturnType<typeof savedComposition>[] = [];
+        let offset = 0;
+        for (;;) {
+          const page = await call('list', { compositions:true, offset, limit:100 });
+          if (!Array.isArray(page.items)) throw Error('读取组合快照失败。');
+          for (const entry of page.items) choices.push(savedComposition(parsed.fields, entry));
+          if (page.nextOffset == null) return choices;
+          if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset) throw Error('组合快照分页无效。');
+          offset = page.nextOffset;
+        }
+      },
+      preview: async (slots, options = {}) => {
+        const result = await call('preview', { slots: compositionValues(parsed.fields, slots), ...checkOptions(slots.length, options) });
         const { hex, totalBytes, payloadHash } = result;
         if (typeof hex !== 'string' || !hex || !/^[a-f0-9]{64}$/i.test(payloadHash) ||
-            totalBytes !== slots.length * compositionBytes) throw Error('组合预览返回的长度或摘要无效。');
-        return { hex, totalBytes, payloadHash };
+            totalBytes !== (options.totalLength ?? slots.length * compositionBytes) ||
+            ((result.vtcControl || options.unitId !== undefined) && result.vtcControl?.unit_id !== (options.unitId ?? slots.length)))
+          throw Error('组合预览返回的长度、部件号或摘要无效。');
+        return { hex, totalBytes, payloadHash, unitId:result.vtcControl?.unit_id };
       },
-      save: async (slots, name, expectedHash) => {
+      save: async (slots, name, expectedHash, options = {}, expectedUnitId) => {
         if (!/^[a-f0-9]{64}$/i.test(expectedHash)) throw Error('请重新预览组合结果。');
-        const result = await call('save', { slots: compositionValues(parsed.fields, slots), name, expectedHash });
+        const result = await call('save', { slots: compositionValues(parsed.fields, slots), name, expectedHash,
+          slotNames:slots.map(slot => slot.name), ...checkOptions(slots.length, options),
+          ...(options.unitId !== undefined && {expectedUnitId}) });
         this.catalogChanged(modelId);
         return { name: result.file?.name || result.name || name, resourceId: result.resourceId };
       },

@@ -87,9 +87,18 @@ test('panel requests contain values only, scoped to the opened version, with has
     assert.equal(args.commandId,'regular');
     assert.equal(args.definition,undefined);
     calls.push(args.method);
+    if (args.compositions) return {status:'OK',items:[{resourceId:'saved',name:'已保存',slots:[null,parsed.initial[0].values],
+      totalLength:800,unitId:0,slotNames:['预留','我的场景']}]};
     if (args.method==='tc.composition.list') return { status:'OK',items:[{name:'文件'+args.offset,values:parsed.initial[0].values}],nextOffset:args.offset ? null : 1 };
     assert.equal(args.slots[0],null);
     assert.equal(args.slots[1][0],'9');
+    if (args.totalLength !== undefined) {
+      assert.equal(args.totalLength,900);
+      assert.equal(args.unitId,0);
+      if (args.method==='tc.composition.preview') return {status:'OK',totalBytes:900,hex:'00 '.repeat(900),payloadHash:hash,vtcControl:{unit_id:0}};
+      assert.equal(args.expectedUnitId,0);
+      assert.deepEqual(args.slotNames,[blank.name,parsed.initial[0].name]);
+    }
     if (args.method==='tc.composition.preview') return {status:'OK',totalBytes:552,hex:'00 '.repeat(552),payloadHash:hash};
     assert.equal(args.method,'tc.composition.save');
     assert.equal(args.expectedHash,hash);
@@ -120,8 +129,17 @@ test('panel requests contain values only, scoped to the opened version, with has
   assert.equal((await panel.save(slots,'new',result.payloadHash)).resourceId,'bin-1');
   assert.equal(controller.getSnapshot().catalogRevision,1);
   assert.equal(controller.getSnapshot().pending.length,0);
+  const loaded = await panel.loadCompositions!();
+  assert.deepEqual(loaded[0].options,{totalLength:800,unitId:0});
+  assert.equal(loaded[0].initial[1].name,'我的场景');
+  const options = {totalLength:900,unitId:0};
+  await assert.rejects(panel.preview(slots,{totalLength:551}),/总长度/);
+  const reviewed = await panel.preview(slots, options);
+  assert.equal(reviewed.unitId,0);
+  await panel.save(slots,'custom',reviewed.payloadHash,options,reviewed.unitId);
   panel.remember!(undefined);
   controller.patch({protocol:{status:'OK',resourceId:'p',version:'v2'}});
   await assert.rejects(panel.save(slots,'after-change',result.payloadHash),/已变化/);
-  assert.deepEqual(calls,['tc.composition.list','tc.composition.list','tc.composition.preview','tc.composition.save']);
+  assert.deepEqual(calls,['tc.composition.list','tc.composition.list','tc.composition.preview','tc.composition.save',
+    'tc.composition.list','tc.composition.preview','tc.composition.save']);
 });

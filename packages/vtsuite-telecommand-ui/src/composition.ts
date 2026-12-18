@@ -12,7 +12,13 @@ export type CompositionField = {
   name: string; type: string; unit: string; remark: string;
   options: { label: string; value: string }[];
 };
+export type CompositionOptions = { totalLength?: number; unitId?: number };
+export type SavedComposition = {
+  name: string; resourceId: string; initial: CompositionSlot[]; options: CompositionOptions;
+};
 export interface CompositionProps {
+  options?: CompositionOptions;
+  loadCompositions?(): Promise<SavedComposition[]>;
   commandId: string;
   name: string;
   fields: CompositionField[];
@@ -22,13 +28,33 @@ export interface CompositionProps {
   restored?: CompositionDraft;
   remember?(draft?: CompositionDraft): void;
   loadBins(): Promise<CompositionSlot[]>;
-  preview(slots: CompositionSlot[]): Promise<{ hex: string; totalBytes: number; payloadHash: string }>;
-  save(slots: CompositionSlot[], name: string, expectedHash: string): Promise<{ name: string; resourceId: string }>;
+  preview(slots: CompositionSlot[], options?: CompositionOptions): Promise<{ hex: string; totalBytes: number; payloadHash: string; unitId?: number }>;
+  save(slots: CompositionSlot[], name: string, expectedHash: string, options?: CompositionOptions, expectedUnitId?: number): Promise<{ name: string; resourceId: string }>;
   close(): void;
 }
 export const compositionBytes = 276;
 export const maxCompositionSlots = Math.floor(65535 / compositionBytes);
 const fieldCount = 38;
+
+export function checkOptions(count: number, options: CompositionOptions) {
+  const { totalLength, unitId } = options;
+  if (totalLength !== undefined && (!Number.isInteger(totalLength) || totalLength < count * compositionBytes || totalLength > 65535))
+    throw Error('总长度应为 ' + count * compositionBytes + ' 至 65535 的整数，不能截断场景。');
+  if (unitId !== undefined && (!Number.isInteger(unitId) || unitId < 0 || unitId > 255))
+    throw Error('部件号应为 0 至 255 的整数。');
+  return { ...(totalLength !== undefined && { totalLength }), ...(unitId !== undefined && { unitId }) };
+}
+
+export function savedComposition(fields: CompositionField[], entry: Json): SavedComposition {
+  if (!Array.isArray(entry.slots) || !entry.name || !entry.resourceId) throw Error('组合快照不完整。');
+  const initial: CompositionSlot[] = entry.slots.map((values: unknown, index: number) => {
+    if (values === null) return { kind:'预留', name:'预留位置', values:[] };
+    if (!Array.isArray(values)) throw Error('组合快照的参数不完整。');
+    return { kind:'参数', name:entry.slotNames?.[index] ?? '场景 ' + (index + 1), values:values.map(String) };
+  });
+  compositionValues(fields, initial);
+  return { name:entry.name, resourceId:entry.resourceId, initial, options:checkOptions(initial.length, entry) };
+}
 export type Composition = {
   fields: CompositionField[];
   rawFields: Json[];

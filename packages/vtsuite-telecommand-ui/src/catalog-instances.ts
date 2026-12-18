@@ -1,5 +1,5 @@
 import { controlInitial, controlInputValue } from './control-parameters.js';
-import { compositionValues, type Composition, type CompositionSlot } from './composition.js';
+import { checkOptions, compositionValues, type Composition, type CompositionSlot } from './composition.js';
 
 type Json = Record<string, any>;
 export interface CatalogInstance {
@@ -10,6 +10,8 @@ export interface CatalogInstance {
   hash: string;
   control: Json;
   values?: Json[];
+  totalLength?: number;
+  unitId?: number;
   scene_slots?: (string | null)[];
 }
 export interface InstanceCatalog {
@@ -68,7 +70,7 @@ export function instanceScene(parsed: Composition, catalog: InstanceCatalog, cho
     if (item.command_id === chosen.command_id) initial = slots;
   }
   compositionValues(fields, initial);
-  return {fields, initial, presets:[...unique.values()]};
+  return {fields, initial, options:checkOptions(initial.length, chosen), presets:[...unique.values()]};
 }
 
 export function checkInstanceBin(item: CatalogInstance, result: Json) {

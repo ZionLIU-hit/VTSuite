@@ -6,6 +6,7 @@
 #include "RuntimeError.h"
 #include "core/BinSettingsStore.h"
 #include "core/CommandSetService.h"
+#include "core/ProtocolTemplates.h"
 #include <QCache>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -1128,6 +1129,25 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     return info;
   };
   auto editBytes = [&]() { return workingBin(m.id,rid,file,meta,65535); };
+  // Keep parameter arrays out of BIN indexes and metadata used for dispatch.
+  // Only expose a saved recipe for its original bytes and control binding.
+  auto attachComposition = [&](QJsonObject& result, const QString& verifiedHash) {
+    const auto control = meta.value("vtcControl").toObject();
+    if (!vtc::protocol_templates::sceneBinding(control) || meta.contains("vtcControlOverride")) return;
+    const auto row = getState(m.id, "scene-snapshot:" + rid);
+    const auto sequence = row.value("slots").toArray();
+    if ((!row.value("composition").toBool() && sequence.size() <= 1)
+        || row.value("commandId") != meta.value("sourceCommandId")
+        || row.value("sha256") != meta.value("catalogHash")
+        || row.value("unitId").toInt(int(sequence.size())) != control.value("unit_id").toInt(-1)) return;
+    const auto hash = verifiedHash.isEmpty()
+        ? QString::fromLatin1(QCryptographicHash::hash(editBytes(), QCryptographicHash::Sha256).toHex()) : verifiedHash;
+    if (hash != row.value("sha256").toString()) return;
+    QJsonObject recipe;
+    for (auto key : {"protocolResourceId", "version", "commandId", "slots", "slotNames", "totalLength", "unitId"})
+      if (row.contains(key)) recipe[key] = row.value(key);
+    result["composition"] = recipe;
+  };
   if (method == "tc.bin.metadata.update" || method == "tc.bin.export" || method == "tc.bin.decode")
     requireOrdinaryBin(file, meta);
   QString managedArtifactId;
@@ -1163,7 +1183,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       require(meta.value("catalogHash") == hash, "RESOURCE_CHANGED", "VTC 主控源包与导入时的索引不一致，请重新核对。");
     meta["lastVerifiedHash"] = hash; meta["lastVerifiedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); putState(m.id, "bin-meta:" + rid, meta);
     event(scope, "tc.bin.verified", "OK", "BIN 实际字节已读取并校验内容身份。", {{"resourceRef", rid}, {"payloadHash", hash}});
-    return {{"status", "OK"}, {"resourceId", rid}, {"payloadHash", hash}, {"file", describeFile()}, {"checksumStatus", "UNKNOWN_UNTIL_PROTOCOL_DECODE"}, {"metadata", meta}};
+    QJsonObject result{{"status", "OK"}, {"resourceId", rid}, {"payloadHash", hash}, {"file", describeFile()}, {"checksumStatus", "UNKNOWN_UNTIL_PROTOCOL_DECODE"}, {"metadata", meta}};
+    attachComposition(result, hash);
+    return result;
   }
   if (method == "tc.bin.read") {
     const auto expected = p.value("expectedVersion").toString(); if (!expected.isEmpty()) require((edited ? meta.value("catalogHash").toString() : fileVersion(file, 512LL * 1024 * 1024)) == expected, "RESOURCE_CHANGED", "BIN 已变化。");
@@ -1211,7 +1233,10 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   if (method != "tc.bin.describe" && method != "tc.bin.metadata.get" && method != "tc.bin.metadata.update") throw RuntimeError("METHOD_NOT_FOUND", "未知 BIN API。");
   QJsonObject result{{"status", "OK"}, {"resourceId", rid}, {"state", items.contains(rid) ? "OPENED" : "REGISTERED"},
                      {"file", describeFile()}, {"metadata", meta}};
-  if (method == "tc.bin.metadata.get") result["targetStored"] = targetStored;
+  if (method == "tc.bin.metadata.get") {
+    result["targetStored"] = targetStored;
+    attachComposition(result, {});
+  }
   if (!managedArtifactId.isEmpty()) result["managedArtifact"] = true;
   return result;
 }
