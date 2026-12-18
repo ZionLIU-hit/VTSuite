@@ -1,3 +1,4 @@
+import { controlRouteLabel, prefixAction, presetLabels } from './control-labels.js';
 import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
 import React, { useEffect, useState } from 'react';
 import type { UiModel, UiResult } from './remote.js';
@@ -26,8 +27,8 @@ const envelopeNames = {
   raw: '直发（不加封装）',
   complete: '仅限完整报文（直发）',
   eb65: '标准前缀',
-  zlq_eb90: 'ZLQ 主控 · EB90（闭环注入）',
-  sunwise_control: '主控 EB90 · VX',
+  zlq_eb90: '闭环注入（补 00 11 04）· ZLQ EB90',
+  sunwise_control: '主控 EB90（下方选前缀）',
   dms_eb90: 'DMS 注入 · EB90',
 } as const;
 const envelopeFor = (endpoint: CommunicationEndpoint) =>
@@ -321,21 +322,19 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
             <button type="button" className="vt-route-add" disabled={editing} onClick={() => fileInput.current?.click()}>导入主控接口…</button>
             <div className="vt-route-list">
             {routes.map(value => <button type="button" key={identifier(value)} disabled={editing} onClick={() => select(value)}
-              ref={saved === value ? selectedButton : undefined} aria-pressed={saved === value} title={label(value) + ' · ' + value.host + ' · ' + value.port}>
-              <span>{label(value)}</span><small>{value.enabled ? '' : '停用 · '}{value.host} · {value.port}</small>
+              ref={saved === value ? selectedButton : undefined} aria-pressed={saved === value} title={controlRouteLabel(label(value), value) + ' · ' + value.host + ' · ' + value.port}>
+              <span>{controlRouteLabel(label(value), value)}</span><small>{value.enabled ? '' : '停用 · '}{value.host} · {value.port}</small>
             </button>)}
             </div>
           </nav>
           <div>
             {importing ? <div className="vt-route-import">
-              <strong>主控专用封装 · VX</strong>
+              <strong>主控 EB90 接口</strong>
               {imports.map(({ route, selected, status }, i) => <label key={route.interfaceId}>
                 <input type="checkbox" checked={selected} disabled={busy || status !== '新增'}
                   onChange={() => setImports(rows => rows.map((row, j) => i === j ? { ...row, selected: !row.selected } : row))}/>
-                <span>{route.interfaceName}<small>{route.controlNode} · {route.controlSplit994 === undefined ? '沿用指令分帧' : route.controlSplit994 ? '994 字节分帧' : '不分帧'}</small>
+                <span>{controlRouteLabel(route.interfaceName, route)}<small>{route.controlNode} · {route.controlSplit994 === undefined ? '沿用指令分帧' : route.controlSplit994 ? '994 字节分帧' : '不分帧'}</small>
                   {route.controlDefaults && <small>默认参数 {route.controlDefaults.function_id} / {route.controlDefaults.interface_id} / {route.controlDefaults.unit_id}</small>}
-                  {route.controlPrefixHex && <small>前缀 {route.controlPrefixHex}</small>}
-                  {route.controlSuffixHex && <small>后缀 {route.controlSuffixHex}</small>}
                 </span>
                 <code>{route.host}:{route.port}<small>{route.mode === 'real' ? '真实设备' : '仿真'}{!route.enabled && ' · 停用'}</small></code>
                 <small>{status}</small>
@@ -362,15 +361,17 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                   if (saved?.completeDatagramOnly) return true;
                   return id !== 'complete' && (id !== 'sunwise_control' || !!draft.interfaceId);
                 }).map(([key, name]) => <option key={key} value={key}>{draft.targetType === 'dynamics' ? '直发（场景已预封装）' : name}</option>)}</select></label>
-                {envelope === 'sunwise_control' && <label>封装预设<select
+                {envelope === 'sunwise_control' && <label>原码用途与前缀<select
                   value={currentPreset(draft)}
                   onChange={e => {
                     setNotice(''); setError('');
                     setDraft(controlPreset(draft, e.target.value as Preset));
                   }}>
-                  <option value="custom">自定义</option><option value="closedLoop">闭环注入 · RT17 SA04</option>
-                  <option value="bCommand">B 令原码 · RT17 SA01</option>
-                  <option value="dustMotor">防尘装置 b 电机 · RT03 SA01</option>
+                  <option value="custom">{currentPreset(draft) === 'custom' && (draft.controlPrefixHex || draft.controlSuffixHex)
+                    ? '自定义 · ' + prefixAction(draft) : '不补前缀 / 自定义'}</option>
+                  <option value="closedLoop">{presetLabels.closedLoop}</option>
+                  <option value="bCommand">{presetLabels.bCommand}</option>
+                  <option value="dustMotor">{presetLabels.dustMotor}</option>
                 </select></label>}
                 {envelope === 'sunwise_control' && <label>主控终端<select value={draft.controlNode ?? ''} required
                   onChange={e => patch({ controlNode: e.target.value as ControlNode })}>
@@ -383,7 +384,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                   <option value="split">按 994 字节分帧</option><option value="single">不分帧</option>
                 </select></label>}
                 {envelope === 'sunwise_control' && controlHexKeys.map(key =>
-                  <label key={key}>{key === 'controlPrefixHex' ? '载荷前缀' : '载荷后缀'}（HEX）
+                  <label key={key}>{key === 'controlPrefixHex' ? '原码前补入' : '原码后追加'}（HEX）
                     <input className="vt-control-hex" placeholder="可选，最多 256 字节" spellCheck={false}
                       value={draft[key] ?? ''} onChange={e => patch({ [key]: e.target.value })}/>
                   </label>)}

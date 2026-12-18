@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { batchRoutes } from '../packages/vtsuite-telecommand-ui/src/route-defaults.js';
-import { acceptsContent, catalogRoute, routeKey, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
+import { acceptsContent, catalogRoute, routeLabel, routeKey, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 
 test('closed-loop injection requires the ZLQ envelope, independent of endpoint name', () => {
   const z: PendingRoute = { targetType: 'standard', enabled: true, revision: 'r1', host: '127.0.0.1',
@@ -31,4 +31,18 @@ test('main control profiles select by layout and keep indexed commands on the un
   assert.equal(acceptsContent(raw, 'full_datagram'), false);
   assert.notEqual(routeKey(raw), routeKey(other));
   assert.notEqual(routeKey(raw), routeKey(routes[4]));
+});
+
+test('BIN labels explain actual prefix handling, including saved names and custom values', () => {
+  const base: PendingRoute = { targetType: 'standard', enabled: true, revision: 'r1', host: '127.0.0.1',
+    port: 1, wrapStandard: true, standardEnvelope: 'sunwise_control', interfaceName: '自定义接口' };
+  const label = (input: Partial<PendingRoute>) => routeLabel({ ...base, ...input }, 'command_payload');
+  assert.match(label({}), /自定义接口 · 不补前缀/);
+  assert.equal(label({ interfaceName: '系统管理单元 · 指令自带参数' }), '系统管理单元 · 不补前缀');
+  assert.match(label({ standardEnvelope: 'zlq_eb90' }), /闭环文件注入（补 00 11 04）/);
+  assert.equal(label({ interfaceName: 'B 令原码 · RT17 SA01', controlPrefixHex: '001101' }), 'B 令裸码（补 00 11 01）');
+  assert.match(label({ controlPrefixHex: '000301' }), /补 00 03 01/);
+  assert.match(label({ controlPrefixHex: '001101', controlSuffixHex: 'abcd' }), /补 00 11 01 · 后缀 AB CD/);
+  assert.doesNotMatch(label({ interfaceName: 'B 令原码 · RT17 SA01', controlPrefixHex: '001104' }), /补 00 11 01/);
+  assert.doesNotMatch(routeLabel({ ...base, controlPrefixHex: '001101' }, 'full_datagram'), /补/);
 });

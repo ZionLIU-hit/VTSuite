@@ -1,3 +1,4 @@
+import { presetLabels } from '../../vtsuite-library-ui/src/control-labels.js';
 import React, { useContext, useState } from 'react';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
@@ -58,7 +59,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
     </div>
     <label>封装方式<select disabled={busy} value={injection ? 'inject' : 'route'}
       onChange={e => { reset(); setSelection(''); setInjection(e.target.value === 'inject'); }}>
-      <option value="inject">闭环注入 · EB90</option><option value="route">按接口配置</option>
+      <option value="inject">{presetLabels.closedLoop}</option><option value="route">按接口配置（含 B 令裸码）</option>
     </select></label>
     <label>默认发送接口<select disabled={busy} value={route ? endpointId(route) : ''}
       onChange={e => { reset(); setSelection(e.target.value); }}>
@@ -68,7 +69,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
       </option>)}
     </select></label>
     {loadError ? <p role="alert">{loadError}</p> : !options.length && interfaceRevision &&
-      <p className="vtc-warning">{injection ? '请在接口设置中启用主控 EB90 闭环注入预设或原 ZLQ 接口。'
+      <p className="vtc-warning">{injection ? '未找到启用的闭环文件注入接口（补 00 11 04）。'
         : '没有可用的源包接口。使用通用主控时，请先配置接口默认参数。'}</p>}
     <label className="vtc-checkbox"><input type="checkbox" disabled={busy} checked={replaceExisting}
       onChange={e => { reset(); setReplace(e.target.checked); }}/>替换已有的单条默认接口</label>

@@ -1,3 +1,4 @@
+import { controlRouteLabel } from '../../vtsuite-library-ui/src/control-labels.js';
 import type { TcResult } from './remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 
@@ -89,9 +90,12 @@ export function routeOptions(routes: PendingRoute[], target: string) {
 }
 export function routeLabel(route: PendingRoute, semantics: unknown) {
   const name = route.interfaceName || (route.targetType === 'standard' ? '标准' : '动力学');
+  if (semantics !== 'full_datagram' && route.wrapStandard &&
+      (route.standardEnvelope === 'sunwise_control' || route.standardEnvelope === 'zlq_eb90')) {
+    const node = route.standardEnvelope === 'sunwise_control' && route.controlNode ? ' · ' + route.controlNode : '';
+    return (route.enabled ? '' : '停用 · ') + controlRouteLabel(name, route) + node;
+  }
   const format = semantics === 'full_datagram' || !route.wrapStandard ? '直发'
-    : isFileInjection(route) ? 'ZLQ 闭环注入'
-    : route.standardEnvelope === 'sunwise_control' ? '主控 ' + route.controlNode
     : route.standardEnvelope === 'dms_eb90' ? 'DMS' : '标准封装';
   return (route.enabled ? '' : '停用 · ') + name + ' · ' + format;
 }

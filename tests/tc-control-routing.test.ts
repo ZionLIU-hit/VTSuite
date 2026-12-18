@@ -97,7 +97,7 @@ test('parameterized node previews preserve the binding and abort if prepare retu
 test('review distinguishes a multi-frame control envelope from the source', () => {
   const review = packetReviewInfo({ target: route, targetType: 'standard', semantics, datagramCount: 2,
     commandHex: '1234', hex: '00120034' });
-  assert.equal(review.format, '主控封装 · VXWORK · 2 帧');
+  assert.equal(review.format, '主控 EB90 · 不补前缀 · VXWORK · 2 帧');
   assert.equal(review.dual, true);
   assert.equal(review.inner, 2);
   assert.equal(review.total, 4);

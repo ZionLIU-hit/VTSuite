@@ -1,3 +1,4 @@
+import { controlRouteLabel } from '../../vtsuite-library-ui/src/control-labels.js';
 import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorCard, GroupOptions, Timing } from './editor-card.js';
@@ -315,7 +316,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     const hint = route.standardEnvelope === 'sunwise_control'
       ? ' · ' + route.controlNode + (route.controlNode === node ? '（推荐）' : '')
       : route.completeDatagramOnly ? ' · 仅完整报文' : '';
-    channels.push([String(route.interfaceId), String(route.interfaceName) + hint]);
+    channels.push([String(route.interfaceId), controlRouteLabel(String(route.interfaceName), route) + hint]);
   }
   if (payload.interface_id && !routes.some(row => row.interfaceId === payload.interface_id))
     channels.push([payload.interface_id, (payload.interface_name || payload.interface_id) + '（不可用）', true]);

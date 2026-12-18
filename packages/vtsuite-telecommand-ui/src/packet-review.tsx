@@ -1,9 +1,10 @@
+import { prefixAction, presetLabels } from '../../vtsuite-library-ui/src/control-labels.js';
 import React, { useState } from 'react';
 
 type Request = {
   datagramCount?: number;
   vtcControl?: { node: string; function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
-  target?: { controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean; standardPrefix?: string; standardPrefixEncoding?: string };
+  target?: { controlPrefixHex?: string; controlSuffixHex?: string; controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean; standardPrefix?: string; standardPrefixEncoding?: string };
   targetType?: string; semantics?: string; hex?: string; commandHex?: string;
   commandId?: string; commandName?: string; requestId?: string; payloadHash?: string; logicalPayloadHash?: string;
 };
@@ -13,9 +14,9 @@ export function packetReviewInfo(request: Request) {
   const complete = request.semantics === 'full_datagram';
   const wrapped = !complete && request.targetType === 'standard' && target.wrapStandard;
   const format = !wrapped ? (complete ? '完整报文直发' : '直发')
-    : target.standardEnvelope === 'sunwise_control' ? '主控封装 · ' + target.controlNode +
+    : target.standardEnvelope === 'sunwise_control' ? '主控 EB90 · ' + prefixAction(target) + ' · ' + target.controlNode +
       ((request.datagramCount ?? 1) > 1 ? ' · ' + request.datagramCount + ' 帧' : '')
-    : target.standardEnvelope === 'zlq_eb90' ? 'ZLQ 主控 · EB90'
+    : target.standardEnvelope === 'zlq_eb90' ? presetLabels.closedLoop + ' · ZLQ 主控 EB90'
     : target.standardEnvelope === 'dms_eb90' ? 'DMS 注入 · EB90'
     : target.standardPrefixEncoding !== 'ascii' && (!target.standardPrefix || target.standardPrefix.replace(/[\s:_-]/g, '').toUpperCase() === 'EB65EB65') ? '标准 · EB65' : '标准 · 自定义前缀';
   const wire = request.hex?.trim() ?? '';
