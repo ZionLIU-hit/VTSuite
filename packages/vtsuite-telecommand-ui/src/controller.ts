@@ -113,8 +113,9 @@ export class TelecommandController {
   private statusFlight?: { id: string; promise: Promise<void> };
   runtime: TcResult = { status: 'STARTING' };
   constructor(readonly library: LibraryController, readonly call: TcCall) {
-    const initialSnapshot = library.getSnapshot() as typeof library extends { getSnapshot: (...args: any[]) => infer Snapshot } ? Snapshot & { communicationRevisionByModel?: Record<string, string> } : never;
+    const initialSnapshot = library.getSnapshot() as typeof library extends { getSnapshot: (...args: any[]) => infer Snapshot } ? Snapshot & { communicationRevisionByModel?: Record<string, string>; directoryRevision?: number } : never;
     this.activeId = initialSnapshot.selectedId;
+    let lastDirectoryRevision = initialSnapshot.directoryRevision;
     for (const [modelId, revision] of Object.entries(initialSnapshot.communicationRevisionByModel ?? {})) this.communicationRevisions.set(modelId, revision);
     this.off = library.subscribe(() => {
       const snapshot = library.getSnapshot() as typeof initialSnapshot, id = snapshot.selectedId;
@@ -125,7 +126,15 @@ export class TelecommandController {
         if (prior !== undefined && prior !== revision) this.invalidateCommunicationPreview(modelId, true, revision);
         else if (prior === undefined) this.invalidateCommunicationPreview(modelId, false, revision);
       }
-      if (id !== this.activeId) { this.catalogPages.clear(); this.folderLoad = undefined; this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
+      const switched = id !== this.activeId;
+      if (switched) { this.catalogPages.clear(); this.folderLoad = undefined; this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
+      if (snapshot.directoryRevision !== lastDirectoryRevision) {
+        lastDirectoryRevision = snapshot.directoryRevision;
+        if (id && !switched && !this.syncFlights.has(id) && (this.library.isPanelOwner?.('vtsuite-telecommand') ?? true)) {
+          this.catalogPages.clear();
+          void this.synchronizeResources();
+        }
+      }
     });
     if (this.activeId && !this.states.has(this.activeId)) this.states.set(this.activeId, { ...initial(this.activeId), communicationRevision: this.communicationRevisions.get(this.activeId) });
   }

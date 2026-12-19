@@ -342,6 +342,7 @@ function mount(root: Context) {
     };
     window.addEventListener('beforeunload', unload);
     window.addEventListener('pagehide', checkpoint);
+    let lastDirectoryRevision = library.getSnapshot().directoryRevision;
     const syncModel = () => {
       if (!library.isPanelOwner(PANEL)) {
         if (current && !library.windows.config) {
@@ -350,8 +351,14 @@ function mount(root: Context) {
         }
         return;
       }
-      const modelId = library.getSnapshot().selectedId;
-      if (current?.modelId === modelId) return;
+      const snapshot = library.getSnapshot();
+      const modelId = snapshot.selectedId;
+      const dirChanged = snapshot.directoryRevision !== lastDirectoryRevision;
+      if (dirChanged) lastDirectoryRevision = snapshot.directoryRevision;
+      if (current?.modelId === modelId) {
+        if (dirChanged && modelId) void controller.loadSources();
+        return;
+      }
       const owner: NonNullable<typeof current> = { modelId, version: 0 };
       current = owner;
       controller.selectModel(modelId);

@@ -277,15 +277,23 @@ export class TelemetryController {
       if (viewport.modelId === id) this.visibleReferences.delete(key);
   }
   constructor(readonly library: LibraryController, readonly call: TmCall, private readonly standalone = false) {
-    this.selectedId = library.getSnapshot().selectedId;
+    const initialSnapshot = library.getSnapshot() as ReturnType<LibraryController['getSnapshot']> & { directoryRevision?: number };
+    this.selectedId = initialSnapshot.selectedId;
+    let lastDirectoryRevision = initialSnapshot.directoryRevision;
     this.panelOwned = library.isPanelOwner?.('vtsuite-telemetry') ?? true;
     let handoff = standalone || !!library.detachedWindow?.('vtsuite-telemetry');
     this.off = library.subscribe(() => {
-      const id = library.getSnapshot().selectedId;
+      const snapshot = library.getSnapshot() as ReturnType<LibraryController['getSnapshot']> & { directoryRevision?: number };
+      const id = snapshot.selectedId;
       const owns = library.isPanelOwner?.('vtsuite-telemetry') ?? true;
       const transferred = owns !== this.panelOwned;
       if (!owns && (transferred || library.detachedWindow?.('vtsuite-telemetry'))) handoff = true;
-      if (id === this.selectedId && !transferred) return;
+      const dirChanged = snapshot.directoryRevision !== lastDirectoryRevision;
+      if (dirChanged) lastDirectoryRevision = snapshot.directoryRevision;
+      if (id === this.selectedId && !transferred) {
+        if (dirChanged && owns && id) void this.refresh();
+        return;
+      }
       const previousId = this.selectedId, old = this.states.get(previousId);
       this.panelOwned = owns;
       this.resetReads(previousId);

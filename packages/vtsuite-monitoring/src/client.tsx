@@ -65,8 +65,17 @@ function mount(ctx:Context){
     if(busy&&busy!=='读取监视准则')return '请等待监视操作完成。';
   };
   const unregister=library.registerPanelGuard(PANEL,guard);
+  let lastDirectoryRevision=library.getSnapshot().directoryRevision;
   const sync=()=>{
-    if(library.isPanelOwner(PANEL))c.selectModel(library.getSnapshot().selectedId);
+    if(library.isPanelOwner(PANEL)){
+      const snapshot=library.getSnapshot();
+      const switched=snapshot.selectedId!==c.getSnapshot().modelId;
+      c.selectModel(snapshot.selectedId);
+      if(snapshot.directoryRevision!==lastDirectoryRevision){
+        lastDirectoryRevision=snapshot.directoryRevision;
+        if(snapshot.selectedId&&!switched)void c.refresh();
+      }
+    }
     else if(!library.windows.config&&c.getSnapshot().modelId)c.releaseWindow();
   };
   const off=library.subscribe(sync);sync();
