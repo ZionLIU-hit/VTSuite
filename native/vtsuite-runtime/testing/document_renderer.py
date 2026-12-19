@@ -575,6 +575,18 @@ def render_report(report, inputs, destination):
             tc_pr.append(tc_w)
         tc_w.set(qn("w:w"), str(sum(col_twips[start:end + 1])))
         tc_w.set(qn("w:type"), "dxa")
+        tc_borders = tc_pr.find(qn("w:tcBorders"))
+        if tc_borders is not None:
+            tc_pr.remove(tc_borders)
+        tc_borders = OxmlElement("w:tcBorders")
+        for side in ("top", "left", "bottom", "right"):
+            el = OxmlElement(f"w:{side}")
+            el.set(qn("w:val"), "single")
+            el.set(qn("w:sz"), "4")
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), "000000")
+            tc_borders.append(el)
+        tc_pr.append(tc_borders)
         if shade:
             shd = tc_pr.find(qn("w:shd"))
             if shd is None:
@@ -585,7 +597,7 @@ def render_report(report, inputs, destination):
             shd.set(qn("w:fill"), shade)
         return cell
 
-    def write_cell(cell, segments, align=WD_ALIGN_PARAGRAPH.LEFT, size=9.5, default_color="000000", bold=False):
+    def write_cell(cell, segments, align=WD_ALIGN_PARAGRAPH.LEFT, size=9.5, default_color="000000", bold=False, keep_next=False):
         p = cell.paragraphs[0]
         p.text = ""
         for idx, line_parts in enumerate(segments):
@@ -595,6 +607,8 @@ def render_report(report, inputs, destination):
             fmt.space_before = Pt(1 if idx else 0)
             fmt.space_after = Pt(1 if idx + 1 < len(segments) else 0)
             fmt.line_spacing = 1.15
+            if keep_next:
+                fmt.keep_with_next = True
             if isinstance(line_parts, str):
                 apply_fonts(target.add_run(plain_xml(line_parts)), size, default_color, bold)
             else:
@@ -718,11 +732,11 @@ def render_report(report, inputs, destination):
             conclusion_lines.append([("备注：" + run["notes"], 9.0, "4B6275", False)])
 
         footer_base = 5 + body_count
-        write_cell(prepare_cell(tbl.rows[footer_base], 0, 1, col_twips, "D9D9D9"), ["测试结论"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
-        write_cell(prepare_cell(tbl.rows[footer_base], 2, 8, col_twips), conclusion_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+        write_cell(prepare_cell(tbl.rows[footer_base], 0, 1, col_twips, "D9D9D9"), ["测试结论"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True, keep_next=True)
+        write_cell(prepare_cell(tbl.rows[footer_base], 2, 8, col_twips), conclusion_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5, keep_next=True)
 
-        write_cell(prepare_cell(tbl.rows[footer_base + 1], 0, 1, col_twips, "D9D9D9"), ["测试日期"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
-        write_cell(prepare_cell(tbl.rows[footer_base + 1], 2, 8, col_twips), [period_text(run)], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+        write_cell(prepare_cell(tbl.rows[footer_base + 1], 0, 1, col_twips, "D9D9D9"), ["测试日期"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True, keep_next=True)
+        write_cell(prepare_cell(tbl.rows[footer_base + 1], 2, 8, col_twips), [period_text(run)], WD_ALIGN_PARAGRAPH.LEFT, 9.5, keep_next=True)
 
         write_cell(prepare_cell(tbl.rows[footer_base + 2], 0, 1, col_twips, "D9D9D9"), ["测试人员"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
         write_cell(prepare_cell(tbl.rows[footer_base + 2], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
