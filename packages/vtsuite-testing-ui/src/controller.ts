@@ -155,8 +155,17 @@ export class TestingController {
     const call = this.call(modelId);
     const { specifications } = await call<{ specifications: Specification[] }>('test.spec.list');
     const { publications } = await call<{ publications: Publication[] }>('test.publish.list');
-    if (this.listing.get(modelId) === version)
-      this.patch({ listed: specifications ?? [], catalogPublications: publications ?? [] }, modelId);
+    if (this.listing.get(modelId) === version) {
+      const listed = specifications ?? [];
+      const catalogPublications = publications ?? [];
+      const current = this.models.get(modelId) ?? this.snapshot;
+      const removedOpenDraft = !!current.draft && !current.dirty && !!current.draft.revision
+        && !listed.some(item => item.specification_id === current.draft!.specification_id);
+      this.patch({
+        listed, catalogPublications,
+        ...(removedOpenDraft ? { draft: undefined, preflight: undefined, diff: undefined, authorStepId: '' } : {}),
+      }, modelId);
+    }
   }
   private guarded(continueTo: () => void) {
     if (this.snapshot.busy) return;

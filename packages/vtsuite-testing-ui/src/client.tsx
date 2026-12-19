@@ -161,6 +161,7 @@ function mount(ctx: Context) {
       if (liveRuns.some(run => isLive(run.status))) return '测试正在运行，请在运行监视中确认结束后再切换。';
     };
     const unregister = library.registerPanelGuard(PANEL, guard);
+    let lastDirectoryRevision = library.getSnapshot().directoryRevision;
     const sync = () => {
       if (!library.isPanelOwner(PANEL)) {
         reports.select('');
@@ -170,10 +171,18 @@ function mount(ctx: Context) {
         }
         return;
       }
-      const modelId = library.getSnapshot().selectedId;
-      if (modelId !== c.getSnapshot().modelId) setMonitorModal(undefined);
+      const snapshot = library.getSnapshot();
+      const modelId = snapshot.selectedId;
+      const switched = modelId !== c.getSnapshot().modelId;
+      if (switched) setMonitorModal(undefined);
       c.selectModel(modelId);
       reports.select(modelId);
+      if (snapshot.directoryRevision !== lastDirectoryRevision) {
+        lastDirectoryRevision = snapshot.directoryRevision;
+        if (modelId && !switched) {
+          void c.list(modelId).catch(error => c.patch({ error: error instanceof Error ? error.message : String(error) }, modelId));
+        }
+      }
     };
     const off = library.subscribe(sync); sync();
     let wasVisible = false;
