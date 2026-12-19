@@ -1,4 +1,6 @@
-# VTSuite 0.6.1
+# VTSuite 0.6.2
+
+0.6.2 合入测试细则与报告模板升级、历史记录单条/批量清理、全插件型号库刷新联动，以及遥控场景定长组合与 UDP 分帧节奏优化。
 
 0.6.1 将遥测协议生命周期改进合入主线，包含协议集来源管理、导入错误定位、精确取位、多通道接收和实时显示。型号库支持多级目录浏览。操作说明见 [遥测协议生命周期与型号库](docs/telemetry-protocol-lifecycle.md)。
 
@@ -22,7 +24,7 @@ VTSuite 是安装在 DSH 0.2.1-rc.3 或 0.2.2-rc.5 中的统一工作台。一�
 
 ## Windows 安装
 
-1. 完整解压 `VTSuite-0.6.1-sqlite-history-setup.zip`。
+1. 完整解压 `VTSuite-Desktop-0.6.2.zip`。
 2. 双击 **`Install-VTSuite.cmd`**。安装器会查找已安装的 DSH，必要时弹出文件选择框。
 3. 安装成功后会打开 VTSuite 专用工作区。以后双击 **`Start-VTSuite.cmd`** 启动。
 

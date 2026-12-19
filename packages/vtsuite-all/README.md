@@ -1,4 +1,4 @@
-# VTSuite 0.6.1 · 测试细则与 SQLite 遥测历史
+# VTSuite 0.6.2 · 测试细则与 SQLite 遥测历史
 
 Windows x64 Release。目标机需安装 DeepSeek Harness 0.2.1-rc.3 或 0.2.2-rc.5。原生 Runtime、SQLite 插件和离线文档运行时随 Bundle 提供。
 

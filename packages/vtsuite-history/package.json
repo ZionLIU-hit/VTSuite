@@ -1,6 +1,6 @@
 {
   "name": "@vtsuite/history",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "VTSuite SQLite 遥测历史查询、绘图与回放工作区",
   "type": "module",
   "main": "dist/index.js",
