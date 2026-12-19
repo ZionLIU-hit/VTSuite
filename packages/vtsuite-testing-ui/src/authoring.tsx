@@ -79,8 +79,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [batchOpen, setBatchOpen] = useState(false);
   React.useLayoutEffect(() => { setDrawer(null); setBatchOpen(false); }, [specification?.specification_id]);
   const hideList = !!specification && drawer !== 'list';
-  React.useLayoutEffect(() => { setListHidden?.(hideList); }, [hideList, setListHidden]);
-  React.useLayoutEffect(() => () => setListHidden?.(false), [setListHidden]);
+  useEffect(() => { setListHidden?.(hideList); }, [hideList, setListHidden]);
+  useEffect(() => () => setListHidden?.(false), [setListHidden]);
   // Mod+B still operates on the host sidebar. If only the rail was visible, its
   // next toggle should reveal the list, even when the host considered it open.
   const lastCollapsed = useRef(listCollapsed);
@@ -478,7 +478,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                 event.dataTransfer.effectAllowed = 'move';
                 setDraggedStepId(step.step_id);
               }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
-              <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
+              <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}{step.initial_state && ' · 初态'}</small></span>
             </button></li>
           ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
         </fieldset>
@@ -490,7 +490,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
     {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
-        insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
+        insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}
+        isInitialState={!!selected?.initial_state}
+        toggleInitialState={() => { if (selected) edit({ ...selected, initial_state: !selected.initial_state }); }}
+        markInitialStateThrough={() => {
+          if (selectedIndex < 0) return;
+          onUpdate(withSteps(spec, steps.map((item, i) => i <= selectedIndex ? { ...item, initial_state: true } : item)));
+        }}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
       protocol={protocol} selectProtocol={chooseProtocol} close={closeLibrary}
       insertStep={item => insertCommands([item])} fill={assign}

@@ -389,7 +389,7 @@ function mount(ctx: Context) {
     const showImport = () => c.beforeImport(() => {
       if (state.dirty) setImportGuard(true); else setModal({ kind: 'import' });
     });
-    const setPhase = (phase: Phase) => c.patch({ phase });
+    const setPhase = (phase: Phase) => React.startTransition(() => c.patch({ phase }));
     const showLaunch = (mode: LaunchMode) => {
       if (state.publication) setModal({ kind: 'launch', mode, publication: state.publication });
     };

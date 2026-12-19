@@ -240,8 +240,9 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
   const conditional = dispatch?.mode === 'CONDITION' || !!summarizeExpectation(dispatch?.criteria_group);
   const timed = dispatch?.delay_ms || dispatch?.after_condition_delay_ms || dispatch?.anchor?.startsWith('ANCHOR_');
   const commands = !branches.length && frozen ? publicationCommands([frozen]) : [];
+  const masterTrace = !!step.description && /^主控 #\d+\s*·/.test(step.description.trim());
   return <div className="vt-review-detail">
-    {step.description && step.description !== name && <p>{step.description}</p>}
+    {step.description && step.description !== name && !masterTrace && <p>{step.description}</p>}
     <div className="vt-review-rows">
       {(conditional || timed) && <section><h4>步骤触发</h4>
         {timed ? <div>{summarizeDispatch(dispatch)}</div> : null}

@@ -61,13 +61,22 @@ export function catalogRows(groups: { protocol: ResourceChoice; commands: Comman
   })));
 }
 
+const catalogCache = new WeakMap<CommandRead, Map<string, CommandCatalog>>();
+
 export function useCommandCatalog(resources: EditorResources, active: boolean): CommandCatalog {
   const { readCommand: read, protocolRevision: fileRevision } = resources;
   const protocols = resources.loadedProtocols ?? resources.protocols;
   const key = JSON.stringify([fileRevision, protocols.map(row => row.id)]);
-  const [state, setState] = useState<{ read: CommandRead; key: string; catalog: CommandCatalog }>();
+  const cached = read ? catalogCache.get(read)?.get(key) : undefined;
+  const [state, setState] = useState<{ read: CommandRead; key: string; catalog: CommandCatalog } | undefined>(() =>
+    cached && read ? { read, key, catalog: cached } : undefined);
   useEffect(() => {
     if (!active || !read || !protocols.length) return;
+    const hit = catalogCache.get(read)?.get(key);
+    if (hit) {
+      setState(prev => prev && prev.read === read && prev.key === key ? prev : { read, key, catalog: hit });
+      return;
+    }
     const request = new AbortController();
     setState(undefined);
     void Promise.allSettled(protocols.map(protocol => loadCommands(read, protocol.id, request.signal))).then(results => {
@@ -75,10 +84,18 @@ export function useCommandCatalog(resources: EditorResources, active: boolean): 
       const groups = results.flatMap((result, index) => result.status === 'fulfilled'
         ? [{ protocol: protocols[index], commands: result.value }] : []);
       const failed = results.find(result => result.status === 'rejected');
-      setState({ read, key, catalog: { rows: catalogRows(groups), error: failed && message(failed.reason) } });
+      const catalog: CommandCatalog = { rows: catalogRows(groups), error: failed && message(failed.reason) };
+      if (!failed) {
+        let map = catalogCache.get(read);
+        if (!map) { map = new Map(); catalogCache.set(read, map); }
+        if (map.size >= 8) map.delete(map.keys().next().value!);
+        map.set(key, catalog);
+      }
+      setState({ read, key, catalog });
     });
     return () => request.abort();
   }, [active, read, key, fileRevision]);
+  if (cached) return cached;
   return state && state.read === read && state.key === key ? state.catalog
     : { rows: [], loading: !!(active && read && protocols.length) || (!protocols.length && resources.loadingFiles) };
 }

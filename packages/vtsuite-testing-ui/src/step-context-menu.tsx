@@ -11,9 +11,12 @@ interface StepMenuProps {
   duplicate(): void;
   remove(): void;
   reorder(from: number, to: number): void;
+  isInitialState?: boolean;
+  toggleInitialState?(): void;
+  markInitialStateThrough?(): void;
 }
 
-export function StepContextMenu({ target, index, count, close, insertAt, duplicate, remove, reorder }: StepMenuProps) {
+export function StepContextMenu({ target, index, count, close, insertAt, duplicate, remove, reorder, isInitialState, toggleInitialState, markInitialStateThrough }: StepMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = menu.current!;
@@ -77,6 +80,12 @@ export function StepContextMenu({ target, index, count, close, insertAt, duplica
       <div role="separator"/>
       <button type="button" role="menuitem" disabled={index === 0} onClick={() => finish(() => reorder(index, index - 1))}>上移步骤</button>
       <button type="button" role="menuitem" disabled={index + 1 === count} onClick={() => finish(() => reorder(index, index + 1))}>下移步骤</button>
+      {toggleInitialState && <>
+        <div role="separator"/>
+        <button type="button" role="menuitem" onClick={() => finish(toggleInitialState)}>{isInitialState ? '取消初始状态' : '设为初始状态'}</button>
+        {markInitialStateThrough && index > 0 &&
+          <button type="button" role="menuitem" onClick={() => finish(markInitialStateThrough)}>将第 1～{index + 1} 步设为初始状态</button>}
+      </>}
       <div role="separator"/>
       <button type="button" role="menuitem" className="vt-test-remove-step" onClick={() => finish(remove)}>删除步骤</button>
     </>}
