@@ -1,6 +1,3 @@
-.vt-test-inspector > header .vt-step-initial-toggle {
-  margin-left: auto; font-weight: 400; font-size: 13px; color: var(--vt-test-text);
-}
 .vt-test-inspector .vt-test-inspector-body {
   --canvas: color-mix(in srgb, var(--vt-test-panel) 86%, var(--vt-test-line));
   --control: color-mix(in srgb, var(--vt-test-bg) 65%, var(--vt-test-line));

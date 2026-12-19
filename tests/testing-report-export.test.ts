@@ -129,17 +129,14 @@ test('monitoring report links the published Word and hash to a native event', {
   assert.equal(stored?.details.sha256, result.sha256);
 });
 
-test('Word report uses landscape test record template with 宋体/Times New Roman fonts, initial state summary and Option A figures', {
+test('Word report uses landscape test record template with 宋体/Times New Roman fonts and Option A figures', {
   skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
 }, async t => {
   const f = await fixture(t);
   const templateRun: ReportRun = {
     ...run,
     name: '自主入轨测试',
-    initialStateSummary: '1. 加电初始化；2. 姿控预备',
     items: [
-      { id: 'setup-1', name: '加电初始化', verdict: 'INFO', requirement: '步骤记录', actual: '完成',
-        initialState: true, trigger: '立即执行', plot: false, selected: true, variables: [] },
       { id: 'auto-1', name: '模式切换判读', verdict: 'PASS', requirement: 'mode 等于 3', actual: '判读采样 mode 3',
         trigger: 'T0 后 10 s', plot: true, selected: true, png, variables: [] },
       { id: 'auto-2', name: '姿态稳定判读', verdict: 'FAIL', requirement: 'roll 约等于 0', actual: '判读采样 roll 0.5',
@@ -156,9 +153,8 @@ test('Word report uses landscape test record template with 宋体/Times New Roma
   assert.match(styles, /w:eastAsia="宋体"/);
   assert.match(styles, /w:ascii="Times New Roman"/);
   assert.match(body, /测试用例执行结果记录表/);
-  assert.match(body, /用例编号.*应用软件版本.*测试平台.*被测功能.*设置初始状态.*1\. 加电初始化；2\. 姿控预备/s);
+  assert.match(body, /用例编号.*应用软件版本.*测试平台.*被测功能.*设置初始状态/s);
   assert.match(body, /序号.*触发条件.*测试步骤.*测试结果.*测试结果说明/s);
-  assert.doesNotMatch(body, />加电初始化</);
   assert.match(body, /T0 后 10 s.*模式切换判读.*预期：.*mode 等于 3.*实测：.*判读采样 mode 3（曲线见图 1）.*正常/s);
   assert.match(body, /条件：flag 等于 1.*姿态稳定判读.*异常.*超出容差/s);
   assert.match(body, /测试结论.*异常（通过 1\/2 项，失败 1 项，通过率 50\.00%）.*测试日期.*测试人员/s);

@@ -284,8 +284,8 @@ function ReviewRow(props: RowProps & { expanded: boolean; toggle(): void }) {
         <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{index + 1}</button></td>
       <td><strong>{step.step_name || '未命名步骤'}</strong>
         <span className="vt-review-kind" data-kind={kind}>{stepKinds[kind]}</span>
-        {(step.initial_state || step.require_manual_confirm || step.establishes_anchor) && <small>
-          {[step.initial_state && '初态', step.require_manual_confirm && '需人工确认', step.establishes_anchor && '建立 ' + step.establishes_anchor].filter(Boolean).join(' · ')}
+        {(step.require_manual_confirm || step.establishes_anchor) && <small>
+          {[step.require_manual_confirm && '需人工确认', step.establishes_anchor && '建立 ' + step.establishes_anchor].filter(Boolean).join(' · ')}
         </small>}
       </td>
       <td><CriterionSummary group={step.dispatch?.criteria_group} fallback={summarizeDispatch(step.dispatch)}/></td>

@@ -791,9 +791,9 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   QHash<QString, QString> callEnds;
   QList<QJsonObject> pinnedTelemetry;
   QSet<QString> expandedIds;
-  using Expand = std::function<void(const QJsonObject&, const QString&, QStringList, const QJsonObject&, bool)>;
+  using Expand = std::function<void(const QJsonObject&, const QString&, QStringList, const QJsonObject&)>;
   const Expand expand = [&](const QJsonObject& specification, const QString& parent, QStringList stack,
-                            const QJsonObject& snapshot, bool parentInitialState) {
+                            const QJsonObject& snapshot) {
     RequestGuard::checkpoint();
     const auto specificationId = specification.value("specification_id").toString();
     require(!stack.contains(specificationId), "TEST_CALL_CYCLE",
@@ -820,8 +820,6 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       const auto oldId = step.value("step_id").toString(), id = ids.value(oldId);
       const auto kind = step.value("step_kind").toString();
       const auto payload = step.value("payload").toObject();
-      const bool initialState = parentInitialState || step.value("initial_state").toBool();
-      if (initialState) step["initial_state"] = true;
       require(steps.size() < kMaxSteps && !expandedIds.contains(id), "TEST_STEP_LIMIT",
         "展开后的步骤超出 10000，或包含重复步骤标识。");
       expandedIds.insert(id);
@@ -893,7 +891,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
             priorCall["depth"] = stack.size() + priorCall.value("depth").toInt();
             calledSpecifications.append(priorCall);
           }
-          expand(destination, id, stack, pinned, initialState);
+          expand(destination, id, stack, pinned);
           callEnds[id] = steps.last().toObject().value("step_id").toString();
         } catch (const RuntimeError& error) {
           if (interruption(error)) throw;
@@ -906,29 +904,12 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     }
   };
   try {
-    expand(draft, {}, {}, {}, false);
+    expand(draft, {}, {}, {});
   } catch (const RuntimeError& error) {
     if (interruption(error)) throw;
     errors.append(problem(error.code, error.message));
   }
   if (steps.isEmpty()) errors.append(problem("TEST_EMPTY", "请至少添加一个测试步骤。"));
-  bool hasExplicitT0 = false;
-  qsizetype lastInitialIndex = -1;
-  qsizetype lastLeafInitialIndex = -1;
-  for (qsizetype i = 0; i < steps.size(); ++i) {
-    const auto step = steps.at(i).toObject();
-    if (step.value("establishes_anchor").toString() == "T0") hasExplicitT0 = true;
-    if (step.value("initial_state").toBool()) {
-      lastInitialIndex = i;
-      if (!step.contains("expanded_call")) lastLeafInitialIndex = i;
-    }
-  }
-  const qsizetype autoT0Index = lastLeafInitialIndex >= 0 ? lastLeafInitialIndex : lastInitialIndex;
-  if (!hasExplicitT0 && autoT0Index >= 0) {
-    auto lastInitialStep = steps.at(autoT0Index).toObject();
-    lastInitialStep["establishes_anchor"] = "T0";
-    steps[autoT0Index] = lastInitialStep;
-  }
 
   // Presentation data must not change frozen command equality, including
   // pinned sub-specifications published before field colouring was available.

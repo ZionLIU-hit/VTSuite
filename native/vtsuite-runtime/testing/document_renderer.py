@@ -623,12 +623,7 @@ def render_report(report, inputs, destination):
             add_line(report["notes"], size=10, color="333333", keep=True, after=4)
 
         selected_items = [item for item in run["items"] if item["selected"]]
-        detail_items = [
-            item for item in selected_items
-            if not item.get("initialState") or item.get("verdict") == "FAIL" or item.get("png")
-        ]
-        if not detail_items and selected_items:
-            detail_items = selected_items
+        detail_items = selected_items
 
         # 5 header rows + detail rows (at least 1) + 3 footer rows
         body_count = max(len(detail_items), 1)
@@ -650,9 +645,9 @@ def render_report(report, inputs, destination):
         write_cell(prepare_cell(tbl.rows[2], 0, 1, col_twips, "D9D9D9"), ["被测功能"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
         write_cell(prepare_cell(tbl.rows[2], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 10)
 
-        # Row 3: Initial state summary (auto-aggregated from initial-state steps)
+        # Row 3: Initial state (intentionally left blank per template)
         write_cell(prepare_cell(tbl.rows[3], 0, 1, col_twips, "D9D9D9"), ["设置初始状态"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
-        write_cell(prepare_cell(tbl.rows[3], 2, 8, col_twips), [run.get("initialStateSummary") or ""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+        write_cell(prepare_cell(tbl.rows[3], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
         # Row 4: Step table column headers
         tbl.rows[4]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))

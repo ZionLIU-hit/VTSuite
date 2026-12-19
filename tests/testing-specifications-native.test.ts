@@ -330,28 +330,3 @@ test('unassigned steps stay blocked, old bindings are not guessed and projected 
     assert.equal((await check('named')).errors[0].code, 'INTERFACE_CHANGED');
   } finally { await f.dispose(); }
 });
-
-test('initial_state steps propagate through CALL and auto-establish T0 on the last initial step', { timeout: 30_000 }, async () => {
-  const f = await fixture();
-  try {
-    await f.save('init-sub', [
-      { ...textStep('sub-1'), step_name: '子初态一' },
-      { ...textStep('sub-2'), step_name: '子初态二' },
-    ]);
-    await f.save('main-auto', [
-      { ...callStep('call-init', 'init-sub'), step_name: '初态子细则', initial_state: true },
-      { ...textStep('follow-up'), step_name: '自主流程', dispatch: { mode: 'DELAY', anchor: 'ANCHOR_T0', delay_ms: 5000 } },
-    ]);
-    const preflight = (await f.call('test.spec.preflight', { specificationId: 'main-auto' })).preflight as Record<string, any>;
-    assert.deepEqual(preflight.errors, []);
-    assert.equal(preflight.warnings.some((w: Record<string, unknown>) => w.code === 'TEST_T0_PRESET_REQUIRED'), false);
-    const expanded = preflight.expanded_steps as Array<Record<string, any>>;
-    assert.equal(expanded.length, 4);
-    assert.equal(expanded[0].initial_state, true);
-    assert.equal(expanded[1].initial_state, true);
-    assert.equal(expanded[2].initial_state, true);
-    assert.equal(expanded[2].establishes_anchor, 'T0');
-    assert.equal(expanded[3].initial_state, undefined);
-    assert.equal(expanded[3].establishes_anchor, undefined);
-  } finally { await f.dispose(); }
-});

@@ -104,19 +104,16 @@ test('text-only detail keeps actual, requirement and conclusion without invoking
   assert.ok(!detail.png);
 });
 
-test('readReportRun populates step trigger descriptions and initialStateSummary from step plans', async () => {
+test('readReportRun populates step trigger descriptions from step plans', async () => {
   const steps = [
     { name: '初始化发令', status: 'PASS', startedAtUtc, finishedAtUtc,
-      stepPlan: { step_id: 's1', step_kind: 'COMMAND', initial_state: true, dispatch: { mode: 'IMMEDIATE', anchor: 'TEST_STARTED' } } },
+      stepPlan: { step_id: 's1', step_kind: 'COMMAND', dispatch: { mode: 'IMMEDIATE', anchor: 'TEST_STARTED' } } },
     { name: '自主检查', status: 'PASS', startedAtUtc, finishedAtUtc,
       stepPlan: { step_id: 's2', step_kind: 'VERDICT', dispatch: { mode: 'DELAY', anchor: 'ANCHOR_T0', delay_ms: 5000 } } },
   ];
   const call = (async () => ({ summary: { ...run, status: 'PASS' }, run: {}, evidenceSha256: run.evidenceSha256,
     stepTotal: 2, steps, monitorEventTotal: 0, monitorEvents: [], abnormalTotal: 0, abnormalities: [] })) as Call;
   const record = await readReportRun(call, 'm', id);
-  assert.equal(record.initialStateSummary, '1. 初始化发令');
-  assert.equal(record.items[0].initialState, true);
   assert.equal(record.items[0].trigger, '立即执行');
-  assert.equal(record.items[1].initialState, undefined);
   assert.equal(record.items[1].trigger, 'T0后 5 s');
 });

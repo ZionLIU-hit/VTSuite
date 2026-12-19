@@ -108,14 +108,13 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
       : unstarted === 'NOT_RUN' ? '运行结束前未进入该步骤'
       : step.status === 'SKIPPED_BY_FLOW' ? '流程跳转越过该步骤' : '已跳过');
   } else if (!j || !actual.length) actual.push(stepOutcome(step, stopped));
-  const plan = step.stepPlan as (Row & { dispatch?: Dispatch; initial_state?: boolean; branches?: Row[] }) | undefined;
+  const plan = step.stepPlan as (Row & { dispatch?: Dispatch; branches?: Row[] }) | undefined;
   const trigger = plan?.dispatch || plan?.branches?.length ? describeTrigger(plan.dispatch, plan.branches) : undefined;
-  const initialState = !!plan?.initial_state;
   const selected = options.include !== false;
   return {id:'step-' + index, name:step.name || step.stepName || '步骤 ' + (index + 1),
     verdict, requirement:requirement.join('，') || (variables.length ? '原档案未保存判据' : '步骤记录'),
     actual:actual.join('，'), variables, options, selected, thresholds:thresholds(atoms),
-    ...(trigger ? {trigger} : {}), ...(initialState ? {initialState:true} : {}),
+    ...(trigger ? {trigger} : {}),
     ...(raw ? {warning:'原码判据，曲线显示工程值。'} : {}),
     ...(stepTime ? {stepTime:true} : {}),
     startNs:j?.startNs ?? ns(step.startedAtUtc),endNs:j?.endNs ?? ns(step.finishedAtUtc),
@@ -160,15 +159,9 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
     const label = kind === 'SPEC_DEFECT' ? '细则误设，已作废' : kind === 'SW_DEFECT' ? '软件缺陷，待回归' : '待查';
     anomalies.push([label,reason].filter(Boolean).join('，'));
   }
-  const calledParents = new Set(steps.map(s => s.stepPlan?.call_step_id).filter(Boolean));
-  const initialSteps = steps.filter(s => s.stepPlan?.initial_state && !(s.stepPlan?.step_id && calledParents.has(s.stepPlan.step_id)));
-  const initialStateSummary = initialSteps.length
-    ? initialSteps.map((s, i) => `${i + 1}. ${s.name || s.stepName || '步骤 ' + (i + 1)}`).join('；')
-    : undefined;
   return {modelId,runId,kind:'testing',name:summary.name || run.name || '测试运行',status:summary.status,
     startedAtUtc:summary.startedAtUtc,finishedAtUtc:summary.finishedAtUtc, databasePath:run.recordingContext?.databasePath,
     version:[summary.publicationRevision != null ? '细则第 ' + summary.publicationRevision + ' 版' : '',meta?.dutVersion && '软件 ' + meta.dutVersion].filter(Boolean).join(' · '),
     mode:summary.mode === 'JUDGE' ? '伴随判读' : summary.mode === 'EXECUTE' ? '主动执行' : summary.mode,
-    ...(initialStateSummary ? {initialStateSummary} : {}),
     evidenceSha256,commands,items,anomalies};
 }

@@ -231,7 +231,6 @@ function LaunchSetup({
             setError('');
             setSelected(next);
           }}/><span className="vt-test-step-index">{step.sequence}</span><span>{step.step_name || stepKinds[step.step_kind]}</span>
-          {step.initial_state && <span className="vt-test-flag">初态</span>}
           {step.establishes_anchor === 'T0' && <span className="vt-test-flag">T0</span>}
           {step.require_manual_confirm && <span className="vt-test-flag">人工确认</span>}
         </label>)}</div>

@@ -86,9 +86,6 @@ export function StepEditor({ step, update, resources, definitions, browse, close
   return <RowEditor.Provider value={{ editing, edit, definitions }}><section className="vt-test-inspector" aria-label="步骤配置"
     onFocusCapture={leaveRow} onClick={leaveRow}>
     <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>
-      <label className="vt-test-check vt-step-initial-toggle" title="标记为初始状态设置步骤；最后一个初态步骤将自动建立 T0 锚点，并汇总至报告“设置初始状态”栏">
-        <input type="checkbox" checked={!!step.initial_state} onChange={event => patch({ initial_state: event.target.checked })}/>初始状态
-      </label>
       {close && <button className="vt-test-icon" aria-label="关闭步骤配置" onClick={close}>×</button>}</header>
     <div className="vt-test-inspector-body" data-step-kind={step.step_kind}>
       <div className="vt-test-step-identity">
