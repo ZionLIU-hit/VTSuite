@@ -9,7 +9,7 @@ import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
-import { companionMonitoring, GlobalMonitoring, StageMonitoring } from './companion-monitoring.js';
+import { ACTION_LABELS, companionMonitoring, createBlankMonitorRule, GlobalMonitoring, REQ_LABELS, StageMonitoring } from './companion-monitoring.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
@@ -159,10 +159,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const setShowMonitor = onShowMonitor ?? setLocalMonitor;
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
+  const [selectedRuleId, setSelectedRuleId] = useState('');
   const snapshot = asJson(specification?.monitoring_snapshot);
   const loadMonitor = showMonitor || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
-  useEffect(() => { setFallbackId(''); }, [specification?.specification_id]);
+  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); }, [specification?.specification_id]);
   useEffect(() => {
     if (!loadMonitor) return;
     let active = true;
@@ -323,6 +324,117 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   };
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
   const monitoring = companionMonitoring(spec, monitorProfiles);
+  const isInlineMonitor = monitoring.profileValue === '__embedded__' || !monitoring.profileValue;
+  const activeRuleIndex = isInlineMonitor ? Math.max(0, monitoring.globalRules.findIndex(rule => rule.id === selectedRuleId)) : -1;
+  const activeRule = isInlineMonitor ? monitoring.globalRules[activeRuleIndex] : undefined;
+  const activeRuleId = activeRule?.id ?? '';
+  const writeInlineGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords) => {
+    const existing = asJson(snapshot.profile);
+    const remaining = nextGroups.some(g => Array.isArray(g.rules) && g.rules.length > 0);
+    patch({
+      monitoring_snapshot: remaining
+        ? {
+            ...snapshot,
+            profile_id: undefined,
+            profileId: undefined,
+            step_scoped_guards: nextGuards,
+            profile: {
+              document_type: 'vtm.monitoring-profile',
+              schema_version: '1.0',
+              profile_id: String(existing.profile_id || ('inline-' + spec.specification_id)),
+              name: String(existing.name || (spec.name ? spec.name + ' 过程判读' : '内嵌过程判读')),
+              version: String(existing.version || spec.version || '1.0'),
+              groups: nextGroups,
+            },
+          }
+        : { ...snapshot, profile: undefined, step_scoped_guards: [] },
+    });
+  };
+  const upsertInlineRule = (rule: Json) => {
+    const existing = asJson(snapshot.profile);
+    const groups = Array.isArray(existing.groups) && existing.groups.length
+      ? existing.groups.map(asJson)
+      : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
+    let replaced = false;
+    const nextGroups = groups.map(group => {
+      const rules = Array.isArray(group.rules) ? group.rules.map(r => {
+        const item = asJson(r);
+        if (item.rule_id === rule.rule_id) {
+          replaced = true;
+          return rule;
+        }
+        return item;
+      }) : [];
+      return { ...group, rules };
+    });
+    if (!replaced) {
+      nextGroups[0] = { ...nextGroups[0], rules: [...(Array.isArray(nextGroups[0].rules) ? nextGroups[0].rules : []), rule] };
+    }
+    writeInlineGroups(nextGroups);
+  };
+  const addInlineRule = () => {
+    const rule = createBlankMonitorRule(monitoring.globalRules.length + 1);
+    upsertInlineRule(rule);
+    setSelectedRuleId(String(rule.rule_id));
+    setShowMonitor(true);
+  };
+  const duplicateInlineRule = () => {
+    if (!activeRule) return;
+    const clone: Json = {
+      ...structuredClone(activeRule.raw),
+      rule_id: newId('rule'),
+      name: `${activeRule.name || '未命名规则'} 副本`,
+    };
+    const existing = asJson(snapshot.profile);
+    const groups = Array.isArray(existing.groups) && existing.groups.length
+      ? existing.groups.map(asJson)
+      : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
+    let inserted = false;
+    const nextGroups = groups.map(group => {
+      const rules = Array.isArray(group.rules) ? group.rules.map(asJson) : [];
+      const idx = rules.findIndex(r => r.rule_id === activeRule.id);
+      if (idx >= 0 && !inserted) {
+        inserted = true;
+        return { ...group, rules: [...rules.slice(0, idx + 1), clone, ...rules.slice(idx + 1)] };
+      }
+      return { ...group, rules };
+    });
+    if (!inserted) {
+      nextGroups[0] = { ...nextGroups[0], rules: [...(Array.isArray(nextGroups[0].rules) ? nextGroups[0].rules : []), clone] };
+    }
+    writeInlineGroups(nextGroups);
+    setSelectedRuleId(String(clone.rule_id));
+  };
+  const removeInlineRule = (ruleId: string) => {
+    const existing = asJson(snapshot.profile);
+    if (!Array.isArray(existing.groups)) return;
+    const idx = monitoring.globalRules.findIndex(r => r.id === ruleId);
+    const nextGroups = existing.groups.map(g => {
+      const group = asJson(g);
+      const rules = Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [];
+      return { ...group, rules };
+    });
+    const nextRules = monitoring.globalRules.filter(r => r.id !== ruleId);
+    writeInlineGroups(nextGroups, monitoring.guardRecords.filter(g => g.rule_id !== ruleId));
+    setSelectedRuleId(nextRules[Math.min(Math.max(idx, 0), nextRules.length - 1)]?.id ?? '');
+  };
+  const reorderInlineRule = (fromId: string, delta: number) => {
+    const existing = asJson(snapshot.profile);
+    if (!Array.isArray(existing.groups)) return;
+    let moved = false;
+    const nextGroups = existing.groups.map(g => {
+      const group = asJson(g);
+      const rules = Array.isArray(group.rules) ? group.rules.map(asJson) : [];
+      const idx = rules.findIndex(r => r.rule_id === fromId);
+      const nextIdx = idx + delta;
+      if (idx >= 0 && nextIdx >= 0 && nextIdx < rules.length && !moved) {
+        moved = true;
+        return { ...group, rules: move(rules, idx, nextIdx) };
+      }
+      return { ...group, rules };
+    });
+    if (moved) writeInlineGroups(nextGroups);
+  };
   const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
     ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
   } });
@@ -425,114 +537,109 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         } else setProblem('请从当前型号的指令库中选择一条有效指令。');
       }}>
       <div className="vt-test-step-column">
-        <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
-          <button disabled={busy} onClick={() => insert()}>插入步骤</button>
-          <button className="vt-batch-commands" aria-label="批量插入指令" title="批量插入指令" aria-haspopup="dialog"
-            disabled={busy || adding} onClick={() => setBatchOpen(true)}>
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
-              <path d="M3 4h14M3 9h8M3 14h5M15 10v8m-4-4h8"/>
-            </svg>
+        <div className="vt-author-left-tabs" role="tablist" aria-label="编制视图">
+          <button type="button" role="tab" aria-selected={!showMonitor} onClick={() => setShowMonitor(false)}>
+            执行步骤 <small>{steps.length}</small>
           </button>
-          <button disabled={busy || !selected} onClick={duplicate}>复制</button>
-          <button disabled={busy || !selected} onClick={remove}>删除</button>
-          <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
-          <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+          <button type="button" role="tab" aria-selected={showMonitor} onClick={() => setShowMonitor(true)}>
+            过程判读 <small>{monitoring.globalRules.length}</small>
+          </button>
         </div>
-        <fieldset className="vt-test-step-rows" disabled={busy || adding}>
-          {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => (
-            <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
-              onDrop={event => {
-                if (!draggedStepId) return;
-                event.preventDefault();
-                reorder(steps.findIndex(item => item.step_id === draggedStepId), index);
-                setDraggedStepId('');
-              }}>
-              {stagesByStep.get(step.step_id)?.map(stageEditor)}
-              <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
-              aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
-              onContextMenu={event => {
-                event.preventDefault();
-                event.stopPropagation();
-                showStepMenu(step, event.currentTarget, event.clientX, event.clientY);
-              }}
-              onKeyDown={event => {
-                if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-                event.preventDefault();
-                const rect = event.currentTarget.getBoundingClientRect();
-                showStepMenu(step, event.currentTarget, rect.left + 20, rect.bottom);
-              }}
-              draggable={!busy && !adding} onDragStart={event => {
-                event.dataTransfer.setData('text/plain', step.step_id);
-                event.dataTransfer.effectAllowed = 'move';
-                setDraggedStepId(step.step_id);
-              }} onDragEnd={() => setDraggedStepId('')} onClick={() => { setShowMonitor(false); setSelectedId(step.step_id); }}>
-              <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
-            </button></li>
-          ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
-        </fieldset>
+        {!showMonitor ? <>
+          <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
+            <button disabled={busy} onClick={() => insert()}>插入步骤</button>
+            <button className="vt-batch-commands" aria-label="批量插入指令" title="批量插入指令" aria-haspopup="dialog"
+              disabled={busy || adding} onClick={() => setBatchOpen(true)}>
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 4h14M3 9h8M3 14h5M15 10v8m-4-4h8"/>
+              </svg>
+            </button>
+            <button disabled={busy || !selected} onClick={duplicate}>复制</button>
+            <button disabled={busy || !selected} onClick={remove}>删除</button>
+            <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
+            <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+          </div>
+          <fieldset className="vt-test-step-rows" disabled={busy || adding}>
+            {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => (
+              <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index} onDragOver={event => { if (draggedStepId) event.preventDefault(); }}
+                onDrop={event => {
+                  if (!draggedStepId) return;
+                  event.preventDefault();
+                  reorder(steps.findIndex(item => item.step_id === draggedStepId), index);
+                  setDraggedStepId('');
+                }}>
+                {stagesByStep.get(step.step_id)?.map(stageEditor)}
+                <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
+                aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
+                onContextMenu={event => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  showStepMenu(step, event.currentTarget, event.clientX, event.clientY);
+                }}
+                onKeyDown={event => {
+                  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  showStepMenu(step, event.currentTarget, rect.left + 20, rect.bottom);
+                }}
+                draggable={!busy && !adding} onDragStart={event => {
+                  event.dataTransfer.setData('text/plain', step.step_id);
+                  event.dataTransfer.effectAllowed = 'move';
+                  setDraggedStepId(step.step_id);
+                }} onDragEnd={() => setDraggedStepId('')} onClick={() => { setShowMonitor(false); setSelectedId(step.step_id); }}>
+                <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
+              </button></li>
+            ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
+          </fieldset>
+        </> : <>
+          {isInlineMonitor && (
+            <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
+              <button disabled={busy} onClick={addInlineRule}>+ 新增</button>
+              <button disabled={busy || !activeRule} onClick={duplicateInlineRule}>复制</button>
+              <button disabled={busy || !activeRule} onClick={() => activeRule && removeInlineRule(activeRule.id)}>删除</button>
+              <button disabled={busy || activeRuleIndex < 1} aria-label="上移规则" title="上移规则" onClick={() => activeRule && reorderInlineRule(activeRule.id, -1)}>↑</button>
+              <button disabled={busy || !activeRule || activeRuleIndex >= monitoring.globalRules.length - 1} aria-label="下移规则" title="下移规则" onClick={() => activeRule && reorderInlineRule(activeRule.id, 1)}>↓</button>
+            </div>
+          )}
+          <fieldset className="vt-test-step-rows" disabled={busy || adding}>
+            {monitoring.globalRules.length ? (
+              <ol className="vt-test-step-list" aria-label="过程判读规则列表">
+                {monitoring.globalRules.map((rule, index) => (
+                  <li key={rule.id}>
+                    <button type="button" className="vt-test-step-select"
+                      data-selected={isInlineMonitor && rule.id === activeRuleId}
+                      onClick={() => setSelectedRuleId(rule.id)}>
+                      <span className="vt-test-step-index">{index + 1}</span>
+                      <span>
+                        <strong>{rule.name || '未命名规则'}</strong>
+                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}{rule.requirement !== 'RECORD_CHANGES' ? ` · ${ACTION_LABELS[rule.action] ?? rule.action}` : ''}</small>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <div className="vt-test-empty-list" style={{ alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                {isInlineMonitor ? <button type="button" disabled={busy} onClick={addInlineRule}>+ 新增规则</button> : <small className="vt-test-muted">暂无全程规则</small>}
+              </div>
+            )}
+          </fieldset>
+        </>}
       </div>
       {showMonitor ? (
         <fieldset className="vt-test-step-config" disabled={busy || adding}>
           <ResourceFocus.Provider value={spec.model_id}>
           <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
             browse={browse} definitions={definitions} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
+            activeRuleId={activeRuleId}
             onClose={() => setShowMonitor(false)}
             selectProfile={profile_id => {
               if (profile_id === monitoring.profileValue) return;
               patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
                 step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
             }}
-            onUpsertInlineRule={rule => {
-              const existing = asJson(snapshot.profile);
-              const groups = Array.isArray(existing.groups) && existing.groups.length
-                ? existing.groups.map(asJson)
-                : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
-              let replaced = false;
-              const nextGroups = groups.map(group => {
-                const rules = Array.isArray(group.rules) ? group.rules.map(r => {
-                  const item = asJson(r);
-                  if (item.rule_id === rule.rule_id) {
-                    replaced = true;
-                    return rule;
-                  }
-                  return item;
-                }) : [];
-                return { ...group, rules };
-              });
-              if (!replaced) {
-                nextGroups[0] = { ...nextGroups[0], rules: [...(Array.isArray(nextGroups[0].rules) ? nextGroups[0].rules : []), rule] };
-              }
-              patch({
-                monitoring_snapshot: {
-                  ...snapshot,
-                  profile_id: undefined,
-                  profileId: undefined,
-                  profile: {
-                    document_type: 'vtm.monitoring-profile',
-                    schema_version: '1.0',
-                    profile_id: String(existing.profile_id || ('inline-' + spec.specification_id)),
-                    name: String(existing.name || (spec.name ? spec.name + ' 过程判读' : '内嵌过程判读')),
-                    version: String(existing.version || spec.version || '1.0'),
-                    groups: nextGroups,
-                  },
-                },
-              });
-            }}
-            onRemoveInlineRule={ruleId => {
-              const existing = asJson(snapshot.profile);
-              if (!Array.isArray(existing.groups)) return;
-              const nextGroups = existing.groups.map(g => {
-                const group = asJson(g);
-                const rules = Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [];
-                return { ...group, rules };
-              });
-              const remaining = nextGroups.some(g => g.rules.length > 0);
-              patch({
-                monitoring_snapshot: remaining
-                  ? { ...snapshot, profile: { ...existing, groups: nextGroups }, step_scoped_guards: monitoring.guardRecords.filter(g => g.rule_id !== ruleId) }
-                  : { ...snapshot, profile: undefined, step_scoped_guards: [] },
-              });
-            }}
+            onAddInlineRule={addInlineRule}
+            onUpsertInlineRule={upsertInlineRule}
             updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
               <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
                 title={monitoring.profileValue ? '以选中步骤为起点' : '请先添加过程判读规则或引用判读规则包'}

@@ -1,13 +1,14 @@
 import React from 'react';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
-import { ExpectationEditor, RowEditor, type Editing, type TelemetryPicker } from './step-editor.js';
-import { EditorCard, GroupOptions } from './editor-card.js';
+import { ExpectationEditor, RowEditor, useCriterionRowEditor, type TelemetryPicker } from './step-editor.js';
+import { EditorCard, GroupOptions, Timing } from './editor-card.js';
+import { formatSeconds } from './duration.js';
 import { SecondsField } from './seconds-field.js';
 import { SelectField, TextField } from './components.js';
 import { asJson, newId, telemetryIdentity, type Atom, type Expectation, type Json, type Specification, type Step } from './model.js';
 
-type MonitorRule = {
+export type MonitorRule = {
   id: string; label: string; name: string; enabled: boolean; report: ReportOptions;
   summary: string; requirement: string; action: string; raw: Json;
 };
@@ -25,8 +26,11 @@ const OP_SYMBOLS: Record<string, string> = {
   approximately_equal: '≈', approximately_not_equal: '≉',
   enum_equal: '= 枚举', counter_delta: 'Δ =', counter_increment: 'Δ =',
 };
-const REQ_LABELS: Record<string, string> = {
+export const REQ_LABELS: Record<string, string> = {
   HOLD: '持续监视', REACH: '区间达标', SINGLE: '单次判读', RECORD_CHANGES: '仅记录变化',
+};
+export const ACTION_LABELS: Record<string, string> = {
+  ALARM: '告警', ABORT_TEST: '急停', PROMPT: '提示', LOG: '条件记录',
 };
 
 const LEGACY_TO_ATOM_OP: Record<string, string> = {
@@ -74,13 +78,20 @@ function criterionToAtom(c: Json): Atom {
   return atom;
 }
 
-function atomToCriterion(atom: Atom): Json {
+function atomToCriterion(atom: Atom, recordChanges = false): Json {
   const ref = telemetryIdentity(atom);
+  const criterionId = typeof atom._criterion_id === 'string' && atom._criterion_id ? atom._criterion_id : newId('crit');
+  if (recordChanges) {
+    return {
+      criterion_id: criterionId,
+      telemetry_id: ref.telemetryId,
+    };
+  }
   const rawOp = atom.op ?? 'equal';
   const op = rawOp === 'counter_increment' ? 'counter_delta' : rawOp;
   const valueSource = atom.value_source === 'RAW' ? 'RAW' : 'ENGINEERING';
   const criterion: Json = {
-    criterion_id: typeof atom._criterion_id === 'string' && atom._criterion_id ? atom._criterion_id : newId('crit'),
+    criterion_id: criterionId,
     telemetry_id: ref.telemetryId,
     op,
     value_source: valueSource,
@@ -130,11 +141,11 @@ function criteriaGroupToExpectation(group: Json, report?: ReportOptions): Expect
   };
 }
 
-function expectationToCriteriaGroup(exp: Expectation, extra?: Json): Json {
+function expectationToCriteriaGroup(exp: Expectation, extra?: Json, recordChanges = false): Json {
   return {
     ...extra,
     logic: exp.logic === 'OR' ? 'OR' : 'AND',
-    criteria: (exp.atoms ?? []).filter(a => a.kind !== 'FORMULA').map(atomToCriterion),
+    criteria: (exp.atoms ?? []).filter(a => a.kind !== 'FORMULA').map(a => atomToCriterion(a, recordChanges)),
   };
 }
 
@@ -142,8 +153,10 @@ function summarizeMonitorRule(rule: Json): string {
   const assertion = asJson(rule.assertion);
   const criteria = Array.isArray(assertion.criteria) ? assertion.criteria.map(asJson) : [];
   if (!criteria.length) return '未配置判据';
+  const recordChanges = asJson(rule.judgement_interval).requirement === 'RECORD_CHANGES';
   const parts = criteria.map(c => {
     const tm = String(c.telemetry_name || c.telemetry_id || '未选遥测');
+    if (recordChanges) return tm;
     const op = String(c.op ?? c.operator ?? 'equal');
     const sym = OP_SYMBOLS[op] ?? op;
     if (op === 'in_range' || op === 'between' || op === 'out_of_range' || op === 'outside') {
@@ -167,12 +180,18 @@ export function createBlankMonitorRule(index: number): Json {
     alarm_direction: 'WHEN_FALSE',
     judgement_interval: {
       requirement: 'HOLD',
-      start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
+      start: { type: 'IMMEDIATE', entry_window_ms: 0, logic: 'AND', criteria: [] },
       end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
     },
     assertion: {
       logic: 'AND',
       criteria: [],
+    },
+    timing: {
+      start_delay_ms: 0,
+      continuous_satisfaction_ms: 0,
+      abnormal_confirm_ms: 0,
+      recovery_confirm_ms: 0,
     },
   };
 }
@@ -245,36 +264,35 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
   </ReportSettings>;
 }
 
-export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open, busy, feedback, definitions = [], selectProfile, updateWarning, onUpsertInlineRule, onRemoveInlineRule, onClose, children, browse, onReportChange }: ReportProps & {
+function severityForAction(action: string): string {
+  if (action === 'ABORT_TEST') return 'CRITICAL';
+  if (action === 'PROMPT' || action === 'LOG') return 'INFO';
+  return 'WARNING';
+}
+
+export function GlobalMonitoring({
+  addStage, unplaced, monitoring, warning, open, busy, feedback, definitions = [],
+  activeRuleId, selectProfile, updateWarning, onAddInlineRule, onUpsertInlineRule, onClose, children, browse, onReportChange,
+}: ReportProps & {
   addStage?: React.ReactNode; unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
   open: boolean; busy: boolean; feedback: string; definitions?: Json[];
+  activeRuleId?: string;
   selectProfile(id: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
+  onAddInlineRule?(): void;
   onUpsertInlineRule?(rule: Json): void;
-  onRemoveInlineRule?(ruleId: string): void;
   onClose?(): void;
   children?: React.ReactNode;
 }) {
   const { profileValue, profileLabel, profileOptions, profileResolved, globalRules } = monitoring;
   const timeout = warning?.timeout_ms ?? 3000;
   const isInline = profileValue === '__embedded__' || !profileValue;
-  const [activeRuleId, setActiveRuleId] = React.useState('');
-  const [editing, edit] = React.useState<Editing>();
+  const { editing, edit, leaveRow } = useCriterionRowEditor();
 
   if (!open) return null;
 
-  const activeRule = isInline ? (globalRules.find(r => r.id === activeRuleId) ?? globalRules[0]) : undefined;
-  const leaveRow = (event: React.SyntheticEvent) => {
-    if (!(event.target as HTMLElement).closest('.vt-test-criterion, .vt-rule-add')) edit(undefined);
-  };
-
-  const handleAddRule = () => {
-    if (!onUpsertInlineRule) return;
-    const rule = createBlankMonitorRule(globalRules.length + 1);
-    onUpsertInlineRule(rule);
-    setActiveRuleId(String(rule.rule_id));
-    edit(undefined);
-  };
+  const activeIndex = isInline ? Math.max(0, globalRules.findIndex(r => r.id === activeRuleId)) : -1;
+  const activeRule = isInline ? globalRules[activeIndex] : undefined;
 
   const patchActiveRule = (updater: (raw: Json) => Json) => {
     if (!activeRule || !onUpsertInlineRule) return;
@@ -284,10 +302,20 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
   const interval = activeRule ? asJson(activeRule.raw.judgement_interval) : {};
   const startCfg = asJson(interval.start);
   const endCfg = asJson(interval.end);
+  const timing = activeRule ? asJson(activeRule.raw.timing) : {};
   const startType = String(startCfg.type || 'IMMEDIATE');
   const endType = String(endCfg.type || 'SESSION_END');
+  const entryWindowMs = Number(startCfg.entry_window_ms ?? 0) || 0;
+  const durationMs = Number(endCfg.duration_ms ?? 30000) || 30000;
   const requirement = String(interval.requirement || 'HOLD');
   const action = String(activeRule?.raw.alarm_action || 'ALARM');
+  const alarmDirection = String(activeRule?.raw.alarm_direction || 'WHEN_FALSE');
+  const abnormalConfirmMs = Number(timing.abnormal_confirm_ms ?? 0) || 0;
+  const recoveryConfirmMs = Number(timing.recovery_confirm_ms ?? 0) || 0;
+  const continuousSatisfactionMs = Number(timing.continuous_satisfaction_ms ?? 0) || 0;
+  const maxDataAgeMs = timing.maximum_data_age_ms === undefined ? undefined : Number(timing.maximum_data_age_ms);
+  const hasMaxDataAge = maxDataAgeMs !== undefined && Number.isFinite(maxDataAgeMs) && maxDataAgeMs > 0;
+  const recordChanges = requirement === 'RECORD_CHANGES';
 
   const startExp = criteriaGroupToExpectation(startCfg);
   const endExp = criteriaGroupToExpectation(endCfg);
@@ -301,59 +329,69 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
     ...raw,
     judgement_interval: { ...asJson(raw.judgement_interval), end: next },
   }));
+  const updateTiming = (patch: Json) => patchActiveRule(raw => {
+    const nextTiming: Json = { ...asJson(raw.timing), ...patch };
+    if (patch.maximum_data_age_ms === undefined && 'maximum_data_age_ms' in patch) {
+      delete nextTiming.maximum_data_age_ms;
+    }
+    return { ...raw, timing: nextTiming };
+  });
+
+  const endOptions: [string, string][] = [
+    ['SESSION_END', '试验结束'],
+    ['DURATION', '持续时间'],
+    ['CONDITION', '遥测条件'],
+    ...(startType === 'CONDITION' ? [['START_FALSE', '开始条件不再满足'] as [string, string]] : []),
+  ];
+
+  const timingLabel = (() => {
+    const parts: string[] = [];
+    if (requirement === 'HOLD') {
+      parts.push(`确认 ${formatSeconds(abnormalConfirmMs)}s`);
+      if (recoveryConfirmMs > 0) parts.push(`恢复 ${formatSeconds(recoveryConfirmMs)}s`);
+      if (alarmDirection === 'WHEN_TRUE') parts.push('满足触发');
+    } else if (requirement === 'REACH') {
+      parts.push(`持续 ${formatSeconds(continuousSatisfactionMs)}s`);
+    }
+    if (hasMaxDataAge) parts.push(`有效 ${formatSeconds(maxDataAgeMs!)}s`);
+    return parts.length ? parts.join(' · ') : '时间约束';
+  })();
 
   return <RowEditor.Provider value={{ editing, edit, definitions }}>
     <section className="vt-test-inspector" aria-label="过程判读配置" onFocusCapture={leaveRow} onClick={leaveRow}>
       <header>
-        <span className="vt-test-step-index">◎</span>
+        <span className="vt-test-step-index">{activeRule ? activeIndex + 1 : '◎'}</span>
         <strong>过程判读配置</strong>
         {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
         <span className="vt-test-spacer"/>
         {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
       </header>
       <div className="vt-test-inspector-body">
-        {isInline && (
-          <div className="vt-monitor-rule-bar" role="tablist" aria-label="过程判读规则列表">
-            {globalRules.map(rule => (
-              <button key={rule.id} type="button" role="tab"
-                aria-selected={activeRule?.id === rule.id}
-                className={activeRule?.id === rule.id ? 'vt-monitor-rule-pill is-active' : 'vt-monitor-rule-pill'}
-                onClick={() => { setActiveRuleId(rule.id); edit(undefined); }}>
-                <span>{rule.name}</span>
-                <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
-              </button>
-            ))}
-            {onUpsertInlineRule && (
-              <button type="button" className="vt-monitor-rule-add" disabled={busy} onClick={handleAddRule}>+ 新增规则</button>
-            )}
-          </div>
-        )}
-
         {isInline && activeRule && (
           <>
-            <div className="vt-test-step-identity">
+            <div className="vt-monitor-identity" data-record={recordChanges || undefined}>
               <TextField label="规则名称" value={activeRule.name}
                 onChange={name => patchActiveRule(raw => ({ ...raw, name }))}/>
-              <SelectField label="判读方式" value={requirement}
-                options={[['HOLD', '持续监视'], ['REACH', '区间达标'], ['SINGLE', '单次判读']]}
-                onChange={req => patchActiveRule(raw => ({
-                  ...raw,
-                  judgement_interval: { ...asJson(raw.judgement_interval), requirement: req },
-                }))}/>
-              <SelectField label="违例动作" value={action}
-                options={[['ALARM', '告警'], ['ABORT_TEST', '急停']]}
-                onChange={act => patchActiveRule(raw => ({
-                  ...raw,
-                  severity: act === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
-                  alarm_action: act,
-                }))}/>
-              {onRemoveInlineRule && (
-                <button type="button" className="vt-test-danger" disabled={busy}
-                  onClick={() => {
-                    onRemoveInlineRule(activeRule.id);
-                    setActiveRuleId('');
-                    edit(undefined);
-                  }}>删除规则</button>
+              <SelectField label="判读模式" value={requirement}
+                options={[['HOLD', '持续监视'], ['REACH', '区间达标'], ['SINGLE', '单次判读'], ['RECORD_CHANGES', '仅记录变化']]}
+                onChange={req => patchActiveRule(raw => {
+                  const nextAssertion = req === 'RECORD_CHANGES'
+                    ? expectationToCriteriaGroup(assertExp, undefined, true)
+                    : asJson(raw.assertion);
+                  return {
+                    ...raw,
+                    judgement_interval: { ...asJson(raw.judgement_interval), requirement: req },
+                    assertion: nextAssertion,
+                  };
+                })}/>
+              {!recordChanges && (
+                <SelectField label="异常处理" value={action}
+                  options={[['ALARM', '告警'], ['ABORT_TEST', '急停'], ['PROMPT', '提示'], ['LOG', '条件记录']]}
+                  onChange={act => patchActiveRule(raw => ({
+                    ...raw,
+                    severity: severityForAction(act),
+                    alarm_action: act,
+                  }))}/>
               )}
             </div>
 
@@ -361,25 +399,44 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
               resourceKey={`monitor-start-${activeRule.id}`}
               open={startType === 'CONDITION'}
               note={startType === 'CONDITION'
-                ? (startExp.atoms.length ? `${startExp.atoms.length} 条条件` : '待配置条件')
-                : '试验开始'}
+                ? (startExp.atoms.length ? `${startExp.atoms.length} 条条件` : '待配置')
+                : (entryWindowMs > 0 ? `延时 ${formatSeconds(entryWindowMs)}s` : '试验开始')}
               tools={<>
                 <SelectField label="开始方式" value={startType}
                   options={[['IMMEDIATE', '试验开始'], ['CONDITION', '遥测条件']]}
-                  onChange={type => updateStart({
-                    type,
-                    logic: startExp.logic ?? 'AND',
-                    criteria: type === 'CONDITION' ? (Array.isArray(startCfg.criteria) ? startCfg.criteria : []) : [],
+                  onChange={type => patchActiveRule(raw => {
+                    const prevInterval = asJson(raw.judgement_interval);
+                    const prevEnd = asJson(prevInterval.end);
+                    const nextEnd = type !== 'CONDITION' && prevEnd.type === 'START_FALSE'
+                      ? { ...prevEnd, type: 'SESSION_END' }
+                      : prevEnd;
+                    return {
+                      ...raw,
+                      judgement_interval: {
+                        ...prevInterval,
+                        start: {
+                          type,
+                          entry_window_ms: entryWindowMs,
+                          logic: startExp.logic ?? 'AND',
+                          criteria: type === 'CONDITION' ? (Array.isArray(startCfg.criteria) ? startCfg.criteria : []) : [],
+                        },
+                        end: nextEnd,
+                      },
+                    };
                   })}/>
                 {startType === 'CONDITION' && (
                   <GroupOptions value={startExp} timing={false}
-                    update={next => updateStart(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}/>
+                    update={next => updateStart(expectationToCriteriaGroup(next, { type: 'CONDITION', entry_window_ms: entryWindowMs }))}/>
                 )}
+                <Timing label={`延时 ${formatSeconds(entryWindowMs)}s`}>
+                  <SecondsField label="进入延时" minimumMs={0} value={entryWindowMs}
+                    onChange={val => updateStart({ ...startCfg, type: startType, entry_window_ms: val ?? 0 })}/>
+                </Timing>
               </>}>
               {startType === 'CONDITION' && (
                 <ExpectationEditor groupKey={`monitor-start-${activeRule.id}`}
                   expectation={startExp}
-                  update={next => updateStart(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}
+                  update={next => updateStart(expectationToCriteriaGroup(next, { type: 'CONDITION', entry_window_ms: entryWindowMs }))}
                   definitions={definitions} browse={browse} criteriaOnly allowFormula={false}/>
               )}
             </EditorCard>
@@ -388,16 +445,25 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
               resourceKey={`monitor-end-${activeRule.id}`}
               open={endType === 'CONDITION'}
               note={endType === 'CONDITION'
-                ? (endExp.atoms.length ? `${endExp.atoms.length} 条条件` : '待配置条件')
-                : '试验结束'}
+                ? (endExp.atoms.length ? `${endExp.atoms.length} 条条件` : '待配置')
+                : endType === 'DURATION'
+                  ? `持续 ${formatSeconds(durationMs)}s`
+                  : endType === 'START_FALSE' ? '随开始失效' : '试验结束'}
               tools={<>
                 <SelectField label="结束方式" value={endType}
-                  options={[['SESSION_END', '试验结束'], ['CONDITION', '遥测条件']]}
+                  options={endOptions}
                   onChange={type => updateEnd({
                     type,
                     logic: endExp.logic ?? 'AND',
                     criteria: type === 'CONDITION' ? (Array.isArray(endCfg.criteria) ? endCfg.criteria : []) : [],
+                    ...(type === 'DURATION' ? { duration_ms: durationMs } : {}),
                   })}/>
+                {endType === 'DURATION' && (
+                  <Timing label={`持续 ${formatSeconds(durationMs)}s`}>
+                    <SecondsField label="持续时长" minimumMs={1000} value={durationMs}
+                      onChange={val => updateEnd({ ...endCfg, type: 'DURATION', duration_ms: val ?? 30000 })}/>
+                  </Timing>
+                )}
                 {endType === 'CONDITION' && (
                   <GroupOptions value={endExp} timing={false}
                     update={next => updateEnd(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}/>
@@ -415,12 +481,38 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
               resourceKey={`monitor-assert-${activeRule.id}`}
               open
               note={assertExp.atoms.length ? `${assertExp.atoms.length} 条判据` : '未配置'}
-              tools={<GroupOptions value={assertExp} timing={false}
-                update={next => patchActiveRule(raw => ({ ...raw, assertion: expectationToCriteriaGroup(next) }))}/>}>
+              tools={!recordChanges ? <>
+                <GroupOptions value={assertExp} timing={false}
+                  update={next => patchActiveRule(raw => ({ ...raw, assertion: expectationToCriteriaGroup(next, undefined, false) }))}/>
+                <Timing label={timingLabel}>
+                  {requirement === 'HOLD' && <>
+                    <SecondsField label="异常确认" minimumMs={0} value={abnormalConfirmMs}
+                      onChange={val => updateTiming({ abnormal_confirm_ms: val ?? 0 })}/>
+                    <SecondsField label="恢复确认" minimumMs={0} value={recoveryConfirmMs}
+                      onChange={val => updateTiming({ recovery_confirm_ms: val ?? 0 })}/>
+                    <SelectField label="触发方向" value={alarmDirection}
+                      options={[['WHEN_FALSE', '判据不满足时'], ['WHEN_TRUE', '判据满足时']]}
+                      onChange={dir => patchActiveRule(raw => ({ ...raw, alarm_direction: dir }))}/>
+                  </>}
+                  {requirement === 'REACH' && (
+                    <SecondsField label="连续满足" minimumMs={0} value={continuousSatisfactionMs}
+                      onChange={val => updateTiming({ continuous_satisfaction_ms: val ?? 0 })}/>
+                  )}
+                  <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <input type="checkbox" checked={hasMaxDataAge}
+                      onChange={e => updateTiming({ maximum_data_age_ms: e.target.checked ? (maxDataAgeMs && maxDataAgeMs > 0 ? maxDataAgeMs : 5000) : undefined })}/>
+                    启用数据有效期
+                  </label>
+                  {hasMaxDataAge && (
+                    <SecondsField label="数据有效期" minimumMs={100} value={maxDataAgeMs}
+                      onChange={val => updateTiming({ maximum_data_age_ms: val ?? 5000 })}/>
+                  )}
+                </Timing>
+              </> : null}>
               <ExpectationEditor groupKey={`monitor-assert-${activeRule.id}`}
                 expectation={assertExp}
                 update={next => {
-                  patchActiveRule(raw => ({ ...raw, assertion: expectationToCriteriaGroup(next) }));
+                  patchActiveRule(raw => ({ ...raw, assertion: expectationToCriteriaGroup(next, undefined, recordChanges) }));
                   if (next.report !== assertExp.report && next.report) {
                     onReportChange(activeRule.id, next.report);
                   }
@@ -431,16 +523,11 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
         )}
 
         {isInline && !activeRule && (
-          <EditorCard title="过程判读规则" className="vt-test-verdict" resourceKey="monitor-empty" open note="0 条" tools={null}>
-            <p className="vt-test-muted" style={{ margin: '0 0 8px' }}>
-              尚未添加过程判读规则。可直接新增内嵌规则（与发令步骤并行运行，支持独立开始/结束条件），或在下方引用「判读」模块规则包。
-            </p>
-            {onUpsertInlineRule && (
-              <div className="vt-test-actions">
-                <button type="button" className="vt-test-primary" disabled={busy} onClick={handleAddRule}>+ 新增过程判读规则</button>
-              </div>
+          <div className="vt-test-empty-list" style={{ minHeight: 160, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {onAddInlineRule && (
+              <button type="button" className="vt-test-primary" disabled={busy} onClick={onAddInlineRule}>+ 新增规则</button>
             )}
-          </EditorCard>
+          </div>
         )}
 
         {!isInline && (
@@ -463,15 +550,18 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
 
         <EditorCard title="引用「判读」规则包与中断提醒" className="vt-test-payload" resourceKey="monitor-profile"
           open={!!profileValue && !isInline}
-          note={!isInline && profileLabel ? profileLabel : '未引用外部规则包'}
-          tools={addStage}>
-          <div className="vt-test-step-identity" style={{ alignItems: 'center' }}>
-            <SelectField label="规则包" value={profileValue} options={[['', '不使用（或仅用上方内嵌规则）'], ...profileOptions]} onChange={selectProfile}/>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          note={!isInline && profileLabel ? profileLabel : (warning?.enabled ? `中断 ${formatSeconds(timeout)}s` : '未引用')}
+          tools={null}>
+          <div className="vt-monitor-profile-rows">
+            <div className="vt-monitor-profile-row">
+              <SelectField label="规则包" value={profileValue} options={[['', '不使用'], ...profileOptions]} onChange={selectProfile}/>
+              {addStage}
+            </div>
+            <div className="vt-monitor-profile-row">
+              <label className="vt-test-check vt-monitor-interrupt-check">
                 <input type="checkbox" checked={!!warning?.enabled}
                   onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>
-                遥测中断提醒
+                <span>遥测中断提醒</span>
               </label>
               {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
                 onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}

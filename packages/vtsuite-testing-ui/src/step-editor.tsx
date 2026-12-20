@@ -42,6 +42,27 @@ function withAtoms(expectation: Expectation, atoms: Atom[]): Expectation {
 }
 
 export type Editing = { group: string; index: number };
+export function useCriterionRowEditor() {
+  const [editing, edit] = useState<Editing>();
+  useEffect(() => {
+    if (!editing) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.vt-test-criterion[data-editing], .vt-rule-add, dialog')) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest('.vt-test-criterion[data-editing]')) {
+        active.blur();
+      }
+      edit(undefined);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [editing]);
+  const leaveRow = (event: React.SyntheticEvent) => {
+    if (!(event.target as HTMLElement).closest('.vt-test-criterion, .vt-rule-add')) edit(undefined);
+  };
+  return { editing, edit, leaveRow };
+}
 function identityKey(ref: ReturnType<typeof telemetryIdentity>) {
   return JSON.stringify([ref.sourceId, ref.packetId, ref.telemetryId]);
 }
@@ -79,10 +100,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
   const showCommand = step.step_kind === 'COMMAND';
   const dispatch = step.dispatch ?? {};
   const triggerMode = dispatch.mode ?? 'IMMEDIATE';
-  const [editing, edit] = useState<Editing>();
-  const leaveRow = (event: React.SyntheticEvent) => {
-    if (!(event.target as HTMLElement).closest('.vt-test-criterion, .vt-rule-add')) edit(undefined);
-  };
+  const { editing, edit, leaveRow } = useCriterionRowEditor();
   return <RowEditor.Provider value={{ editing, edit, definitions }}><section className="vt-test-inspector" aria-label="步骤配置"
     onFocusCapture={leaveRow} onClick={leaveRow}>
     <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>
