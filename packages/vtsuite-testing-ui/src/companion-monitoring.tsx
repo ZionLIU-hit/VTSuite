@@ -352,39 +352,34 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
 }
 
 export function GlobalMonitoring({
-  unplaced, busy, monitoring, steps, warning, open, feedback,
-  activeRuleId, onOpenPicker, onUpdateRuleScope, onRemoveRule, updateWarning,
+  unplaced, busy, monitoring, warning, open, feedback,
+  activeRuleId, onOpenPicker, onRemoveRule, updateWarning,
   onClose, children, browse, onReportChange,
 }: ReportProps & {
   unplaced: number;
   busy: boolean;
   monitoring: Monitoring;
-  steps: Step[];
   warning: Specification['telemetry_interruption_warning'];
   open: boolean;
   feedback: string;
   activeRuleId?: string;
   onOpenPicker(): void;
-  onUpdateRuleScope(ruleId: string, startStepId: string, endStepId: string): void;
   onRemoveRule(ruleId: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
   onClose?(): void;
   children?: React.ReactNode;
 }) {
-  const { rules, guardRecords } = monitoring;
+  const { rules } = monitoring;
   const timeout = warning?.timeout_ms ?? 3000;
 
   if (!open) return null;
 
   const activeIndex = Math.max(0, rules.findIndex(r => r.id === activeRuleId));
   const activeRule = rules[activeIndex];
-  const ruleGuard = activeRule ? guardRecords.find(g => g.rule_id === activeRule.id) : undefined;
-  const scopeMode = ruleGuard ? 'STAGE' : 'GLOBAL';
-  const stepOptions: [string, string][] = steps.map(s => [s.step_id, `${s.sequence}. ${s.step_name || '未命名步骤'}`]);
-  const startStepId = String(ruleGuard?.start_step_id ?? steps[0]?.step_id ?? '');
-  const endStepId = String(ruleGuard?.end_step_id ?? steps[steps.length - 1]?.step_id ?? '');
-  const startIdx = steps.findIndex(s => s.step_id === startStepId);
-  const endIdx = steps.findIndex(s => s.step_id === endStepId);
+  const modeAction = activeRule
+    ? [REQ_LABELS[activeRule.requirement] ?? activeRule.requirement,
+       activeRule.requirement !== 'RECORD_CHANGES' ? (ACTION_LABELS[activeRule.action] ?? activeRule.action) : ''].filter(Boolean).join(' · ')
+    : '';
 
   return <section className="vt-test-inspector" aria-label="过程判读">
     <header>
@@ -397,45 +392,19 @@ export function GlobalMonitoring({
     </header>
     <div className="vt-test-inspector-body">
       {activeRule ? (
-        <>
-          <EditorCard title={activeRule.name} className="vt-test-payload" resourceKey={`ref-meta-${activeRule.id}`} open
-            note={[activeRule.sourceName, REQ_LABELS[activeRule.requirement] ?? activeRule.requirement].filter(Boolean).join(' · ')}
-            tools={<button type="button" className="vt-test-danger" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除引用</button>}>
-            <dl className="vt-monitor-detail-grid">
-              <div><dt>来源</dt><dd>{[activeRule.sourceName, activeRule.groupName].filter(Boolean).join(' / ') || '判读库引用'}</dd></div>
-              <div><dt>判读模式</dt><dd>{REQ_LABELS[activeRule.requirement] ?? activeRule.requirement}</dd></div>
-              <div><dt>异常处理</dt><dd>{activeRule.requirement === 'RECORD_CHANGES' ? '仅记录变化' : (ACTION_LABELS[activeRule.action] ?? activeRule.action)}</dd></div>
-              <div><dt>时间约束</dt><dd>{activeRule.timingText}</dd></div>
-            </dl>
-            <div className="vt-monitor-scope-row">
-              <SelectField label="生效范围" value={scopeMode}
-                options={[['GLOBAL', '全程并行'], ...(steps.length ? [['STAGE', '指定步骤阶段'] as [string, string]] : [])]}
-                onChange={mode => {
-                  if (mode === 'GLOBAL') onUpdateRuleScope(activeRule.id, '', '');
-                  else if (steps.length) onUpdateRuleScope(activeRule.id, steps[0].step_id, steps[steps.length - 1].step_id);
-                }}/>
-              {scopeMode === 'STAGE' && steps.length > 0 && <>
-                <SelectField label="开始步骤" value={startStepId}
-                  options={endIdx < 0 ? stepOptions : stepOptions.slice(0, endIdx + 1)}
-                  onChange={nextStart => onUpdateRuleScope(activeRule.id, nextStart, endStepId)}/>
-                <SelectField label="结束步骤" value={endStepId}
-                  options={stepOptions.slice(Math.max(startIdx, 0))}
-                  onChange={nextEnd => onUpdateRuleScope(activeRule.id, startStepId, nextEnd)}/>
-              </>}
-            </div>
-          </EditorCard>
-
-          <EditorCard title="判读区间与内容" className="vt-test-verdict" resourceKey={`ref-body-${activeRule.id}`} open
-            note={activeRule.intervalText} tools={null}>
-            <dl className="vt-monitor-detail-grid is-wide">
-              <div><dt>开始条件</dt><dd>{summarizeStart(activeRule.raw)}</dd></div>
-              <div><dt>结束条件</dt><dd>{summarizeEnd(activeRule.raw)}</dd></div>
-              <div><dt>判读内容</dt><dd>{activeRule.summary}</dd></div>
-            </dl>
-            <ReportSettings scope={activeRule.id} browse={browse} value={activeRule.report}
-              onChange={report => onReportChange(activeRule.id, report)}/>
-          </EditorCard>
-        </>
+        <EditorCard title={activeRule.name} className="vt-test-verdict" resourceKey={`ref-rule-${activeRule.id}`} open
+          note={modeAction}
+          tools={<button type="button" className="vt-monitor-remove-btn" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除</button>}>
+          <dl className="vt-monitor-detail-grid is-wide">
+            <div><dt>来源</dt><dd>{[activeRule.sourceName, activeRule.groupName].filter(Boolean).join(' / ') || '判读库'}</dd></div>
+            <div><dt>开始条件</dt><dd>{summarizeStart(activeRule.raw)}</dd></div>
+            <div><dt>结束条件</dt><dd>{summarizeEnd(activeRule.raw)}</dd></div>
+            <div><dt>判读内容</dt><dd>{activeRule.summary}</dd></div>
+            <div><dt>时间约束</dt><dd>{activeRule.timingText}</dd></div>
+          </dl>
+          <ReportSettings scope={activeRule.id} browse={browse} value={activeRule.report}
+            onChange={report => onReportChange(activeRule.id, report)}/>
+        </EditorCard>
       ) : (
         <EditorCard title="尚未引用过程判读规则" className="vt-test-verdict" resourceKey="ref-empty" open
           note="0 条" tools={<button type="button" className="vt-test-primary" disabled={busy} onClick={onOpenPicker}>+ 引用判读规则…</button>}>

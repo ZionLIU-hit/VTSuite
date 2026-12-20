@@ -71,6 +71,7 @@ export function RunExplorer({
   useEffect(() => () => { pendingStart.current?.abort(); setAutoRunning(false); }, [active, showingRecords, modelId]);
   const [error, setError] = useState('');
   const [dragIndex, setDragIndex] = useState<number>();
+  const [dropPos, setDropPos] = useState<{ index: number; pos: 'before' | 'after' }>();
   const currentHeading = useId();
   const queueHeading = useId();
   const menuId = useId();
@@ -234,12 +235,21 @@ export function RunExplorer({
         </div>
       </section>
       <section className="vt-run-explorer-group vt-run-explorer-queue" aria-labelledby={queueHeading}>
-        <h2 className="vt-run-group-heading" id={queueHeading}><span aria-hidden="true" className="vt-run-folder-icon">{FolderIcon}</span>待执行队列 <small className="vt-run-count">{queue.length}</small></h2>
+        <h2 className="vt-run-group-heading" id={queueHeading}>
+          <span aria-hidden="true" className="vt-run-folder-icon">{FolderIcon}</span>
+          <span>待执行队列</span>
+          <small className="vt-run-count">{queue.length}</small>
+          <span className="vt-run-heading-actions">
+            {queue.length > 0 && (
+              <button type="button" className="vt-run-head-btn" disabled={busy || autoRunning}
+                title="清空待执行队列" onClick={() => void updateQueue('test.queue.clear', {})}>清空</button>
+            )}
+            <button type="button" className="vt-run-head-icon" title="刷新测试序列" aria-label="刷新测试序列"
+              onClick={() => { setError(''); onRefresh(); }}>↻</button>
+          </span>
+        </h2>
         <div className="vt-run-explorer-search">
           <input aria-label="搜索待执行队列" placeholder="搜索待执行队列" title="多个关键词用空格分隔" value={query} onChange={event => setQuery(event.target.value)}/>
-          <button type="button" title="刷新测试序列" aria-label="刷新测试序列" onClick={() => { setError(''); onRefresh(); }}>
-            <span aria-hidden="true">↻</span><span className="vt-run-refresh-text">刷新</span>
-          </button>
         </div>
         <div className="vt-run-queue-controls">
           <label className="vt-run-queue-check">
@@ -251,13 +261,12 @@ export function RunExplorer({
               <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)}/>
               <span>失败暂停</span>
             </label>
-            <button type="button" className="vt-run-queue-btn" disabled={busy || (!autoRunning && !queue.length)} onClick={() => {
+            <button type="button" className="vt-run-queue-btn is-primary" disabled={busy || (!autoRunning && !queue.length)} onClick={() => {
               setAutoNotice('');
               if (autoRunning) { setAutoRunning(false); lastAutoRunId.current = ''; }
               else { lastAutoRunId.current = ''; setAutoRunning(true); }
-            }}>{autoRunning ? '暂停自动' : '开始自动队列'}</button>
+            }}>{autoRunning ? '暂停' : '开始'}</button>
           </>}
-          {queue.length > 0 && <button type="button" className="vt-run-queue-btn vt-run-queue-clear" disabled={busy || autoRunning} onClick={() => void updateQueue('test.queue.clear', {})}>清空</button>}
         </div>
         {autoNotice && <p className="vt-run-explorer-hint" role="status">{autoNotice}</p>}
         <div className="vt-run-explorer-list" data-list="queue">
@@ -269,20 +278,31 @@ export function RunExplorer({
               const name = readableRunText(item.name) || '未命名细则';
               const canDrag = !busy && !query.trim();
               return <div key={item.queueItemId} className="vt-run-tree-row"
+                data-drop-pos={dropPos?.index === index ? dropPos.pos : undefined}
                 draggable={canDrag}
                 onDragStart={canDrag ? event => {
                   event.dataTransfer.setData('text/plain', String(index));
                   event.dataTransfer.effectAllowed = 'move';
                   setDragIndex(index);
                 } : undefined}
-                onDragOver={canDrag && dragIndex !== undefined ? event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } : undefined}
+                onDragOver={canDrag && dragIndex !== undefined ? event => {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const pos = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                  if (dropPos?.index !== index || dropPos.pos !== pos) setDropPos({ index, pos });
+                } : undefined}
                 onDrop={canDrag && dragIndex !== undefined ? event => {
                   event.preventDefault();
                   const from = dragIndex;
+                  const pos = dropPos?.index === index ? dropPos.pos : 'after';
+                  let targetIdx = pos === 'after' ? index + 1 : index;
+                  if (from < targetIdx) targetIdx -= 1;
                   setDragIndex(undefined);
-                  if (from !== index) reorder(from, index);
+                  setDropPos(undefined);
+                  if (from !== targetIdx) reorder(from, Math.max(0, Math.min(targetIdx, queue.length - 1)));
                 } : undefined}
-                onDragEnd={() => setDragIndex(undefined)}
+                onDragEnd={() => { setDragIndex(undefined); setDropPos(undefined); }}
                 onContextMenu={event => {
                 event.preventDefault();
                 event.stopPropagation();
