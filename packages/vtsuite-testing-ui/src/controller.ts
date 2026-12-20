@@ -7,6 +7,7 @@ type Specialized = (modelId: string, method: 'approvePublication' | 'startExecut
 export type TestingState = {
   authorEntry?: number;
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; folders: string[]; authorStepId: string;
+  showMonitor?: boolean;
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;

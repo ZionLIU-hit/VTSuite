@@ -20,12 +20,13 @@ function readDrawerPin() {
   catch { return false; }
 }
 
-export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles }: {
+export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, showMonitor: controlledMonitor, onShowMonitor }: {
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
   definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
   loadMonitoringProfiles(): Promise<Json[]>;
+  showMonitor?: boolean; onShowMonitor?(open: boolean): void;
 }) {
   const editor = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -153,13 +154,15 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     const next = inheritDraftRoutes(draft, { ...resources, catalog: { rows } });
     if (next !== draft) onUpdate(next);
   }, [draft, busy, adding, waiting, unassigned, resources.interfaces, resources.routeRules, resources.bins, activeRows, otherRows]);
-  const [showMonitor, setShowMonitor] = useState(false);
+  const [localMonitor, setLocalMonitor] = useState(false);
+  const showMonitor = controlledMonitor ?? localMonitor;
+  const setShowMonitor = onShowMonitor ?? setLocalMonitor;
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
   const snapshot = asJson(specification?.monitoring_snapshot);
   const loadMonitor = showMonitor || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
-  useEffect(() => { setFallbackId(''); setShowMonitor(false); }, [specification?.specification_id]);
+  useEffect(() => { setFallbackId(''); }, [specification?.specification_id]);
   useEffect(() => {
     if (!loadMonitor) return;
     let active = true;
@@ -471,12 +474,46 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       {showMonitor ? (
         <fieldset className="vt-test-step-config" disabled={busy || adding}>
           <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
-            browse={browse} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
+            browse={browse} definitions={definitions} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
             onClose={() => setShowMonitor(false)}
             selectProfile={profile_id => {
               if (profile_id === monitoring.profileValue) return;
               patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
                 step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
+            }}
+            onUpdateInlineRule={(ruleId, input) => {
+              const existing = asJson(snapshot.profile);
+              if (!Array.isArray(existing.groups)) return;
+              const numeric = Number(input.targetValue);
+              const nextGroups = existing.groups.map(g => {
+                const group = asJson(g);
+                const rules = Array.isArray(group.rules) ? group.rules.map(r => {
+                  const rule = asJson(r);
+                  if (rule.rule_id !== ruleId) return rule;
+                  const oldCrit = Array.isArray(asJson(rule.assertion).criteria) ? asJson((asJson(rule.assertion).criteria as Json[])[0]) : {};
+                  return {
+                    ...rule,
+                    name: input.name,
+                    severity: input.action === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
+                    alarm_action: input.action,
+                    judgement_interval: { ...asJson(rule.judgement_interval), requirement: input.requirement },
+                    assertion: {
+                      logic: 'AND',
+                      criteria: [{
+                        ...oldCrit,
+                        criterion_id: String(oldCrit.criterion_id || newId('crit')),
+                        kind: 'SINGLE',
+                        telemetry_id: input.telemetryId,
+                        value_source: 'ENGINEERING',
+                        operator: input.operator,
+                        target_value: Number.isFinite(numeric) ? numeric : input.targetValue,
+                      }],
+                    },
+                  };
+                }) : [];
+                return { ...group, rules };
+              });
+              patch({ monitoring_snapshot: { ...snapshot, profile: { ...existing, groups: nextGroups } } });
             }}
             onAddInlineRule={input => {
               const existing = asJson(snapshot.profile);

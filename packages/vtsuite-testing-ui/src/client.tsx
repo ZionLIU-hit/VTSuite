@@ -528,7 +528,8 @@ function mount(ctx: Context) {
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
-            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}/>
+            target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}
+            showMonitor={!!state.showMonitor} onShowMonitor={showMonitor => c.patch({ showMonitor })}/>
           : <Review browsing={browsing} onViewingRelease={browsing ? undefined : viewingRelease => c.patch({ viewingRelease })} resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}

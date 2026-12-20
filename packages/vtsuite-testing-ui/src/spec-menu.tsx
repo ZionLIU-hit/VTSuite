@@ -15,8 +15,10 @@ export function useSpecMenu(controller: TestingController, state: TestingState, 
   const [dupFolder, setDupFolder] = useState('');
   const [moveTarget, setMoveTarget] = useState<Specification>();
   const [moveFolder, setMoveFolder] = useState('');
+  const [folderDialog, setFolderDialog] = useState(false);
+  const [folderName, setFolderName] = useState('');
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { setMenu(undefined); setConfirm(undefined); setDupTarget(undefined); setMoveTarget(undefined); }, [state.modelId]);
+  useEffect(() => { setMenu(undefined); setConfirm(undefined); setDupTarget(undefined); setMoveTarget(undefined); setFolderDialog(false); }, [state.modelId]);
   useLayoutEffect(() => {
     const root = ref.current;
     if (!menu || !root) return;
@@ -75,6 +77,11 @@ export function useSpecMenu(controller: TestingController, state: TestingState, 
         }
       }}>
       <button type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); create(target && target !== 'released' ? target.folder : undefined); }}>新建细则</button>
+      <button type="button" role="menuitem" disabled={disabled} onClick={() => {
+        closeMenu();
+        setFolderName(target && target !== 'released' && target.folder ? target.folder + '/' : '');
+        setFolderDialog(true);
+      }}>新建分类…</button>
       {target && target !== 'released' && <>
         <button type="button" role="menuitem" disabled={disabled} onClick={() => {
           closeMenu();
@@ -94,6 +101,25 @@ export function useSpecMenu(controller: TestingController, state: TestingState, 
           closeMenu(); controller.patch({ error: '' }); setConfirm(target);
         }}>删除草稿…</button>}
     </div>}
+    {folderDialog && <Dialog title="新建分类" close={() => setFolderDialog(false)} actions={<>
+      <button disabled={state.busy} onClick={() => setFolderDialog(false)}>取消</button><span className="vt-test-spacer"/>
+      <button className="vt-test-primary" disabled={disabled || !folderName.trim()} onClick={() => {
+        const name = folderName.trim();
+        setFolderDialog(false);
+        void controller.createFolder(name);
+      }}>创建分类</button>
+    </>}>
+      <label className="vt-test-field"><span>分类名称（支持多级，如 单机开关/电源）</span>
+        <input value={folderName} onChange={e => setFolderName(e.target.value)} autoFocus
+          onKeyDown={e => {
+            if (e.key === 'Enter' && folderName.trim()) {
+              const name = folderName.trim();
+              setFolderDialog(false);
+              void controller.createFolder(name);
+            }
+          }}/>
+      </label>
+    </Dialog>}
     {dupTarget && dupTarget.model_id === state.modelId && <Dialog title="复制为新工况" close={() => setDupTarget(undefined)} actions={<>
       <button disabled={state.busy} onClick={() => setDupTarget(undefined)}>取消</button><span className="vt-test-spacer"/>
       <button className="vt-test-primary" disabled={disabled || !dupName.trim()} onClick={() => {
