@@ -2,6 +2,7 @@ import React from 'react';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import type { TelemetryPicker } from './step-editor.js';
+import { EditorCard } from './editor-card.js';
 import { SecondsField } from './seconds-field.js';
 import { SelectField } from './components.js';
 import { asJson, type Json, type Specification, type Step } from './model.js';
@@ -222,9 +223,9 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
   };
 
   const inlineEditor = (submitLabel: string) => (
-    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--accent, #2563eb)', background: 'var(--bg-elevated, #fff)' }}>
-      <input aria-label="规则名称" value={ruleName} placeholder="规则名" onChange={e => setRuleName(e.target.value)} style={{ width: 110 }}/>
-      <input aria-label="遥测" list={datalistId} value={telemetryId} placeholder="搜索或输入遥测" onChange={e => setTelemetryId(e.target.value)} style={{ width: 130 }}/>
+    <div className="vt-test-criterion is-editing" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '6px 8px' }}>
+      <input aria-label="规则名称" value={ruleName} placeholder="规则名" onChange={e => setRuleName(e.target.value)} style={{ width: 112 }}/>
+      <input aria-label="遥测" list={datalistId} value={telemetryId} placeholder="搜索或输入遥测" onChange={e => setTelemetryId(e.target.value)} style={{ width: 132 }}/>
       <select aria-label="条件" value={operator} onChange={e => setOperator(e.target.value)} style={{ width: 60 }}>
         <option value="equal">=</option>
         <option value="not_equal">≠</option>
@@ -249,7 +250,7 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
     </div>
   );
 
-  return <section className="vt-test-inspector" aria-label="过程判读配置" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+  return <section className="vt-test-inspector" aria-label="过程判读配置">
     <datalist id={datalistId}>
       {definitions.slice(0, 300).map(d => {
         const id = String(d.id ?? d.telemetry_id ?? '');
@@ -257,82 +258,69 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
         return id ? <option key={id} value={id}>{label && label !== id ? `${id} · ${label}` : id}</option> : null;
       })}
     </datalist>
-    <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingBottom: 8, borderBottom: '1px solid var(--border, #e5e7eb)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <strong style={{ fontSize: 15 }}>过程判读配置</strong>
-        {profileResolved && <small className="vt-test-muted">{globalRules.length} 条全程规则</small>}
-        {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12 }}>{unplaced} 个阶段需重新定位</span>}
-      </div>
+    <header>
+      <span className="vt-test-step-index">◎</span>
+      <strong>过程判读配置</strong>
+      {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
+      <span className="vt-test-spacer"/>
       {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
     </header>
-
-    <details className="vt-step-group" open>
-      <summary style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <strong>全程判读规则</strong>
-        <small className="vt-test-muted">{globalRules.length} 条</small>
-      </summary>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 0' }}>
-        {globalRules.length > 0 ? globalRules.map(rule => (
-          editingId === rule.id ? <React.Fragment key={rule.id}>{inlineEditor('完成')}</React.Fragment> :
-          <div key={rule.id}
-            onClick={() => { if (isInline && onUpdateInlineRule) startEdit(rule); }}
-            title={isInline ? '点击行内编辑判据' : '来自已引用判读规则包'}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '7px 10px', borderRadius: 6,
-              background: 'var(--bg-subtle, rgba(127,127,127,0.06))', cursor: isInline ? 'pointer' : 'default' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
-              <strong style={{ fontSize: 13 }}>{rule.name}</strong>
-              <span style={{ fontSize: 13, fontFamily: 'ui-monospace, Consolas, monospace' }}>{rule.summary}</span>
-              <small style={{ padding: '1px 6px', borderRadius: 4, background: 'rgba(127,127,127,0.12)', fontSize: 11 }}>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
-              <small style={{ padding: '1px 6px', borderRadius: 4, background: rule.action === 'ABORT_TEST' ? 'rgba(180,35,24,0.12)' : 'rgba(127,127,127,0.12)', color: rule.action === 'ABORT_TEST' ? '#b42318' : undefined, fontSize: 11 }}>
-                {rule.action === 'ABORT_TEST' ? '急停' : '告警'}
-              </small>
+    <div className="vt-test-inspector-body">
+      <EditorCard title="全程判读规则" resourceKey="monitor-rules" className="vt-card-expectation" open
+        note={`${globalRules.length} 条`}
+        tools={<small className="vt-test-muted">{globalRules.length} 条规则</small>}>
+        <div className="vt-rule-rows">
+          {globalRules.map(rule => (
+            editingId === rule.id ? <React.Fragment key={rule.id}>{inlineEditor('完成')}</React.Fragment> :
+            <div key={rule.id} className="vt-test-criterion"
+              onClick={() => { if (isInline && onUpdateInlineRule) startEdit(rule); }}
+              title={isInline ? '点击行内编辑判据' : '来自已引用判读规则包'}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '6px 8px', cursor: isInline ? 'pointer' : 'default' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', minWidth: 0 }}>
+                <strong>{rule.name}</strong>
+                <span>{rule.summary}</span>
+                <small className="vt-test-muted">{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
+                <small style={{ color: rule.action === 'ABORT_TEST' ? '#b42318' : undefined }} className={rule.action === 'ABORT_TEST' ? undefined : 'vt-test-muted'}>
+                  {rule.action === 'ABORT_TEST' ? '急停' : '告警'}
+                </small>
+              </div>
+              {isInline && onRemoveInlineRule && (
+                <button type="button" className="vt-test-icon" title="移除此规则" onClick={e => { e.stopPropagation(); onRemoveInlineRule(rule.id); }}>×</button>
+              )}
             </div>
-            {isInline && onRemoveInlineRule && (
-              <button type="button" className="vt-test-icon" title="移除此规则" onClick={e => { e.stopPropagation(); onRemoveInlineRule(rule.id); }}>×</button>
-            )}
-          </div>
-        )) : <p className="vt-test-muted" style={{ margin: '4px 0' }}>暂无全程判读规则。</p>}
-
-        {adding && inlineEditor('确定')}
-
+          ))}
+          {adding && inlineEditor('确定')}
+        </div>
         {onAddInlineRule && !adding && !editingId && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 4 }}>
-            <button type="button" onClick={startNew}>+ 添加单参规则</button>
-            {browse && <button type="button" onClick={pickTelemetry}>+ 从遥测库选取…</button>}
+          <div className="vt-rule-add">
+            <button type="button" onClick={startNew}>+ 单参</button>
+            {browse && <button type="button" onClick={pickTelemetry}>浏览遥测…</button>}
           </div>
         )}
-      </div>
-    </details>
+        {globalRules.length > 0 && <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>}
+      </EditorCard>
 
-    <details className="vt-step-group" open={!!profileValue && !isInline}>
-      <summary style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <strong>引用「判读」规则包与中断提醒</strong>
-        <small className="vt-test-muted">{!isInline && profileLabel ? profileLabel : '未引用外部规则包'}</small>
-      </summary>
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, padding: '8px 0' }}>
-        <SelectField label="引用判读规则包" value={profileValue} options={[['', '不使用'], ...profileOptions]} onChange={selectProfile}/>
-        <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" checked={!!warning?.enabled}
-            onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>
-          遥测中断提醒
-        </label>
-        {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
-          onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
-        {addStage}
-      </div>
-      {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
-      {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
-    </details>
-
-    {globalRules.length > 0 && (
-      <details className="vt-step-group">
-        <summary><strong>报告出图设置</strong></summary>
-        <div style={{ paddingTop: 6 }}>
-          <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>
+      <EditorCard title="引用判读规则包" resourceKey="monitor-profile" className="vt-card-command"
+        open={!!profileValue && !isInline}
+        note={!isInline && profileLabel ? profileLabel : '未引用'}
+        tools={addStage}>
+        <div className="vt-test-step-identity" style={{ alignItems: 'center' }}>
+          <SelectField label="规则包" value={profileValue} options={[['', '不使用'], ...profileOptions]} onChange={selectProfile}/>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <input type="checkbox" checked={!!warning?.enabled}
+                onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>
+              遥测中断提醒
+            </label>
+            {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
+              onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
+          </div>
         </div>
-      </details>
-    )}
-    {children}
+        {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
+        {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
+      </EditorCard>
+      {children}
+    </div>
   </section>;
 }
 
