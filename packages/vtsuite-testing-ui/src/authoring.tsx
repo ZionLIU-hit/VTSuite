@@ -473,6 +473,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       </div>
       {showMonitor ? (
         <fieldset className="vt-test-step-config" disabled={busy || adding}>
+          <ResourceFocus.Provider value={spec.model_id}>
           <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
             browse={browse} definitions={definitions} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
             onClose={() => setShowMonitor(false)}
@@ -481,72 +482,26 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
                 step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
             }}
-            onUpdateInlineRule={(ruleId, input) => {
-              const existing = asJson(snapshot.profile);
-              if (!Array.isArray(existing.groups)) return;
-              const numeric = Number(input.targetValue);
-              const nextGroups = existing.groups.map(g => {
-                const group = asJson(g);
-                const rules = Array.isArray(group.rules) ? group.rules.map(r => {
-                  const rule = asJson(r);
-                  if (rule.rule_id !== ruleId) return rule;
-                  const oldCrit = Array.isArray(asJson(rule.assertion).criteria) ? asJson((asJson(rule.assertion).criteria as Json[])[0]) : {};
-                  return {
-                    ...rule,
-                    name: input.name,
-                    severity: input.action === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
-                    alarm_action: input.action,
-                    judgement_interval: { ...asJson(rule.judgement_interval), requirement: input.requirement },
-                    assertion: {
-                      logic: 'AND',
-                      criteria: [{
-                        ...oldCrit,
-                        criterion_id: String(oldCrit.criterion_id || newId('crit')),
-                        kind: 'SINGLE',
-                        telemetry_id: input.telemetryId,
-                        value_source: 'ENGINEERING',
-                        operator: input.operator,
-                        target_value: Number.isFinite(numeric) ? numeric : input.targetValue,
-                      }],
-                    },
-                  };
-                }) : [];
-                return { ...group, rules };
-              });
-              patch({ monitoring_snapshot: { ...snapshot, profile: { ...existing, groups: nextGroups } } });
-            }}
-            onAddInlineRule={input => {
+            onUpsertInlineRule={rule => {
               const existing = asJson(snapshot.profile);
               const groups = Array.isArray(existing.groups) && existing.groups.length
                 ? existing.groups.map(asJson)
                 : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
-              const numeric = Number(input.targetValue);
-              const newRule = {
-                rule_id: newId('rule'),
-                name: input.name,
-                enabled: true,
-                severity: input.action === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
-                alarm_action: input.action,
-                alarm_direction: 'WHEN_FALSE',
-                judgement_interval: {
-                  requirement: input.requirement,
-                  start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
-                  end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
-                },
-                assertion: {
-                  logic: 'AND',
-                  criteria: [{
-                    criterion_id: newId('crit'),
-                    kind: 'SINGLE',
-                    telemetry_id: input.telemetryId,
-                    value_source: 'ENGINEERING',
-                    operator: input.operator,
-                    target_value: Number.isFinite(numeric) ? numeric : input.targetValue,
-                  }],
-                },
-              };
-              const firstGroup = groups[0];
-              const nextGroups = [{ ...firstGroup, rules: [...(Array.isArray(firstGroup.rules) ? firstGroup.rules : []), newRule] }, ...groups.slice(1)];
+              let replaced = false;
+              const nextGroups = groups.map(group => {
+                const rules = Array.isArray(group.rules) ? group.rules.map(r => {
+                  const item = asJson(r);
+                  if (item.rule_id === rule.rule_id) {
+                    replaced = true;
+                    return rule;
+                  }
+                  return item;
+                }) : [];
+                return { ...group, rules };
+              });
+              if (!replaced) {
+                nextGroups[0] = { ...nextGroups[0], rules: [...(Array.isArray(nextGroups[0].rules) ? nextGroups[0].rules : []), rule] };
+              }
               patch({
                 monitoring_snapshot: {
                   ...snapshot,
@@ -587,6 +542,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                 }}>添加阶段判读</button>}>
             {unplacedStages.map(stageEditor)}
           </GlobalMonitoring>
+          </ResourceFocus.Provider>
         </fieldset>
       ) : selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/></ResourceFocus.Provider></fieldset>}

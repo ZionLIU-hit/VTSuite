@@ -74,8 +74,8 @@ const OP_MAP: Record<string, string> = {
 };
 
 const MONITOR_OP_MAP: Record<string, string> = {
-  '==': 'equal', '!=': 'not_equal', '>': 'greater_than', '>=': 'greater_or_equal',
-  '<': 'less_than', '<=': 'less_or_equal', in_range: 'in_range', out_of_range: 'out_of_range',
+  '==': 'equal', '!=': 'not_equal', '>': 'greater', '>=': 'greater_equal',
+  '<': 'less', '<=': 'less_equal', in_range: 'between', out_of_range: 'outside',
   approximately_equal: 'approximately_equal',
 };
 
@@ -124,19 +124,19 @@ function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; 
   const monitorOp = MONITOR_OP_MAP[normalizedOp] ?? 'equal';
   const criterion: Json = {
     criterion_id: `crit-${index + 1}-${randomUUID().slice(0, 8)}`,
-    kind: 'SINGLE',
     telemetry_id: input.telemetry,
     value_source: 'ENGINEERING',
-    operator: monitorOp,
+    op: monitorOp,
   };
   if (Array.isArray(input.value) && input.value.length === 2) {
-    criterion.range_min = input.value[0];
-    criterion.range_max = input.value[1];
+    criterion.lower = input.value[0];
+    criterion.upper = input.value[1];
   } else if (input.value !== undefined) {
-    criterion.target_value = input.value;
+    criterion.value = input.value;
   }
   if (input.tolerance !== undefined) {
-    criterion.operator = 'approximately_equal';
+    criterion.op = 'approximately_equal';
+    criterion.tolerance_mode = 'absolute';
     criterion.absolute_tolerance = input.tolerance;
   }
   const requirement = input.requirement ?? 'HOLD';

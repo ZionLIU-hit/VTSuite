@@ -41,11 +41,11 @@ function withAtoms(expectation: Expectation, atoms: Atom[]): Expectation {
   return { ...expectation, atoms, mode: formulas ? (formulas === atoms.length ? 'FORMULA' : 'HYBRID') : 'STRUCTURED' };
 }
 
-type Editing = { group: string; index: number };
+export type Editing = { group: string; index: number };
 function identityKey(ref: ReturnType<typeof telemetryIdentity>) {
   return JSON.stringify([ref.sourceId, ref.packetId, ref.telemetryId]);
 }
-const RowEditor = React.createContext<{ editing?: Editing; edit(value?: Editing): void; definitions?: Json[] }>({ edit() {} });
+export const RowEditor = React.createContext<{ editing?: Editing; edit(value?: Editing): void; definitions?: Json[] }>({ edit() {} });
 
 // Most command steps need no telemetry labels. Resolve them lazily once
 // per immutable protocol snapshot, even when StepEditor remounts.
@@ -423,8 +423,8 @@ function criterionColumns(atoms: Atom[]) {
   return columns;
 }
 
-function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, groupKey }: RuleProps & {
-  expectation: Expectation; update(value: Expectation): void; criteriaOnly?: boolean; groupKey: string;
+export function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, allowFormula = true, groupKey }: RuleProps & {
+  expectation: Expectation; update(value: Expectation): void; criteriaOnly?: boolean; allowFormula?: boolean; groupKey: string;
 }) {
   const { editing, edit } = React.useContext(RowEditor);
   const current = editing?.group === groupKey ? editing.index : -1;
@@ -551,7 +551,7 @@ function ExpectationEditor({ expectation, update, definitions, browse, validate,
     </div>)}
     <div className="vt-test-actions vt-rule-add">
       <button onClick={() => add(telemetryAtom({}))}>＋ 单参</button>
-      <button onClick={() => add({ kind: 'FORMULA', expression: '', partial_logic: true })}>＋ 公式</button>
+      {allowFormula && <button onClick={() => add({ kind: 'FORMULA', expression: '', partial_logic: true })}>＋ 公式</button>}
       {browse && <button onClick={() => browse(insert, 30, '选择判据遥测')}>浏览遥测…</button>}
     </div>
     {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse && (apply => browse(apply, 30, '选择对比曲线'))}

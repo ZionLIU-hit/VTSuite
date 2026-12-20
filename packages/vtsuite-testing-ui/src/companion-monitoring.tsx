@@ -1,51 +1,180 @@
 import React from 'react';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
-import type { TelemetryPicker } from './step-editor.js';
-import { EditorCard } from './editor-card.js';
+import { ExpectationEditor, RowEditor, type Editing, type TelemetryPicker } from './step-editor.js';
+import { EditorCard, GroupOptions } from './editor-card.js';
 import { SecondsField } from './seconds-field.js';
-import { SelectField } from './components.js';
-import { asJson, type Json, type Specification, type Step } from './model.js';
+import { SelectField, TextField } from './components.js';
+import { asJson, newId, telemetryIdentity, type Atom, type Expectation, type Json, type Specification, type Step } from './model.js';
 
 type MonitorRule = {
   id: string; label: string; name: string; enabled: boolean; report: ReportOptions;
-  summary: string; requirement: string; action: string;
-  telemetryId: string; operator: string; targetValue: string;
+  summary: string; requirement: string; action: string; raw: Json;
 };
 type Guard = { index: number; ruleId: string; violationAction: string };
 type Stage = { start: string; end: string; guards: Guard[] };
 
 const OP_SYMBOLS: Record<string, string> = {
-  equal: '=', not_equal: '≠', greater_than: '>', greater_or_equal: '≥',
-  less_than: '<', less_or_equal: '≤', in_range: '∈', out_of_range: '∉',
+  equal: '=', not_equal: '≠',
+  greater: '>', greater_than: '>',
+  greater_equal: '≥', greater_or_equal: '≥',
+  less: '<', less_than: '<',
+  less_equal: '≤', less_or_equal: '≤',
+  between: '∈', in_range: '∈',
+  outside: '∉', out_of_range: '∉',
   approximately_equal: '≈', approximately_not_equal: '≉',
+  enum_equal: '= 枚举', counter_delta: 'Δ =', counter_increment: 'Δ =',
 };
 const REQ_LABELS: Record<string, string> = {
   HOLD: '持续监视', REACH: '区间达标', SINGLE: '单次判读', RECORD_CHANGES: '仅记录变化',
 };
 
-function summarizeMonitorRule(rule: Json): { summary: string; telemetryId: string; operator: string; targetValue: string } {
+const LEGACY_TO_ATOM_OP: Record<string, string> = {
+  greater_than: 'greater',
+  greater_or_equal: 'greater_equal',
+  less_than: 'less',
+  less_or_equal: 'less_equal',
+  in_range: 'between',
+  out_of_range: 'outside',
+  counter_delta: 'counter_increment',
+};
+
+function criterionToAtom(c: Json): Atom {
+  const rawOp = String(c.op ?? c.operator ?? 'equal');
+  const op = LEGACY_TO_ATOM_OP[rawOp] ?? rawOp;
+  const valueSource = c.value_source === 'RAW' ? 'RAW' : 'ENGINEERING';
+  const telemetryId = String(c.telemetry_id ?? c.telemetry_name ?? '');
+  const atom: Atom = {
+    kind: 'STRUCTURED',
+    telemetry_ref: telemetryId,
+    op,
+    value_source: valueSource,
+    ...(c.criterion_id ? { _criterion_id: String(c.criterion_id) } : {}),
+  };
+  if (op === 'between' || op === 'outside') {
+    const lo = c.lower ?? c.range_min;
+    const hi = c.upper ?? c.range_max;
+    if (lo !== undefined) atom.lower = lo as number | string;
+    if (hi !== undefined) atom.upper = hi as number | string;
+    if (c.raw_lower !== undefined) atom.raw_lower = String(c.raw_lower);
+    if (c.raw_upper !== undefined) atom.raw_upper = String(c.raw_upper);
+  } else if (op === 'counter_increment') {
+    const inc = Number(c.value ?? c.target_value ?? 1);
+    const val = Number.isFinite(inc) && inc >= 1 ? inc : 1;
+    atom.increment = val;
+    atom.counter_increment = val;
+  } else {
+    const val = c.value ?? c.target_value;
+    if (val !== undefined) atom.value = val as number | string;
+    if (c.raw_target !== undefined) atom.raw_target = String(c.raw_target);
+  }
+  if (c.tolerance_mode && c.tolerance_mode !== 'none') atom.tolerance_mode = String(c.tolerance_mode);
+  if (c.absolute_tolerance !== undefined) atom.absolute_tolerance = Number(c.absolute_tolerance);
+  if (c.relative_tolerance !== undefined) atom.relative_tolerance = Number(c.relative_tolerance);
+  return atom;
+}
+
+function atomToCriterion(atom: Atom): Json {
+  const ref = telemetryIdentity(atom);
+  const rawOp = atom.op ?? 'equal';
+  const op = rawOp === 'counter_increment' ? 'counter_delta' : rawOp;
+  const valueSource = atom.value_source === 'RAW' ? 'RAW' : 'ENGINEERING';
+  const criterion: Json = {
+    criterion_id: typeof atom._criterion_id === 'string' && atom._criterion_id ? atom._criterion_id : newId('crit'),
+    telemetry_id: ref.telemetryId,
+    op,
+    value_source: valueSource,
+  };
+  if (op === 'between' || op === 'outside') {
+    if (valueSource === 'RAW') {
+      criterion.raw_lower = String(atom.raw_lower ?? atom.lower ?? '');
+      criterion.raw_upper = String(atom.raw_upper ?? atom.upper ?? '');
+    } else {
+      if (atom.lower !== undefined && atom.lower !== '') {
+        const lo = Number(atom.lower);
+        criterion.lower = Number.isFinite(lo) ? lo : atom.lower;
+      }
+      if (atom.upper !== undefined && atom.upper !== '') {
+        const hi = Number(atom.upper);
+        criterion.upper = Number.isFinite(hi) ? hi : atom.upper;
+      }
+    }
+  } else if (op === 'counter_delta') {
+    const inc = Number(atom.increment ?? atom.counter_increment ?? 1);
+    criterion.value = Number.isFinite(inc) && inc >= 0 ? inc : 1;
+    criterion.delta_operator = 'equal';
+    criterion.counter = { reset_policy: 'REBASE', wrap_bits: 0 };
+  } else {
+    if (valueSource === 'RAW') {
+      criterion.raw_target = String(atom.raw_target ?? atom.value ?? '');
+    } else if (atom.value !== undefined && atom.value !== '') {
+      const num = Number(atom.value);
+      criterion.value = Number.isFinite(num) ? num : atom.value;
+    }
+  }
+  if (op === 'approximately_equal') {
+    criterion.tolerance_mode = atom.tolerance_mode || 'absolute';
+    if (atom.absolute_tolerance !== undefined) criterion.absolute_tolerance = atom.absolute_tolerance;
+    if (atom.relative_tolerance !== undefined) criterion.relative_tolerance = atom.relative_tolerance;
+  }
+  return criterion;
+}
+
+function criteriaGroupToExpectation(group: Json, report?: ReportOptions): Expectation {
+  const criteria = Array.isArray(group.criteria) ? group.criteria.map(asJson) : [];
+  return {
+    mode: 'STRUCTURED',
+    logic: group.logic === 'OR' ? 'OR' : 'AND',
+    atoms: criteria.map(criterionToAtom),
+    ...(report ? { report } : {}),
+  };
+}
+
+function expectationToCriteriaGroup(exp: Expectation, extra?: Json): Json {
+  return {
+    ...extra,
+    logic: exp.logic === 'OR' ? 'OR' : 'AND',
+    criteria: (exp.atoms ?? []).filter(a => a.kind !== 'FORMULA').map(atomToCriterion),
+  };
+}
+
+function summarizeMonitorRule(rule: Json): string {
   const assertion = asJson(rule.assertion);
   const criteria = Array.isArray(assertion.criteria) ? assertion.criteria.map(asJson) : [];
-  if (!criteria.length) return { summary: '未配置判据', telemetryId: '', operator: 'equal', targetValue: '' };
-  const first = criteria[0];
-  const telemetryId = String(first.telemetry_id ?? first.telemetry_name ?? '');
-  const operator = String(first.operator ?? first.op ?? 'equal');
-  const targetValue = first.target_value != null ? String(first.target_value)
-    : first.value != null ? String(first.value) : '';
+  if (!criteria.length) return '未配置判据';
   const parts = criteria.map(c => {
     const tm = String(c.telemetry_name || c.telemetry_id || '未选遥测');
-    const op = String(c.operator ?? c.op ?? 'equal');
+    const op = String(c.op ?? c.operator ?? 'equal');
     const sym = OP_SYMBOLS[op] ?? op;
     if (op === 'in_range' || op === 'between' || op === 'out_of_range' || op === 'outside') {
-      const lo = c.range_min ?? c.lower ?? '?';
-      const hi = c.range_max ?? c.upper ?? '?';
+      const lo = c.value_source === 'RAW' ? (c.raw_lower ?? c.lower ?? '?') : (c.lower ?? c.range_min ?? '?');
+      const hi = c.value_source === 'RAW' ? (c.raw_upper ?? c.upper ?? '?') : (c.upper ?? c.range_max ?? '?');
       return `${tm} ${op === 'in_range' || op === 'between' ? '∈' : '∉'} [${lo}, ${hi}]`;
     }
-    const val = c.target_value ?? c.value ?? '待设';
+    const val = c.value_source === 'RAW' ? (c.raw_target ?? c.value ?? '待设') : (c.value ?? c.target_value ?? '待设');
     return `${tm} ${sym} ${val}`;
   });
-  return { summary: parts.join(assertion.logic === 'OR' ? ' 或 ' : ' ， '), telemetryId, operator, targetValue };
+  return parts.join(assertion.logic === 'OR' ? ' 或 ' : ' ， ');
+}
+
+export function createBlankMonitorRule(index: number): Json {
+  return {
+    rule_id: newId('rule'),
+    name: `过程判读 ${index}`,
+    enabled: true,
+    severity: 'WARNING',
+    alarm_action: 'ALARM',
+    alarm_direction: 'WHEN_FALSE',
+    judgement_interval: {
+      requirement: 'HOLD',
+      start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
+      end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
+    },
+    assertion: {
+      logic: 'AND',
+      criteria: [],
+    },
+  };
 }
 
 export function companionMonitoring(spec: Specification, profiles: Json[]) {
@@ -60,7 +189,6 @@ export function companionMonitoring(spec: Specification, profiles: Json[]) {
   const rules: MonitorRule[] = (Array.isArray(profile?.groups) ? profile.groups.map(asJson) : []).flatMap(group =>
     (Array.isArray(group.rules) ? group.rules.map(asJson) : []).flatMap(rule => {
       if (typeof rule.rule_id !== 'string' || !rule.rule_id) return [];
-      const info = summarizeMonitorRule(rule);
       const req = String(asJson(rule.judgement_interval).requirement ?? 'HOLD');
       const action = String(rule.alarm_action ?? 'ALARM');
       const name = String(rule.name || rule.rule_id);
@@ -70,12 +198,10 @@ export function companionMonitoring(spec: Specification, profiles: Json[]) {
         label: [group.name, name].filter(Boolean).join(' / '),
         enabled: rule.enabled !== false,
         report: asJson(asJson(snapshot.reportByRule)[rule.rule_id] ?? rule.report),
-        summary: info.summary,
+        summary: summarizeMonitorRule(rule),
         requirement: req,
         action,
-        telemetryId: info.telemetryId,
-        operator: info.operator,
-        targetValue: info.targetValue,
+        raw: rule,
       }];
     }));
   const guardRecords = Array.isArray(snapshot.step_scoped_guards) ? snapshot.step_scoped_guards.map(asJson) : [];
@@ -96,7 +222,7 @@ export function companionMonitoring(spec: Specification, profiles: Json[]) {
     stages: [...stages.values()],
     globalRules: rules.filter(rule => rule.enabled && !scopedRules.has(rule.id)),
     profileValue: hasEmbedded ? '__embedded__' : profileId,
-    profileLabel: String(profile?.name || (hasEmbedded ? '内嵌监视规则包' : profileId)),
+    profileLabel: String(profile?.name || (hasEmbedded ? '内嵌过程判读' : profileId)),
     profileResolved: !!profile,
   };
 }
@@ -119,209 +245,245 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
   </ReportSettings>;
 }
 
-export type InlineMonitorRuleInput = {
-  name: string;
-  telemetryId: string;
-  operator: string;
-  targetValue: string;
-  requirement: 'HOLD' | 'REACH' | 'SINGLE';
-  action: 'ALARM' | 'ABORT_TEST';
-};
-
-export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open, busy, feedback, definitions = [], selectProfile, updateWarning, onAddInlineRule, onUpdateInlineRule, onRemoveInlineRule, onClose, children, browse, onReportChange }: ReportProps & {
+export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open, busy, feedback, definitions = [], selectProfile, updateWarning, onUpsertInlineRule, onRemoveInlineRule, onClose, children, browse, onReportChange }: ReportProps & {
   addStage?: React.ReactNode; unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
   open: boolean; busy: boolean; feedback: string; definitions?: Json[];
   selectProfile(id: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
-  onAddInlineRule?(input: InlineMonitorRuleInput): void;
-  onUpdateInlineRule?(ruleId: string, input: InlineMonitorRuleInput): void;
+  onUpsertInlineRule?(rule: Json): void;
   onRemoveInlineRule?(ruleId: string): void;
   onClose?(): void;
   children?: React.ReactNode;
 }) {
   const { profileValue, profileLabel, profileOptions, profileResolved, globalRules } = monitoring;
   const timeout = warning?.timeout_ms ?? 3000;
-  const [editingId, setEditingId] = React.useState('');
-  const [ruleName, setRuleName] = React.useState('');
-  const [telemetryId, setTelemetryId] = React.useState('');
-  const [operator, setOperator] = React.useState('equal');
-  const [targetValue, setTargetValue] = React.useState('');
-  const [requirement, setRequirement] = React.useState<'HOLD' | 'REACH' | 'SINGLE'>('HOLD');
-  const [action, setAction] = React.useState<'ALARM' | 'ABORT_TEST'>('ALARM');
-  const [adding, setAdding] = React.useState(false);
-  const isInline = profileValue === '__embedded__';
-  const datalistId = React.useId();
+  const isInline = profileValue === '__embedded__' || !profileValue;
+  const [activeRuleId, setActiveRuleId] = React.useState('');
+  const [editing, edit] = React.useState<Editing>();
+
   if (!open) return null;
 
-  const startEdit = (rule: MonitorRule) => {
-    setAdding(false);
-    setEditingId(rule.id);
-    setRuleName(rule.name);
-    setTelemetryId(rule.telemetryId);
-    setOperator(rule.operator || 'equal');
-    setTargetValue(rule.targetValue);
-    setRequirement((['HOLD', 'REACH', 'SINGLE'].includes(rule.requirement) ? rule.requirement : 'HOLD') as 'HOLD' | 'REACH' | 'SINGLE');
-    setAction(rule.action === 'ABORT_TEST' ? 'ABORT_TEST' : 'ALARM');
-  };
-  const startNew = () => {
-    setEditingId('');
-    setRuleName('');
-    setTelemetryId('');
-    setOperator('equal');
-    setTargetValue('');
-    setRequirement('HOLD');
-    setAction('ALARM');
-    setAdding(true);
-  };
-  const cancelEdit = () => { setEditingId(''); setAdding(false); };
-  const commitEdit = () => {
-    if (!telemetryId.trim() || !targetValue.trim()) return;
-    const payload: InlineMonitorRuleInput = {
-      name: ruleName.trim() || telemetryId.trim(),
-      telemetryId: telemetryId.trim(),
-      operator,
-      targetValue: targetValue.trim(),
-      requirement,
-      action,
-    };
-    if (editingId && onUpdateInlineRule) {
-      onUpdateInlineRule(editingId, payload);
-      setEditingId('');
-    } else if (onAddInlineRule) {
-      onAddInlineRule(payload);
-      setAdding(false);
-      setRuleName(''); setTelemetryId(''); setTargetValue('');
-    }
-  };
-  const pickTelemetry = () => {
-    if (!browse) return;
-    browse(rows => {
-      const first = rows[0];
-      const id = String(first?.id ?? first?.telemetry_id ?? '');
-      if (!id) return;
-      const name = String(first?.name || id);
-      if (editingId && onUpdateInlineRule) {
-        onUpdateInlineRule(editingId, {
-          name: ruleName.trim() || name,
-          telemetryId: id,
-          operator,
-          targetValue: targetValue.trim() || '0',
-          requirement,
-          action,
-        });
-      } else if (onAddInlineRule) {
-        onAddInlineRule({
-          name,
-          telemetryId: id,
-          operator: 'equal',
-          targetValue: '0',
-          requirement: 'HOLD',
-          action: 'ALARM',
-        });
-      }
-    }, 1, '选择过程判读遥测（选中后自动添加，可点行修改目标值）');
+  const activeRule = isInline ? (globalRules.find(r => r.id === activeRuleId) ?? globalRules[0]) : undefined;
+  const leaveRow = (event: React.SyntheticEvent) => {
+    if (!(event.target as HTMLElement).closest('.vt-test-criterion, .vt-rule-add')) edit(undefined);
   };
 
-  const inlineEditor = (submitLabel: string) => (
-    <div className="vt-test-criterion is-editing" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '6px 8px' }}>
-      <input aria-label="规则名称" value={ruleName} placeholder="规则名" onChange={e => setRuleName(e.target.value)} style={{ width: 112 }}/>
-      <input aria-label="遥测" list={datalistId} value={telemetryId} placeholder="搜索或输入遥测" onChange={e => setTelemetryId(e.target.value)} style={{ width: 132 }}/>
-      <select aria-label="条件" value={operator} onChange={e => setOperator(e.target.value)} style={{ width: 60 }}>
-        <option value="equal">=</option>
-        <option value="not_equal">≠</option>
-        <option value="greater_than">&gt;</option>
-        <option value="greater_or_equal">≥</option>
-        <option value="less_than">&lt;</option>
-        <option value="less_or_equal">≤</option>
-      </select>
-      <input aria-label="目标值" value={targetValue} placeholder="目标值" onChange={e => setTargetValue(e.target.value)} style={{ width: 84 }}
-        onKeyDown={e => { if (e.key === 'Enter') commitEdit(); else if (e.key === 'Escape') cancelEdit(); }}/>
-      <select aria-label="判读方式" value={requirement} onChange={e => setRequirement(e.target.value as 'HOLD' | 'REACH' | 'SINGLE')}>
-        <option value="HOLD">持续监视</option>
-        <option value="REACH">区间达标</option>
-        <option value="SINGLE">单次判读</option>
-      </select>
-      <select aria-label="违例动作" value={action} onChange={e => setAction(e.target.value as 'ALARM' | 'ABORT_TEST')}>
-        <option value="ALARM">告警</option>
-        <option value="ABORT_TEST">急停</option>
-      </select>
-      <button type="button" className="vt-test-primary" disabled={busy || !telemetryId.trim() || !targetValue.trim()} onClick={commitEdit}>{submitLabel}</button>
-      <button type="button" onClick={cancelEdit}>取消</button>
-    </div>
-  );
+  const handleAddRule = () => {
+    if (!onUpsertInlineRule) return;
+    const rule = createBlankMonitorRule(globalRules.length + 1);
+    onUpsertInlineRule(rule);
+    setActiveRuleId(String(rule.rule_id));
+    edit(undefined);
+  };
 
-  return <section className="vt-test-inspector" aria-label="过程判读配置">
-    <datalist id={datalistId}>
-      {definitions.slice(0, 300).map(d => {
-        const id = String(d.id ?? d.telemetry_id ?? '');
-        const label = String(d.name ?? '');
-        return id ? <option key={id} value={id}>{label && label !== id ? `${id} · ${label}` : id}</option> : null;
-      })}
-    </datalist>
-    <header>
-      <span className="vt-test-step-index">◎</span>
-      <strong>过程判读配置</strong>
-      {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
-      <span className="vt-test-spacer"/>
-      {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
-    </header>
-    <div className="vt-test-inspector-body">
-      <EditorCard title="全程判读规则" resourceKey="monitor-rules" className="vt-card-expectation" open
-        note={`${globalRules.length} 条`}
-        tools={<small className="vt-test-muted">{globalRules.length} 条规则</small>}>
-        <div className="vt-rule-rows">
-          {globalRules.map(rule => (
-            editingId === rule.id ? <React.Fragment key={rule.id}>{inlineEditor('完成')}</React.Fragment> :
-            <div key={rule.id} className="vt-test-criterion"
-              onClick={() => { if (isInline && onUpdateInlineRule) startEdit(rule); }}
-              title={isInline ? '点击行内编辑判据' : '来自已引用判读规则包'}
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '6px 8px', cursor: isInline ? 'pointer' : 'default' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', minWidth: 0 }}>
-                <strong>{rule.name}</strong>
-                <span>{rule.summary}</span>
-                <small className="vt-test-muted">{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
-                <small style={{ color: rule.action === 'ABORT_TEST' ? '#b42318' : undefined }} className={rule.action === 'ABORT_TEST' ? undefined : 'vt-test-muted'}>
-                  {rule.action === 'ABORT_TEST' ? '急停' : '告警'}
-                </small>
-              </div>
-              {isInline && onRemoveInlineRule && (
-                <button type="button" className="vt-test-icon" title="移除此规则" onClick={e => { e.stopPropagation(); onRemoveInlineRule(rule.id); }}>×</button>
-              )}
-            </div>
-          ))}
-          {adding && inlineEditor('确定')}
-        </div>
-        {onAddInlineRule && !adding && !editingId && (
-          <div className="vt-rule-add">
-            <button type="button" onClick={startNew}>+ 单参</button>
-            {browse && <button type="button" onClick={pickTelemetry}>浏览遥测…</button>}
+  const patchActiveRule = (updater: (raw: Json) => Json) => {
+    if (!activeRule || !onUpsertInlineRule) return;
+    onUpsertInlineRule(updater(activeRule.raw));
+  };
+
+  const interval = activeRule ? asJson(activeRule.raw.judgement_interval) : {};
+  const startCfg = asJson(interval.start);
+  const endCfg = asJson(interval.end);
+  const startType = String(startCfg.type || 'IMMEDIATE');
+  const endType = String(endCfg.type || 'SESSION_END');
+  const requirement = String(interval.requirement || 'HOLD');
+  const action = String(activeRule?.raw.alarm_action || 'ALARM');
+
+  const startExp = criteriaGroupToExpectation(startCfg);
+  const endExp = criteriaGroupToExpectation(endCfg);
+  const assertExp = activeRule ? criteriaGroupToExpectation(asJson(activeRule.raw.assertion), activeRule.report) : criteriaGroupToExpectation({});
+
+  const updateStart = (next: Json) => patchActiveRule(raw => ({
+    ...raw,
+    judgement_interval: { ...asJson(raw.judgement_interval), start: next },
+  }));
+  const updateEnd = (next: Json) => patchActiveRule(raw => ({
+    ...raw,
+    judgement_interval: { ...asJson(raw.judgement_interval), end: next },
+  }));
+
+  return <RowEditor.Provider value={{ editing, edit, definitions }}>
+    <section className="vt-test-inspector" aria-label="过程判读配置" onFocusCapture={leaveRow} onClick={leaveRow}>
+      <header>
+        <span className="vt-test-step-index">◎</span>
+        <strong>过程判读配置</strong>
+        {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
+        <span className="vt-test-spacer"/>
+        {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
+      </header>
+      <div className="vt-test-inspector-body">
+        {isInline && (
+          <div className="vt-monitor-rule-bar" role="tablist" aria-label="过程判读规则列表">
+            {globalRules.map(rule => (
+              <button key={rule.id} type="button" role="tab"
+                aria-selected={activeRule?.id === rule.id}
+                className={activeRule?.id === rule.id ? 'vt-monitor-rule-pill is-active' : 'vt-monitor-rule-pill'}
+                onClick={() => { setActiveRuleId(rule.id); edit(undefined); }}>
+                <span>{rule.name}</span>
+                <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
+              </button>
+            ))}
+            {onUpsertInlineRule && (
+              <button type="button" className="vt-monitor-rule-add" disabled={busy} onClick={handleAddRule}>+ 新增规则</button>
+            )}
           </div>
         )}
-        {globalRules.length > 0 && <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>}
-      </EditorCard>
 
-      <EditorCard title="引用判读规则包" resourceKey="monitor-profile" className="vt-card-command"
-        open={!!profileValue && !isInline}
-        note={!isInline && profileLabel ? profileLabel : '未引用'}
-        tools={addStage}>
-        <div className="vt-test-step-identity" style={{ alignItems: 'center' }}>
-          <SelectField label="规则包" value={profileValue} options={[['', '不使用'], ...profileOptions]} onChange={selectProfile}/>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <input type="checkbox" checked={!!warning?.enabled}
-                onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>
-              遥测中断提醒
-            </label>
-            {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
-              onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
+        {isInline && activeRule && (
+          <>
+            <div className="vt-test-step-identity">
+              <TextField label="规则名称" value={activeRule.name}
+                onChange={name => patchActiveRule(raw => ({ ...raw, name }))}/>
+              <SelectField label="判读方式" value={requirement}
+                options={[['HOLD', '持续监视'], ['REACH', '区间达标'], ['SINGLE', '单次判读']]}
+                onChange={req => patchActiveRule(raw => ({
+                  ...raw,
+                  judgement_interval: { ...asJson(raw.judgement_interval), requirement: req },
+                }))}/>
+              <SelectField label="违例动作" value={action}
+                options={[['ALARM', '告警'], ['ABORT_TEST', '急停']]}
+                onChange={act => patchActiveRule(raw => ({
+                  ...raw,
+                  severity: act === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
+                  alarm_action: act,
+                }))}/>
+              {onRemoveInlineRule && (
+                <button type="button" className="vt-test-danger" disabled={busy}
+                  onClick={() => {
+                    onRemoveInlineRule(activeRule.id);
+                    setActiveRuleId('');
+                    edit(undefined);
+                  }}>删除规则</button>
+              )}
+            </div>
+
+            <EditorCard title="开始条件" group="monitor-start" className="vt-test-trigger"
+              resourceKey={`monitor-start-${activeRule.id}`}
+              open={startType === 'CONDITION'}
+              note={startType === 'CONDITION'
+                ? (startExp.atoms.length ? `${startExp.atoms.length} 条条件` : '待配置条件')
+                : '试验开始'}
+              tools={<>
+                <SelectField label="开始方式" value={startType}
+                  options={[['IMMEDIATE', '试验开始'], ['CONDITION', '遥测条件']]}
+                  onChange={type => updateStart({
+                    type,
+                    logic: startExp.logic ?? 'AND',
+                    criteria: type === 'CONDITION' ? (Array.isArray(startCfg.criteria) ? startCfg.criteria : []) : [],
+                  })}/>
+                {startType === 'CONDITION' && (
+                  <GroupOptions value={startExp} timing={false}
+                    update={next => updateStart(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}/>
+                )}
+              </>}>
+              {startType === 'CONDITION' && (
+                <ExpectationEditor groupKey={`monitor-start-${activeRule.id}`}
+                  expectation={startExp}
+                  update={next => updateStart(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}
+                  definitions={definitions} browse={browse} criteriaOnly allowFormula={false}/>
+              )}
+            </EditorCard>
+
+            <EditorCard title="结束条件" group="monitor-end" className="vt-test-trigger"
+              resourceKey={`monitor-end-${activeRule.id}`}
+              open={endType === 'CONDITION'}
+              note={endType === 'CONDITION'
+                ? (endExp.atoms.length ? `${endExp.atoms.length} 条条件` : '待配置条件')
+                : '试验结束'}
+              tools={<>
+                <SelectField label="结束方式" value={endType}
+                  options={[['SESSION_END', '试验结束'], ['CONDITION', '遥测条件']]}
+                  onChange={type => updateEnd({
+                    type,
+                    logic: endExp.logic ?? 'AND',
+                    criteria: type === 'CONDITION' ? (Array.isArray(endCfg.criteria) ? endCfg.criteria : []) : [],
+                  })}/>
+                {endType === 'CONDITION' && (
+                  <GroupOptions value={endExp} timing={false}
+                    update={next => updateEnd(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}/>
+                )}
+              </>}>
+              {endType === 'CONDITION' && (
+                <ExpectationEditor groupKey={`monitor-end-${activeRule.id}`}
+                  expectation={endExp}
+                  update={next => updateEnd(expectationToCriteriaGroup(next, { type: 'CONDITION' }))}
+                  definitions={definitions} browse={browse} criteriaOnly allowFormula={false}/>
+              )}
+            </EditorCard>
+
+            <EditorCard title="判读内容" group="monitor-assert" className="vt-test-verdict"
+              resourceKey={`monitor-assert-${activeRule.id}`}
+              open
+              note={assertExp.atoms.length ? `${assertExp.atoms.length} 条判据` : '未配置'}
+              tools={<GroupOptions value={assertExp} timing={false}
+                update={next => patchActiveRule(raw => ({ ...raw, assertion: expectationToCriteriaGroup(next) }))}/>}>
+              <ExpectationEditor groupKey={`monitor-assert-${activeRule.id}`}
+                expectation={assertExp}
+                update={next => {
+                  patchActiveRule(raw => ({ ...raw, assertion: expectationToCriteriaGroup(next) }));
+                  if (next.report !== assertExp.report && next.report) {
+                    onReportChange(activeRule.id, next.report);
+                  }
+                }}
+                definitions={definitions} browse={browse} allowFormula={false}/>
+            </EditorCard>
+          </>
+        )}
+
+        {isInline && !activeRule && (
+          <EditorCard title="过程判读规则" className="vt-test-verdict" resourceKey="monitor-empty" open note="0 条" tools={null}>
+            <p className="vt-test-muted" style={{ margin: '0 0 8px' }}>
+              尚未添加过程判读规则。可直接新增内嵌规则（与发令步骤并行运行，支持独立开始/结束条件），或在下方引用「判读」模块规则包。
+            </p>
+            {onUpsertInlineRule && (
+              <div className="vt-test-actions">
+                <button type="button" className="vt-test-primary" disabled={busy} onClick={handleAddRule}>+ 新增过程判读规则</button>
+              </div>
+            )}
+          </EditorCard>
+        )}
+
+        {!isInline && (
+          <EditorCard title="已引用规则包内容" className="vt-test-verdict" resourceKey="monitor-external" open
+            note={`${globalRules.length} 条规则`} tools={null}>
+            {globalRules.length ? (
+              <div className="vt-rule-rows">
+                {globalRules.map(rule => (
+                  <div key={rule.id} className="vt-test-criterion" style={{ padding: '6px 8px' }}>
+                    <strong>{rule.name}</strong>
+                    <span style={{ marginLeft: 8 }}>{rule.summary}</span>
+                    <small className="vt-test-muted" style={{ marginLeft: 'auto' }}>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="vt-test-muted">该规则包暂无全程规则。</p>}
+            {globalRules.length > 0 && <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>}
+          </EditorCard>
+        )}
+
+        <EditorCard title="引用「判读」规则包与中断提醒" className="vt-test-payload" resourceKey="monitor-profile"
+          open={!!profileValue && !isInline}
+          note={!isInline && profileLabel ? profileLabel : '未引用外部规则包'}
+          tools={addStage}>
+          <div className="vt-test-step-identity" style={{ alignItems: 'center' }}>
+            <SelectField label="规则包" value={profileValue} options={[['', '不使用（或仅用上方内嵌规则）'], ...profileOptions]} onChange={selectProfile}/>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input type="checkbox" checked={!!warning?.enabled}
+                  onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>
+                遥测中断提醒
+              </label>
+              {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
+                onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
+            </div>
           </div>
-        </div>
-        {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
-        {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
-      </EditorCard>
-      {children}
-    </div>
-  </section>;
+          {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
+          {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
+        </EditorCard>
+        {children}
+      </div>
+    </section>
+  </RowEditor.Provider>;
 }
 
 export function StageMonitoring({ stage, steps, monitoring, onChange, browse, onReportChange }: ReportProps & {
