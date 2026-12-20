@@ -25,7 +25,7 @@ function render(status: string, stepStatus: string, entry: Json = missing) {
 test('the live monitor shows trigger and criterion without exposing routing IDs or a synthetic frame', () => {
   const html = render('RUNNING', 'WAITING');
   assert.match(html, /等待触发/);
-  assert.match(html, /test1 等于 1/);
+  assert.match(html, /test1 = 1/);
   assert.match(html, /尚未收到遥测/);
   assert.doesNotMatch(html, /a3493850|#0|未执行|异常归因|后续操作/);
   const older = render('RUNNING', 'WAITING', { ...missing, criterion: null });
@@ -118,7 +118,7 @@ test('duration and relative start use the run start, independently of the T0 anc
   assert.doesNotMatch(visibleText(summary), /\d\d:\d\d:\d\d|步骤起止|本机发令|判读起止/);
   assert.doesNotMatch(html, /vt-run-scale/);
   const [business, timing] = details.split('vt-run-times');
-  assert.match(visibleText(business), /触发 1.*test1 等于 1.*结束前未收到遥测.*触发 2.*test1 等于 1.*结束前未收到遥测/);
+  assert.match(visibleText(business), /触发 1.*test1 = 1.*结束前未收到遥测.*触发 2.*test1 = 1.*结束前未收到遥测/);
   assert.doesNotMatch(business, /步骤起止|本机发令|判读起止/);
   assert.match(visibleText(timing), /步骤起止/);
   assert.doesNotMatch(visibleText(timing), /本机发令|判读起止|—/);

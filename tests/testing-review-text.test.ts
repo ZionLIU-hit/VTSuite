@@ -21,12 +21,12 @@ const group: Expectation = {
 test('criteria use inclusive engineering bounds, exact raw literals and a visible missing limit', () => {
   assert.equal(summarizeExpectation(group), '全部满足 · 4 条判据');
   assert.equal(summarizeExpectation({ ...group, logic: 'OR' }), '任一满足 · 4 条判据');
-  assert.match(summarizeExpectation({ atoms: group.atoms?.slice(0, 2) }), /全部满足.*test1 不小于 0.*test2 在 -1 至 2.5 之间/);
+  assert.match(summarizeExpectation({ atoms: group.atoms?.slice(0, 2) }), /全部满足.*test1 ≥ 0.*test2 ∈ \[-1, 2\.5\]/);
   const summary = describeExpectation(group).join('，');
   assert.doesNotMatch(summary, /greater_equal|between|outside|abc|&&/);
-  assert.match(summary, /满足以下全部条件.*test1 不小于 0.*test2 在 -1 至 2.5 之间（含两端）/);
-  assert.match(summary, /test3 的原码 小于 0x00 或大于 0xff/);
-  assert.match(summary, /test4 在 0 至 待填写/);
+  assert.match(summary, /满足以下全部条件.*test1 ≥ 0.*test2 ∈ \[-1, 2\.5\]/);
+  assert.match(summary, /test3\(原码\) ∉ \[0x00, 0xff\]/);
+  assert.match(summary, /test4 ∈ \[0, 待填写\]/);
   assert.equal(describeExpectation({ ...group, logic: 'OR' })[0], '满足以下任一条件');
   assert.equal(describeExpectation({ atoms: [], criteria: group.atoms }).length, 5);
   assert.deepEqual(describeExpectation(null), []);
@@ -42,7 +42,7 @@ test('tolerance, enumerations and counter increment keep their distinct semantic
   const lines = describeExpectation({ atoms: rules });
   assert.match(lines[1], /1.25.*绝对容差 0.15 加 相对容差 2.9%/);
   assert.match(lines[2], /正常（0）/);
-  assert.match(lines[3], /计数增加 2/);
+  assert.match(lines[3], /Δ = 2/);
 });
 
 test('formula overview names inputs, detail retains precise expression and sample references', () => {
@@ -101,7 +101,7 @@ test('an old implicit absolute tolerance survives resubmission in every editor s
   const branch = conditional.payload!.conditional_branches![0];
   for (const group of [command.dispatch?.criteria_group, command.expectation, branch.criteria_group, branch.expectation]) {
     assert.deepEqual(group?.atoms, [{ ...old, tolerance_mode: 'absolute' }]);
-    assert.equal(summarizeExpectation(group), 'test1 约等于 1（绝对容差 0.001）');
+    assert.equal(summarizeExpectation(group), 'test1 ≈ 1（绝对容差 0.001）');
   }
   assert.equal(old.tolerance_mode, undefined);
   assert.equal(normalizeDraftTolerances(repaired), repaired);
@@ -139,5 +139,5 @@ test('a missing trigger is distinct from an unresolved ID and can be located by 
   assert.match(issue.subject, /步骤触发.*第 1 条/);
   assert.match(issue.problem, /尚未选择遥测/);
   assert.doesNotMatch(issue.message, /唯一/);
-  assert.equal(summarizeExpectation({ atoms: [{ kind: 'STRUCTURED', telemetry_ref: 'src//test1', op: 'equal', value: 1 }] }), 'test1 等于 1');
+  assert.equal(summarizeExpectation({ atoms: [{ kind: 'STRUCTURED', telemetry_ref: 'src//test1', op: 'equal', value: 1 }] }), 'test1 = 1');
 });

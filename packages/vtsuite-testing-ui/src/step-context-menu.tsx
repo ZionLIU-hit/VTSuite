@@ -59,17 +59,11 @@ export function StepContextMenu({ target, index, count, close, insertAt, duplica
       if (next >= 0) { event.preventDefault(); event.stopPropagation(); items[next].focus(); }
     }}>
     {target.blank ? <>
-      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count))}>
-        {count ? '在末尾插入步骤' : '插入步骤'}
-      </button>
-      {index >= 0 && index < count - 1 &&
-        <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index + 1))}>在选中步骤后插入</button>}
-      <div role="separator"/>
-      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'COMMAND'))}>添加发令步骤</button>
-      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'VERDICT'))}>添加判读步骤</button>
-      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'CONDITIONAL_SINGLE'))}>添加条件分支</button>
-      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'CALL'))}>引用细则</button>
-      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(count, 'JUMP'))}>添加跳转步骤</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index >= 0 ? index + 1 : count, 'COMMAND'))}>添加发令步骤</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index >= 0 ? index + 1 : count, 'VERDICT'))}>添加顺序判读</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index >= 0 ? index + 1 : count, 'CONDITIONAL_SINGLE'))}>添加条件分支</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index >= 0 ? index + 1 : count, 'CALL'))}>引用细则</button>
+      <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index >= 0 ? index + 1 : count, 'JUMP'))}>添加跳转步骤</button>
     </> : <>
       <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index))}>在上方新增步骤</button>
       <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index + 1))}>在下方新增步骤</button>

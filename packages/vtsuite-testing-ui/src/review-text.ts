@@ -2,10 +2,10 @@ import type { Atom, Dispatch, Expectation, Json, Step } from './model.js';
 import { formatDuration } from './duration.js';
 
 const comparisons: Record<string, string> = {
-  equal: '等于', not_equal: '不等于', greater: '大于', greater_equal: '不小于',
-  less: '小于', less_equal: '不大于', abs_less_equal: '的绝对值不大于', abs_greater: '的绝对值大于',
-  enum_equal: '对查值为', enum_not_equal: '对查值不是',
-  approximately_equal: '约等于', approximately_not_equal: '超出目标容差',
+  equal: '=', not_equal: '≠', greater: '>', greater_equal: '≥',
+  less: '<', less_equal: '≤',
+  enum_equal: '=', enum_not_equal: '≠',
+  approximately_equal: '≈', approximately_not_equal: '≉',
 };
 
 function valueText(value: unknown) {
@@ -40,18 +40,20 @@ function condition(atom: Atom) {
   if (typeof id !== 'string' || !id.trim()) return '尚未选择遥测参数';
   const name = telemetryName(id.trim());
   const op = atom.op || '';
-  if (op === 'counter_increment') return name + ' 相对基准计数增加 ' + valueText(atom.increment ?? 1);
+  if (op === 'counter_increment') return `${name} Δ = ${valueText(atom.increment ?? 1)}`;
   const raw = atom.value_source === 'RAW' && !op.startsWith('enum_');
-  const subject = name + (raw ? ' 的原码' : '');
+  const subject = name + (raw ? '(原码)' : '');
   if (op === 'between' || op === 'outside') {
     const lo = valueText(raw ? atom.raw_lower ?? atom.lower : atom.lower);
     const hi = valueText(raw ? atom.raw_upper ?? atom.upper : atom.upper);
-    return op === 'between' ? `${subject} 在 ${lo} 至 ${hi} 之间（含两端）` : `${subject} 小于 ${lo} 或大于 ${hi}`;
+    return op === 'between' ? `${subject} ∈ [${lo}, ${hi}]` : `${subject} ∉ [${lo}, ${hi}]`;
   }
   const target = valueText(raw ? atom.raw_target ?? atom.value : atom.value);
+  if (op === 'abs_less_equal') return `|${subject}| ≤ ${target}`;
+  if (op === 'abs_greater') return `|${subject}| > ${target}`;
   if (op === 'approximately_equal' || op === 'approximately_not_equal') {
-    const label = op === 'approximately_equal' ? '约等于' : '超出容差范围，目标值';
-    return subject + ' ' + label + ' ' + target + '（' + (tolerance(atom) || '容差类型待选择') + '）';
+    const symbol = op === 'approximately_equal' ? '≈' : '≉';
+    return `${subject} ${symbol} ${target}（${tolerance(atom) || '容差类型待选择'}）`;
   }
   const label = op.startsWith('enum_') && atom.enum_label ? `${atom.enum_label}（${target}）` : target;
   return comparisons[op] ? `${subject} ${comparisons[op]} ${label}` : `${subject} 请核对判读方式`;
