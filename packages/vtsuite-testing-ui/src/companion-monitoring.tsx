@@ -74,18 +74,18 @@ export type InlineMonitorRuleInput = {
   action: 'ALARM' | 'ABORT_TEST';
 };
 
-export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open, busy, feedback, selectProfile, updateWarning, onAddInlineRule, onRemoveInlineRule, children, browse, onReportChange }: ReportProps & {
+export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open, busy, feedback, selectProfile, updateWarning, onAddInlineRule, onRemoveInlineRule, onClose, children, browse, onReportChange }: ReportProps & {
   addStage?: React.ReactNode; unplaced: number; monitoring: Monitoring; warning: Specification['telemetry_interruption_warning'];
   open: boolean; busy: boolean; feedback: string;
   selectProfile(id: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
   onAddInlineRule?(input: InlineMonitorRuleInput): void;
   onRemoveInlineRule?(ruleId: string): void;
+  onClose?(): void;
   children?: React.ReactNode;
 }) {
   const { profileValue, profileLabel, profileOptions, profileResolved, globalRules } = monitoring;
   const timeout = warning?.timeout_ms ?? 3000;
-  const [addingRule, setAddingRule] = React.useState(false);
   const [ruleName, setRuleName] = React.useState('');
   const [telemetryId, setTelemetryId] = React.useState('');
   const [operator, setOperator] = React.useState('equal');
@@ -93,6 +93,7 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
   const [requirement, setRequirement] = React.useState<'HOLD' | 'REACH' | 'SINGLE'>('HOLD');
   const [action, setAction] = React.useState<'ALARM' | 'ABORT_TEST'>('ALARM');
   const isInline = profileValue === '__embedded__';
+  if (!open) return null;
   const submitRule = () => {
     if (!onAddInlineRule || !telemetryId.trim() || !targetValue.trim()) return;
     onAddInlineRule({
@@ -103,71 +104,88 @@ export function GlobalMonitoring({ addStage, unplaced, monitoring, warning, open
       requirement,
       action,
     });
-    setRuleName(''); setTelemetryId(''); setTargetValue(''); setAddingRule(false);
+    setRuleName(''); setTelemetryId(''); setTargetValue('');
   };
-  return <section className="vt-test-global-monitoring" aria-label="全局监视" hidden={!open}>
-    <header>
-      <strong>过程监视</strong>
-      {unplaced > 0 && <span role="alert">{unplaced} 个阶段需要重新定位</span>}
-      {profileResolved && <span>{globalRules.length} 条全局规则</span>}
+  return <section className="vt-test-inspector" aria-label="过程判读配置" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingBottom: 8, borderBottom: '1px solid var(--border, #e5e7eb)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <strong style={{ fontSize: 15 }}>过程判读配置</strong>
+        {profileResolved && <small className="vt-test-muted">{globalRules.length} 条全程规则</small>}
+        {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12 }}>{unplaced} 个阶段需重新定位</span>}
+      </div>
+      {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
     </header>
-    <fieldset disabled={busy}>
-      <div className="vt-test-global-controls">
-        <div className="vt-test-global-profile" title={profileLabel || (!profileOptions.length && !feedback ? '可直接新增内嵌过程监视，或在“状态监视”中保存规则包' : undefined)}>
-          <SelectField label="监视规则来源" value={profileValue} options={ [['', '不使用'], ...profileOptions] } onChange={selectProfile}/>
-        </div>
-        {onAddInlineRule && <button type="button" onClick={() => setAddingRule(v => !v)}>
-          {addingRule ? '收起新增' : '+ 新增过程监视'}
-        </button>}
-        <div className="vt-test-interruption" role="group" aria-label="遥测中断提醒">
-          <label className="vt-test-check"><input type="checkbox" checked={!!warning?.enabled}
-            onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>遥测中断提醒</label>
-          {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
-            onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
-        </div>
+
+    <details className="vt-step-group" open>
+      <summary style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <strong>规则来源与中断提醒</strong>
+        <small className="vt-test-muted">{profileLabel || '未引用规则包'}</small>
+      </summary>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, padding: '8px 0' }}>
+        <SelectField label="引用判读规则包" value={profileValue} options={[['', '不使用（或仅用下方内嵌规则）'], ...profileOptions]} onChange={selectProfile}/>
+        <label className="vt-test-check" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" checked={!!warning?.enabled}
+            onChange={event => updateWarning({ enabled: event.target.checked, timeout_ms: timeout })}/>
+          遥测中断提醒
+        </label>
+        {warning?.enabled && <SecondsField label="时限" minimumMs={1} value={timeout}
+          onChange={timeout_ms => updateWarning({ enabled: true, timeout_ms })}/>}
         {addStage}
       </div>
-      {addingRule && onAddInlineRule && <div className="vt-test-form-grid" style={{ marginTop: 8, padding: 8, border: '1px solid var(--border, #444)', borderRadius: 6 }}>
-        <label className="vt-test-field"><span>规则名称</span><input value={ruleName} placeholder="如：复位计数监视" onChange={e => setRuleName(e.target.value)}/></label>
-        <label className="vt-test-field">
-          <span>遥测</span>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <input value={telemetryId} placeholder="遥测 ID 或代号" onChange={e => setTelemetryId(e.target.value)} style={{ flex: 1 }}/>
+      {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
+      {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
+    </details>
+
+    <details className="vt-step-group" open>
+      <summary style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <strong>全程判读规则</strong>
+        <small className="vt-test-muted">{globalRules.length} 条</small>
+      </summary>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 0' }}>
+        {globalRules.length > 0 ? globalRules.map(rule => (
+          <div key={rule.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '6px 10px', borderRadius: 6, background: 'var(--bg-subtle, rgba(127,127,127,0.06))' }}>
+            <span style={{ fontSize: 13 }}>{rule.label}</span>
+            {isInline && onRemoveInlineRule && (
+              <button type="button" className="vt-test-icon" title="移除此规则" onClick={() => onRemoveInlineRule(rule.id)}>×</button>
+            )}
+          </div>
+        )) : <p className="vt-test-muted" style={{ margin: '4px 0' }}>暂无全程判读规则，可在下方直接添加一条，或从上方引用「判读」模块中的规则包。</p>}
+
+        {onAddInlineRule && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 8, marginTop: 4, borderTop: '1px dashed var(--border, #e5e7eb)' }}>
+            <input aria-label="规则名称" value={ruleName} placeholder="规则名（可选）" onChange={e => setRuleName(e.target.value)} style={{ width: 120 }}/>
+            <input aria-label="遥测" value={telemetryId} placeholder="遥测 ID" onChange={e => setTelemetryId(e.target.value)} style={{ width: 120 }}/>
             {browse && <button type="button" onClick={() => browse(rows => {
               const first = rows[0];
               const id = String(first?.id ?? first?.telemetry_id ?? '');
               if (id) { setTelemetryId(id); if (!ruleName) setRuleName(String(first?.name ?? id)); }
-            }, 1, '选择过程监视遥测')}>选取</button>}
+            }, 1, '选择过程判读遥测')}>浏览遥测…</button>}
+            <select aria-label="条件" value={operator} onChange={e => setOperator(e.target.value)} style={{ width: 64 }}>
+              <option value="equal">=</option>
+              <option value="not_equal">≠</option>
+              <option value="greater_than">&gt;</option>
+              <option value="greater_or_equal">≥</option>
+              <option value="less_than">&lt;</option>
+              <option value="less_or_equal">≤</option>
+            </select>
+            <input aria-label="目标值" value={targetValue} placeholder="目标值" onChange={e => setTargetValue(e.target.value)} style={{ width: 88 }}
+              onKeyDown={e => { if (e.key === 'Enter') submitRule(); }}/>
+            <select aria-label="判读方式" value={requirement} onChange={e => setRequirement(e.target.value as 'HOLD' | 'REACH' | 'SINGLE')}>
+              <option value="HOLD">持续监视</option>
+              <option value="REACH">区间达标</option>
+              <option value="SINGLE">单次判读</option>
+            </select>
+            <select aria-label="违例动作" value={action} onChange={e => setAction(e.target.value as 'ALARM' | 'ABORT_TEST')}>
+              <option value="ALARM">告警</option>
+              <option value="ABORT_TEST">急停</option>
+            </select>
+            <button type="button" className="vt-test-primary" disabled={busy || !telemetryId.trim() || !targetValue.trim()} onClick={submitRule}>+ 添加</button>
           </div>
-        </label>
-        <SelectField label="条件" value={operator} options={[
-          ['equal', '等于 (==)'], ['not_equal', '不等于 (!=)'],
-          ['greater_than', '大于 (>)'], ['greater_or_equal', '大于等于 (>=)'],
-          ['less_than', '小于 (<)'], ['less_or_equal', '小于等于 (<=)'],
-        ]} onChange={setOperator}/>
-        <label className="vt-test-field"><span>目标值</span><input value={targetValue} placeholder="数值" onChange={e => setTargetValue(e.target.value)}/></label>
-        <SelectField label="判读方式" value={requirement} options={[
-          ['HOLD', '持续监视'], ['REACH', '区间内达标'], ['SINGLE', '单次判读'],
-        ]} onChange={v => setRequirement(v as 'HOLD' | 'REACH' | 'SINGLE')}/>
-        <SelectField label="违例动作" value={action} options={[
-          ['ALARM', '告警（计入失败）'], ['ABORT_TEST', '主动执行时急停'],
-        ]} onChange={v => setAction(v as 'ALARM' | 'ABORT_TEST')}/>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'end' }}>
-          <button type="button" className="vt-test-primary" disabled={!telemetryId.trim() || !targetValue.trim()} onClick={submitRule}>确认添加</button>
-          <button type="button" onClick={() => setAddingRule(false)}>取消</button>
-        </div>
-      </div>}
-      {feedback && <p className="vt-test-muted" role="status">{feedback}</p>}
-      {profileValue && !profileResolved && !feedback && <p className="vt-test-muted">当前型号找不到此规则包。</p>}
-      {profileResolved && globalRules.length > 0 && <ul className="vt-test-monitor-rule-list" aria-label="全局监视规则">
-        {globalRules.map(rule => <li key={rule.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span>{rule.label}</span>
-          {isInline && onRemoveInlineRule && <button type="button" className="vt-test-icon" title="移除此规则" onClick={() => onRemoveInlineRule(rule.id)}>×</button>}
-        </li>)}
-      </ul>}
+        )}
+      </div>
       <MonitorReports rules={globalRules} browse={browse} onReportChange={onReportChange}/>
-      {children}
-    </fieldset>
+    </details>
+    {children}
   </section>;
 }
 

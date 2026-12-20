@@ -364,8 +364,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
-        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '选择状态监视规则包'}
-          onClick={() => setShowMonitor(!showMonitor)}>监视规则{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
+        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '配置过程判读或引用判读规则包'}
+          onClick={() => setShowMonitor(!showMonitor)}>过程判读{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
@@ -382,85 +382,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         <button className="vt-test-primary" onClick={onReview} disabled={busy || !!waiting || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
-    <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
-      browse={browse} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
-      selectProfile={profile_id => {
-        if (profile_id === monitoring.profileValue) return;
-        patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
-          step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
-      }}
-      onAddInlineRule={input => {
-        const existing = asJson(snapshot.profile);
-        const groups = Array.isArray(existing.groups) && existing.groups.length
-          ? existing.groups.map(asJson)
-          : [{ group_id: 'inline-default', name: '过程监视', rules: [] }];
-        const numeric = Number(input.targetValue);
-        const newRule = {
-          rule_id: newId('rule'),
-          name: input.name,
-          enabled: true,
-          severity: input.action === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
-          alarm_action: input.action,
-          alarm_direction: 'WHEN_FALSE',
-          judgement_interval: {
-            requirement: input.requirement,
-            start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
-            end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
-          },
-          assertion: {
-            logic: 'AND',
-            criteria: [{
-              criterion_id: newId('crit'),
-              kind: 'SINGLE',
-              telemetry_id: input.telemetryId,
-              value_source: 'ENGINEERING',
-              operator: input.operator,
-              target_value: Number.isFinite(numeric) ? numeric : input.targetValue,
-            }],
-          },
-        };
-        const firstGroup = groups[0];
-        const nextGroups = [{ ...firstGroup, rules: [...(Array.isArray(firstGroup.rules) ? firstGroup.rules : []), newRule] }, ...groups.slice(1)];
-        patch({
-          monitoring_snapshot: {
-            ...snapshot,
-            profile_id: undefined,
-            profileId: undefined,
-            profile: {
-              document_type: 'vtm.monitoring-profile',
-              schema_version: '1.0',
-              profile_id: String(existing.profile_id || ('inline-' + spec.specification_id)),
-              name: String(existing.name || (spec.name ? spec.name + ' 过程监视' : '内嵌过程监视')),
-              version: String(existing.version || spec.version || '1.0'),
-              groups: nextGroups,
-            },
-          },
-        });
-      }}
-      onRemoveInlineRule={ruleId => {
-        const existing = asJson(snapshot.profile);
-        if (!Array.isArray(existing.groups)) return;
-        const nextGroups = existing.groups.map(g => {
-          const group = asJson(g);
-          const rules = Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [];
-          return { ...group, rules };
-        });
-        const remaining = nextGroups.some(g => g.rules.length > 0);
-        patch({
-          monitoring_snapshot: remaining
-            ? { ...snapshot, profile: { ...existing, groups: nextGroups }, step_scoped_guards: monitoring.guardRecords.filter(g => g.rule_id !== ruleId) }
-            : { ...snapshot, profile: undefined, step_scoped_guards: [] },
-        });
-      }}
-      updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
-        <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
-          title={monitoring.profileValue ? '以选中步骤为起点' : '请先选择状态监视规则包'}
-          onClick={() => {
-            if (!selected || !nextStageRule) return;
-            updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
-          }}>添加阶段监视</button>}>
-      {unplacedStages.map(stageEditor)}
-    </GlobalMonitoring>
     {resources.routeError && <p role="alert" className="vt-test-inline-alert">
       指令接口与封装读取失败，{resources.routeError}
       <button type="button" disabled={busy} onClick={resources.refreshFiles}>重新加载</button>
@@ -541,13 +462,96 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                 event.dataTransfer.setData('text/plain', step.step_id);
                 event.dataTransfer.effectAllowed = 'move';
                 setDraggedStepId(step.step_id);
-              }} onDragEnd={() => setDraggedStepId('')} onClick={() => setSelectedId(step.step_id)}>
+              }} onDragEnd={() => setDraggedStepId('')} onClick={() => { setShowMonitor(false); setSelectedId(step.step_id); }}>
               <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
             </button></li>
           ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
         </fieldset>
       </div>
-      {selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+      {showMonitor ? (
+        <fieldset className="vt-test-step-config" disabled={busy || adding}>
+          <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
+            browse={browse} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
+            onClose={() => setShowMonitor(false)}
+            selectProfile={profile_id => {
+              if (profile_id === monitoring.profileValue) return;
+              patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
+                step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
+            }}
+            onAddInlineRule={input => {
+              const existing = asJson(snapshot.profile);
+              const groups = Array.isArray(existing.groups) && existing.groups.length
+                ? existing.groups.map(asJson)
+                : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
+              const numeric = Number(input.targetValue);
+              const newRule = {
+                rule_id: newId('rule'),
+                name: input.name,
+                enabled: true,
+                severity: input.action === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
+                alarm_action: input.action,
+                alarm_direction: 'WHEN_FALSE',
+                judgement_interval: {
+                  requirement: input.requirement,
+                  start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
+                  end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
+                },
+                assertion: {
+                  logic: 'AND',
+                  criteria: [{
+                    criterion_id: newId('crit'),
+                    kind: 'SINGLE',
+                    telemetry_id: input.telemetryId,
+                    value_source: 'ENGINEERING',
+                    operator: input.operator,
+                    target_value: Number.isFinite(numeric) ? numeric : input.targetValue,
+                  }],
+                },
+              };
+              const firstGroup = groups[0];
+              const nextGroups = [{ ...firstGroup, rules: [...(Array.isArray(firstGroup.rules) ? firstGroup.rules : []), newRule] }, ...groups.slice(1)];
+              patch({
+                monitoring_snapshot: {
+                  ...snapshot,
+                  profile_id: undefined,
+                  profileId: undefined,
+                  profile: {
+                    document_type: 'vtm.monitoring-profile',
+                    schema_version: '1.0',
+                    profile_id: String(existing.profile_id || ('inline-' + spec.specification_id)),
+                    name: String(existing.name || (spec.name ? spec.name + ' 过程判读' : '内嵌过程判读')),
+                    version: String(existing.version || spec.version || '1.0'),
+                    groups: nextGroups,
+                  },
+                },
+              });
+            }}
+            onRemoveInlineRule={ruleId => {
+              const existing = asJson(snapshot.profile);
+              if (!Array.isArray(existing.groups)) return;
+              const nextGroups = existing.groups.map(g => {
+                const group = asJson(g);
+                const rules = Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [];
+                return { ...group, rules };
+              });
+              const remaining = nextGroups.some(g => g.rules.length > 0);
+              patch({
+                monitoring_snapshot: remaining
+                  ? { ...snapshot, profile: { ...existing, groups: nextGroups }, step_scoped_guards: monitoring.guardRecords.filter(g => g.rule_id !== ruleId) }
+                  : { ...snapshot, profile: undefined, step_scoped_guards: [] },
+              });
+            }}
+            updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
+              <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
+                title={monitoring.profileValue ? '以选中步骤为起点' : '请先添加过程判读规则或引用判读规则包'}
+                onClick={() => {
+                  if (!selected || !nextStageRule) return;
+                  updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
+                }}>添加阶段判读</button>}>
+            {unplacedStages.map(stageEditor)}
+          </GlobalMonitoring>
+        </fieldset>
+      ) : selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/></ResourceFocus.Provider></fieldset>}
     </div>
     {batchOpen && !busy && !adding && selected?.step_kind !== 'COMMAND' &&

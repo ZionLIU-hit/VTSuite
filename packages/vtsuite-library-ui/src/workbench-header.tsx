@@ -3,7 +3,7 @@ import { FeatureMark } from './icons.js';
 
 type Feature = React.ComponentProps<typeof FeatureMark>['kind'];
 const titles: Record<Feature, string> = {
-  telecommand: '遥控', telemetry: '遥测', monitoring: '状态监视',
+  telecommand: '遥控', telemetry: '遥测', monitoring: '判读',
   history: '历史查询', testing: '测试细则', running: '运行监视',
 };
 
