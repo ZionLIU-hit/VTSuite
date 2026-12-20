@@ -27,6 +27,13 @@ const FolderSvg = () => (
   </svg>
 );
 
+const FolderPlusSvg = () => (
+  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M1.5 3.5h4.2l1.4 1.5h7.4v7.5h-13z"/>
+    <path d="M8 6.9v3.6M6.2 8.7h3.6"/>
+  </svg>
+);
+
 const EmptyDocSvg = () => (
   <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="4" y="3" width="16" height="18" rx="2"/>
@@ -224,18 +231,21 @@ function mount(ctx: Context) {
           </button>
         </div>
 
-        <input className="vtsm-nav-search" type="search"
-          aria-label={tab === 'profiles' ? '搜索准则' : '搜索模板'}
-          placeholder={tab === 'profiles' ? '搜索准则…' : '搜索模板或分类…'}
-          value={query} onChange={e => setQuery(e.target.value)}/>
-
-        <div className="vtsm-nav-actions">
-          {tab === 'profiles' ? <>
-            <button type="button" disabled={!s.modelId} onClick={() => c.open()}>+ 新建准则</button>
-            <button type="button" disabled={!s.modelId} onClick={() => c.patch({ dialog: { kind: 'import' } })}>导入…</button>
-          </> : <>
-            <button type="button" disabled={!s.modelId} onClick={() => c.openNewTemplate('')}>+ 新建模板</button>
-            <button type="button" disabled={!s.modelId} onClick={() => c.patch({ dialog: { kind: 'template-folder', action: 'add', name: '' } })}>新建分类</button>
+        <div className="vtsm-nav-search-row">
+          <input className="vtsm-nav-search" type="search"
+            aria-label={tab === 'profiles' ? '搜索准则' : '搜索模板'}
+            placeholder={tab === 'profiles' ? '搜索准则…' : '搜索模板或分类…'}
+            value={query} onChange={e => setQuery(e.target.value)}/>
+          {tab === 'profiles' ? (
+            <button type="button" className="vtsm-nav-icon-btn" title="新建准则" aria-label="新建准则"
+              disabled={!s.modelId} onClick={() => c.open()}>＋</button>
+          ) : <>
+            <button type="button" className="vtsm-nav-icon-btn" title="新建模板" aria-label="新建模板"
+              disabled={!s.modelId} onClick={() => c.openNewTemplate('')}>＋</button>
+            <button type="button" className="vtsm-nav-icon-btn" title="新建分类" aria-label="新建分类"
+              disabled={!s.modelId} onClick={() => c.patch({ dialog: { kind: 'template-folder', action: 'add', name: '' } })}>
+              <FolderPlusSvg/>
+            </button>
           </>}
         </div>
 
@@ -360,13 +370,33 @@ function mount(ctx: Context) {
       if (selectedRuleId) c.edit({ selected: selectedRuleId });
     };
 
-    const headerActions = tab === 'templates' ? <>
-      <button type="button" disabled={!s.modelId} onClick={() => c.openNewTemplate('')}>新建模板</button>
-      <button type="button" disabled={!s.modelId} onClick={() => c.patch({ dialog: { kind: 'template.import' } })}>导入模板…</button>
-      <button type="button" onClick={() => void c.refresh()}>刷新</button>
-    </> : <>
-      <button type="button" disabled={!s.modelId} onClick={() => c.open()}>新建准则</button>
-      <button type="button" disabled={!s.modelId} onClick={() => c.patch({ dialog: { kind: 'import' } })}>导入准则…</button>
+    const closeFileMenu = (el: HTMLElement) => {
+      const details = el.closest('details');
+      if (details) details.open = false;
+    };
+    const headerActions = <>
+      <details className="vtsm-file-menu"
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+        onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
+        <summary>文件 ▾</summary>
+        <div role="menu">
+          {tab === 'templates' ? <>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.openNewTemplate(''); }}>新建模板</button>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.patch({ dialog: { kind: 'template-folder', action: 'add', name: '' } }); }}>新建分类…</button>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.patch({ dialog: { kind: 'template.import' } }); }}>导入模板…</button>
+            <hr/>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.open(); }}>新建准则</button>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.patch({ dialog: { kind: 'import' } }); }}>导入准则…</button>
+          </> : <>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.open(); }}>新建准则</button>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.patch({ dialog: { kind: 'import' } }); }}>导入准则…</button>
+            <hr/>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.openNewTemplate(''); }}>新建模板</button>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.patch({ dialog: { kind: 'template-folder', action: 'add', name: '' } }); }}>新建分类…</button>
+            <button type="button" role="menuitem" disabled={!s.modelId} onClick={e => { closeFileMenu(e.currentTarget); c.patch({ dialog: { kind: 'template.import' } }); }}>导入模板…</button>
+          </>}
+        </div>
+      </details>
       <button type="button" onClick={() => void c.refresh()}>刷新</button>
     </>;
 
