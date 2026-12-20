@@ -7,11 +7,16 @@ import styles from './spec-menu.css';
 type Target = Specification | 'released';
 type Menu = { modelId: string; x: number; y: number; trigger: HTMLElement; target?: Target };
 
-export function useSpecMenu(controller: TestingController, state: TestingState, create: () => void) {
+export function useSpecMenu(controller: TestingController, state: TestingState, create: (folder?: string) => void) {
   const [menu, setMenu] = useState<Menu>();
   const [confirm, setConfirm] = useState<Specification>();
+  const [dupTarget, setDupTarget] = useState<Specification>();
+  const [dupName, setDupName] = useState('');
+  const [dupFolder, setDupFolder] = useState('');
+  const [moveTarget, setMoveTarget] = useState<Specification>();
+  const [moveFolder, setMoveFolder] = useState('');
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { setMenu(undefined); setConfirm(undefined); }, [state.modelId]);
+  useEffect(() => { setMenu(undefined); setConfirm(undefined); setDupTarget(undefined); setMoveTarget(undefined); }, [state.modelId]);
   useLayoutEffect(() => {
     const root = ref.current;
     if (!menu || !root) return;
@@ -69,13 +74,58 @@ export function useSpecMenu(controller: TestingController, state: TestingState, 
           items[index]?.focus();
         }
       }}>
-      <button type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); create(); }}>新建细则</button>
+      <button type="button" role="menuitem" disabled={disabled} onClick={() => { closeMenu(); create(target && target !== 'released' ? target.folder : undefined); }}>新建细则</button>
+      {target && target !== 'released' && <>
+        <button type="button" role="menuitem" disabled={disabled} onClick={() => {
+          closeMenu();
+          setDupTarget(target);
+          setDupName((target.name || '未命名细则') + ' - 副本');
+          setDupFolder(target.folder ?? '');
+        }}>复制为新工况…</button>
+        <button type="button" role="menuitem" disabled={disabled} onClick={() => {
+          closeMenu();
+          setMoveTarget(target);
+          setMoveFolder(target.folder ?? '');
+        }}>移动到分类…</button>
+      </>}
       {target && <button type="button" role="menuitem" className="vt-test-remove-spec" disabled={disabled || !!reason}
         title={reason || '删除草稿'} onClick={() => {
           if (target === 'released' || reason) return;
           closeMenu(); controller.patch({ error: '' }); setConfirm(target);
         }}>删除草稿…</button>}
     </div>}
+    {dupTarget && dupTarget.model_id === state.modelId && <Dialog title="复制为新工况" close={() => setDupTarget(undefined)} actions={<>
+      <button disabled={state.busy} onClick={() => setDupTarget(undefined)}>取消</button><span className="vt-test-spacer"/>
+      <button className="vt-test-primary" disabled={disabled || !dupName.trim()} onClick={() => {
+        const spec = dupTarget;
+        setDupTarget(undefined);
+        void controller.duplicateSpec(spec.specification_id, dupName, dupFolder);
+      }}>确认复制</button>
+    </>}>
+      <label className="vt-test-field"><span>新工况名称</span>
+        <input value={dupName} onChange={e => setDupName(e.target.value)} autoFocus/>
+      </label>
+      <label className="vt-test-field"><span>所属分类</span>
+        <select value={dupFolder} onChange={e => setDupFolder(e.target.value)}>
+          <option value="">未分类（根目录）</option>
+          {state.folders.map(f => <option key={f} value={f}>{f}</option>)}
+        </select>
+      </label>
+    </Dialog>}
+    {moveTarget && moveTarget.model_id === state.modelId && <Dialog title="移动到分类" close={() => setMoveTarget(undefined)} actions={<>
+      <button disabled={state.busy} onClick={() => setMoveTarget(undefined)}>取消</button><span className="vt-test-spacer"/>
+      <button className="vt-test-primary" disabled={disabled} onClick={() => {
+        const spec = moveTarget;
+        setMoveTarget(undefined);
+        void controller.moveSpec(spec.specification_id, moveFolder);
+      }}>确认移动</button>
+    </>}>
+      <p>将「{moveTarget.name || '未命名细则'}」移动到：</p>
+      <select value={moveFolder} onChange={e => setMoveFolder(e.target.value)} style={{ width: '100%' }}>
+        <option value="">未分类（根目录）</option>
+        {state.folders.map(f => <option key={f} value={f}>{f}</option>)}
+      </select>
+    </Dialog>}
     {confirm && confirm.model_id === state.modelId && <Dialog title="删除草稿" close={close} actions={<>
       <button disabled={state.busy} onClick={close}>取消</button><span className="vt-test-spacer"/>
       <button className="vt-test-danger" disabled={disabled || !!blocked}

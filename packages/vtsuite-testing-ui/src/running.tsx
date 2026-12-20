@@ -184,6 +184,10 @@ export function Running({
     if (run) retainRun(run);
     setStopRun(undefined);
   });
+  const finishMonitoring = (target = active) => target && void act(async () => {
+    const { run } = await call<{ run: Run }>('test.run.finishMonitoring', { runId: target.runId });
+    if (run) retainRun(run);
+  });
   const getRecord = (runId: string, offset?: number) => call<RecordPage>('test.record.get', { runId, includeStepPlans: true, ...(offset != null ? { offset } : {}) });
   const readMoreAbnormals = () => record && void act(async () => {
     const prior = abnormalPage?.runId === record.summary.runId ? abnormalPage : undefined;
@@ -348,6 +352,8 @@ export function Running({
                 {displayed.status === 'WAITING_CONFIRMATION' && displayed.confirmation?.stepId &&
                   <button className="vt-test-primary" onClick={() => setConfirm(true)}>核对当前指令…</button>}
               </>}
+              {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' &&
+                <button className="vt-test-primary" disabled={busy} onClick={() => finishMonitoring(displayed)}>结束监视并完成</button>}
               {section === 'live' && isLive(displayed.status) && <button className="vt-test-danger" disabled={busy} onClick={() => setStopRun(displayed)}>停止…</button>}
               {onReport && !isLive(displayed.status) && (section === 'record' || reportPolicy !== 'manual') &&
                 <button className="vt-test-primary" disabled={busy} onClick={() => void act(() => onReport([displayed.runId]))}>查看报告</button>}
@@ -366,6 +372,19 @@ export function Running({
               </select>}
             </div>
           </div>
+          {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' && (
+            <div className="vt-test-positive-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span>
+                步骤已完成，正在执行后续过程监视
+                {typeof displayed.postMonitorRemainingMs === 'number'
+                  ? `（剩余 ${formatDuration(displayed.postMonitorRemainingMs)}）`
+                  : typeof displayed.postMonitorElapsedMs === 'number'
+                    ? `（已持续 ${formatDuration(displayed.postMonitorElapsedMs)}）`
+                    : ''}
+              </span>
+              <button type="button" className="vt-test-primary" disabled={busy} onClick={() => finishMonitoring(displayed)}>结束监视并完成</button>
+            </div>
+          )}
 
           {failure && <div className="vt-monitor-triage-bar" role="group" aria-label="异常处置">
             {failure.index >= 0

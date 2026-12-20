@@ -100,6 +100,59 @@ QString draftDirectory(const ResourceScope& scope, bool create = false) {
   return childDirectory(modelRoot(scope), QStringLiteral("测试细则"), create);
 }
 
+QStringList normalizeFolderSegments(QString raw) {
+  raw = raw.trimmed().replace('\\', '/');
+  if (raw.isEmpty() || raw == "/") return {};
+  const auto parts = raw.split('/', Qt::SkipEmptyParts);
+  require(parts.size() <= 4, "TEST_FOLDER_INVALID", "测试细则分类层级不能超过 4 级。");
+  static const QRegularExpression forbidden(R"([<>:"/\\|?*\x00-\x1F])");
+  static const QRegularExpression deviceName(R"(^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$))",
+    QRegularExpression::CaseInsensitiveOption);
+  QStringList out;
+  for (auto part : parts) {
+    part = part.trimmed();
+    require(!part.isEmpty() && part != "." && part != ".." && !part.startsWith('.')
+      && !forbidden.match(part).hasMatch() && !deviceName.match(part).hasMatch()
+      && !part.endsWith('.') && part.size() <= 64,
+      "TEST_FOLDER_INVALID", "分类名称包含非法字符或无效路径。");
+    out.append(part);
+  }
+  return out;
+}
+
+QString normalizeFolderPath(const QString& raw) {
+  return normalizeFolderSegments(raw).join('/');
+}
+
+QString draftSubdirectory(const ResourceScope& scope, const QString& folder, bool create = false) {
+  auto root = draftDirectory(scope, create);
+  for (const auto& part : normalizeFolderSegments(folder))
+    root = childDirectory(root, part, create);
+  return root;
+}
+
+QStringList draftFolders(const ResourceScope& scope) {
+  const auto base = draftDirectory(scope, false);
+  if (!QFileInfo(base).isDir()) return {};
+  QStringList result;
+  std::function<void(const QString&, const QString&, int)> walk = [&](const QString& dirPath, const QString& prefix, int depth) {
+    if (depth > 4) return;
+    const QDir dir(dirPath);
+    for (const auto& name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+      if (name.startsWith('.')) continue;
+      const auto childPath = dir.filePath(name);
+      const QFileInfo info(childPath);
+      if (info.isSymLink() || info.isJunction()) continue;
+      const auto rel = prefix.isEmpty() ? name : (prefix + "/" + name);
+      result.append(rel);
+      walk(childPath, rel, depth + 1);
+    }
+  };
+  walk(base, {}, 1);
+  result.sort(Qt::CaseInsensitive);
+  return result;
+}
+
 QString revisionPath(const ResourceScope& scope, const QString& id, int revision, bool create = false) {
   require(revision > 0, "PUBLICATION_REVISION_REQUIRED", "请选择已发布版本。");
   return QDir(directory(scope, {"publications", checkedId(id)}, create)).filePath(QString("rev-%1.json").arg(revision));
@@ -153,11 +206,12 @@ QJsonObject problem(const QString& code, const QString& message, const QString& 
   return {{"code", code}, {"message", message}, {"step_id", step}, {"field", field}};
 }
 
-QJsonObject draftSummary(const QJsonObject& draft) {
+QJsonObject draftSummary(const QJsonObject& draft, const QString& folder = {}) {
   QJsonObject result;
   for (const auto* key : {"specification_id", "name", "version", "model_id", "review_status", "revision", "updated_at_utc"})
     result[key] = draft.value(key);
   result["step_count"] = draft.value("steps").toArray().size();
+  result["folder"] = folder;
   return result;
 }
 
@@ -173,6 +227,7 @@ QJsonObject publicationSummary(const QJsonObject& publication) {
 
 struct DraftFile {
   QString path;
+  QString folder;
   QJsonObject content;
 };
 
@@ -181,10 +236,20 @@ QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) 
   const auto current = draftDirectory(scope);
   QList<DraftFile> drafts;
   QSet<QString> seen, primaryIds;
-  // Reading an existing project is side-effect free. New saves use the public
-  // directory, while older files are still addressable by specification ID.
-  for (const auto& folder : {current, directory(scope, {"drafts"})}) {
-    const QDir root(folder);
+  // Build list of (directoryPath, relativeFolder, isPrimary) to scan.
+  QList<std::tuple<QString, QString, bool>> scanDirs;
+  scanDirs.append({current, QString{}, true});
+  for (const auto& rel : draftFolders(scope))
+    scanDirs.append({draftSubdirectory(scope, rel, false), rel, true});
+  scanDirs.append({directory(scope, {"drafts"}), QString{}, false});
+
+  bool finishedPrimary = false;
+  for (const auto& [dirPath, relFolder, isPrimary] : scanDirs) {
+    if (!isPrimary && !finishedPrimary) {
+      primaryIds = seen;
+      finishedPrimary = true;
+    }
+    const QDir root(dirPath);
     for (const auto& entry : root.entryList({"*" + kDraftExtension}, QDir::Files, QDir::Time)) {
       RequestGuard::checkpoint();
       const auto stem = entry.chopped(kDraftExtension.size());
@@ -204,18 +269,16 @@ QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) 
       require((hasDatedName || storedId == stem) && (id.isEmpty() || storedId == id)
         && content.value("model_id") == scope.modelId && content.value("schema_version") == "2.0",
         "TEST_STORAGE_CORRUPT", "测试细则身份与型号目录不匹配。");
-      // Never let deleting or updating one version silently expose another
-      // from a different directory. Preserve same-folder rename recovery.
       if (seen.contains(storedId)) {
-        require(!primaryIds.contains(storedId), "TEST_STORAGE_CONFLICT",
-          "新旧目录存在相同的测试细则标识，请核对后保留一份：" + storedId);
+        require(!primaryIds.contains(storedId) && isPrimary, "TEST_STORAGE_CONFLICT",
+          "存在重复的测试细则标识，请核对后保留一份：" + storedId);
         continue;
       }
       seen.insert(storedId);
-      drafts.append({path, content});
+      drafts.append({path, relFolder, content});
       if (!id.isEmpty()) break;
     }
-    if (folder == current) primaryIds = seen;
+    if (!id.isEmpty() && !drafts.isEmpty()) break;
   }
   return drafts;
 }
@@ -375,7 +438,7 @@ void appendChanges(QJsonArray& changes, const QString& path, const QJsonValue& b
 }
 
 QJsonObject compareSpec(QJsonObject specification) {
-  for (const auto* field : {"updated_at_utc", "review_status", "revision"}) specification.remove(field);
+  for (const auto* field : {"updated_at_utc", "review_status", "revision", "folder"}) specification.remove(field);
   return specification;
 }
 
@@ -397,25 +460,28 @@ QString draftChecksum(const QJsonObject& draft) {
   return digest(compareSpec(draft)).left(8).toUpper();
 }
 
-QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, const QString& previousPath) {
-  const auto checksum = draftChecksum(draft);
+QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, const QString& previousPath,
+                      const QString& folder = {}) {
+  auto clean = draft;
+  clean.remove("folder");
+  const auto checksum = draftChecksum(clean);
   const auto suffix = "_" + checksum + kDraftExtension;
-  const QDir target(draftDirectory(scope, true));
+  const QDir target(draftSubdirectory(scope, folder, true));
   const QFileInfo previous(previousPath);
   const bool sameContent = previousPath.endsWith(suffix);
   if (sameContent && previous.absolutePath() == target.absolutePath()) {
-    writeJson(previousPath, draft);
+    writeJson(previousPath, clean);
     return previousPath;
   }
-  const auto timestamp = QDateTime::fromString(draft.value("updated_at_utc").toString(), Qt::ISODateWithMs);
+  const auto timestamp = QDateTime::fromString(clean.value("updated_at_utc").toString(), Qt::ISODateWithMs);
   const auto date = (timestamp.isValid() ? timestamp.toLocalTime() : QDateTime::currentDateTime())
     .toString("yyyyMMdd-HHmmss");
   // Moving a dated legacy draft during review must keep its existing BIN stem.
   const auto filename = sameContent ? previous.fileName()
-    : safeFilePart(draft.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
+    : safeFilePart(clean.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
   const auto path = target.filePath(filename);
   require(!QFileInfo::exists(path), "TEST_STORAGE_CONFLICT", "同名测试细则文件已存在。");
-  writeJson(path, draft);
+  writeJson(path, clean);
   if (!previousPath.isEmpty() && !QFile::remove(previousPath)) {
     QFile::remove(path);
     throw RuntimeError("TEST_STORAGE_FAILED", "无法替换原测试细则文件。");
@@ -643,13 +709,18 @@ TestSpecifications::TestSpecifications(TcService& tc, TmService& tm, QString ope
   : tc_(tc), tm_(tm), operatorSecret_(std::move(operatorSecret)) {}
 
 QJsonObject TestSpecifications::saveDraft(QJsonObject proposed, const QString& expectedRevision, const ResourceScope& scope) {
+  const bool hasExplicitFolder = proposed.contains("folder");
+  const auto explicitFolder = hasExplicitFolder ? normalizeFolderPath(proposed.value("folder").toString()) : QString{};
+  proposed.remove("folder");
   auto draft = normalizeDraft(std::move(proposed), scope);
   QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
   lockModel(lock);
   const auto previous = findDraft(scope, draft.value("specification_id").toString());
   if (!previous.path.isEmpty()) versionMatches(previous.content, expectedRevision);
   else require(expectedRevision.isEmpty(), "VERSION_CONFLICT", "原细则已删除，请另存为新细则。");
-  saveDraftFile(scope, draft, previous.path);
+  const auto targetFolder = hasExplicitFolder ? explicitFolder : previous.folder;
+  saveDraftFile(scope, draft, previous.path, targetFolder);
+  if (!targetFolder.isEmpty()) draft["folder"] = targetFolder;
   return draft;
 }
 
@@ -909,7 +980,8 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     if (interruption(error)) throw;
     errors.append(problem(error.code, error.message));
   }
-  if (steps.isEmpty()) errors.append(problem("TEST_EMPTY", "请至少添加一个测试步骤。"));
+  // Empty-spec validation runs after monitoring_snapshot resolution so
+  // monitor-only specifications (0 steps + >=1 enabled monitor rule) are valid.
 
   // Presentation data must not change frozen command equality, including
   // pinned sub-specifications published before field colouring was available.
@@ -1138,6 +1210,8 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       if (definition.value("enabled").toBool())
         enabledRuleIds.insert(definition.value("rule_id").toString(definition.value("ruleId").toString()));
     }
+  if (steps.isEmpty() && enabledRuleIds.isEmpty())
+    errors.append(problem("TEST_EMPTY", "请至少添加一个测试步骤或启用一条过程监视规则。"));
   for (qsizetype i = 0; i < guards.size(); ++i) {
     auto guard = guards[i].toObject();
     const auto start = guard.value("start_step_id").toString(), configuredEnd = guard.value("end_step_id").toString();
@@ -1234,16 +1308,97 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
       return {{"status", "OK"}, {"valid", false}, {"error", error.message}, {"references", QJsonArray{}}};
     }
   }
-  if (method == "test.spec.saveDraft")
-    return {{"status", "OK"}, {"specification", saveDraft(p.value("specification").toObject(), expected, scope)}};
+  if (method == "test.spec.saveDraft") {
+    auto specObj = p.value("specification").toObject();
+    if (p.contains("folder") && !specObj.contains("folder")) specObj["folder"] = p.value("folder");
+    return {{"status", "OK"}, {"specification", saveDraft(specObj, expected, scope)}};
+  }
   if (method == "test.spec.list") {
-    QJsonArray drafts;
-    for (const auto& entry : draftFiles(scope)) drafts.append(draftSummary(entry.content));
-    return {{"status", "OK"}, {"specifications", drafts}};
+    QJsonArray drafts, folders;
+    for (const auto& entry : draftFiles(scope)) drafts.append(draftSummary(entry.content, entry.folder));
+    for (const auto& rel : draftFolders(scope)) folders.append(rel);
+    return {{"status", "OK"}, {"specifications", drafts}, {"folders", folders}};
+  }
+  if (method == "test.spec.folder.create") {
+    const auto rel = normalizeFolderPath(p.value("folder").toString());
+    require(!rel.isEmpty(), "TEST_FOLDER_INVALID", "请输入分类名称。");
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    draftSubdirectory(scope, rel, true);
+    QJsonArray folders;
+    for (const auto& item : draftFolders(scope)) folders.append(item);
+    return {{"status", "OK"}, {"folder", rel}, {"folders", folders}};
+  }
+  if (method == "test.spec.folder.rename") {
+    const auto fromRel = normalizeFolderPath(p.value("folder").toString());
+    const auto toRel = normalizeFolderPath(p.value("newFolder").toString());
+    require(!fromRel.isEmpty() && !toRel.isEmpty(), "TEST_FOLDER_INVALID", "请提供有效的原分类名称和新分类名称。");
+    require(fromRel != toRel, "TEST_FOLDER_INVALID", "新分类名称与原分类相同。");
+    require(!toRel.startsWith(fromRel + "/"), "TEST_FOLDER_INVALID", "不能将分类移动到自身子目录中。");
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    const auto fromPath = draftSubdirectory(scope, fromRel, false);
+    const auto toPath = draftSubdirectory(scope, toRel, false);
+    require(QFileInfo(fromPath).isDir(), "TEST_FOLDER_NOT_FOUND", "原分类不存在。");
+    require(!QFileInfo::exists(toPath), "TEST_STORAGE_CONFLICT", "目标分类已存在。");
+    const auto toParts = normalizeFolderSegments(toRel);
+    if (toParts.size() > 1) draftSubdirectory(scope, toParts.mid(0, toParts.size() - 1).join('/'), true);
+    require(QDir().rename(fromPath, toPath), "TEST_STORAGE_FAILED", "无法重命名测试细则分类。");
+    QJsonArray folders;
+    for (const auto& item : draftFolders(scope)) folders.append(item);
+    return {{"status", "OK"}, {"folder", toRel}, {"folders", folders}};
+  }
+  if (method == "test.spec.folder.remove") {
+    const auto rel = normalizeFolderPath(p.value("folder").toString());
+    require(!rel.isEmpty(), "TEST_FOLDER_INVALID", "不能删除根目录。");
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    const auto path = draftSubdirectory(scope, rel, false);
+    require(QFileInfo(path).isDir(), "TEST_FOLDER_NOT_FOUND", "分类不存在。");
+    const QDir dir(path);
+    require(dir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries | QDir::Hidden).isEmpty(),
+      "TEST_FOLDER_NOT_EMPTY", "该分类下仍有细则或子分类，请先移出或删除后再移除分类。");
+    require(QDir().rmdir(path), "TEST_STORAGE_FAILED", "无法删除测试细则分类。");
+    QJsonArray folders;
+    for (const auto& item : draftFolders(scope)) folders.append(item);
+    return {{"status", "OK"}, {"deleted", true}, {"folders", folders}};
+  }
+  if (method == "test.spec.move") {
+    const auto targetFolder = normalizeFolderPath(p.value("folder").toString());
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    const auto existing = requireDraft(scope, id);
+    if (existing.folder != targetFolder) {
+      saveDraftFile(scope, existing.content, existing.path, targetFolder);
+    }
+    auto result = existing.content;
+    if (!targetFolder.isEmpty()) result["folder"] = targetFolder;
+    return {{"status", "OK"}, {"specification", result}, {"folder", targetFolder}};
+  }
+  if (method == "test.spec.duplicate") {
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    const auto existing = requireDraft(scope, id);
+    const auto targetFolder = p.contains("folder") ? normalizeFolderPath(p.value("folder").toString()) : existing.folder;
+    auto copy = existing.content;
+    copy["specification_id"] = uniqueId();
+    const auto requestedName = p.value("name").toString().trimmed();
+    copy["name"] = requestedName.isEmpty() ? (existing.content.value("name").toString("测试细则") + " - 副本") : requestedName;
+    copy["review_status"] = "DRAFT";
+    copy["revision"] = uniqueId();
+    copy["updated_at_utc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    saveDraftFile(scope, copy, {}, targetFolder);
+    if (!targetFolder.isEmpty()) copy["folder"] = targetFolder;
+    return {{"status", "OK"}, {"specification", copy}, {"folder", targetFolder}};
   }
   if (method == "test.publish.get") return {{"status", "OK"}, {"publication", publication(scope, p)}};
   if (method == "test.publish.list") return {{"status", "OK"}, {"publications", publicationList(scope, id)}};
-  if (method == "test.spec.get") return {{"status", "OK"}, {"specification", validatedDraft(scope, id)}};
+  if (method == "test.spec.get") {
+    const auto found = requireDraft(scope, id);
+    auto spec = found.content;
+    if (!found.folder.isEmpty()) spec["folder"] = found.folder;
+    return {{"status", "OK"}, {"specification", spec}};
+  }
   if (method == "test.spec.delete" || method == "test.spec.submitReview") {
     QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
     lockModel(lock);
@@ -1258,7 +1413,8 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
     draft["review_status"] = "PENDING_REVIEW";
     draft["revision"] = uniqueId();
     draft["updated_at_utc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
-    saveDraftFile(scope, draft, existing.path);
+    saveDraftFile(scope, draft, existing.path, existing.folder);
+    if (!existing.folder.isEmpty()) draft["folder"] = existing.folder;
     return {{"status", "OK"}, {"specification", draft}};
   }
   require(method == "test.spec.preflight" || method == "test.spec.diff" || method == "test.publish.review"
@@ -1324,9 +1480,10 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   require(!QFileInfo::exists(file), "VERSION_CONFLICT", "发布版本已存在，请刷新。");
 
   auto draftPath = existing.path;
-  if (QFileInfo(draftPath).absolutePath() != draftDirectory(scope)
+  const auto expectedDir = draftSubdirectory(scope, existing.folder, false);
+  if (QFileInfo(draftPath).absolutePath() != QFileInfo(expectedDir).absoluteFilePath()
       || !draftPath.endsWith("_" + draftChecksum(draft) + kDraftExtension))
-    draftPath = saveDraftFile(scope, draft, draftPath);
+    draftPath = saveDraftFile(scope, draft, draftPath, existing.folder);
   QStringList createdBins;
   QString createdBinDirectory;
   auto rollbackBins = qScopeGuard([&] {

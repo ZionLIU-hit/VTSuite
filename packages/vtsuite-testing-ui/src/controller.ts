@@ -1,4 +1,4 @@
-import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type Json, type Payload, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification, type Step } from './model.js';
+import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
 import type { Diff, ReviewTarget } from './review.js';
 
@@ -6,7 +6,7 @@ export type MonitorTarget = { kind: 'live'; runId: string } | { kind: 'record'; 
 type Specialized = (modelId: string, method: 'approvePublication' | 'startExecution' | 'confirmStep', args: Json) => Promise<object>;
 export type TestingState = {
   authorEntry?: number;
-  modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; authorStepId: string;
+  modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; folders: string[]; authorStepId: string;
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
@@ -55,7 +55,7 @@ function pendingStep(row: Json, modelId: string): Step {
   return { ...step, step_name: id(row.display_name) || payload.command_id || payload.bin_resource_id!, payload };
 }
 const initial = (modelId: string): TestingState => ({
-  modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], publications: [], catalogPublications: [],
+  modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], folders: [], publications: [], catalogPublications: [],
   queue: [], liveRuns: [], monitorRefreshTick: 0, notice: '', error: '',
 });
 export type Approval = { bindingMessage: string; preflight: Preflight };
@@ -153,16 +153,17 @@ export class TestingController {
     const version = (this.listing.get(modelId) ?? 0) + 1;
     this.listing.set(modelId, version);
     const call = this.call(modelId);
-    const { specifications } = await call<{ specifications: Specification[] }>('test.spec.list');
+    const { specifications, folders } = await call<{ specifications: Specification[]; folders?: string[] }>('test.spec.list');
     const { publications } = await call<{ publications: Publication[] }>('test.publish.list');
     if (this.listing.get(modelId) === version) {
       const listed = specifications ?? [];
+      const folderList = folders ?? [];
       const catalogPublications = publications ?? [];
       const current = this.models.get(modelId) ?? this.snapshot;
       const removedOpenDraft = !!current.draft && !current.dirty && !!current.draft.revision
         && !listed.some(item => item.specification_id === current.draft!.specification_id);
       this.patch({
-        listed, catalogPublications,
+        listed, folders: folderList, catalogPublications,
         ...(removedOpenDraft ? { draft: undefined, preflight: undefined, diff: undefined, authorStepId: '' } : {}),
       }, modelId);
     }
@@ -219,10 +220,84 @@ export class TestingController {
       await this.list(id);
     });
   }
-  newDraft() {
-    this.guarded(() => this.patch({
-      draft: makeSpecification(this.snapshot.modelId), authorStepId: '', dirty: true, phase: 'author', preflight: undefined, diff: undefined, publications: [], publication: undefined,
-    }));
+  newDraft(folder?: string) {
+    this.guarded(() => {
+      const draft = makeSpecification(this.snapshot.modelId);
+      if (folder?.trim()) draft.folder = folder.trim();
+      this.patch({
+        draft, authorStepId: '', dirty: true, phase: 'author', preflight: undefined, diff: undefined, publications: [], publication: undefined,
+      });
+    });
+  }
+  createFolder(folder: string) {
+    return this.act(async (id, call) => {
+      const { folders } = await call<{ folders: string[] }>('test.spec.folder.create', { folder });
+      this.patch({ folders: folders ?? [], notice: `已新建分类「${folder}」。` }, id);
+    });
+  }
+  renameFolder(folder: string, newFolder: string) {
+    return this.act(async (id, call) => {
+      await call('test.spec.folder.rename', { folder, newFolder });
+      await this.list(id);
+      this.patch({ notice: `已将分类重命名为「${newFolder}」。` }, id);
+    });
+  }
+  removeFolder(folder: string) {
+    return this.act(async (id, call) => {
+      const { folders } = await call<{ folders: string[] }>('test.spec.folder.remove', { folder });
+      this.patch({ folders: folders ?? [], notice: `已删除空分类「${folder}」。` }, id);
+    });
+  }
+  moveSpec(specificationId: string, folder: string) {
+    return this.act(async (id, call) => {
+      const { specification } = await call<{ specification: Specification }>('test.spec.move', { specificationId, folder });
+      await this.list(id);
+      const current = this.models.get(id);
+      if (current?.draft?.specification_id === specificationId && !current.dirty) {
+        this.patch({ draft: specification }, id);
+      }
+      this.patch({ notice: folder ? `已移动到分类「${folder}」。` : '已移动到未分类。' }, id);
+    });
+  }
+  duplicateSpec(specificationId: string, name?: string, folder?: string) {
+    return this.act(async (id, call) => {
+      const { specification } = await call<{ specification: Specification }>('test.spec.duplicate', {
+        specificationId, ...(name?.trim() ? { name: name.trim() } : {}), ...(folder !== undefined ? { folder } : {}),
+      });
+      await this.list(id);
+      this.patch({
+        draft: specification, authorStepId: '', dirty: false, phase: 'author',
+        preflight: undefined, diff: undefined, publications: [], publication: undefined,
+        notice: `已复制为新工况「${specification.name}」。`,
+      }, id);
+    });
+  }
+  queueFolder(folder: string, options: { sendCommands: boolean; endStrategy?: EndStrategy }) {
+    return this.act(async (id, call) => {
+      const current = this.models.get(id) ?? this.snapshot;
+      const inFolder = current.listed
+        .filter(item => (item.folder ?? '') === folder)
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'));
+      const latestBySpec = new Map<string, Publication>();
+      for (const pub of current.catalogPublications) {
+        const prev = latestBySpec.get(pub.specification_id);
+        if (!prev || pub.publication_revision > prev.publication_revision) latestBySpec.set(pub.specification_id, pub);
+      }
+      let added = 0;
+      for (const item of inFolder) {
+        const pub = latestBySpec.get(item.specification_id);
+        if (!pub) continue;
+        await call('test.queue.add', {
+          ...publicRef(pub),
+          sendCommands: options.sendCommands,
+          ...(options.endStrategy ? { endStrategy: options.endStrategy } : {}),
+        });
+        added++;
+      }
+      if (!added) throw new Error('该分类下没有已发布的细则，请先审核固化后再加入队列。');
+      this.bumpMonitor();
+      this.patch({ notice: `已将分类下 ${added} 份已发布细则加入测试队列。` }, id);
+    });
   }
   beforeImport(openDialog: () => void) { if (!this.snapshot.busy) openDialog(); }
   async acceptImport(specification: Specification, modelId: string) {

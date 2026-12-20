@@ -238,39 +238,133 @@ function mount(ctx: Context) {
 
   function Explorer() {
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
-    const create = () => { c.newDraft(); select(); };
+    const create = (folder?: string) => { c.newDraft(folder); select(); };
     const menu = useSpecMenu(c, state, create);
     const [query, setQuery] = useState('');
-    useEffect(() => setQuery(''), [state.modelId]);
+    const [creatingFolder, setCreatingFolder] = useState(false);
+    const [newFolderName, setNewFolderName] = useState('');
+    const [focusFolders, setFocusFolders] = useState<string[]>([]);
+    const [queueFolderTarget, setQueueFolderTarget] = useState<string>();
+    const [batchSendCommands, setBatchSendCommands] = useState(true);
+    const [batchEndMode, setBatchEndMode] = useState<'IMMEDIATE' | 'FIXED_DURATION' | 'MANUAL'>('IMMEDIATE');
+    const [batchEndSeconds, setBatchEndSeconds] = useState(60);
+    useEffect(() => { setQuery(''); setFocusFolders([]); setCreatingFolder(false); }, [state.modelId]);
     const highlight = useSearchHighlight(query);
     const matches = createSearchMatcher(query);
     const drafts = state.listed.map(item => ({
       item, ...explorerVersion(item, state.catalogPublications, state.draft?.specification_id === item.specification_id && state.dirty),
-    })).filter(({item, revision, status}) => matches([item.name || '未命名细则', item.specification_id,
+    })).filter(({item, revision, status}) => matches([item.name || '未命名细则', item.specification_id, item.folder || '',
       revision ? '第' + revision + '版' : '', status, statusLabels[status]]));
     const released = Array.from(new Map(state.catalogPublications.slice().sort((a, b) => a.publication_revision - b.publication_revision)
       .filter(item => !state.listed.some(draft => draft.specification_id === item.specification_id)).map(item => [item.specification_id, item])).values())
       .filter(item => matches([item.name || '未命名细则', item.specification_id, '第' + item.publication_revision + '版', 'APPROVED', statusLabels.APPROVED]));
+    const allFolders = Array.from(new Set([...state.folders, ...drafts.map(d => d.item.folder || '').filter(Boolean)])).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const activeFocus = focusFolders.filter(f => allFolders.includes(f));
+    const visibleFolders = activeFocus.length ? allFolders.filter(f => activeFocus.includes(f)) : allFolders;
+    const rootDrafts = activeFocus.length ? [] : drafts.filter(d => !(d.item.folder || ''));
+    const renderDraftRow = ({ item, revision, status }: (typeof drafts)[number]) => {
+      const current = state.draft?.specification_id === item.specification_id;
+      return <button key={item.specification_id} className="vt-test-explorer-item" aria-current={current ? 'true' : undefined}
+        onContextMenu={event => menu.open(event, item)}
+        disabled={state.busy} onClick={() => { c.open(item.specification_id, status === 'DRAFT' ? 'author' : 'review'); select(); }}>
+        <Mark/><span><strong>{highlight(item.name || '未命名细则')}</strong>
+          <small>{revision && highlight((status === 'APPROVED' ? '第 ' : '上次发布第 ') + revision + ' 版 ')}<Status value={status} highlight={highlight}/></small></span>
+      </button>;
+    };
     return <nav className="vt-test-explorer" aria-label="测试细则资源" onContextMenu={event => menu.open(event)}>
-      <div className="vt-test-explorer-head"><strong>测试细则</strong><button className="vt-test-icon" title="新建细则" aria-label="新建细则" disabled={!state.modelId || state.busy}
-        onClick={create}>＋</button></div>
-      <input className="vt-test-spec-search" type="search" aria-label="搜索测试细则" placeholder="搜索名称、版本或状态" title="多个关键词用空格分隔"
+      <div className="vt-test-explorer-head">
+        <strong>测试细则</strong>
+        <span style={{ display: 'inline-flex', gap: 4 }}>
+          <button className="vt-test-icon" title="新建分类" aria-label="新建分类" disabled={!state.modelId || state.busy}
+            onClick={() => { setCreatingFolder(v => !v); setNewFolderName(''); }}>📁</button>
+          <button className="vt-test-icon" title="新建细则" aria-label="新建细则" disabled={!state.modelId || state.busy}
+            onClick={() => create()}>＋</button>
+        </span>
+      </div>
+      {creatingFolder && <div style={{ display: 'flex', gap: 4, padding: '4px 6px' }}>
+        <input value={newFolderName} placeholder="输入分类名称（支持 A/B）" style={{ flex: 1, minWidth: 0 }} autoFocus
+          onChange={e => setNewFolderName(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && newFolderName.trim()) {
+              const name = newFolderName.trim();
+              setCreatingFolder(false);
+              void c.createFolder(name);
+            } else if (e.key === 'Escape') setCreatingFolder(false);
+          }}/>
+        <button type="button" disabled={!newFolderName.trim() || state.busy} onClick={() => {
+          const name = newFolderName.trim();
+          setCreatingFolder(false);
+          void c.createFolder(name);
+        }}>创建</button>
+      </div>}
+      <input className="vt-test-spec-search" type="search" aria-label="搜索测试细则" placeholder="搜索名称、分类、版本或状态" title="多个关键词用空格分隔"
         value={query} onChange={e => setQuery(e.target.value)}/>
-      {drafts.map(({item, revision, status}) => {
-        const current = state.draft?.specification_id === item.specification_id;
-        return <button key={item.specification_id} className="vt-test-explorer-item" aria-current={current ? 'true' : undefined}
-          onContextMenu={event => menu.open(event, item)}
-          disabled={state.busy} onClick={() => { c.open(item.specification_id, status === 'DRAFT' ? 'author' : 'review'); select(); }}>
-          <Mark/><span><strong>{highlight(item.name || '未命名细则')}</strong>
-            <small>{revision && highlight((status === 'APPROVED' ? '第 ' : '上次发布第 ') + revision + ' 版 ')}<Status value={status} highlight={highlight}/></small></span>
-        </button>;
+      {allFolders.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '2px 6px 6px', fontSize: 11 }} aria-label="工作集分类筛选">
+        <button type="button" aria-pressed={!activeFocus.length} onClick={() => setFocusFolders([])}
+          style={{ opacity: !activeFocus.length ? 1 : 0.65 }}>全部</button>
+        {allFolders.map(folder => {
+          const on = activeFocus.includes(folder);
+          return <button key={folder} type="button" aria-pressed={on} title={on ? '点击取消聚焦该分类' : '点击仅查看该分类（工作集）'}
+            style={{ opacity: on ? 1 : 0.7 }}
+            onClick={() => setFocusFolders(prev => prev.includes(folder) ? prev.filter(f => f !== folder) : [...prev, folder])}>
+            {folder}
+          </button>;
+        })}
+      </div>}
+      {visibleFolders.map(folder => {
+        const items = drafts.filter(d => (d.item.folder || '') === folder);
+        return <details key={folder} open style={{ marginBottom: 4 }}>
+          <summary style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '3px 6px', cursor: 'pointer', fontSize: 12 }}>
+            <span>📁 {highlight(folder)} <small style={{ opacity: 0.7 }}>({items.length})</small></span>
+            <span style={{ display: 'inline-flex', gap: 2 }} onClick={e => e.stopPropagation()}>
+              <button type="button" className="vt-test-icon" title={`在「${folder}」中新建细则`} disabled={state.busy} onClick={() => create(folder)}>＋</button>
+              {items.length > 0 && <button type="button" className="vt-test-icon" title={`将「${folder}」下已发布细则整组加入队列`} disabled={state.busy}
+                onClick={() => setQueueFolderTarget(folder)}>▶</button>}
+              {items.length === 0 && <button type="button" className="vt-test-icon" title={`删除空分类「${folder}」`} disabled={state.busy}
+                onClick={() => void c.removeFolder(folder)}>×</button>}
+            </span>
+          </summary>
+          <div style={{ paddingLeft: 10 }}>
+            {items.length ? items.map(renderDraftRow) : <small className="vt-test-explorer-empty">暂无细则</small>}
+          </div>
+        </details>;
       })}
-      {released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
+      {rootDrafts.map(renderDraftRow)}
+      {!activeFocus.length && released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
         onContextMenu={event => menu.open(event, 'released')}
         disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
         <Mark/><span><strong>{highlight(String(item.name || '未命名细则'))}</strong><small>{highlight('第 ' + item.publication_revision + ' 版 ')}<Status value="APPROVED" highlight={highlight}/></small></span>
       </button>)}
-      {!drafts.length && !released.length && <small className="vt-test-explorer-empty">{query.trim() ? '没有匹配的细则' : state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
+      {!drafts.length && !released.length && !allFolders.length && <small className="vt-test-explorer-empty">{query.trim() ? '没有匹配的细则' : state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
+      {queueFolderTarget !== undefined && <Dialog title={`整组加入队列 · ${queueFolderTarget}`} close={() => setQueueFolderTarget(undefined)} actions={<>
+        <button disabled={state.busy} onClick={() => setQueueFolderTarget(undefined)}>取消</button><span className="vt-test-spacer"/>
+        <button className="vt-test-primary" disabled={state.busy} onClick={() => {
+          const target = queueFolderTarget;
+          setQueueFolderTarget(undefined);
+          void c.queueFolder(target, {
+            sendCommands: batchSendCommands,
+            endStrategy: batchEndMode === 'FIXED_DURATION' ? { mode: 'FIXED_DURATION', durationSeconds: batchEndSeconds } : { mode: batchEndMode },
+          });
+        }}>批量加入队列</button>
+      </>}>
+        <p>将分类「{queueFolderTarget}」下所有已发布细则按名称顺序加入测试队列：</p>
+        <label className="vt-test-check">
+          <input type="checkbox" checked={batchSendCommands} onChange={e => setBatchSendCommands(e.target.checked)}/>
+          由本机发送指令{!batchSendCommands && <small style={{ marginLeft: 6, opacity: 0.75 }}>（零发令只判读）</small>}
+        </label>
+        <label className="vt-test-field" style={{ marginTop: 8 }}>
+          <span>步骤结束后策略</span>
+          <select value={batchEndMode} onChange={e => setBatchEndMode(e.target.value as 'IMMEDIATE' | 'FIXED_DURATION' | 'MANUAL')}>
+            <option value="IMMEDIATE">步骤完成即结束</option>
+            <option value="FIXED_DURATION">继续监视固定时长</option>
+            <option value="MANUAL">保持监视直到人工结束</option>
+          </select>
+        </label>
+        {batchEndMode === 'FIXED_DURATION' && <label className="vt-test-field" style={{ marginTop: 6 }}>
+          <span>继续监视时长（秒）</span>
+          <input type="number" min={1} value={batchEndSeconds} onChange={e => setBatchEndSeconds(Math.max(1, Number(e.target.value) || 60))}/>
+        </label>}
+      </Dialog>}
       {menu.popup}
     </nav>;
   }
@@ -499,12 +593,20 @@ function mount(ctx: Context) {
       call={call}
       onRefresh={() => c.bumpMonitor()}
       onStartQueueItem={async (item, signal) => {
-        const run = await startQueuedItem(item, call, () => {
+        let run: Run;
+        if (item.sendCommands === false) {
           const latest = c.getSnapshot();
-          if (signal.aborted || latest.modelId !== modelId || monitorModalState || latest.monitorTarget?.kind === 'record'
-            || latest.liveRuns.some(other => other.mode === 'EXECUTE' && isLive(other.status))) return;
-          return latest.queue.find(row => row.queueItemId === item.queueItemId);
-        }, args => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>);
+          if (signal.aborted || latest.modelId !== modelId || monitorModalState || latest.monitorTarget?.kind === 'record') return;
+          const started = await call<{ run: Run }>('test.judge.start', { queueItemId: item.queueItemId });
+          run = started.run;
+        } else {
+          run = await startQueuedItem(item, call, () => {
+            const latest = c.getSnapshot();
+            if (signal.aborted || latest.modelId !== modelId || monitorModalState || latest.monitorTarget?.kind === 'record'
+              || latest.liveRuns.some(other => other.mode === 'EXECUTE' && isLive(other.status))) return;
+            return latest.queue.find(row => row.queueItemId === item.queueItemId);
+          }, args => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>);
+        }
         saveRunMeta(modelId, run.runId, { runPurpose: 'INITIAL' });
         if (c.getSnapshot().modelId === modelId) {
           c.started(run);

@@ -135,6 +135,38 @@ QJsonArray allCommands(const QJsonObject& frozen) {
   }
   return commands;
 }
+QJsonObject normalizeEndStrategy(const QJsonValue& raw) {
+  if (!raw.isObject()) return QJsonObject{{"mode", "IMMEDIATE"}};
+  const auto input = raw.toObject();
+  const auto mode = input.value("mode").toString("IMMEDIATE").trimmed().toUpper();
+  require(mode == "IMMEDIATE" || mode == "FIXED_DURATION" || mode == "UNTIL_CONDITION" || mode == "MANUAL",
+    "INVALID_END_STRATEGY", "结束策略必须是 IMMEDIATE、FIXED_DURATION、UNTIL_CONDITION 或 MANUAL。");
+  QJsonObject out{{"mode", mode}};
+  if (mode == "FIXED_DURATION") {
+    const double seconds = input.contains("durationSeconds") ? input.value("durationSeconds").toDouble(-1)
+      : input.value("durationMs").toDouble(-1) / 1000.0;
+    require(std::isfinite(seconds) && seconds > 0 && seconds <= 7 * 86400,
+      "INVALID_END_STRATEGY", "固定时长监视必须是 0 至 7 天之间的正数秒。");
+    out["durationSeconds"] = seconds;
+    out["durationMs"] = qRound64(seconds * 1000.0);
+  } else if (mode == "UNTIL_CONDITION") {
+    const auto group = input.contains("criteriaGroup") ? input.value("criteriaGroup").toObject()
+      : input.value("criteria_group").toObject();
+    require(!atoms(group).isEmpty(), "INVALID_END_STRATEGY", "按条件结束策略必须配置至少一条遥测判据。");
+    out["criteriaGroup"] = group;
+    if (input.contains("timeoutSeconds") || input.contains("timeoutMs")) {
+      const double timeoutSec = input.contains("timeoutSeconds") ? input.value("timeoutSeconds").toDouble(0)
+        : input.value("timeoutMs").toDouble(0) / 1000.0;
+      require(std::isfinite(timeoutSec) && timeoutSec >= 0 && timeoutSec <= 7 * 86400,
+        "INVALID_END_STRATEGY", "结束条件等待上限必须是 0 至 7 天之间的秒数。");
+      if (timeoutSec > 0) {
+        out["timeoutSeconds"] = timeoutSec;
+        out["timeoutMs"] = qRound64(timeoutSec * 1000.0);
+      }
+    }
+  }
+  return out;
+}
 QJsonObject withTiming(const QJsonObject& original, const QJsonObject& updates) {
   auto out = original;
   for (const auto& key : {"t0PresetSeconds", "f0OffsetSeconds"}) {
@@ -148,6 +180,20 @@ QJsonObject withTiming(const QJsonObject& original, const QJsonObject& updates) 
       "INVALID_TIME_PRESET", "时间预置必须是七天范围内的秒数。");
     out[key] = value;
   }
+  if (updates.contains("sendCommands")) {
+    require(updates.value("sendCommands").isBool(), "INVALID_ARGUMENT", "sendCommands 必须是布尔值。");
+    out["sendCommands"] = updates.value("sendCommands").toBool();
+  } else if (!out.contains("sendCommands")) {
+    out["sendCommands"] = true;
+  }
+  if (updates.contains("skipCommandWait")) {
+    require(updates.value("skipCommandWait").isBool(), "INVALID_ARGUMENT", "skipCommandWait 必须是布尔值。");
+    out["skipCommandWait"] = updates.value("skipCommandWait").toBool();
+  }
+  if (updates.contains("endStrategy")) {
+    if (updates.value("endStrategy").isNull()) out.remove("endStrategy");
+    else out["endStrategy"] = normalizeEndStrategy(updates.value("endStrategy"));
+  }
   return out;
 }
 QSet<QString> strings(const QJsonArray& values, const char* code = "INVALID_ARGUMENT") {
@@ -159,7 +205,7 @@ QSet<QString> strings(const QJsonArray& values, const char* code = "INVALID_ARGU
   }
   return result;
 }
-QJsonArray selection(const QJsonArray& steps, const QJsonObject& params) {
+QJsonArray selection(const QJsonArray& steps, const QJsonObject& params, bool allowEmpty = false) {
   QJsonArray result;
   QSet<QString> desired;
   if (params.contains("selectedSteps")) {
@@ -170,7 +216,8 @@ QJsonArray selection(const QJsonArray& steps, const QJsonObject& params) {
     const auto id = stepId(value.toObject());
     if (!params.contains("selectedSteps") || desired.remove(id)) result.append(id);
   }
-  require(!result.isEmpty() && desired.isEmpty(), "INVALID_STEP_SELECTION", "至少选择一个已发布步骤，且所有选择必须属于同一发布版本。");
+  require((allowEmpty && steps.isEmpty() && desired.isEmpty()) || (!result.isEmpty() && desired.isEmpty()),
+    "INVALID_STEP_SELECTION", "至少选择一个已发布步骤，且所有选择必须属于同一发布版本。");
   return result;
 }
 void verifyOperator(const ResourceScope& scope, const QString& secret, const QString& expected, const QJsonObject& params) {
@@ -259,9 +306,11 @@ struct TestingRunner::Impl {
     JudgementEvidence judgement;
     QJsonArray commandSequence;
     int commandIndex = 0;
-    bool confirmed = false, anyFailed = false, requiresTelemetry = false;
+    bool confirmed = false, anyFailed = false, monitorFailed = false, requiresTelemetry = false, skipCommandWait = false;
     bool archived = false, telemetryWarningOpen = false, warnOnTelemetryInterruption = false;
     QString activePhase;
+    QJsonObject endStrategy, postMonitorContext;
+    qint64 postMonitorStartedNs = 0;
     QHash<QString, ActiveMonitor> activeMonitors;
     QHash<QString, QString> wholeRuleActions;
     QQueue<ObservedCommand> observations;
@@ -346,9 +395,19 @@ struct TestingRunner::Impl {
     QJsonObject snapshot{{"runId", run.id}, {"mode", run.mode}, {"status", run.state}, {"name", run.item.value("name")},
       {"modelId", run.scope.modelId}, {"specificationId", run.item.value("specificationId")},
       {"publicationRevision", run.item.value("publicationRevision")}, {"queueItemId", run.item.value("queueItemId")},
+      {"sendCommands", run.execute()}, {"activePhase", run.activePhase}, {"monitorFailed", run.monitorFailed},
       {"stepId", stepId(run.current())}, {"currentStepIndex", run.index}, {"currentStep", withoutDatagramBytes(run.currentRow())},
       {"startedAtUtc", run.startedAtUtc}, {"finishedAtUtc", run.finishedAtUtc}, {"elapsedMs", run.timeNs() / NsPerMs},
       {"failureCode", run.failureCode}, {"message", run.message}, {"confirmation", run.confirmation}};
+    if (!run.endStrategy.isEmpty()) snapshot["endStrategy"] = run.endStrategy;
+    if (run.activePhase == "POST_MONITOR") {
+      const qint64 elapsedMs = qMax<qint64>(0, (run.timeNs() - run.postMonitorStartedNs) / NsPerMs);
+      snapshot["postMonitorElapsedMs"] = elapsedMs;
+      if (run.endStrategy.value("mode").toString() == "FIXED_DURATION") {
+        const qint64 totalMs = run.endStrategy.value("durationMs").toInteger(0);
+        snapshot["postMonitorRemainingMs"] = qMax<qint64>(0, totalMs - elapsedMs);
+      }
+    }
     if (!run.recordingContext.isEmpty()) snapshot["recordingContext"] = run.recordingContext;
     if (run.t0Ns) snapshot["t0ElapsedMs"] = *run.t0Ns / NsPerMs;
     if (run.f0Ns) snapshot["f0ElapsedMs"] = *run.f0Ns / NsPerMs;
@@ -407,10 +466,10 @@ struct TestingRunner::Impl {
       catch (const std::exception& e) { qWarning() << "Testing monitor close:" << e.what(); }
     }
     run.activeMonitors.clear();
-    if (run.state == "PASS" && monitorAborted) {
+    if ((run.state == "PASS" || (run.state == "FAIL" && run.failureCode.isEmpty())) && (monitorAborted || run.monitorFailed)) {
       run.state = "FAIL";
-      run.failureCode = "PROCESS_MONITOR_ABORT";
-      run.message = QStringLiteral("全局监视准则触发急停。");
+      run.failureCode = monitorAborted ? QStringLiteral("PROCESS_MONITOR_ABORT") : QStringLiteral("PROCESS_MONITOR_FAILED");
+      run.message = monitorAborted ? QStringLiteral("过程监视准则触发急停。") : QStringLiteral("过程监视准则存在失败或告警。");
     }
     for (int i = 0; i < run.rows.size(); ++i) {
       auto row = run.rows.at(i).toObject();
@@ -454,13 +513,23 @@ struct TestingRunner::Impl {
     run.activePhase = phase;
     replaceCurrent(run, {{"phase", phase}});
   }
+  static bool hasEnabledMonitors(const QJsonObject& publication) {
+    const auto profile = monitorSnapshot(publication).value("profile").toObject();
+    for (const auto& group : profile.value("groups").toArray()) {
+      for (const auto& rule : group.toObject().value("rules").toArray()) {
+        if (rule.toObject().value("enabled").toBool()) return true;
+      }
+    }
+    return false;
+  }
   QJsonObject makeItem(const QJsonObject& publication, const QJsonObject& params) const {
     const auto spec = publication.value("specification").toObject();
     const auto steps = spec.value("steps").toArray();
-    require(!steps.isEmpty(), "PUBLICATION_INVALID", "发布版本没有已固化的步骤。");
+    const bool monitorOnly = steps.isEmpty() && hasEnabledMonitors(publication);
+    require(!steps.isEmpty() || monitorOnly, "PUBLICATION_INVALID", "发布版本没有已固化的步骤或启用的过程监视规则。");
     return withTiming({{"queueItemId", params.value("queueItemId").toString()},
       {"specificationId", publication.value("specification_id")}, {"publicationRevision", publication.value("publication_revision")},
-      {"name", spec.value("name")}, {"selectedSteps", selection(steps, params)}}, params);
+      {"name", spec.value("name")}, {"selectedSteps", selection(steps, params, monitorOnly)}}, params);
   }
   QJsonObject selectedPublication(const ResourceScope& scope, const QJsonObject& params) const {
     auto publication = loadPublication(scope, params);
@@ -494,6 +563,10 @@ struct TestingRunner::Impl {
       writeQueue(scope, sorted);
       return ok({{"queue", sorted}});
     }
+    if (method == "test.queue.clear") {
+      writeQueue(scope, QJsonArray{});
+      return ok({{"queue", QJsonArray{}}});
+    }
     const int index = itemIndex(queue, id);
     if (method == "test.queue.remove") {
       queue.removeAt(index);
@@ -503,7 +576,9 @@ struct TestingRunner::Impl {
     if (method == "test.queue.updateSelection") {
       auto item = withTiming(queue.at(index).toObject(), params);
       const auto publication = selectedPublication(scope, item);
-      if (params.contains("selectedSteps")) item["selectedSteps"] = selection(publication.value("specification").toObject().value("steps").toArray(), params);
+      const auto steps = publication.value("specification").toObject().value("steps").toArray();
+      const bool monitorOnly = steps.isEmpty() && hasEnabledMonitors(publication);
+      if (params.contains("selectedSteps")) item["selectedSteps"] = selection(steps, params, monitorOnly);
       validateSelection(publication, item);
       queue.replace(index, item);
       writeQueue(scope, queue);
@@ -522,7 +597,8 @@ struct TestingRunner::Impl {
       stepIndices.insert(stepId(step), selectedPrefix.size() - 1);
       selectedPrefix.append(selectedPrefix.last() + (selected.contains(stepId(step)) ? 1 : 0));
     }
-    require(!selected.isEmpty() && selectedPrefix.last() == selected.size(),
+    const bool monitorOnly = steps.isEmpty() && hasEnabledMonitors(publication);
+    require((monitorOnly && selected.isEmpty()) || (!selected.isEmpty() && selectedPrefix.last() == selected.size()),
       "INVALID_STEP_SELECTION", "请至少选择一个步骤，且所选步骤须属于当前固化版本。");
     // All selected jumps need a target. Only jumps on the actual forward path
     // can bypass a T0 source, and only reachable steps can use or establish T0.
@@ -747,7 +823,18 @@ struct TestingRunner::Impl {
     run->eventCursor = eventTail(scope.modelId);
     run->startedAtNs = utcNowNs();
     run->observationFloorNs = run->startedAtNs;
+    if (item.contains("endStrategy")) run->endStrategy = normalizeEndStrategy(item.value("endStrategy"));
+    else if (params.contains("endStrategy")) run->endStrategy = normalizeEndStrategy(params.value("endStrategy"));
+    else run->endStrategy = QJsonObject{{"mode", "IMMEDIATE"}};
+    if (mode != "EXECUTE") {
+      const bool hasMirror = !params.value("mirror").toObject().isEmpty();
+      if (params.contains("skipCommandWait")) run->skipCommandWait = params.value("skipCommandWait").toBool();
+      else if (item.contains("skipCommandWait")) run->skipCommandWait = item.value("skipCommandWait").toBool();
+      else if (item.contains("sendCommands") && !item.value("sendCommands").toBool()) run->skipCommandWait = !hasMirror;
+      else if (params.contains("sendCommands") && !params.value("sendCommands").toBool()) run->skipCommandWait = !hasMirror;
+    }
     initializePlan(*run);
+    if (run->endStrategy.value("mode").toString() == "UNTIL_CONDITION") run->requiresTelemetry = true;
     // Recording belongs to the telemetry connection, including for runs
     // that do not themselves require telemetry (e.g. command-only tests).
     const auto status = tmCall(*run, "tm.recording.status").value("recording").toObject();
@@ -829,22 +916,42 @@ struct TestingRunner::Impl {
     int count = 0;
     for (const auto& [id, run] : runs) if (run->active() && !run->execute()) ++count;
     require(count < MaximumJudgeSessions, "JUDGE_LIMIT", "伴随判读会话已达上限。");
-    const auto publication = selectedPublication(scope, params);
-    auto start = params;
-    const auto id = params.value("startStepId").toString();
-    if (!id.isEmpty()) {
-      QJsonArray suffix;
-      bool found = false;
-      for (const auto& entry : publication.value("specification").toObject().value("steps").toArray()) {
-        const auto candidate = stepId(entry.toObject());
-        if (candidate == id) found = true;
-        if (found) suffix.append(candidate);
+    const auto queued = params.value("queueItemId").toString();
+    QJsonArray remaining;
+    std::unique_ptr<QLockFile> queueLock;
+    QJsonObject item, publication;
+    if (!queued.isEmpty()) {
+      queueLock = std::make_unique<QLockFile>(queuePath(scope, true) + ".lock");
+      require(queueLock->tryLock(0), "TEST_QUEUE_BUSY", "另一个窗口正在更新测试队列，请重试。");
+      remaining = readQueue(scope);
+      const auto index = itemIndex(remaining, queued);
+      item = withTiming(remaining.at(index).toObject(), params);
+      publication = selectedPublication(scope, item);
+      validateSelection(publication, item);
+      remaining.removeAt(index);
+    } else {
+      publication = selectedPublication(scope, params);
+      auto start = params;
+      const auto id = params.value("startStepId").toString();
+      if (!id.isEmpty()) {
+        QJsonArray suffix;
+        bool found = false;
+        for (const auto& entry : publication.value("specification").toObject().value("steps").toArray()) {
+          const auto candidate = stepId(entry.toObject());
+          if (candidate == id) found = true;
+          if (found) suffix.append(candidate);
+        }
+        require(found, "INVALID_START_STEP", "指定起始步不属于此发布版本。");
+        start["selectedSteps"] = suffix;
       }
-      require(found, "INVALID_START_STEP", "指定起始步不属于此发布版本。");
-      start["selectedSteps"] = suffix;
+      item = makeItem(publication, start);
     }
-    const auto item = makeItem(publication, start);
-    return ok({{"run", json(this->start("JUDGE", scope, params, item, publication))}});
+    auto& run = this->start("JUDGE", scope, params, item, publication);
+    if (!queued.isEmpty()) {
+      try { writeQueue(scope, remaining); }
+      catch (...) { finish(run, "STOPPED", "TEST_QUEUE_SAVE_FAILED", "队列状态无法保存。"); throw; }
+    }
+    return ok({{"run", json(run)}});
   }
   void verifyReviewedTelemetryProtocol(const Run& run, const QJsonObject& current, bool checkFiles) const {
     const auto version = current.value("protocolVersion").toString();
@@ -935,6 +1042,8 @@ struct TestingRunner::Impl {
       const bool isLoss = kind == "RULE_FAILED" && !run.monitorAlarmIds.contains(related);
       if (monitoringEventIsNewAlarm(event) || isLoss) {
         run.monitorAlarmIds.insert(event.value("event_id").toString());
+        run.anyFailed = true;
+        run.monitorFailed = true;
         abnormal(run, "PROCESS_MONITOR_ALARM", QStringLiteral("过程准则告警：%1").arg(event.value("rule_name").toString()), QJsonArray{event});
         const auto eventRuleId = event.value("rule_id").toString(event.value("ruleId").toString());
         const auto action = key == "whole"
@@ -1015,9 +1124,67 @@ struct TestingRunner::Impl {
     while (index < run.plan.size() && !run.selected.contains(stepId(run.plan.at(index).toObject()))) ++index;
     return index;
   }
+  void enterPostMonitor(Run& run) {
+    run.activePhase = "POST_MONITOR";
+    run.postMonitorStartedNs = run.timeNs();
+    run.phaseStartedNs = run.postMonitorStartedNs;
+    run.wakeAtNs.reset();
+    const auto mode = run.endStrategy.value("mode").toString("IMMEDIATE");
+    if (mode == "UNTIL_CONDITION") {
+      const auto group = run.endStrategy.value("criteriaGroup").toObject();
+      run.postMonitorContext = capture(run, atoms(group));
+      run.postMonitorContext.remove("waterline_receive_ns");
+      run.postMonitorContext.remove("waterline_sequence");
+    } else if (mode == "FIXED_DURATION") {
+      run.wakeAtNs = run.postMonitorStartedNs + delayNs(run.endStrategy.value("durationMs").toInteger());
+    }
+    publishEvent(run, "test.run.postMonitoring", "RUNNING", QStringLiteral("步骤已完成，继续执行过程监视。"), {{"endStrategy", run.endStrategy}});
+  }
+  void evaluatePostMonitor(Run& run) {
+    const auto mode = run.endStrategy.value("mode").toString("MANUAL");
+    const qint64 elapsed = run.timeNs() - run.postMonitorStartedNs;
+    if (mode == "FIXED_DURATION") {
+      const qint64 required = delayNs(run.endStrategy.value("durationMs").toInteger());
+      if (elapsed >= required) {
+        finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
+      } else {
+        run.wakeAtNs = run.postMonitorStartedNs + required;
+      }
+      return;
+    }
+    if (mode == "UNTIL_CONDITION") {
+      const auto group = run.endStrategy.value("criteriaGroup").toObject();
+      QJsonArray diagnostics;
+      if (evaluate(run, group, run.postMonitorContext, diagnostics) == "TRUE") {
+        finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
+        return;
+      }
+      const qint64 timeoutMs = run.endStrategy.value("timeoutMs").toInteger(0);
+      if (timeoutMs > 0) {
+        const qint64 deadline = run.postMonitorStartedNs + delayNs(timeoutMs);
+        if (run.timeNs() >= deadline) {
+          abnormal(run, "POST_MONITOR_TIMEOUT", QStringLiteral("等待结束监视条件超时。"), diagnostics);
+          finish(run, "FAIL", "POST_MONITOR_TIMEOUT", QStringLiteral("等待结束监视条件超时。"));
+        } else {
+          run.wakeAtNs = deadline;
+        }
+      }
+      return;
+    }
+    // MANUAL mode continues until operator calls test.run.finishMonitoring or stop.
+  }
   void enterStep(Run& run, qint64 observedCompletionNs = 0) {
     run.index = nextSelectedStep(run, run.index);
     if (run.index >= run.plan.size()) {
+      auto mode = run.endStrategy.value("mode").toString("IMMEDIATE");
+      if (run.plan.isEmpty() && mode == "IMMEDIATE") {
+        mode = "MANUAL";
+        run.endStrategy = QJsonObject{{"mode", "MANUAL"}};
+      }
+      if (mode != "IMMEDIATE") {
+        enterPostMonitor(run);
+        return;
+      }
       finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
       return;
     }
@@ -1375,6 +1542,24 @@ struct TestingRunner::Impl {
       executeCommand(run);
       return;
     }
+    if (run.skipCommandWait) {
+      if (atoms(run.expectation).isEmpty()) {
+        replaceCurrent(run, {{"status", "SKIPPED"}, {"finishedAtUtc", utcNow()}, {"message", QStringLiteral("无发令模式已跳过纯发令步骤。")}});
+        const auto next = nextSelectedStep(run, run.index + 1);
+        if (monitorAtStepEnd(run, next - 1)) {
+          finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
+          return;
+        }
+        run.index = next;
+        enterStep(run);
+        return;
+      }
+      auto context = capture(run, atoms(run.expectation));
+      context["waterline_receive_ns"] = QString::number(utcNowNs());
+      context.remove("waterline_sequence");
+      startExpectation(run, context);
+      return;
+    }
     const auto dispatch = current.value("dispatch").toObject();
     const auto anchor = dispatch.value("anchor").toString();
     const auto delay = delayNs(dispatch.value("delay_ms").toInteger());
@@ -1445,6 +1630,7 @@ struct TestingRunner::Impl {
     else if (run.activePhase == "SENDING") executeCommand(run);
     else if (run.activePhase == "WAIT_COMMAND") waitForObserved(run);
     else if (run.activePhase == "EXPECTATION") evaluateStep(run);
+    else if (run.activePhase == "POST_MONITOR") evaluatePostMonitor(run);
   }
   void tick(Run& task) {
     if (!task.active()) return;
@@ -1564,6 +1750,12 @@ struct TestingRunner::Impl {
         const auto branches = run.frozen.value(id).value("compiled_branches").toArray();
         return ok({{"runId", run.id}, {"stepPlan", monitorStepPlan(run.plan.at(index).toObject(), branches)}});
       }
+      return ok({{"run", json(run)}});
+    }
+    if (method == "test.run.finishMonitoring") {
+      auto& run = find(scope, params);
+      require(scope.actor.value("kind") == "ui", "HUMAN_APPROVAL_REQUIRED", "请从测试工作台结束监视任务。");
+      finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
       return ok({{"run", json(run)}});
     }
     if (method == "test.run.ackAbnormal") {

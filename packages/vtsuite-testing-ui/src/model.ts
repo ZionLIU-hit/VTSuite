@@ -59,6 +59,7 @@ export type Specification = Json & {
   name: string;
   model_id: string;
   version: string;
+  folder?: string;
   review_status: string;
   revision?: string;
   steps: Step[];
@@ -80,6 +81,7 @@ export type Publication = Json & {
   published_at_utc?: string;
   specification?: Specification;
   frozen_steps?: Json[];
+  monitoring_snapshot?: Json;
 };
 export type Preflight = Json & {
   errors: unknown[];
@@ -89,14 +91,26 @@ export type Preflight = Json & {
 };
 export type PreviewRow = Json & { row_number: number; original?: unknown; step?: Step; status?: string; diagnostics?: unknown[] };
 export type Preview = { preview_id: string; revision: string; format: string; rows: PreviewRow[]; specification: Specification };
+export type EndStrategy = {
+  mode: 'IMMEDIATE' | 'FIXED_DURATION' | 'UNTIL_CONDITION' | 'MANUAL';
+  durationSeconds?: number;
+  durationMs?: number;
+  timeoutSeconds?: number;
+  timeoutMs?: number;
+  criteriaGroup?: Expectation;
+};
 export type QueueItem = Json & {
   queueItemId: string; specificationId: string; publicationRevision: number; name: string; selectedSteps: string[];
   t0PresetSeconds?: number; f0OffsetSeconds?: number;
+  sendCommands?: boolean;
+  endStrategy?: EndStrategy;
 };
 export type RunStep = Json & { stepId: string; name?: string; status: string; phase?: string; diagnostics?: unknown; startedAtUtc?: string; finishedAtUtc?: string };
 export type Abnormal = Json & { abnormalId: string; stepId?: string; code?: string; message?: string; timestampUtc?: string; acknowledgements?: Json[] };
 export type Run = Json & {
   runId: string; mode: 'EXECUTE' | 'JUDGE'; status: string; name?: string; specificationId?: string; publicationRevision?: number;
+  sendCommands?: boolean; activePhase?: string; monitorFailed?: boolean;
+  endStrategy?: EndStrategy; postMonitorElapsedMs?: number; postMonitorRemainingMs?: number;
   stepId?: string; currentStepIndex?: number; elapsedMs?: number; t0ElapsedMs?: number; f0ElapsedMs?: number;
   steps: RunStep[]; abnormals: Abnormal[];
   confirmation?: { stepId: string; bindingMessage: string; commands: FrozenCommand[]; expiresUtcMs?: number };

@@ -388,7 +388,71 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         if (profile_id === monitoring.profileValue) return;
         patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
           step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
-      }} updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
+      }}
+      onAddInlineRule={input => {
+        const existing = asJson(snapshot.profile);
+        const groups = Array.isArray(existing.groups) && existing.groups.length
+          ? existing.groups.map(asJson)
+          : [{ group_id: 'inline-default', name: '过程监视', rules: [] }];
+        const numeric = Number(input.targetValue);
+        const newRule = {
+          rule_id: newId('rule'),
+          name: input.name,
+          enabled: true,
+          severity: input.action === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
+          alarm_action: input.action,
+          alarm_direction: 'WHEN_FALSE',
+          judgement_interval: {
+            requirement: input.requirement,
+            start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
+            end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
+          },
+          assertion: {
+            logic: 'AND',
+            criteria: [{
+              criterion_id: newId('crit'),
+              kind: 'SINGLE',
+              telemetry_id: input.telemetryId,
+              value_source: 'ENGINEERING',
+              operator: input.operator,
+              target_value: Number.isFinite(numeric) ? numeric : input.targetValue,
+            }],
+          },
+        };
+        const firstGroup = groups[0];
+        const nextGroups = [{ ...firstGroup, rules: [...(Array.isArray(firstGroup.rules) ? firstGroup.rules : []), newRule] }, ...groups.slice(1)];
+        patch({
+          monitoring_snapshot: {
+            ...snapshot,
+            profile_id: undefined,
+            profileId: undefined,
+            profile: {
+              document_type: 'vtm.monitoring-profile',
+              schema_version: '1.0',
+              profile_id: String(existing.profile_id || ('inline-' + spec.specification_id)),
+              name: String(existing.name || (spec.name ? spec.name + ' 过程监视' : '内嵌过程监视')),
+              version: String(existing.version || spec.version || '1.0'),
+              groups: nextGroups,
+            },
+          },
+        });
+      }}
+      onRemoveInlineRule={ruleId => {
+        const existing = asJson(snapshot.profile);
+        if (!Array.isArray(existing.groups)) return;
+        const nextGroups = existing.groups.map(g => {
+          const group = asJson(g);
+          const rules = Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [];
+          return { ...group, rules };
+        });
+        const remaining = nextGroups.some(g => g.rules.length > 0);
+        patch({
+          monitoring_snapshot: remaining
+            ? { ...snapshot, profile: { ...existing, groups: nextGroups }, step_scoped_guards: monitoring.guardRecords.filter(g => g.rule_id !== ruleId) }
+            : { ...snapshot, profile: undefined, step_scoped_guards: [] },
+        });
+      }}
+      updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
         <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
           title={monitoring.profileValue ? '以选中步骤为起点' : '请先选择状态监视规则包'}
           onClick={() => {

@@ -672,9 +672,10 @@ def render_report(report, inputs, destination):
         if detail_items:
             for idx, item in enumerate(detail_items):
                 row = tbl.rows[5 + idx]
-                write_cell(prepare_cell(row, 0, 0, col_twips), [str(idx + 1)], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
-                write_cell(prepare_cell(row, 1, 2, col_twips), [item.get("trigger") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
-                write_cell(prepare_cell(row, 3, 4, col_twips), [item["name"]], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                row_shade = "FDECEC" if item["verdict"] == "FAIL" else None
+                write_cell(prepare_cell(row, 0, 0, col_twips, row_shade), [str(idx + 1)], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
+                write_cell(prepare_cell(row, 1, 2, col_twips, row_shade), [item.get("trigger") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                write_cell(prepare_cell(row, 3, 4, col_twips, row_shade), [item["name"]], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
                 actual_text = item.get("actual") or "—"
                 if item.get("png"):
@@ -683,7 +684,7 @@ def render_report(report, inputs, destination):
                 if item.get("requirement"):
                     result_lines.append([("预期：", 9.5, "193652", True), (item["requirement"], 9.5, "000000", False)])
                 result_lines.append([("实测：", 9.5, "193652", True), (actual_text, 9.5, "000000", False)])
-                write_cell(prepare_cell(row, 5, 7, col_twips), result_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                write_cell(prepare_cell(row, 5, 7, col_twips, row_shade), result_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
                 status_text, status_color, status_bold = verdict_display.get(
                     item["verdict"], (labels.get(item["verdict"], str(item["verdict"])), "000000", False)
@@ -697,7 +698,7 @@ def render_report(report, inputs, destination):
                 for extra in note_parts:
                     status_lines.append([(extra, 9.0, "4B6275", False)])
                 status_align = WD_ALIGN_PARAGRAPH.LEFT if note_parts else WD_ALIGN_PARAGRAPH.CENTER
-                write_cell(prepare_cell(row, 8, 8, col_twips), status_lines, status_align, 9.5)
+                write_cell(prepare_cell(row, 8, 8, col_twips, row_shade), status_lines, status_align, 9.5)
         else:
             row = tbl.rows[5]
             write_cell(prepare_cell(row, 0, 0, col_twips), ["—"], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
@@ -711,7 +712,7 @@ def render_report(report, inputs, destination):
         pass_count, fail_count, incomplete_count = counts["PASS"], counts["FAIL"], counts["INCOMPLETE"]
         eval_total = pass_count + fail_count
         pass_rate = f"{pass_count / eval_total:.2%}" if eval_total else "—"
-        if fail_count > 0 or run.get("anomalies"):
+        if fail_count > 0 or run.get("anomalies") or run.get("status") == "FAIL":
             conclusion = f"异常（通过 {pass_count}/{eval_total} 项，失败 {fail_count} 项，通过率 {pass_rate}）" if eval_total else "异常"
             conclusion_color, conclusion_bold = "AE2828", True
         elif incomplete_count > 0 or run.get("status") in ("STOPPED", "ABORTED", "ERROR"):

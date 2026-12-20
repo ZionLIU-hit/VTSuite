@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
 import { selectionIssue } from './launch-selection.js';
 import { Dialog, NumberField, SelectField, TextField } from './components.js';
-import { publicRef, stepKinds, type Call, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
+import { asJson, publicRef, stepKinds, type Call, type EndStrategy, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
 import type { LaunchMode } from './review.js';
 import type { RunPurpose } from './run-meta.js';
 
@@ -53,7 +53,14 @@ function LaunchPublication(props: LaunchDialogProps) {
     return () => { disposed = true; };
   }, [call, reference.specification_id, reference.publication_revision, attempt]);
 
-  if (result && 'publication' in result && result.publication.specification.steps.length) {
+  const hasEnabledMonitors = useMemo(() => {
+    if (!result || !('publication' in result)) return false;
+    const snap = asJson(result.publication.monitoring_snapshot ?? result.publication.specification.monitoring_snapshot);
+    const groups = Array.isArray(asJson(snap.profile).groups) ? asJson(snap.profile).groups as Json[] : [];
+    return groups.some(g => Array.isArray(asJson(g).rules) && (asJson(g).rules as Json[]).some(r => asJson(r).enabled !== false));
+  }, [result]);
+
+  if (result && 'publication' in result && (result.publication.specification.steps.length || hasEnabledMonitors)) {
     return <LaunchSetup {...props} publication={result.publication}/>;
   }
   const error = result && 'error' in result ? result.error : '';
@@ -136,17 +143,29 @@ function LaunchSetup({
   const [startStepId, setStartStepId] = useState(steps[0]?.step_id ?? '');
   const [t0PresetSeconds, setT0] = useState<number | undefined>(item?.t0PresetSeconds);
   const [f0OffsetSeconds, setF0] = useState<number | undefined>(item?.f0OffsetSeconds);
+  const [sendCommands, setSendCommands] = useState<boolean>(mode === 'judge' ? false : (item?.sendCommands ?? true));
+  const [endMode, setEndMode] = useState<EndStrategy['mode']>(item?.endStrategy?.mode ?? (steps.length ? 'IMMEDIATE' : 'MANUAL'));
+  const [endDurationSeconds, setEndDurationSeconds] = useState<number | undefined>(
+    item?.endStrategy?.durationSeconds ?? (item?.endStrategy?.durationMs ? item.endStrategy.durationMs / 1000 : 60),
+  );
   const [mirror, useMirror] = useState(false);
   const [address, setAddress] = useState('');
   const [port, setPort] = useState<number>();
   const [interfaceAddress, setInterface] = useState('');
   const selectedSteps = useMemo(() => steps.filter(step => selected.has(step.step_id)).map(step => step.step_id), [steps, selected]);
-  const issue = useMemo(() => mode === 'judge' ? undefined : selectionIssue(publication, selected, t0PresetSeconds),
-    [mode, publication, selected, t0PresetSeconds]);
+  const monitorOnly = steps.length === 0;
+  const endStrategy: EndStrategy = useMemo(() => endMode === 'FIXED_DURATION'
+    ? { mode: 'FIXED_DURATION', durationSeconds: endDurationSeconds && endDurationSeconds > 0 ? endDurationSeconds : 60 }
+    : endMode === 'UNTIL_CONDITION' && item?.endStrategy?.mode === 'UNTIL_CONDITION'
+      ? item.endStrategy
+      : { mode: endMode === 'UNTIL_CONDITION' ? 'MANUAL' : endMode }, [endMode, endDurationSeconds, item?.endStrategy]);
+  const issue = useMemo(() => mode === 'judge' || monitorOnly ? undefined : selectionIssue(publication, selected, t0PresetSeconds),
+    [mode, monitorOnly, publication, selected, t0PresetSeconds]);
   const marked = React.useRef<HTMLInputElement>(null);
-  const authorization = useLaunchGrant(call, useMemo(() => mode === 'direct' && !issue && selectedSteps.length ? {
-    ...publicRef(publication), selectedSteps, t0PresetSeconds, f0OffsetSeconds,
-  } : undefined, [mode, issue, publication, selectedSteps, t0PresetSeconds, f0OffsetSeconds]));
+  const needsGrant = mode === 'direct' && sendCommands;
+  const authorization = useLaunchGrant(call, useMemo(() => needsGrant && !issue && (selectedSteps.length || monitorOnly) ? {
+    ...publicRef(publication), selectedSteps, t0PresetSeconds, f0OffsetSeconds, sendCommands: true, endStrategy,
+  } : undefined, [needsGrant, issue, publication, selectedSteps, monitorOnly, t0PresetSeconds, f0OffsetSeconds, endStrategy]));
   const { grant } = authorization;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -159,16 +178,25 @@ function LaunchSetup({
     if (busy || !canSubmit) return;
     setError(''); setBusy(true);
     try {
-      const presets = { ...(t0PresetSeconds !== undefined ? { t0PresetSeconds } : {}), ...(f0OffsetSeconds !== undefined ? { f0OffsetSeconds } : {}) };
+      const presets = {
+        ...(t0PresetSeconds !== undefined ? { t0PresetSeconds } : {}),
+        ...(f0OffsetSeconds !== undefined ? { f0OffsetSeconds } : {}),
+        sendCommands,
+        endStrategy,
+      };
       const ref = publicRef(publication);
-      if (mode === 'judge') {
+      if (mode === 'judge' || (mode === 'direct' && !sendCommands)) {
         const { run } = await call<{ run: Run }>('test.judge.start', { ...ref, ...presets,
-          ...(judgeSubset ? { selectedSteps: [...selected] } : { startStepId }),
+          ...(mode === 'direct' || judgeSubset ? { selectedSteps: [...selected] } : { startStepId }),
           ...(mirror ? { mirror: { address: address.trim(), port, ...(interfaceAddress.trim() ? { interfaceAddress: interfaceAddress.trim() } : {}) } } : {}) });
         started(run, launchMeta());
       } else {
         if (mode === 'queue') {
-          if (item) await call('test.queue.updateSelection', { queueItemId: item.queueItemId, selectedSteps, t0PresetSeconds: t0PresetSeconds ?? null, f0OffsetSeconds: f0OffsetSeconds ?? null });
+          if (item) await call('test.queue.updateSelection', {
+            queueItemId: item.queueItemId, selectedSteps,
+            t0PresetSeconds: t0PresetSeconds ?? null, f0OffsetSeconds: f0OffsetSeconds ?? null,
+            sendCommands, endStrategy,
+          });
           else await call('test.queue.add', { ...ref, selectedSteps, ...presets });
           queued();
         } else if (grant) {
@@ -183,15 +211,17 @@ function LaunchSetup({
     finally { setBusy(false); }
   };
   const purposeLabel = runPurpose === 'SW_REGRESSION' ? '软件回归测试' : runPurpose === 'SPEC_FIX_RERUN' ? '细则修订重跑' : '';
-  const title = mode === 'judge' ? (purposeLabel ? `${purposeLabel} · 伴随判读` : '启动伴随判读')
-    : mode === 'queue' ? (item ? '编辑测试序列项' : '加入测试序列')
-    : purposeLabel || '启动执行';
-  const canSubmit = mode === 'judge' ? (!judgeSubset || selected.size > 0) && (!mirror || !!address.trim() && !!port && port <= 65535)
-    : !issue && (mode === 'queue' ? selected.size > 0 : !!grant);
+  const title = mode === 'judge' ? (purposeLabel ? `${purposeLabel} · 伴随判读` : '启动测试（只判读）')
+    : mode === 'queue' ? (item ? '编辑队列项设置' : '加入测试队列')
+    : purposeLabel || '启动测试';
+  const durationValid = endMode !== 'FIXED_DURATION' || (endDurationSeconds != null && endDurationSeconds > 0);
+  const canSubmit = !durationValid ? false
+    : mode === 'judge' ? (!judgeSubset || selected.size > 0 || monitorOnly) && (!mirror || !!address.trim() && !!port && port <= 65535)
+    : !issue && (mode === 'queue' ? (selected.size > 0 || monitorOnly) : (!sendCommands ? (selected.size > 0 || monitorOnly) : !!grant));
   return <Dialog className="vt-launch" title={title} close={safeClose} actions={<>
     <button disabled={busy} onClick={safeClose}>取消</button><span className="vt-test-spacer"/>
     <button className="vt-test-primary" disabled={busy || !canSubmit} onClick={() => void submit()}>
-      {busy ? '处理中…' : mode === 'judge' ? '启动判读' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : authorization.pending ? '校验中…' : '授权并启动'}</button>
+      {busy ? '处理中…' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : !sendCommands ? '启动判读' : authorization.pending ? '校验中…' : '授权并启动'}</button>
   </>}>
     {error && (needsReception(error)
       ? <TelemetryStartAlert dismiss={() => setError('')}/>
@@ -235,6 +265,18 @@ function LaunchSetup({
           {step.require_manual_confirm && <span className="vt-test-flag">人工确认</span>}
         </label>)}</div>
       </>}
+      <div className="vt-test-form-grid" style={{ marginBottom: 8 }}>
+        <label className="vt-test-check">
+          <input type="checkbox" checked={sendCommands} onChange={event => { setError(''); setSendCommands(event.target.checked); }}/>
+          由本机发送指令{!sendCommands && <small style={{ marginLeft: 6, opacity: 0.75 }}>（零发令只判读，跳过纯发令步骤）</small>}
+        </label>
+        <SelectField label="步骤结束后策略" value={endMode} options={[
+          ['IMMEDIATE', '步骤完成即结束'],
+          ['FIXED_DURATION', '继续监视固定时长'],
+          ['MANUAL', '保持监视直到人工结束'],
+        ]} onChange={value => setEndMode(value as EndStrategy['mode'])}/>
+        {endMode === 'FIXED_DURATION' && <NumberField label="继续监视时长（秒）" value={endDurationSeconds} minimum={1} onChange={setEndDurationSeconds}/>}
+      </div>
       <details className="vt-launch-timing" open={item?.t0PresetSeconds != null || item?.f0OffsetSeconds != null}>
         <summary>时间预置{t0PresetSeconds != null && <span>T0 {t0PresetSeconds} s</span>}{f0OffsetSeconds != null && <span>F0 {f0OffsetSeconds} s</span>}</summary>
         <div className="vt-test-form-grid">

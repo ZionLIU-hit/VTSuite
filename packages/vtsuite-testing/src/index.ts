@@ -61,7 +61,7 @@ function registerTools(ctx: Context, service: TestingService) {
       name: 'vtsuite_test_' + suffix,
       description,
       parameters,
-      isConcurrencySafe: () => operation !== 'spec.saveDraft',
+      isConcurrencySafe: () => operation !== 'spec.saveDraft' && operation !== 'draft.upsert',
       output: { schema: { type: 'json' }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
       async execute(args: Args, exec) {
         try {
@@ -78,6 +78,20 @@ function registerTools(ctx: Context, service: TestingService) {
     specification: { type: 'object', additionalProperties: true, required: true, description: 'TestSpecification v2 文档，使用领域定义中的 snake_case 字段。' },
     expectedRevision: { type: 'string', description: '覆盖现有草稿时必须使用上一次读取的 revision。' },
     inferences: { type: 'array', items: { type: 'object', additionalProperties: true }, description: '项目包含 field、value、basis，询问模式经用户确认后加 confirmed: true。' },
+  });
+  register('upsert_draft', 'draft.upsert', '用简洁声明式结构一次创建或更新测试细则草稿（同时支持顺序步骤与内嵌过程监视），保存后自动返回预检结果。只写草稿，不发布、不发令。', {
+    draft: {
+      type: 'object', additionalProperties: true, required: true,
+      description: '简化细则定义：{ name, version?, folder?, specificationId?, steps?: [{ name, kind?, command?, trigger?, expect?, delaySeconds?, timeoutSeconds?, stableSeconds?, plot? }], monitors?: [{ name, telemetry, op?, value?, tolerance?, requirement?, onFail?, plot? }] }。',
+    },
+    expectedRevision: { type: 'string', description: '更新已有草稿时可传入上次读取的 revision。' },
+    preflight: { type: 'boolean', description: '保存后是否自动执行预检，默认 true。' },
+    inferences: { type: 'array', items: { type: 'object', additionalProperties: true }, description: '推断记录，询问模式下需经用户确认。' },
+  });
+  register('duplicate', 'spec.duplicate', '基于已有细则草稿快速复制一份新工况草稿（自动分配新 ID 并设为草稿状态），可指定新名称与目标分类。', {
+    specificationId,
+    name: { type: 'string', description: '新工况名称，默认在原名称后加“ - 副本”。' },
+    folder: { type: 'string', description: '目标分类路径（可选，默认保留原分类）。' },
   });
   register('published', 'publish.list', '查看当前型号某份细则的不可变发布版本。', { specificationId });
   register('publication', 'publish.get', '读取已发布的细则快照。', {

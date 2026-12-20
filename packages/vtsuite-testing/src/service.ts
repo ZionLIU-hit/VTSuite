@@ -9,6 +9,7 @@ import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ModelCommunicationSettingsService, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { TestingAgentContext } from './agent-context.js';
 import { ReportService } from './report-service.js';
+import { buildSpecificationFromSimpleDraft, type SimpleDraftInput } from './draft-upsert.js';
 
 type Args = Record<string, unknown>;
 export type TestingOperatorMethod = 'test.publish.approve' | 'test.execute.start' | 'test.execute.confirmStep';
@@ -16,19 +17,22 @@ export type TestingOperatorMethod = 'test.publish.approve' | 'test.execute.start
 const uiMethods = new Set([
   'test.import.preview', 'test.import.recheck', 'test.import.apply', 'test.import.exportConverted',
   'test.spec.list', 'test.spec.get', 'test.spec.saveDraft', 'test.spec.delete',
+  'test.spec.folder.create', 'test.spec.folder.rename', 'test.spec.folder.remove', 'test.spec.move', 'test.spec.duplicate',
   'test.spec.submitReview', 'test.spec.preflight', 'test.spec.diff', 'test.spec.validateCriterion', 'test.publish.review',
   'test.publish.list', 'test.publish.get',
-  'test.queue.list', 'test.queue.add', 'test.queue.updateSelection', 'test.queue.reorder', 'test.queue.remove',
+  'test.queue.list', 'test.queue.add', 'test.queue.updateSelection', 'test.queue.reorder', 'test.queue.remove', 'test.queue.clear',
   'test.execute.reviewGrant', 'test.execute.pause', 'test.execute.resume', 'test.execute.stop',
   'test.judge.start', 'test.judge.stop', 'test.judge.list', 'test.judge.state',
-  'test.run.snapshot', 'test.run.ackAbnormal',
+  'test.run.snapshot', 'test.run.ackAbnormal', 'test.run.finishMonitoring',
+  'test.draft.upsert',
   'test.record.list', 'test.record.get', 'test.record.ackAbnormal', 'test.record.delete',
   'test.record.exportCsv', 'test.record.exportXlsx', 'test.record.exportDocx', 'test.record.exportChunk',
   'test.report.locations', 'test.report.begin', 'test.report.chunk', 'test.report.finish', 'test.report.cancel',
 ]);
 
 const agentMethods = new Set([
-  'test.spec.list', 'test.spec.get', 'test.spec.preflight', 'test.spec.diff', 'test.spec.saveDraft',
+  'test.spec.list', 'test.spec.get', 'test.spec.preflight', 'test.spec.diff', 'test.spec.saveDraft', 'test.draft.upsert',
+  'test.spec.folder.create', 'test.spec.move', 'test.spec.duplicate',
   'test.publish.list', 'test.publish.get', 'test.run.snapshot', 'test.record.list', 'test.record.get',
 ]);
 
@@ -91,7 +95,8 @@ export class TestingService {
       if (transferFile) await rm(transferFile, { force: true }).catch(() => {});
     }
     if (result.status !== 'OK' || !scope.rootPath ||
-        (method !== 'test.spec.saveDraft' && method !== 'test.spec.submitReview' && method !== 'test.import.apply')) return result;
+        (method !== 'test.spec.saveDraft' && method !== 'test.spec.submitReview' && method !== 'test.import.apply'
+          && method !== 'test.spec.folder.create' && method !== 'test.spec.duplicate')) return result;
     try {
       const root = path.join(scope.rootPath, '测试细则');
       const source = await this.library.catalog.register({
@@ -123,7 +128,31 @@ export class TestingService {
         });
     }
     if (method === 'test.import.preview' && args.bytesBase64 !== undefined) return this.previewUpload(scope, args, signal);
+    if (method === 'test.draft.upsert') return this.upsertSimpleDraft(scope, args, signal);
     return this.request(scope, method, args, signal);
+  }
+
+  private async upsertSimpleDraft(scope: NativeModelScope, args: Args, signal: AbortSignal) {
+    const draft = args.draft as SimpleDraftInput | undefined;
+    if (!draft || typeof draft !== 'object' || typeof draft.name !== 'string' || !draft.name.trim()) {
+      throw new RuntimeFailure('TEST_DRAFT_INVALID', '请提供包含细则名称（name）的简化草稿定义。');
+    }
+    const specification = buildSpecificationFromSimpleDraft(scope.modelId, draft);
+    const saveArgs: Args = {
+      specification,
+      ...(typeof args.expectedRevision === 'string' && args.expectedRevision ? { expectedRevision: args.expectedRevision } : {}),
+    };
+    const saved = await this.request(scope, 'test.spec.saveDraft', saveArgs, signal);
+    if (args.preflight === false || saved.status !== 'OK') return saved;
+    const savedSpec = saved.specification as Args | undefined;
+    const specificationId = String(savedSpec?.specification_id ?? specification.specification_id ?? '');
+    if (!specificationId) return saved;
+    try {
+      const preflight = await this.request(scope, 'test.spec.preflight', { specificationId }, signal);
+      return { ...saved, preflight };
+    } catch (error) {
+      return { ...saved, preflightWarning: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   private async previewUpload(scope: NativeModelScope, args: Args, signal: AbortSignal) {
@@ -175,10 +204,11 @@ export class TestingService {
   async forAgent(method: string, args: Args, agentId: string | undefined, signal: AbortSignal) {
     if (!agentMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作不对 Agent 开放。');
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
-    if (method === 'test.spec.saveDraft') {
+    if (method === 'test.spec.saveDraft' || method === 'test.draft.upsert') {
       await this.runtime.policy.load();
       this.runtime.policy.checkInferences(args.inferences, true);
     }
+    if (method === 'test.draft.upsert') return this.upsertSimpleDraft(scope, args, signal);
     return this.request(scope, method, args, signal);
   }
 }

@@ -1168,7 +1168,8 @@ private slots:
       QCOMPARE(alarms("phase").size(), i == 2 ? 2 : 1);
       QCOMPARE(inject(QString("0%1").arg(i + 1)), 1);
     }
-    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("PROCESS_MONITOR_FAILED"));
     QCOMPARE(alarms("global"), (QStringList{"GLOBAL/", "GLOBAL/", "GLOBAL/"}));
     QCOMPARE(alarms("phase"), (QStringList{"PHASE/first", "PHASE/last"}));
     QVERIFY(alarms("disabled").isEmpty());
@@ -1268,6 +1269,131 @@ private slots:
         QCOMPARE(rows.first().toObject().value("status").toString(), QStringLiteral("PASS"));
       }
       QCOMPARE(fixture.sentCount, 0);
+    } catch (const RuntimeError& e) {
+      QFAIL(qPrintable(e.code + ": " + e.message));
+    }
+  }
+  void zeroSendModeAndPostMonitorStrategies() {
+    try {
+      Fixture fixture;
+      QVERIFY(fixture.setup(false));
+      // 1) Zero-send queue item skips pure COMMAND step, never sends, and runs FIXED_DURATION post-monitor.
+      const QJsonObject pureCmd{{"step_id", "pure-cmd"}, {"step_kind", "COMMAND"}, {"step_name", "Pure command"},
+        {"dispatch", QJsonObject{{"mode", "IMMEDIATE"}}}};
+      const QJsonObject noteStep{{"step_id", "note"}, {"step_kind", "TEXT"}, {"step_name", "After command"},
+        {"dispatch", QJsonObject{{"mode", "IMMEDIATE"}}}};
+      fixture.publication["specification"] = QJsonObject{{"name", "Zero-send flow"}, {"steps", QJsonArray{pureCmd, noteStep}}};
+      fixture.publication["frozen_steps"] = QJsonArray{
+        QJsonObject{{"step_id", "pure-cmd"}, {"compiled_commands", QJsonArray{
+          QJsonObject{{"physical_step_id", "p1"}, {"command_id", "CMD1"}, {"wire_hex", "aa55"}, {"command_payload_hex", "aa55"}, {"semantics", "command_payload"}}
+        }}}
+      };
+      const auto added = fixture.call("test.queue.add", fixture.pubArgs({
+        {"sendCommands", false},
+        {"endStrategy", QJsonObject{{"mode", "FIXED_DURATION"}, {"durationSeconds", 0.25}}}
+      }));
+      const auto queueItemId = added.value("item").toObject().value("queueItemId").toString();
+      QVERIFY(!queueItemId.isEmpty());
+      QCOMPARE(added.value("item").toObject().value("sendCommands").toBool(), false);
+      QCOMPARE(fixture.call("test.queue.list").value("queue").toArray().size(), 1);
+
+      const auto started = fixture.call("test.judge.start", {{"queueItemId", queueItemId}});
+      const auto runId = started.value("run").toObject().value("runId").toString();
+      QCOMPARE(fixture.call("test.queue.list").value("queue").toArray().size(), 0);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("activePhase").toString(), QStringLiteral("POST_MONITOR"), 3000);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+      const auto rows = fixture.state(runId).value("steps").toArray();
+      QCOMPARE(rows.at(0).toObject().value("status").toString(), QStringLiteral("SKIPPED"));
+      QCOMPARE(rows.at(1).toObject().value("status").toString(), QStringLiteral("PASS"));
+      QCOMPARE(fixture.sentCount, 0);
+
+      // 2) Monitor-only (0 steps) spec enters POST_MONITOR (MANUAL) and finishes via test.run.finishMonitoring.
+      const auto tmResourceId = ResourceScope::id("tm-src", "");
+      fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", tmResourceId}}));
+      fixture.publication["specification"] = QJsonObject{{"name", "Monitor only"}, {"steps", QJsonArray{}}};
+      fixture.publication["frozen_steps"] = QJsonArray{};
+      fixture.publication["monitoring_snapshot"] = QJsonObject{
+        {"profile", monitoringProfile(QJsonArray{monitoringRule("m-only", true, "HOLD", "ALARM")})}
+      };
+      const auto monAdded = fixture.call("test.queue.add", fixture.pubArgs({
+        {"sendCommands", false},
+        {"endStrategy", QJsonObject{{"mode", "MANUAL"}}}
+      }));
+      const auto monRun = fixture.call("test.judge.start", {
+        {"queueItemId", monAdded.value("item").toObject().value("queueItemId")}
+      }).value("run").toObject();
+      const auto monRunId = monRun.value("runId").toString();
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(monRunId).value("activePhase").toString(), QStringLiteral("POST_MONITOR"), 3000);
+      QCOMPARE(fixture.state(monRunId).value("status").toString(), QStringLiteral("RUNNING"));
+      const auto finished = fixture.call("test.run.finishMonitoring", {{"runId", monRunId}}).value("run").toObject();
+      QCOMPARE(finished.value("status").toString(), QStringLiteral("PASS"));
+      QCOMPARE(fixture.sentCount, 0);
+
+      // 3) Queue clear removes all pending items.
+      fixture.call("test.queue.add", fixture.pubArgs({{"sendCommands", false}}));
+      QCOMPARE(fixture.call("test.queue.list").value("queue").toArray().size(), 1);
+      QCOMPARE(fixture.call("test.queue.clear").value("queue").toArray().size(), 0);
+    } catch (const RuntimeError& e) {
+      QFAIL(qPrintable(e.code + ": " + e.message));
+    }
+  }
+  void foldersMoveDuplicatePreservePublications() {
+    try {
+      Fixture fixture;
+      QVERIFY(fixture.setup(false));
+      TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+      auto callSpec = [&](const QString& method, QJsonObject params = {}) {
+        params = fixture.arguments(params);
+        return specs.call(method, params, ResourceScope(params));
+      };
+      // Create folder and save draft into it.
+      const auto created = callSpec("test.spec.folder.create", {{"folder", "单机开关"}});
+      QVERIFY(created.value("folders").toArray().contains(QStringLiteral("单机开关")));
+      const QJsonObject draftInput{
+        {"schema_version", "2.0"}, {"specification_id", "spec-folder-1"}, {"name", "仅A开"},
+        {"model_id", "test-model"}, {"version", "1.0"}, {"folder", "单机开关"},
+        {"steps", QJsonArray{QJsonObject{{"step_id", "s1"}, {"sequence", 1}, {"step_kind", "TEXT"}, {"step_name", "步骤1"}}}}
+      };
+      const auto saved = callSpec("test.spec.saveDraft", {{"specification", draftInput}}).value("specification").toObject();
+      QCOMPARE(saved.value("folder").toString(), QStringLiteral("单机开关"));
+
+      // Submit, review, and publish while inside folder.
+      const auto submitted = callSpec("test.spec.submitReview", {
+        {"specificationId", "spec-folder-1"}, {"expectedRevision", saved.value("revision")}
+      }).value("specification").toObject();
+      QCOMPARE(submitted.value("folder").toString(), QStringLiteral("单机开关"));
+      const auto reviewed = callSpec("test.publish.review", {
+        {"specificationId", "spec-folder-1"}, {"expectedRevision", submitted.value("revision")}
+      });
+      const auto approved = callSpec("test.publish.approve", fixture.signedArgs({
+        {"specificationId", "spec-folder-1"}, {"expectedRevision", submitted.value("revision")},
+        {"bindingMessage", reviewed.value("bindingMessage")}
+      })).value("publication").toObject();
+      QCOMPARE(approved.value("publication_revision").toInt(), 1);
+
+      // Duplicate draft into another folder.
+      callSpec("test.spec.folder.create", {{"folder", "单机开关/备选"}});
+      const auto dup = callSpec("test.spec.duplicate", {
+        {"specificationId", "spec-folder-1"}, {"name", "仅B开"}, {"folder", "单机开关/备选"}
+      }).value("specification").toObject();
+      QVERIFY(dup.value("specification_id").toString() != "spec-folder-1");
+      QCOMPARE(dup.value("name").toString(), QStringLiteral("仅B开"));
+      QCOMPARE(dup.value("folder").toString(), QStringLiteral("单机开关/备选"));
+
+      // Move original spec to a new folder and verify frozen publication is completely unaffected.
+      callSpec("test.spec.folder.create", {{"folder", "已归档"}});
+      const auto moved = callSpec("test.spec.move", {{"specificationId", "spec-folder-1"}, {"folder", "已归档"}});
+      QCOMPARE(moved.value("folder").toString(), QStringLiteral("已归档"));
+      const auto pubAgain = callSpec("test.publish.get", {{"specificationId", "spec-folder-1"}, {"publicationRevision", 1}}).value("publication").toObject();
+      QCOMPARE(pubAgain.value("snapshot_sha256"), approved.value("snapshot_sha256"));
+
+      // Empty folder can be removed, non-empty folder is rejected.
+      bool blocked = false;
+      try { callSpec("test.spec.folder.remove", {{"folder", "已归档"}}); }
+      catch (const RuntimeError& e) { blocked = (e.code == "TEST_FOLDER_NOT_EMPTY"); }
+      QVERIFY(blocked);
+      callSpec("test.spec.folder.create", {{"folder", "空分类"}});
+      QCOMPARE(callSpec("test.spec.folder.remove", {{"folder", "空分类"}}).value("deleted").toBool(), true);
     } catch (const RuntimeError& e) {
       QFAIL(qPrintable(e.code + ": " + e.message));
     }
