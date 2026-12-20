@@ -23,7 +23,7 @@ type PanelEntry = { id: string; label: string; order: number };
 const railLabels = new Map([
   ['vtsuite-telecommand', '遥控'],
   ['vtsuite-telemetry', '遥测'],
-  ['vtsuite-monitoring', '状态'],
+  ['vtsuite-monitoring', '判读'],
   ['vtsuite-history', '历史'],
   ['vtsuite-testing', '细则'],
   ['vtsuite-testing-run', '运行'],
