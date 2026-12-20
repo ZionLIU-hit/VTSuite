@@ -70,6 +70,7 @@ export function RunExplorer({
   const pendingStart = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => { pendingStart.current?.abort(); setAutoRunning(false); }, [active, showingRecords, modelId]);
   const [error, setError] = useState('');
+  const [dragIndex, setDragIndex] = useState<number>();
   const currentHeading = useId();
   const queueHeading = useId();
   const menuId = useId();
@@ -240,23 +241,23 @@ export function RunExplorer({
             <span aria-hidden="true">↻</span><span className="vt-run-refresh-text">刷新</span>
           </button>
         </div>
-        <div className="vt-run-queue-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 6, fontSize: 12 }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+        <div className="vt-run-queue-controls">
+          <label className="vt-run-queue-check">
             <input type="checkbox" checked={autoMode} onChange={e => { setAutoMode(e.target.checked); if (!e.target.checked) setAutoRunning(false); setAutoNotice(''); }}/>
-            自动连续
+            <span>自动连续</span>
           </label>
           {autoMode && <>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <label className="vt-run-queue-check">
               <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)}/>
-              失败暂停
+              <span>失败暂停</span>
             </label>
-            <button type="button" disabled={busy || (!autoRunning && !queue.length)} onClick={() => {
+            <button type="button" className="vt-run-queue-btn" disabled={busy || (!autoRunning && !queue.length)} onClick={() => {
               setAutoNotice('');
               if (autoRunning) { setAutoRunning(false); lastAutoRunId.current = ''; }
               else { lastAutoRunId.current = ''; setAutoRunning(true); }
             }}>{autoRunning ? '暂停自动' : '开始自动队列'}</button>
           </>}
-          {queue.length > 0 && <button type="button" disabled={busy || autoRunning} onClick={() => void updateQueue('test.queue.clear', {})}>清空</button>}
+          {queue.length > 0 && <button type="button" className="vt-run-queue-btn vt-run-queue-clear" disabled={busy || autoRunning} onClick={() => void updateQueue('test.queue.clear', {})}>清空</button>}
         </div>
         {autoNotice && <p className="vt-run-explorer-hint" role="status">{autoNotice}</p>}
         <div className="vt-run-explorer-list" data-list="queue">
@@ -266,7 +267,23 @@ export function RunExplorer({
           {!filteredQueue.length ? <p className="vt-run-explorer-hint">{queue.length ? '没有匹配的队列项' : '暂无排队项'}</p> :
             filteredQueue.map(({ item, index }) => {
               const name = readableRunText(item.name) || '未命名细则';
-              return <div key={item.queueItemId} className="vt-run-tree-row" onContextMenu={event => {
+              const canDrag = !busy && !query.trim();
+              return <div key={item.queueItemId} className="vt-run-tree-row"
+                draggable={canDrag}
+                onDragStart={canDrag ? event => {
+                  event.dataTransfer.setData('text/plain', String(index));
+                  event.dataTransfer.effectAllowed = 'move';
+                  setDragIndex(index);
+                } : undefined}
+                onDragOver={canDrag && dragIndex !== undefined ? event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } : undefined}
+                onDrop={canDrag && dragIndex !== undefined ? event => {
+                  event.preventDefault();
+                  const from = dragIndex;
+                  setDragIndex(undefined);
+                  if (from !== index) reorder(from, index);
+                } : undefined}
+                onDragEnd={() => setDragIndex(undefined)}
+                onContextMenu={event => {
                 event.preventDefault();
                 event.stopPropagation();
                 const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]') ?? undefined;

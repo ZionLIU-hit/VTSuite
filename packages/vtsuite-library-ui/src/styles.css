@@ -1362,3 +1362,4 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 .vt-panel-actions span{flex:1;font-size:13px;color:var(--dsw-alias-label-secondary)}
 .vt-panel-actions button,.vt-panel-away button{font:inherit;font-size:13px;color:inherit;background:transparent;border:0;cursor:pointer;padding:3px 8px;border-radius:4px}
 .vt-panel-actions button:hover,.vt-panel-away button:hover,.vt-panel-actions [aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-state-business-primary)}
+.vt-rail-sep{width:28px;height:1px;border:0;margin:4px auto;background:var(--dsw-alias-border-l2,#d9dee7);flex:none}

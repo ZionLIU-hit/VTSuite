@@ -10,6 +10,7 @@ import {
   type Preflight, type Publication, type Specification, type Step,
 } from './model.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
+import { ACTION_LABELS, REQ_LABELS, summarizeMonitoringRules } from './companion-monitoring.js';
 
 export type Diff = { changes: Json[]; previousRevision?: number };
 export type LaunchMode = 'queue' | 'direct' | 'judge';
@@ -446,6 +447,53 @@ function VersionReview({
             </ReviewLayouts.Provider>
           </table></div>}
       </section>
+      {(() => {
+        const monSnapshot = asJson(release?.monitoring_snapshot ?? document.monitoring_snapshot);
+        const monRules = summarizeMonitoringRules(monSnapshot);
+        const warning = document.telemetry_interruption_warning;
+        if (!monRules.length && !warning?.enabled) return null;
+        const guardMap = new Map<string, Json>();
+        if (Array.isArray(monSnapshot.step_scoped_guards)) {
+          for (const g of monSnapshot.step_scoped_guards.map(asJson)) {
+            const rid = String(g.rule_id ?? '');
+            if (rid && !guardMap.has(rid)) guardMap.set(rid, g);
+          }
+        }
+        const stepIdx = new Map(steps.map((s, i) => [s.step_id, i]));
+        return <section className="vt-test-review-section">
+          <div className="vt-test-section-head">
+            <h3>过程判读</h3>
+            <div className="vt-test-check-pills">
+              <span><b>{monRules.length}</b> 条规则</span>
+              {warning?.enabled && <span>中断提醒 {formatDuration(warning.timeout_ms ?? 3000)}</span>}
+            </div>
+          </div>
+          {monRules.length > 0 && <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">
+            <thead><tr><th>#</th><th>规则名称</th><th>模式与动作</th><th>生效区间</th><th>判读内容</th></tr></thead>
+            <tbody>{monRules.map((rule, index) => {
+              const guard = guardMap.get(rule.id);
+              const first = guard ? stepIdx.get(String(guard.start_step_id ?? '')) : undefined;
+              const last = guard ? stepIdx.get(String(guard.end_step_id ?? '')) : undefined;
+              const scope = guard
+                ? (first !== undefined && last !== undefined
+                  ? (first === last ? `第 ${steps[first].sequence} 步` : `第 ${steps[first].sequence}–${steps[last].sequence} 步`)
+                  : '待定位阶段')
+                : rule.intervalText;
+              const modeAction = [
+                REQ_LABELS[rule.requirement] ?? rule.requirement,
+                rule.requirement === 'RECORD_CHANGES' ? '' : (ACTION_LABELS[rule.action] ?? rule.action),
+              ].filter(Boolean).join(' · ');
+              return <tr key={rule.id || index}>
+                <td>{index + 1}</td>
+                <td><strong>{rule.name}</strong>{rule.sourceName && <small style={{ display: 'block' }}>{rule.sourceName}</small>}</td>
+                <td>{modeAction}</td>
+                <td>{scope}</td>
+                <td>{rule.summary}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>}
+        </section>;
+      })()}
     </div>
   </section>;
 }

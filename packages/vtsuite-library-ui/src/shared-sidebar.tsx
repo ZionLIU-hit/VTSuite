@@ -188,30 +188,53 @@ function SharedSidebar(props: SidebarProps) {
       <button className={'vt-rail-link ' + (isModel ? 'is-active' : '')} aria-label="型号" aria-current={isModel ? 'page' : undefined} title="型号" onClick={() => props.selectPanel(props.modelPanel)}><SatelliteMark size={24}/><span>型号</span></button>
       <button className={'vt-rail-link ' + (isDsh ? 'is-active' : '')} aria-label="DSH" aria-current={isDsh ? 'page' : undefined} title="DSH 原生对话" onClick={() => props.selectPanel(null)}>{props.renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24}/> })}<span>DSH</span></button>
       <div className="vt-system-navigation" aria-label="系统功能">
-        {pluginPanels.map(panel => {
-          const caption = railLabel(panel);
-          const detachable = isDetachablePlugin(panel.id);
-          const detached = library.detachedWindow(panel.id);
-          return <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '') + (dragPreview?.panel.id === panel.id ? ' is-dragging' : '')} aria-label={panel.label}
-            aria-current={selectedPanel === panel.id ? 'page' : undefined}
-            data-detached={detached ? 'true' : undefined}
-            title={detached ? '定位到独立窗口 · ' + panel.label : detachable ? `${panel.label}（拖出图标栏或右键移到独立窗口）` : panel.label}
-            data-detachable={detachable ? 'true' : undefined}
-            onPointerDown={event => startPluginDrag(panel, event)}
-            onPointerMove={movePluginDrag}
-            onPointerUp={event => finishPluginDrag(event, false)}
-            onPointerCancel={event => finishPluginDrag(event, true)}
-            onLostPointerCapture={event => finishPluginDrag(event, true)}
-            onContextMenu={event => openPluginMenu(panel, event)}
-            onClick={() => {
-              if (suppressClick.current === panel.id) { suppressClick.current = null; return; }
-              if (detached) { void library.openPluginWindow(panel.id, panel.label); return; }
-              props.selectPanel(panel.id as MainPanelId);
-            }}>
-            {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}
-            <span className={caption ? undefined : 'vt-rail-fallback'}>{caption ?? panel.label}</span>
-          </button>;
-        })}
+        {(() => {
+          const orderGroups: string[][] = [
+            ['vtsuite-testing-run', 'vtsuite-telemetry', 'vtsuite-telecommand'],
+            ['vtsuite-testing', 'vtsuite-monitoring'],
+            ['vtsuite-history'],
+          ];
+          const used = new Set<string>();
+          const groups: PanelEntry[][] = orderGroups.map(ids => {
+            const items = ids.flatMap(id => {
+              const found = pluginPanels.find(p => p.id === id);
+              if (found) used.add(id);
+              return found ? [found] : [];
+            });
+            return items;
+          });
+          const rest = pluginPanels.filter(p => !used.has(p.id));
+          if (rest.length) groups.push(rest);
+          return groups.filter(g => g.length > 0).map((group, groupIndex) => (
+            <React.Fragment key={groupIndex}>
+              {groupIndex > 0 && <hr className="vt-rail-sep" aria-hidden="true"/>}
+              {group.map(panel => {
+                const caption = railLabel(panel);
+                const detachable = isDetachablePlugin(panel.id);
+                const detached = library.detachedWindow(panel.id);
+                return <button key={panel.id} className={'vt-rail-link ' + (selectedPanel === panel.id ? 'is-active' : '') + (dragPreview?.panel.id === panel.id ? ' is-dragging' : '')} aria-label={panel.label}
+                  aria-current={selectedPanel === panel.id ? 'page' : undefined}
+                  data-detached={detached ? 'true' : undefined}
+                  title={detached ? '定位到独立窗口 · ' + panel.label : detachable ? `${panel.label}（拖出图标栏或右键移到独立窗口）` : panel.label}
+                  data-detachable={detachable ? 'true' : undefined}
+                  onPointerDown={event => startPluginDrag(panel, event)}
+                  onPointerMove={movePluginDrag}
+                  onPointerUp={event => finishPluginDrag(event, false)}
+                  onPointerCancel={event => finishPluginDrag(event, true)}
+                  onLostPointerCapture={event => finishPluginDrag(event, true)}
+                  onContextMenu={event => openPluginMenu(panel, event)}
+                  onClick={() => {
+                    if (suppressClick.current === panel.id) { suppressClick.current = null; return; }
+                    if (detached) { void library.openPluginWindow(panel.id, panel.label); return; }
+                    props.selectPanel(panel.id as MainPanelId);
+                  }}>
+                  {props.renderSlot('sidebar.panellist', { size: panel.id.startsWith('vtsuite-') ? 24 : 20, active: selectedPanel === panel.id }, { only: panel.id })}
+                  <span className={caption ? undefined : 'vt-rail-fallback'}>{caption ?? panel.label}</span>
+                </button>;
+              })}
+            </React.Fragment>
+          ));
+        })()}
       </div>
 
       <div className="vt-system-footer">{props.renderSlot('sidebar.settings', { wide: false })}{props.renderSlot('sidebar.footer.action', { wide: false })}</div>

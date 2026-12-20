@@ -9,7 +9,7 @@ import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
-import { ACTION_LABELS, companionMonitoring, createBlankMonitorRule, GlobalMonitoring, REQ_LABELS, StageMonitoring } from './companion-monitoring.js';
+import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, MonitorRulePickerDialog, REQ_LABELS, StageMonitoring, type PickedMonitorRule } from './companion-monitoring.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
@@ -159,24 +159,31 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const setShowMonitor = onShowMonitor ?? setLocalMonitor;
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
+  const [monitorLoading, setMonitorLoading] = useState(false);
   const [selectedRuleId, setSelectedRuleId] = useState('');
+  const [draggedRuleId, setDraggedRuleId] = useState('');
+  const [rulePickerOpen, setRulePickerOpen] = useState(false);
   const snapshot = asJson(specification?.monitoring_snapshot);
-  const loadMonitor = showMonitor || !!(snapshot.profile_id ?? snapshot.profileId);
+  const loadMonitor = showMonitor || rulePickerOpen || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
-  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); }, [specification?.specification_id]);
+  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); setRulePickerOpen(false); }, [specification?.specification_id]);
   useEffect(() => {
     if (!loadMonitor) return;
     let active = true;
-    setMonitorFeedback('正在读取状态监视规则包…');
+    setMonitorLoading(true);
+    setMonitorFeedback('');
     loadMonitoringProfiles().then(profiles => {
       if (!active) return;
       setMonitorProfiles(profiles);
+      setMonitorLoading(false);
       setMonitorFeedback('');
     }).catch(error => {
-      if (active) setMonitorFeedback(error instanceof Error ? error.message : String(error));
+      if (!active) return;
+      setMonitorLoading(false);
+      setMonitorFeedback(error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
-  }, [loadMonitor, showMonitor, loadMonitoringProfiles]);
+  }, [loadMonitor, showMonitor, rulePickerOpen, loadMonitoringProfiles]);
   if (!specification) return <Empty title="开始编制测试细则" actions={<>
     <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入细则…</button>
   </>}>从资源管理器打开已有细则，或编制一份新细则。</Empty>;
@@ -324,11 +331,27 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   };
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
   const monitoring = companionMonitoring(spec, monitorProfiles);
-  const isInlineMonitor = monitoring.profileValue === '__embedded__' || !monitoring.profileValue;
-  const activeRuleIndex = isInlineMonitor ? Math.max(0, monitoring.globalRules.findIndex(rule => rule.id === selectedRuleId)) : -1;
-  const activeRule = isInlineMonitor ? monitoring.globalRules[activeRuleIndex] : undefined;
+  const activeRuleIndex = Math.max(0, monitoring.rules.findIndex(rule => rule.id === selectedRuleId));
+  const activeRule = monitoring.rules[activeRuleIndex];
   const activeRuleId = activeRule?.id ?? '';
-  const writeInlineGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords) => {
+  const allRuleIds = new Set(monitoring.rules.map(r => r.id));
+
+  const materializeRules = () => {
+    const existingProfile = asJson(snapshot.profile);
+    if (Array.isArray(existingProfile.groups) && existingProfile.groups.length) {
+      return {
+        profile: existingProfile,
+        groups: existingProfile.groups.map(asJson),
+      };
+    }
+    const baseRules = monitoring.rules.map(r => structuredClone(r.raw));
+    return {
+      profile: existingProfile,
+      groups: [{ group_id: 'referenced-rules', name: '过程判读', rules: baseRules }],
+    };
+  };
+
+  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule)) => {
     const existing = asJson(snapshot.profile);
     const remaining = nextGroups.some(g => Array.isArray(g.rules) && g.rules.length > 0);
     patch({
@@ -337,103 +360,88 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             ...snapshot,
             profile_id: undefined,
             profileId: undefined,
+            sourceByRule: nextSources,
             step_scoped_guards: nextGuards,
             profile: {
               document_type: 'vtm.monitoring-profile',
               schema_version: '1.0',
-              profile_id: String(existing.profile_id || ('inline-' + spec.specification_id)),
-              name: String(existing.name || (spec.name ? spec.name + ' 过程判读' : '内嵌过程判读')),
+              profile_id: String(existing.profile_id || ('ref-' + spec.specification_id)),
+              name: String(existing.name || (spec.name ? spec.name + ' 过程判读' : '引用过程判读')),
               version: String(existing.version || spec.version || '1.0'),
               groups: nextGroups,
             },
           }
-        : { ...snapshot, profile: undefined, step_scoped_guards: [] },
+        : { ...snapshot, profile_id: undefined, profileId: undefined, profile: undefined, sourceByRule: undefined, step_scoped_guards: [] },
     });
   };
-  const upsertInlineRule = (rule: Json) => {
-    const existing = asJson(snapshot.profile);
-    const groups = Array.isArray(existing.groups) && existing.groups.length
-      ? existing.groups.map(asJson)
-      : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
-    let replaced = false;
-    const nextGroups = groups.map(group => {
-      const rules = Array.isArray(group.rules) ? group.rules.map(r => {
-        const item = asJson(r);
-        if (item.rule_id === rule.rule_id) {
-          replaced = true;
-          return rule;
-        }
-        return item;
-      }) : [];
-      return { ...group, rules };
-    });
-    if (!replaced) {
-      nextGroups[0] = { ...nextGroups[0], rules: [...(Array.isArray(nextGroups[0].rules) ? nextGroups[0].rules : []), rule] };
+
+  const addReferencedRules = (picked: PickedMonitorRule[]) => {
+    setRulePickerOpen(false);
+    if (!picked.length) return;
+    const { groups } = materializeRules();
+    const first = groups[0];
+    const nextRules = [...(Array.isArray(first.rules) ? first.rules.map(asJson) : [])];
+    const nextSources: Json = { ...asJson(snapshot.sourceByRule) };
+    for (const item of picked) {
+      const ruleId = String(item.rule.rule_id);
+      nextRules.push(item.rule);
+      nextSources[ruleId] = {
+        profileId: item.sourceProfileId,
+        profileName: item.sourceProfileName,
+        groupName: item.sourceGroupName,
+      };
     }
-    writeInlineGroups(nextGroups);
-  };
-  const addInlineRule = () => {
-    const rule = createBlankMonitorRule(monitoring.globalRules.length + 1);
-    upsertInlineRule(rule);
-    setSelectedRuleId(String(rule.rule_id));
+    const nextGroups = [{ ...first, rules: nextRules }, ...groups.slice(1)];
+    writeReferencedGroups(nextGroups, monitoring.guardRecords, nextSources);
+    setSelectedRuleId(String(picked[0].rule.rule_id));
     setShowMonitor(true);
   };
-  const duplicateInlineRule = () => {
-    if (!activeRule) return;
-    const clone: Json = {
-      ...structuredClone(activeRule.raw),
-      rule_id: newId('rule'),
-      name: `${activeRule.name || '未命名规则'} 副本`,
-    };
-    const existing = asJson(snapshot.profile);
-    const groups = Array.isArray(existing.groups) && existing.groups.length
-      ? existing.groups.map(asJson)
-      : [{ group_id: 'inline-default', name: '过程判读', rules: [] }];
-    let inserted = false;
-    const nextGroups = groups.map(group => {
-      const rules = Array.isArray(group.rules) ? group.rules.map(asJson) : [];
-      const idx = rules.findIndex(r => r.rule_id === activeRule.id);
-      if (idx >= 0 && !inserted) {
-        inserted = true;
-        return { ...group, rules: [...rules.slice(0, idx + 1), clone, ...rules.slice(idx + 1)] };
-      }
-      return { ...group, rules };
-    });
-    if (!inserted) {
-      nextGroups[0] = { ...nextGroups[0], rules: [...(Array.isArray(nextGroups[0].rules) ? nextGroups[0].rules : []), clone] };
-    }
-    writeInlineGroups(nextGroups);
-    setSelectedRuleId(String(clone.rule_id));
-  };
-  const removeInlineRule = (ruleId: string) => {
-    const existing = asJson(snapshot.profile);
-    if (!Array.isArray(existing.groups)) return;
-    const idx = monitoring.globalRules.findIndex(r => r.id === ruleId);
-    const nextGroups = existing.groups.map(g => {
-      const group = asJson(g);
-      const rules = Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [];
-      return { ...group, rules };
-    });
-    const nextRules = monitoring.globalRules.filter(r => r.id !== ruleId);
-    writeInlineGroups(nextGroups, monitoring.guardRecords.filter(g => g.rule_id !== ruleId));
+
+  const removeReferencedRule = (ruleId: string) => {
+    const { groups } = materializeRules();
+    const idx = monitoring.rules.findIndex(r => r.id === ruleId);
+    const nextGroups = groups.map(group => ({
+      ...group,
+      rules: Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [],
+    }));
+    const nextSources: Json = { ...asJson(snapshot.sourceByRule) };
+    delete nextSources[ruleId];
+    const nextRules = monitoring.rules.filter(r => r.id !== ruleId);
+    writeReferencedGroups(nextGroups, monitoring.guardRecords.filter(g => g.rule_id !== ruleId), nextSources);
     setSelectedRuleId(nextRules[Math.min(Math.max(idx, 0), nextRules.length - 1)]?.id ?? '');
   };
-  const reorderInlineRule = (fromId: string, delta: number) => {
-    const existing = asJson(snapshot.profile);
-    if (!Array.isArray(existing.groups)) return;
-    let moved = false;
-    const nextGroups = existing.groups.map(g => {
-      const group = asJson(g);
-      const rules = Array.isArray(group.rules) ? group.rules.map(asJson) : [];
-      const idx = rules.findIndex(r => r.rule_id === fromId);
-      const nextIdx = idx + delta;
-      if (idx >= 0 && nextIdx >= 0 && nextIdx < rules.length && !moved) {
-        moved = true;
-        return { ...group, rules: move(rules, idx, nextIdx) };
-      }
-      return { ...group, rules };
-    });
-    if (moved) writeInlineGroups(nextGroups);
+
+  const reorderReferencedRule = (fromId: string, toId: string) => {
+    if (!fromId || !toId || fromId === toId) return;
+    const { groups } = materializeRules();
+    const flat = groups.flatMap(g => Array.isArray(g.rules) ? g.rules.map(asJson) : []);
+    const fromIdx = flat.findIndex(r => r.rule_id === fromId);
+    const toIdx = flat.findIndex(r => r.rule_id === toId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const nextFlat = move(flat, fromIdx, toIdx);
+    writeReferencedGroups([{ group_id: groups[0]?.group_id ?? 'referenced-rules', name: groups[0]?.name ?? '过程判读', rules: nextFlat }]);
+  };
+
+  const moveReferencedRule = (ruleId: string, delta: number) => {
+    const idx = monitoring.rules.findIndex(r => r.id === ruleId);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= monitoring.rules.length) return;
+    reorderReferencedRule(ruleId, monitoring.rules[nextIdx].id);
+  };
+
+  const updateRuleScope = (ruleId: string, startStepId: string, endStepId: string) => {
+    const rest = monitoring.guardRecords.filter(g => g.rule_id !== ruleId);
+    if (!startStepId || !endStepId) {
+      updateGuards(rest);
+      return;
+    }
+    const existing = monitoring.guardRecords.find(g => g.rule_id === ruleId);
+    updateGuards([...rest, {
+      rule_id: ruleId,
+      start_step_id: startStepId,
+      end_step_id: endStepId,
+      violation_action: String(existing?.violation_action ?? 'ALARM'),
+    }]);
   };
   const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
     ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
@@ -542,7 +550,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             执行步骤 <small>{steps.length}</small>
           </button>
           <button type="button" role="tab" aria-selected={showMonitor} onClick={() => setShowMonitor(true)}>
-            过程判读 <small>{monitoring.globalRules.length}</small>
+            过程判读 <small>{monitoring.rules.length}</small>
           </button>
         </div>
         {!showMonitor ? <>
@@ -592,35 +600,54 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
           </fieldset>
         </> : <>
-          {isInlineMonitor && (
-            <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
-              <button disabled={busy} onClick={addInlineRule}>+ 新增</button>
-              <button disabled={busy || !activeRule} onClick={duplicateInlineRule}>复制</button>
-              <button disabled={busy || !activeRule} onClick={() => activeRule && removeInlineRule(activeRule.id)}>删除</button>
-              <button disabled={busy || activeRuleIndex < 1} aria-label="上移规则" title="上移规则" onClick={() => activeRule && reorderInlineRule(activeRule.id, -1)}>↑</button>
-              <button disabled={busy || !activeRule || activeRuleIndex >= monitoring.globalRules.length - 1} aria-label="下移规则" title="下移规则" onClick={() => activeRule && reorderInlineRule(activeRule.id, 1)}>↓</button>
-            </div>
-          )}
+          <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
+            <button disabled={busy} onClick={() => setRulePickerOpen(true)}>+ 引用规则…</button>
+            <button disabled={busy || !activeRule} onClick={() => activeRule && removeReferencedRule(activeRule.id)}>移除</button>
+            <button disabled={busy || activeRuleIndex < 1} aria-label="上移规则" title="上移规则" onClick={() => activeRule && moveReferencedRule(activeRule.id, -1)}>↑</button>
+            <button disabled={busy || !activeRule || activeRuleIndex >= monitoring.rules.length - 1} aria-label="下移规则" title="下移规则" onClick={() => activeRule && moveReferencedRule(activeRule.id, 1)}>↓</button>
+          </div>
           <fieldset className="vt-test-step-rows" disabled={busy || adding}>
-            {monitoring.globalRules.length ? (
+            {monitoring.rules.length ? (
               <ol className="vt-test-step-list" aria-label="过程判读规则列表">
-                {monitoring.globalRules.map((rule, index) => (
-                  <li key={rule.id}>
+                {monitoring.rules.map((rule, index) => {
+                  const guard = monitoring.guardByRule.get(rule.id);
+                  const first = guard ? stepIndexes.get(guard.start) : undefined;
+                  const last = guard ? stepIndexes.get(guard.end) : undefined;
+                  const scopeBadge = guard
+                    ? (first !== undefined && last !== undefined
+                      ? (first === last ? `第${steps[first].sequence}步` : `第${steps[first].sequence}–${steps[last].sequence}步`)
+                      : '待定位')
+                    : '全程';
+                  return <li key={rule.id}
+                    onDragOver={event => { if (draggedRuleId) event.preventDefault(); }}
+                    onDrop={event => {
+                      if (!draggedRuleId) return;
+                      event.preventDefault();
+                      reorderReferencedRule(draggedRuleId, rule.id);
+                      setDraggedRuleId('');
+                    }}>
                     <button type="button" className="vt-test-step-select"
-                      data-selected={isInlineMonitor && rule.id === activeRuleId}
+                      data-selected={rule.id === activeRuleId}
+                      draggable={!busy && !adding}
+                      onDragStart={event => {
+                        event.dataTransfer.setData('text/plain', rule.id);
+                        event.dataTransfer.effectAllowed = 'move';
+                        setDraggedRuleId(rule.id);
+                      }}
+                      onDragEnd={() => setDraggedRuleId('')}
                       onClick={() => setSelectedRuleId(rule.id)}>
                       <span className="vt-test-step-index">{index + 1}</span>
                       <span>
                         <strong>{rule.name || '未命名规则'}</strong>
-                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}{rule.requirement !== 'RECORD_CHANGES' ? ` · ${ACTION_LABELS[rule.action] ?? rule.action}` : ''}</small>
+                        <small>{scopeBadge} · {REQ_LABELS[rule.requirement] ?? rule.requirement}{rule.requirement !== 'RECORD_CHANGES' ? ` · ${ACTION_LABELS[rule.action] ?? rule.action}` : ''}</small>
                       </span>
                     </button>
-                  </li>
-                ))}
+                  </li>;
+                })}
               </ol>
             ) : (
               <div className="vt-test-empty-list" style={{ alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-                {isInlineMonitor ? <button type="button" disabled={busy} onClick={addInlineRule}>+ 新增规则</button> : <small className="vt-test-muted">暂无全程规则</small>}
+                <button type="button" disabled={busy} onClick={() => setRulePickerOpen(true)}>+ 引用判读规则…</button>
               </div>
             )}
           </fieldset>
@@ -629,24 +656,14 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       {showMonitor ? (
         <fieldset className="vt-test-step-config" disabled={busy || adding}>
           <ResourceFocus.Provider value={spec.model_id}>
-          <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} warning={spec.telemetry_interruption_warning}
-            browse={browse} definitions={definitions} onReportChange={updateReport} open={showMonitor} feedback={monitorFeedback}
-            activeRuleId={activeRuleId}
-            onClose={() => setShowMonitor(false)}
-            selectProfile={profile_id => {
-              if (profile_id === monitoring.profileValue) return;
-              patch({ monitoring_snapshot: { ...snapshot, profile: undefined, profileId: undefined, profile_id, reportByRule: undefined,
-                step_scoped_guards: profile_id ? monitoring.guardRecords : [] } });
-            }}
-            onAddInlineRule={addInlineRule}
-            onUpsertInlineRule={upsertInlineRule}
-            updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })} addStage={
-              <button disabled={busy || !selected || !nextStageRule || selectedStageRules.has('')}
-                title={monitoring.profileValue ? '以选中步骤为起点' : '请先添加过程判读规则或引用判读规则包'}
-                onClick={() => {
-                  if (!selected || !nextStageRule) return;
-                  updateGuards([...monitoring.guardRecords, { rule_id: '', start_step_id: selected.step_id, end_step_id: selected.step_id, violation_action: 'ALARM' }]);
-                }}>添加阶段判读</button>}>
+          <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring} steps={steps}
+            warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
+            open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
+            onOpenPicker={() => setRulePickerOpen(true)}
+            onUpdateRuleScope={updateRuleScope}
+            onRemoveRule={removeReferencedRule}
+            updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
+            onClose={() => setShowMonitor(false)}>
             {unplacedStages.map(stageEditor)}
           </GlobalMonitoring>
           </ResourceFocus.Provider>
@@ -654,6 +671,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       ) : selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
         browse={browse}/></ResourceFocus.Provider></fieldset>}
     </div>
+    {rulePickerOpen && !busy && !adding && (
+      <MonitorRulePickerDialog profiles={monitorProfiles} existingIds={allRuleIds}
+        loading={monitorLoading} feedback={monitorFeedback}
+        onConfirm={addReferencedRules} onClose={() => setRulePickerOpen(false)}/>
+    )}
     {batchOpen && !busy && !adding && selected?.step_kind !== 'COMMAND' &&
       <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
     {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
