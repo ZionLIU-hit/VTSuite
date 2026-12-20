@@ -83,33 +83,47 @@
   }
 }
 .vt-test-inspector-body .vt-test-criterion {
-  grid-template-columns: minmax(0,1fr) 3em 26px; align-items: center; padding-block: 4px;
-  gap: 3px; border-bottom: 1px solid var(--control);
+  grid-template-columns: minmax(0,1fr) 48px 26px; align-items: center; padding-block: 4px; min-height: 37px;
+  gap: 5px; border-bottom: 1px solid var(--control);
 }
-.vt-test-inspector-body .vt-test-criterion > .vt-test-icon { grid-row: 1; grid-column: 3; }
+.vt-test-inspector-body .vt-test-criterion > .vt-test-icon { grid-row: 1; grid-column: 3; height: 28px; min-height: 28px; }
 .vt-test-inspector-body .vt-test-criterion > button, .vt-test-inspector-body .vt-rule-add button {
-  border: 1px solid transparent; background: transparent; color: var(--vt-test-muted); padding: 2px 5px;
+  border: 1px solid transparent; background: transparent; color: var(--vt-test-muted); padding: 0 6px;
 }
 .vt-test-inspector-body .vt-rule-add { gap: 5px; margin-top: 3px; }
-.vt-test-inspector-body .vt-rule-add button,
-.vt-test-inspector-body .vt-test-criterion > button.vt-rule-done { color: var(--vt-test-accent); font-size: .91em; }
-/* The summary and controls use identical tracks. Keep the Done slot even when reading. */
+.vt-test-inspector-body .vt-rule-add button { color: var(--vt-test-accent); font-size: 13px; min-height: 28px; }
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-done {
+  height: 28px; min-height: 28px; padding: 0 8px; border-radius: 4px;
+  font-size: 12.5px; font-weight: 500; color: var(--vt-test-accent);
+  background: var(--vt-test-selection);
+  border: 1px solid color-mix(in srgb, var(--vt-test-accent) 28%, transparent);
+}
+/* The summary and controls use identical tracks, font size, and height so switching never jumps. */
 .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read,
 .vt-test-inspector-body .vt-test-criterion-fields {
-  display: grid; grid-template-columns: minmax(0,1.45fr) 5.6em 5em minmax(0,1fr); align-items: center;
-  min-height: 30px; gap: 5px; min-width: 0; text-align: left; border: 0; padding: 0;
-  color: var(--vt-test-text); font-variant-numeric: tabular-nums;
+  display: grid; grid-template-columns: minmax(0,1.45fr) 5.8em 5.2em minmax(0,1fr); align-items: center;
+  min-height: 28px; gap: 6px; min-width: 0; text-align: left; border: 0; padding: 0;
+  color: var(--vt-test-text); font-size: 13.5px; font-variant-numeric: tabular-nums;
 }
 .vt-test-inspector-body .vt-test-criterion-fields :is(input,select),
 .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > * {
-  height: 30px; min-width: 0; box-sizing: border-box; padding-inline: 6px;
+  height: 28px; min-height: 28px; min-width: 0; box-sizing: border-box; padding-block: 0; padding-inline: 7px;
+  font-size: 13.5px;
 }
+.vt-test-inspector-body .vt-test-criterion-fields :is(input,select) {
+  border: 1px solid var(--vt-test-line); border-radius: 4px; background: var(--vt-test-bg);
+}
+.vt-test-inspector-body .vt-test-criterion-fields :is(input,select):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--vt-test-accent) 65%, transparent); outline-offset: -1px;
+}
+.vt-test-inspector-body .vt-test-criterion-fields .vt-criterion-source input { font-weight: 500; }
+.vt-test-inspector-body .vt-test-criterion-fields select { font-size: 13px; }
 .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > * {
-  line-height: 30px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  line-height: 28px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
 }
-.vt-rule-read .vt-rule-name { font-weight: 550; }
-.vt-rule-read .vt-rule-op { color: var(--vt-test-accent); font-weight: 600; }
-.vt-rule-read small { color: var(--vt-test-muted); font-size: .92em; }
+.vt-rule-read .vt-rule-name { font-weight: 500; }
+.vt-rule-read .vt-rule-op { color: var(--vt-test-accent); font-weight: 500; }
+.vt-rule-read small { color: var(--vt-test-muted); font-size: 13px; }
 .vt-rule-read .vt-rule-source { margin-left: 5px; font-weight: 400; }
 .vt-rule-read .vt-rule-expression { font-family: var(--vt-test-code); }
 .vt-test-inspector-body .vt-test-criterion[data-kind=FORMULA] > button.vt-rule-read {
