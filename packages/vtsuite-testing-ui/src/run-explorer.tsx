@@ -238,7 +238,6 @@ export function RunExplorer({
         <h2 className="vt-run-group-heading" id={queueHeading}>
           <span aria-hidden="true" className="vt-run-folder-icon">{FolderIcon}</span>
           <span>待执行队列</span>
-          <small className="vt-run-count">{queue.length}</small>
           <span className="vt-run-heading-actions">
             {queue.length > 0 && (
               <button type="button" className="vt-run-head-btn" disabled={busy || autoRunning}
@@ -247,6 +246,7 @@ export function RunExplorer({
             <button type="button" className="vt-run-head-icon" title="刷新测试序列" aria-label="刷新测试序列"
               onClick={() => { setError(''); onRefresh(); }}>↻</button>
           </span>
+          <small className="vt-run-count">{queue.length}</small>
         </h2>
         <div className="vt-run-explorer-search">
           <input aria-label="搜索待执行队列" placeholder="搜索待执行队列" title="多个关键词用空格分隔" value={query} onChange={event => setQuery(event.target.value)}/>

@@ -474,6 +474,9 @@
 .vt-run-heading-actions {
   margin-left: auto; display: inline-flex; align-items: center; gap: 3px;
 }
+.vt-run-heading-actions + .vt-run-count {
+  margin-left: 6px; min-width: 14px; text-align: right;
+}
 .vt-run-head-btn, .vt-run-head-icon {
   min-height: 22px; height: 22px; padding: 0 5px; border: 0; border-radius: 4px;
   background: transparent; color: var(--vt-test-muted); font: inherit; font-size: 12px; cursor: pointer;

@@ -9,7 +9,7 @@ import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
-import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, MonitorRulePickerDialog, REQ_LABELS, StageMonitoring, type PickedMonitorRule } from './companion-monitoring.js';
+import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, MonitorRulePickerDialog, REQ_LABELS, type PickedMonitorRule } from './companion-monitoring.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
@@ -434,29 +434,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
     ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
   } });
-  const updateGuards = (records: Json[]) => patch({ monitoring_snapshot: { ...snapshot, step_scoped_guards: records } });
-  const stepIndexes = new Map(steps.map((step, index) => [step.step_id, index]));
-  const stagesByStep = new Map<string, typeof monitoring.stages>();
-  const unplacedStages: typeof monitoring.stages = [];
-  const selectedStageRules = new Set<string>();
-  for (const stage of monitoring.stages) {
-    const first = stepIndexes.get(stage.start);
-    const last = stepIndexes.get(stage.end);
-    if (first === undefined || last === undefined || first > last) {
-      unplacedStages.push(stage);
-      continue;
-    }
-    const stages = stagesByStep.get(stage.start) ?? [];
-    stages.push(stage);
-    stagesByStep.set(stage.start, stages);
-    if (first <= selectedIndex && selectedIndex <= last) {
-      stage.guards.forEach(guard => selectedStageRules.add(guard.ruleId));
-    }
-  }
-  const nextStageRule = monitoring.rules.find(rule => rule.enabled && !selectedStageRules.has(rule.id));
-  const stageEditor = (stage: (typeof monitoring.stages)[number]) => <StageMonitoring
-    key={stage.guards[0].index} stage={stage} steps={steps} monitoring={monitoring} onChange={updateGuards}
-    browse={browse} onReportChange={updateReport}/>;
   return <section ref={editor} className="vt-test-stage" aria-label="细则编制" aria-busy={busy}>
     <div className="vt-test-author-bar" role="group" aria-label="细则工具栏">
       <div className="vt-test-author-name">
@@ -475,8 +452,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
-        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '配置过程判读或引用判读规则包'}
-          onClick={() => setShowMonitor(!showMonitor)}>过程判读{unplacedStages.length > 0 ? ' !' : monitoring.profileValue ? ' ✓' : ''}</button>
+        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '引用过程判读规则'}
+          onClick={() => setShowMonitor(!showMonitor)}>过程判读{monitoring.rules.length > 0 ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
@@ -577,7 +554,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                   setStepDropPos(undefined);
                   reorder(from, Math.max(0, Math.min(targetIdx, steps.length - 1)));
                 }}>
-                {stagesByStep.get(step.step_id)?.map(stageEditor)}
                 <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
                 aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
                 onContextMenu={event => {
@@ -662,15 +638,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       {showMonitor ? (
         <fieldset className="vt-test-step-config" disabled={busy || adding}>
           <ResourceFocus.Provider value={spec.model_id}>
-          <GlobalMonitoring unplaced={unplacedStages.length} busy={busy} monitoring={monitoring}
+          <GlobalMonitoring unplaced={0} busy={busy} monitoring={monitoring}
             warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
             open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
             onOpenPicker={() => setRulePickerOpen(true)}
             onRemoveRule={removeReferencedRule}
             updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
-            onClose={() => setShowMonitor(false)}>
-            {unplacedStages.map(stageEditor)}
-          </GlobalMonitoring>
+            onClose={() => setShowMonitor(false)}/>
           </ResourceFocus.Provider>
         </fieldset>
       ) : selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
