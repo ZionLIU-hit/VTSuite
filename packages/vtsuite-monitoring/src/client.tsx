@@ -83,7 +83,27 @@ function mount(ctx:Context){
   const background=setInterval(()=>{if(library.isPanelOwner(PANEL))void completions.checkBackground(c);},3000);w.monitoring={add:definitions=>{c.compose(definitions,'遥测显示');ctx.layout.selectPanel(PANEL);}};
   const unload=(event:BeforeUnloadEvent)=>{if(guard()){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',unload);
   return()=>{clearInterval(timer);clearInterval(background);off();unregister();style.remove();delete w.monitoring;window.removeEventListener('beforeunload',unload);};});
- function Explorer(){const s=useSyncExternalStore(c.subscribe,c.getSnapshot);return <div className="vtsm-shell vtsm-explorer"><nav className="vtsm-sidebar"><strong>活动判读</strong>{s.profiles.filter(p=>p.runtime?.state!=='STOPPED').map(p=><button key={p.profile_id} onClick={()=>c.select(p.profile_id)}>{p.name} · {p.profile_id===s.selected?s.runtime.state:p.runtime.state}</button>)}<strong>判读准则库</strong>{s.profiles.map(p=><button className={s.selected===p.profile_id?'selected':''} key={p.profile_id} onClick={()=>c.select(p.profile_id)} onDoubleClick={()=>c.open(p)}>{p.name}</button>)}<strong>判读模板</strong><button onClick={()=>c.patch({view:'templates'})}>模板管理</button><button onClick={()=>c.patch({dialog:{kind:'template-folder',action:'add',name:''}})}>新建模板文件夹…</button>{s.templates.map(t=><button key={t.templateId} onClick={()=>c.patch({view:'templates',dialog:{kind:'template-detail',template:t}})}>{t.folder?t.folder+' / ':''}{t.name}</button>)}</nav></div>;}
+ function Explorer(){
+   const s=useSyncExternalStore(c.subscribe,c.getSnapshot);
+   const liveProfiles=s.profiles.filter(p=>p.runtime?.state!=='STOPPED');
+   return <div className="vtsm-shell vtsm-explorer"><nav className="vtsm-sidebar" aria-label="判读资源管理器">
+     <section className="vtsm-nav-group">
+       <div className="vtsm-nav-head"><strong>活动判读</strong><small>{liveProfiles.length}</small></div>
+       {liveProfiles.length ? liveProfiles.map(p=><button type="button" className={'vtsm-nav-item'+(s.selected===p.profile_id?' selected':'')} key={p.profile_id} onClick={()=>c.select(p.profile_id)}><span>{p.name}</span><small>{p.profile_id===s.selected?s.runtime.state:p.runtime.state}</small></button>)
+         : <p className="vtsm-nav-empty">当前无运行中的判读</p>}
+     </section>
+     <section className="vtsm-nav-group">
+       <div className="vtsm-nav-head"><strong>判读准则库</strong><span className="vtsm-nav-tools"><small>{s.profiles.length}</small><button type="button" className="vtsm-nav-icon" title="新建判读准则" aria-label="新建判读准则" disabled={!s.modelId} onClick={()=>c.open()}>＋</button></span></div>
+       {s.profiles.length ? s.profiles.map(p=><button type="button" className={'vtsm-nav-item'+(s.selected===p.profile_id?' selected':'')} key={p.profile_id} onClick={()=>c.select(p.profile_id)} onDoubleClick={()=>c.open(p)}><span>{p.name}</span></button>)
+         : <p className="vtsm-nav-empty">暂无判读准则</p>}
+     </section>
+     <section className="vtsm-nav-group">
+       <div className="vtsm-nav-head"><strong>判读模板</strong><span className="vtsm-nav-tools"><button type="button" className="vtsm-nav-icon" title="新建模板文件夹" aria-label="新建模板文件夹" onClick={()=>c.patch({dialog:{kind:'template-folder',action:'add',name:''}})}>📁</button><button type="button" className="vtsm-nav-icon" title="管理模板" aria-label="管理模板" onClick={()=>c.patch({view:'templates'})}>⚙</button></span></div>
+       {s.templates.length ? s.templates.map(t=><button type="button" className="vtsm-nav-item" key={t.templateId} onClick={()=>c.patch({view:'templates',dialog:{kind:'template-detail',template:t}})}><span>{t.folder?t.folder+' / ':''}{t.name}</span></button>)
+         : <p className="vtsm-nav-empty">暂无判读模板</p>}
+     </section>
+   </nav></div>;
+ }
  function Workspace(){const s=useSyncExternalStore(c.subscribe,c.getSnapshot),shared=useSyncExternalStore(library.subscribe,library.getSnapshot),profile=s.profiles.find(p=>p.profile_id===s.selected),model=shared.models.find(m=>m.id===s.modelId);const [ruleId,setRuleId]=useState(''),[selectedEvent,setSelectedEvent]=useState<Json>(),[sound,setSound]=useState(()=>localStorage.getItem('vtsuite-monitor-alarm-sound')==='true');const audio=useRef<AudioContext>(),seen=useRef(new Set<string>()),soundScope=useRef('');
   useEffect(()=>{const key=s.modelId+':'+s.selected;if(soundScope.current!==key){soundScope.current=key;seen.current=new Set(s.events.map(e=>e.event_id));return;}const fresh=s.events.filter(e=>!seen.current.has(e.event_id));for(const e of s.events)seen.current.add(e.event_id);if(sound&&audio.current&&fresh.some(e=>e.event_class==='ALARM'&&['ALARM_STARTED','ALARM_OCCURRED','COUNTER_INCREASED'].includes(e.kind))){const osc=audio.current.createOscillator(),gain=audio.current.createGain();osc.connect(gain);gain.connect(audio.current.destination);osc.frequency.value=880;gain.gain.value=.08;osc.start();osc.stop(audio.current.currentTime+.22);}},[s.events,sound,s.selected,s.modelId]);
   useEffect(()=>()=>{void audio.current?.close();},[]);

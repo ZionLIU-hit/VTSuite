@@ -1169,9 +1169,6 @@ function mount(root: Context) {
     };
     return <div className={'vh-shell' + (conditionsCollapsed ? ' conditions-collapsed' : '')}>
       <div className="vh-workspace">
-        <WorkbenchHeader kind="history" model={model?.name || '独立工作区'}>
-          <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
-        </WorkbenchHeader>
       <div className="vh-layout" ref={layoutRef}>
         <aside className="vh-conditions" style={{ flexBasis: conditionsCollapsed ? 22 : conditionsWidth }}>
           <div className="vh-conditions-head"><Mark/><h2>查询条件</h2><button className="vh-btn small" aria-label={conditionsCollapsed ? '展开查询条件' : '折叠查询条件'} onClick={() => setConditionsCollapsed(value => !value)}>{conditionsCollapsed ? '›' : '‹'}</button></div>
@@ -1272,6 +1269,9 @@ function mount(root: Context) {
             if (event.key === 'ArrowRight') setConditionsWidth(width => Math.min(520, width + 16));
           }}/>
         <main className="vh-results" ref={resultsRef}>
+          <WorkbenchHeader kind="history" model={model?.name || '独立工作区'}>
+            <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
+          </WorkbenchHeader>
           <div className="vh-result-panes" ref={panesRef}>
             {(leftTabs.length > 0 || !rightTabs.length) && renderPane('left', leftTabs)}
             {leftTabs.length > 0 && rightTabs.length > 0 && <div className="vh-result-splitter" role="separator" tabIndex={0}
