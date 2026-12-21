@@ -444,7 +444,7 @@ static QVector<LatestStreamBoundary> readRawBoundaryEventsProfiled(const QJsonAr
         QElapsedTimer sourceTimer;sourceTimer.start();const qint64 sourcePacketsBefore=indexedPackets;
         QElapsedTimer open;open.start();Connection database(record,true);++phase.connectionCount;phase.connectionNs+=open.nsecsElapsed();
         QElapsedTimer timer;timer.start();QElapsedTimer step;step.start();auto schema=sql(database.db,"PRAGMA user_version");++statements;phase.execNs+=step.nsecsElapsed();step.restart();
-        if(!schema.next()||(schema.value(0).toInt()!=1&&schema.value(0).toInt()!=3))fail(QStringLiteral("回放记录schema不受支持；原文件未修改。"));
+        if(!schema.next()||(schema.value(0).toInt()!=1&&schema.value(0).toInt()!=3&&schema.value(0).toInt()!=4))fail(QStringLiteral("回放记录schema不受支持；原文件未修改。"));
         const int schemaVersion=schema.value(0).toInt();schema.finish();phase.consumeNs+=step.nsecsElapsed();
         if(frozen.contains("record_schema")&&schemaVersion!=frozen.value("record_schema").toInt())fail(QStringLiteral("固定回放记录schema已变化。"));
         step.restart();auto identity=sql(database.db,"SELECT id FROM session");++statements;phase.execNs+=step.nsecsElapsed();step.restart();
@@ -621,7 +621,7 @@ QVector<LatestStreamBoundary> readRawWindowBoundaryEvents(const QJsonArray& froz
         const qint64 upper=frozen.value("upper_sequence").toString().toLongLong();
         QElapsedTimer step;step.start();Connection database(record,true);++phase.connectionCount;phase.connectionNs+=step.nsecsElapsed();
         step.restart();auto schema=sql(database.db,"PRAGMA user_version");phase.execNs+=step.nsecsElapsed();
-        if(!schema.next()||(schema.value(0).toInt()!=1&&schema.value(0).toInt()!=3))fail(QStringLiteral("回放记录schema不受支持；原文件未修改。"));
+        if(!schema.next()||(schema.value(0).toInt()!=1&&schema.value(0).toInt()!=3&&schema.value(0).toInt()!=4))fail(QStringLiteral("回放记录schema不受支持；原文件未修改。"));
         if(frozen.contains("record_schema")&&schema.value(0).toInt()!=frozen.value("record_schema").toInt())fail(QStringLiteral("固定回放记录schema已变化。"));schema.finish();
         step.restart();auto identity=sql(database.db,"SELECT id FROM session");phase.execNs+=step.nsecsElapsed();
         if(!identity.next()||identity.value(0).toString()!=session)fail(QStringLiteral("固定回放记录会话已变化。"));identity.finish();

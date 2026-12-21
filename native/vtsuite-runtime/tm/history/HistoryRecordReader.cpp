@@ -1,4 +1,5 @@
 #include "HistoryRecordReader.h"
+#include "RawPacketCodec.h"
 
 #include <algorithm>
 #include <limits>
@@ -6,11 +7,21 @@
 using namespace HistorySql;
 
 namespace {
-RawHistoryPacket packet(const QSqlQuery& query)
+QString packetSelect(int schema)
 {
+    return QStringLiteral("SELECT seq,receive_ns,monotonic_ns,source,channel,raw")
+        + (schema == 4 ? QStringLiteral(",raw_length") : QString{})
+        + QStringLiteral(" FROM packet ");
+}
+
+RawHistoryPacket packet(const QSqlQuery& query, int schema)
+{
+    const auto stored = query.value(5).toByteArray();
+    const auto raw = schema == 4
+        ? RawPacketCodec::decode(stored, query.value(6).toLongLong(), schema) : stored;
     return {query.value(0).toLongLong(), query.value(1).toLongLong(),
             query.value(2).toLongLong(), query.value(3).toString(),
-            query.value(4).toString(), query.value(5).toByteArray()};
+            query.value(4).toString(), raw};
 }
 }
 
@@ -20,7 +31,7 @@ HistoryRecordReader::HistoryRecordReader(const QString& path, const QString& rol
     auto version = sql(connection_.db, QStringLiteral("PRAGMA user_version"));
     if (version.next()) schemaVersion_ = version.value(0).toInt();
     else if (version.lastError().isValid()) fail(version.lastError(), version, "step");
-    if (schemaVersion_ != 1 && schemaVersion_ != 3) {
+    if (schemaVersion_ != 1 && schemaVersion_ != 3 && schemaVersion_ != 4) {
         fail(QStringLiteral("该历史数据库结构版本 %1 暂不支持；原文件未修改。")
                  .arg(schemaVersion_));
     }
@@ -89,8 +100,7 @@ QVector<RawHistoryPacket> HistoryRecordReader::readBatch(
     qint64 afterSequence, qint64 upperSequence, int limit)
 {
     QSqlQuery query(connection_.db);
-    if (!query.prepare(QStringLiteral(
-        "SELECT seq,receive_ns,monotonic_ns,source,channel,raw FROM packet "
+    if (!query.prepare(packetSelect(schemaVersion_) + QStringLiteral(
         "WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?")))
         fail(query.lastError(), query, "prepare");
     query.addBindValue(afterSequence);
@@ -100,7 +110,7 @@ QVector<RawHistoryPacket> HistoryRecordReader::readBatch(
     QVector<RawHistoryPacket> packets;
     qint64 previous = afterSequence;
     while (query.next()) {
-        auto current = packet(query);
+        auto current = packet(query,schemaVersion_);
         if (current.sequence <= previous || current.sequence > upperSequence)
             fail(QStringLiteral("历史报文游标未正确推进：前序 %1，当前 %2，上界 %3。")
                      .arg(previous).arg(current.sequence).arg(upperSequence));
@@ -172,8 +182,7 @@ QVector<RawHistoryPacket> HistoryRecordReader::readReceiveDescending(qint64 from
     if(fromNs>toNs||firstSequence<1||upperSequence<firstSequence)
         return packets;
     QSqlQuery query(connection_.db);query.setForwardOnly(true);
-    QString statement=QStringLiteral(
-        "SELECT seq,receive_ns,monotonic_ns,source,channel,raw FROM packet "
+    QString statement=packetSelect(schemaVersion_)+QStringLiteral(
         "WHERE receive_ns>=? AND receive_ns<=? AND seq>=? AND seq<=? AND source=? AND channel=?");
     if(hasCursor)statement+=QStringLiteral(" AND (receive_ns,seq)<(?,?)");
     statement+=QStringLiteral(" ORDER BY receive_ns DESC,seq DESC LIMIT ?");
@@ -187,7 +196,7 @@ QVector<RawHistoryPacket> HistoryRecordReader::readReceiveDescending(qint64 from
     query.addBindValue(qMax(1,limit));exec(query);
     qint64 previousTime=std::numeric_limits<qint64>::max(),previousSequence=std::numeric_limits<qint64>::max();
     while(query.next()) {
-        auto current=packet(query);
+        auto current=packet(query,schemaVersion_);
         if(current.sequence<firstSequence||current.sequence>upperSequence
             ||current.receiveNs<fromNs||current.receiveNs>toNs
             ||current.receiveNs>previousTime
@@ -204,8 +213,7 @@ QVector<RawHistoryPacket> HistoryRecordReader::readReceiveDescending(qint64 from
 RawHistoryPacket HistoryRecordReader::rawPacket(qint64 sequence)
 {
     QSqlQuery query(connection_.db);
-    if (!query.prepare(QStringLiteral(
-        "SELECT seq,receive_ns,monotonic_ns,source,channel,raw FROM packet WHERE seq=?")))
+    if (!query.prepare(packetSelect(schemaVersion_) + QStringLiteral("WHERE seq=?")))
         fail(query.lastError(), query, "prepare");
     query.addBindValue(sequence);
     exec(query);
@@ -213,7 +221,7 @@ RawHistoryPacket HistoryRecordReader::rawPacket(qint64 sequence)
         if (query.lastError().isValid()) fail(query.lastError(), query, "step");
         fail(QStringLiteral("原始会话或报文不可用。"));
     }
-    return packet(query);
+    return packet(query,schemaVersion_);
 }
 
 QVector<RawHistoryPacket> HistoryRecordReader::readQueryBatch(qint64 afterSequence,qint64 upperSequence)
@@ -221,15 +229,14 @@ QVector<RawHistoryPacket> HistoryRecordReader::readQueryBatch(qint64 afterSequen
     if(!queryBatch_) {
         queryBatch_=std::make_unique<QSqlQuery>(connection_.db);
         queryBatch_->setForwardOnly(true);
-        if(!queryBatch_->prepare(QStringLiteral(
-            "SELECT seq,receive_ns,monotonic_ns,source,channel,raw FROM packet "
+        if(!queryBatch_->prepare(packetSelect(schemaVersion_) + QStringLiteral(
             "WHERE seq>? AND seq<=? ORDER BY seq LIMIT 4096")))fail(queryBatch_->lastError().text());
     }
     auto& query=*queryBatch_;query.bindValue(0,afterSequence);query.bindValue(1,upperSequence);exec(query);
     QVector<RawHistoryPacket> packets;packets.reserve(1024);
     qint64 previous=afterSequence,bytes=0;
     while(query.next()) {
-        auto current=packet(query);
+        auto current=packet(query,schemaVersion_);
         if(current.sequence<=previous||current.sequence>upperSequence)
             fail(QStringLiteral("历史报文游标未正确推进：前序 %1，当前 %2，上界 %3。")
                 .arg(previous).arg(current.sequence).arg(upperSequence));

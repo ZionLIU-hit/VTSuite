@@ -7,6 +7,7 @@
 #include "history/HistoryStore.h"
 #include "history/simple/Observation.h"
 #include "history/simple/CompactObservationData.h"
+#include "history/simple/CompactObservationCodec.h"
 #include "history/simple/ObservationRecorder.h"
 #include "history/simple/SimpleHistory.h"
 
@@ -425,6 +426,46 @@ private slots:
         QCOMPARE(q.value(1).toInt(),5);
     }
 
+    void compactStridesRoundTripAndNumericVisit()
+    {
+        QVector<Observation> rows;
+        for (int i=0;i<512;++i) {
+            Observation row;
+            row.variable=7; row.domain=2; row.sequence=1+32*i;
+            // Regular intervals, a repeated timestamp and a clock reversal.
+            row.timeNs=9000000000000LL+1000000LL*(i<200 ? i : i-3);
+            row.receiveNs=row.timeNs+(i%11==0 ? 7 : 0);
+            if (i%13==0) row.productionNs=row.timeNs-123;
+            row.logical=i%17==0 ? 2 : 1; row.ordinal=i%5;
+            row.raw=Value::unsignedInteger(quint64(i)*0x100000001ULL);
+            row.engineering=i%7 ? row.raw : Value::real(i*0.125);
+            row.quality=i%19 ? DataQuality::Valid : DataQuality::ParseError;
+            row.applicability=TelemetryApplicability::Applicable;
+            rows.append(row);
+        }
+        const auto input=std::span(rows.constData(),size_t(rows.size()));
+        for (bool compressed : {false,true}) {
+            const auto encoded=CompactObservationCodec::encode(input,compressed);
+            QVERIFY(encoded.startsWith('C') || encoded.startsWith('Z'));
+            const auto decoded=CompactObservationCodec::decode(encoded);
+            QCOMPARE(decoded.size(),rows.size());
+            for (int i=0;i<rows.size();++i) QVERIFY(decoded[i]==rows[i]);
+            std::atomic_bool cancel{false};
+            int pos=0;
+            CompactObservationCodec::NumericBlockIdentity identity;
+            const auto result=CompactObservationCodec::visitNumeric(encoded,cancel,[&](const auto& v) {
+                const auto& row=rows[pos++];
+                return v.timeNs==row.timeNs && v.sequence==row.sequence &&
+                    v.logical==row.logical && v.ordinal==row.ordinal &&
+                    v.rawBits==row.raw.bits && v.engineeringBits==row.engineering.bits &&
+                    v.quality==row.quality;
+            },&identity);
+            QCOMPARE(result,CompactObservationCodec::NumericVisitResult::Complete);
+            QCOMPARE(pos,rows.size());
+            QCOMPARE(identity.variable,qint64(7));
+            QCOMPARE(identity.domain,qint64(2));
+        }
+    }
     void compactSmallAppendsKeepExactSamplesAndFrozenReads()
     {
         QTemporaryDir temp;

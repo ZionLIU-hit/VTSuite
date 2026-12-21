@@ -15,12 +15,19 @@ const execute = promisify(execFile);
 const runtimeFile = path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe');
 async function savedRecording(filename: string): Promise<{ packets: string[]; samples: number }> {
   const python = path.join(path.dirname(runtimeFile), 'python', 'python.exe');
-  const inspect = `import json, sqlite3, sys
+  const inspect = `import json, sqlite3, sys, zlib
 from pathlib import Path
 raw = Path(sys.argv[1])
 observations = raw.parent / ".observations-v2" / raw.name
 with sqlite3.connect(raw.as_uri() + "?mode=ro", uri=True) as packets:
-    payloads = [row[0].hex() for row in packets.execute("SELECT raw FROM packet ORDER BY seq")]
+    assert packets.execute("PRAGMA user_version").fetchone() == (4,)
+    payloads = []
+    for data, length in packets.execute("SELECT raw, raw_length FROM packet ORDER BY seq"):
+        if len(data) < length:
+            assert int.from_bytes(data[:4], "big") == length
+            data = zlib.decompress(data[4:])
+        assert len(data) == length
+        payloads.append(data.hex())
     assert packets.execute("SELECT state,rejected FROM session").fetchone() == ("CLOSED", 0)
 parts = observations.with_name(observations.name + ".parts")
 archive = parts / "archive.sqlite"

@@ -28,7 +28,7 @@ void writeVerified(QSqlDatabase& db,QVector<Observation>& rows,const QSet<qint64
 {
     if (rows.isEmpty()) return;
     const auto blocks=CompactObservationData::packLimited(
-        std::span(rows.constData(),size_t(rows.size())),states,64);
+        std::span(rows.constData(),size_t(rows.size())),states,512);
     qint64 previousId=0;
     {
         auto high=HistorySql::sql(db,QStringLiteral("SELECT block_id FROM compact_block ORDER BY block_id DESC LIMIT 1"));

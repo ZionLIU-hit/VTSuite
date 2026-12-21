@@ -140,7 +140,7 @@ QByteArray encode(std::span<const Observation> rows, bool compress)
         if (data.size() > maxPayloadBytes) Reader::fail();
     }
     if (compress && data.size() >= 128) {
-        auto packed = qCompress(data, 1);
+        auto packed = qCompress(data, 6);
         if (!packed.isEmpty() && packed.size() < data.size()) {
             packed.prepend('Z');
             return packed;

@@ -7,8 +7,11 @@
 #include "core/TelemetryStore.h"
 #include "history/simple/SimpleHistory.h"
 #include "history/HistoryStore.h"
+#include "history/RawPacketCodec.h"
+#include "history/HistoryRecordReader.h"
 #include <QSysInfo>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QtTest>
 #include <QTemporaryDir>
@@ -302,6 +305,74 @@ private slots:
       QCOMPARE(query.value(2).toByteArray(), QByteArray::fromHex("FFFFFFFFFFFFFFFF"));
     }
     QSqlDatabase::removeDatabase(connection);
+  }
+  void readOriginalBytesAcrossSchemas_data() {
+    QTest::addColumn<int>("schema");
+    QTest::newRow("schema 1") << 1;
+    QTest::newRow("schema 3") << 3;
+    QTest::newRow("schema 4 compressed") << 4;
+  }
+  void readOriginalBytesAcrossSchemas() {
+    QFETCH(int, schema);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("legacy.sqlite");
+    const QString connectionName = dir.path();
+    const QByteArray raw(1024, char(0xA5));
+    {
+      auto db = QSqlDatabase::addDatabase("QSQLITE", connectionName);
+      db.setDatabaseName(path);
+      QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+      QSqlQuery query(db);
+      QVERIFY(query.exec(QString("PRAGMA user_version=%1").arg(schema)));
+      const bool compressed = schema == 4;
+      QVERIFY(query.exec(QStringLiteral("CREATE TABLE packet(seq INTEGER PRIMARY KEY,receive_ns INTEGER,"
+                         "monotonic_ns INTEGER,source TEXT,channel TEXT,raw BLOB%1)")
+                         .arg(compressed ? ",raw_length INTEGER" : "")));
+      QVERIFY(query.prepare(QStringLiteral("INSERT INTO packet VALUES(1,100,90,'device','main',?%1)")
+                            .arg(compressed ? ",?" : "")));
+      query.addBindValue(compressed ? RawPacketCodec::encode(raw) : raw);
+      if (compressed) query.addBindValue(raw.size());
+      QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
+      db.close();
+    }
+    QSqlDatabase::removeDatabase(connectionName);
+    HistoryRecordReader reader(path);
+    QCOMPARE(reader.schemaVersion(), schema);
+    QCOMPARE(reader.rawPacket(1).raw, raw);
+    const auto batch = reader.readBatch(0, 1);
+    QCOMPARE(batch.size(), 1);
+    QCOMPARE(batch.first().raw, raw);
+    const auto descending = reader.readReceiveDescending(0, 200, 1, 1, "device", "main");
+    QCOMPARE(descending.size(), 1);
+    QCOMPARE(descending.first().raw, raw);
+    const auto queryBatch = reader.readQueryBatch(0, 1);
+    QCOMPARE(queryBatch.size(), 1);
+    QCOMPARE(queryBatch.first().raw, raw);
+  }
+  void rawPacketCodecPreservesBytesAndRejectsInvalidLengths() {
+    const QByteArray repeated(1024, char(0x83));
+    const auto stored = RawPacketCodec::encode(repeated);
+    QVERIFY(stored.size() < repeated.size());
+    QCOMPARE(RawPacketCodec::decode(stored, repeated.size(), 4), repeated);
+    // Old schemas must never interpret arbitrary bytes as a compressed packet.
+    QVERIFY_EXCEPTION_THROWN(RawPacketCodec::decode(stored, repeated.size(), 3), std::runtime_error);
+    QVERIFY_EXCEPTION_THROWN(RawPacketCodec::decode(stored, repeated.size() + 1, 4), std::runtime_error);
+    QByteArray corrupt = stored;
+    corrupt[corrupt.size() - 1] = char(corrupt.at(corrupt.size() - 1) ^ 0xff);
+    QVERIFY_EXCEPTION_THROWN(RawPacketCodec::decode(corrupt, repeated.size(), 4), std::runtime_error);
+    const auto small = QByteArray::fromHex("01020304");
+    QCOMPARE(RawPacketCodec::encode(small), small);
+    QCOMPARE(RawPacketCodec::decode(small, small.size(), 4), small);
+    QByteArray entropy(1024, '\0');
+    quint32 state = 0x31415926;
+    for (auto& byte : entropy) {
+      state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+      byte = char(state & 255);
+    }
+    QCOMPARE(RawPacketCodec::encode(entropy), entropy);
+    QCOMPARE(RawPacketCodec::decode(entropy, entropy.size(), 4), entropy);
+    QCOMPARE(RawPacketCodec::decode(stored, stored.size(), 3), stored);
   }
   void telemetryValuesReturnOnlyChangedValuesWhenSequencesMatch() {
     QTemporaryDir dir(QDir::currentPath()+"/tm-values-delta-XXXXXX");QVERIFY(dir.isValid());

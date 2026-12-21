@@ -1,5 +1,6 @@
 #include "HistoryStore.h"
 #include "HistorySql.h"
+#include "RawPacketCodec.h"
 #include "RecordingWriterPriority.h"
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -162,7 +163,7 @@ TelemetryRecordToken HistoryStore::appendWithToken(const QByteArray& bytes,const
 }
 QJsonObject HistoryStore::status() const {
     QMutexLocker lock(&mutex_);
-    return {{"schema_version",3},{"state",state_},{"error",error_},
+    return {{"schema_version",4},{"state",state_},{"error",error_},
         {"last_failure",lastFailure_},{"session_id",session_},
         {"accepted",QString::number(accepted_)},{"committed",QString::number(committed_)},
         {"rejected",QString::number(rejected_)},{"pending",QString::number(pendingCount_)},
@@ -216,6 +217,9 @@ void HistoryStore::run(QString root, bool separateObservations, Origin origin) {
         const int number = parts.value(0).toInt()*1000000 + parts.value(1).toInt()*1000 + parts.value(2).toInt();
         if (number < 3051003 && number != 3044006 && number != 3050007)
             fail(QStringLiteral("SQLite 版本不满足 WAL 修复要求：") + versionText);
+        // A 4 KiB leaf fits only three incompressible 1 KiB packets plus metadata.
+        // Choose the page size while this new file is still empty, before WAL.
+        sql(c.db, QStringLiteral("PRAGMA page_size=16384"));
         auto wal = sql(c.db, QStringLiteral("PRAGMA journal_mode=WAL")); wal.next();
         const auto mode = wal.value(0).toString(); wal.finish();
         if (mode != QStringLiteral("wal")) fail(QStringLiteral("无法启用 WAL。"));
@@ -228,15 +232,15 @@ void HistoryStore::run(QString root, bool separateObservations, Origin origin) {
         while (opt.next()) options.append(opt.value(0).toString()); opt.finish();
         sql(c.db, QStringLiteral("CREATE TABLE session(id TEXT PRIMARY KEY, state TEXT, started_ns INTEGER, ended_ns INTEGER, rejected INTEGER DEFAULT 0, error TEXT, build TEXT, automatic INTEGER NOT NULL DEFAULT 0)"));
         sql(c.db, QStringLiteral("CREATE TABLE packet(seq INTEGER PRIMARY KEY, receive_ns INTEGER NOT NULL, monotonic_ns INTEGER NOT NULL, source TEXT NOT NULL, channel TEXT NOT NULL, raw BLOB NOT NULL, raw_length INTEGER NOT NULL)"));
-        sql(c.db, QStringLiteral("CREATE INDEX packet_time ON packet(receive_ns,seq)"));
-        sql(c.db, QStringLiteral("CREATE INDEX packet_source_time ON packet(source,receive_ns,seq)"));
+        // seq is the INTEGER PRIMARY KEY (rowid) and is already the
+        // tie-breaker in this index for packets with the same timestamp.
+        sql(c.db, QStringLiteral("CREATE INDEX packet_time ON packet(receive_ns)"));
         sql(c.db, QStringLiteral("CREATE TABLE record_boundary(seq INTEGER PRIMARY KEY,source TEXT NOT NULL,channel TEXT NOT NULL,epoch TEXT NOT NULL)"));
         if (separateObservations) {
-            // The raw schema stays readable by version 3 readers. This marker
-            // distinguishes a missing sidecar from an old raw-only recording.
+            // Distinguish a missing sidecar from an old raw-only recording.
             sql(c.db, QStringLiteral("CREATE TABLE observation_sidecar_v2(marker INTEGER PRIMARY KEY)"));
         }
-        sql(c.db, QStringLiteral("PRAGMA user_version=3"));
+        sql(c.db, QStringLiteral("PRAGMA user_version=4"));
         QSqlQuery session(c.db); session.prepare(QStringLiteral("INSERT INTO session(id,state,started_ns,build,automatic) VALUES(?,'RECORDING',?,?,?)"));
         session.addBindValue(session_); session.addBindValue(QDateTime::currentMSecsSinceEpoch()*1000000LL);
         session.addBindValue(QStringLiteral("VTSuite/") + QStringLiteral(VTSUITE_RUNTIME_VERSION));
@@ -293,7 +297,8 @@ void HistoryStore::run(QString root, bool separateObservations, Origin origin) {
                         for (const auto& packet : batch) {
                             insert.bindValue(0,packet.sequence); insert.bindValue(1,packet.receiveNs); insert.bindValue(2,packet.monotonicNs);
                             insert.bindValue(3,packet.source); insert.bindValue(4,packet.channel);
-                            insert.bindValue(5,packet.bytes.isNull() ? QByteArray("") : packet.bytes); insert.bindValue(6,packet.bytes.size());
+                            const auto stored=RawPacketCodec::encode(packet.bytes);
+                            insert.bindValue(5,stored.isNull() ? QByteArray("") : stored); insert.bindValue(6,packet.bytes.size());
                             exec(insert);
                             if(!packet.epoch.isEmpty()) {
                                 const QString key=packet.source+QChar(0x1f)+packet.channel;

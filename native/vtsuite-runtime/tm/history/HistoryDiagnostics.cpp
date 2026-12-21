@@ -4,6 +4,7 @@
 #include "HistoryQuery.h"
 #include "HistoryResult.h"
 #include "HistorySql.h"
+#include "RawPacketCodec.h"
 #include "ProtocolJsonCodec.h"
 #include <QDir>
 #include <QFileInfo>
@@ -67,10 +68,10 @@ QJsonObject HistoryDiagnostics::run(const QString& output,int packets) {
     const auto files=QDir(root).entryList({"*.sqlite"},QDir::Files);if(files.size()!=1)fail(QStringLiteral("会话文件数不符。"));
     bool structure=false,content=true;int count=0;
     {Connection c(QDir(root).filePath(files[0]),true);auto check=sql(c.db,"PRAGMA integrity_check");structure=check.next()&&check.value(0).toString()=="ok";check.finish();
-      auto rows=sql(c.db,"SELECT seq,receive_ns,raw FROM packet ORDER BY seq");while(rows.next()){
+      auto rows=sql(c.db,"SELECT seq,receive_ns,raw,raw_length FROM packet ORDER BY seq");while(rows.next()){
         QByteArray expected=QByteArray::fromHex("0610");
         for(int field=0;field<3;++field)expected.append(char((count+field)%251));
-        content=content&&rows.value(0).toInt()==count+1&&rows.value(1).toLongLong()==base+count*1000000LL&&rows.value(2).toByteArray()==expected;++count;}}
+        content=content&&rows.value(0).toInt()==count+1&&rows.value(1).toLongLong()==base+count*1000000LL&&RawPacketCodec::decode(rows.value(2).toByteArray(),rows.value(3).toLongLong(),4)==expected;++count;}}
     HistoryQueryRequest request;request.currentProtocol=std::make_shared<HistoryCurrentProtocol>();request.currentProtocol->setCurrent(definitions,metadata);request.protocolGeneration=request.currentProtocol->generation();request.root=root;request.observationRoot=QDir(output).filePath("observations");request.ids=ids;request.fromNs=base;request.toNs=base+packets*1000000LL;
     std::atomic_bool cancel{false};const auto resultPath=QDir(output).filePath("query-result.sqlite");
     const auto query=HistoryQuery::run(request,resultPath,cancel);
