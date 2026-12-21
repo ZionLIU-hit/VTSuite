@@ -49,7 +49,7 @@ export function compatibleV2(endpoint: SplitEndpoint, profile: EnvelopeProfile) 
   return profile.standardEnvelope !== 'sunwise_control' && (!builtin(endpoint.id) || !profile.completeDatagramOnly);
 }
 
-// Only merge legacy routes when the node, address and enabled state agree.
+// Group main-control profiles by node and transport.
 // Two aliases for exactly the same pair keep their independent identities.
 export function legacyPairs(s: ModelCommunicationSettings) {
   const endpoints: SplitEndpoint[] = [], envelopes: EnvelopeProfile[] = [], pairs: Pair[] = [];
@@ -77,6 +77,23 @@ export function legacyPairs(s: ModelCommunicationSettings) {
       endpoints.push(endpoint);
     } else if (generic(row)) endpoint.defaultEnvelopeId = envelopeId;
     pairs.push({endpointId:endpoint.id, envelopeId, interfaceId:id});
+  }
+  // V1 stored the front station twice: the ZLQ layout has no node field
+  // and the main-control entry received a numeric name suffix. Only join
+  // that known pair when the transport is identical and unambiguous.
+  const zlq = s.routes?.find(r => !r.deleted && r.interfaceName === nodes.VXWORK &&
+    r.wrapStandard && r.standardEnvelope === 'zlq_eb90');
+  if (zlq) {
+    const vx = endpoints.filter(e => e.controlNode === 'VXWORK' &&
+      e.name.replace(/ \d+$/, '') === nodes.VXWORK && e.host === zlq.host && e.port === zlq.port &&
+      e.mode === zlq.mode && e.enabled === zlq.enabled);
+    if (vx.length === 1) {
+      const station = vx[0];
+      station.name = nodes.VXWORK;
+      // Keep the station's main-control default and both original binding IDs.
+      pairs.find(pair => pair.interfaceId === zlq.interfaceId)!.endpointId = station.id;
+      endpoints.splice(endpoints.findIndex(e => e.id === zlq.interfaceId), 1);
+    }
   }
   return { catalog: { endpoints, envelopes }, pairs };
 }

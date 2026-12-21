@@ -41,6 +41,8 @@ export function controlRouteLabel(name: string, route: Layout) {
 export function profileLabel(name: string, route: Layout) {
   if (route.wrapStandard === false && (!name || name === '直发' || name === '无封装')) return '直发（无封装）';
   const action = prefixAction(route);
+  if (name === '闭环注入（旧 ZLQ）' && route.standardEnvelope === 'zlq_eb90' && action)
+    return '闭环注入（旧 ZLQ，' + action + '）';
   if (route.standardEnvelope === 'sunwise_control' && route.wrapStandard &&
       (!name || name === '指令自带地址（不补前缀）' || name === plainControlName)) {
     return action === '不补前缀' ? plainControlName : '主控封装（' + action + '）';

@@ -699,3 +699,44 @@ test('split save checks real approvals per changed binding, keeps disabled endpo
   assert.ok(final.settings!.routes!.filter(r=>r.controlNode).every(r=>!r.enabled));
   assert.deepEqual(importSplitFile(JSON.stringify(json),final.settings!.split!).catalog,final.settings!.split);
 });
+
+test('legacy VX and ZLQ share a single front station without rebinding either wire format', async () => {
+  const { parseSaved } = await import('../packages/vtsuite-library/src/catalog/communication-settings.js');
+  const { splitSettings } = await import('../packages/vtsuite-library/src/catalog/split-settings.js');
+  const { splitFile } = await import('../packages/vtsuite-library/src/catalog/split-runtime.js');
+  const { routeChoices, resolvePair, envelopeLabel } = await import('../packages/vtsuite-telecommand-ui/src/route-pairs.js');
+  const zlq = { ...standard, wrapStandard: true, interfaceId: randomUUID(), interfaceName: '前置站 VX', standardEnvelope: 'zlq_eb90' };
+  const main = { ...zlq, interfaceId: randomUUID(), interfaceName: '前置站 VX 2', standardEnvelope: 'sunwise_control', controlNode: 'VXWORK' };
+  const load = (routes: object[]) => parseSaved(Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 'v1',
+    standard: {targetType:'standard',enabled:false,deleted:true}, dynamics: {targetType:'dynamics',enabled:false,deleted:true}, routes })));
+  for (const order of [[zlq, main], [main, zlq]]) {
+    const old = load(order);
+    const original = structuredClone(old);
+    const catalog = splitSettings(old);
+    assert.deepEqual(catalog.endpoints.map(e => e.name), ['前置站 VX']);
+    const saved = parseSaved(Buffer.from(JSON.stringify(splitFile(catalog, old))));
+    for (const settings of [old, saved]) {
+      const { routes, labels } = boundRoutes(settings);
+      const options = routes.map(r => ({ ...r, ...labels.get(r.interfaceId), revision: settings.revision }));
+      assert.equal(routeChoices(options, 'endpoint').length, 1);
+      assert.equal(routeChoices(options, 'envelope').length, 2);
+      const endpoint = catalog.endpoints[0].id;
+      for (const input of order) {
+        const envelope = labels.get(input.interfaceId)!.envelopeId;
+        const actual = resolvePair(options, { endpoint, envelope })!;
+        assert.equal(actual.interfaceId, input.interfaceId);
+        assert.equal(actual.standardEnvelope, input.standardEnvelope);
+        assert.equal(actual.controlNode, input === main ? 'VXWORK' : undefined);
+        assert.equal(actual.isEndpointDefault, input === main);
+        assert.equal(envelopeLabel(actual), input === main ? '主控封装（不补前后缀）' : '闭环注入（旧 ZLQ，补 00 11 04）');
+      }
+    }
+    assert.deepEqual(old, original);
+  }
+  for (const different of [{port: 50007}, {host:'127.0.0.2'}, {mode:'real'}, {enabled:false},
+    {controlNode:'VXWORKBB'}, {interfaceName:'备用前置站'}]) {
+    assert.equal(splitSettings(load([zlq, { ...main, ...different }])).endpoints.length, 2);
+  }
+  const other = { ...main, interfaceName: '前置站 VX 3', interfaceId: randomUUID() };
+  assert.equal(splitSettings(load([zlq, main, other])).endpoints.length, 3);
+});
