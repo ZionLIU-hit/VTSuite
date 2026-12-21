@@ -213,7 +213,7 @@ function mount(root: Context) {
         directory={catalog === 'history' ? undefined : catalog} close={() => setCatalog(undefined)}/>}
       {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
         onClose={() => setInterfacesOpen(false)} onChanged={settings => library.publishCommunicationRevision(model.id, settings)}/>}
-      {model && (localBin || binSourceOpen) && <LocalBinDialog controller={controller} file={localBin}
+      {model && (localBin || binSourceOpen) && <LocalBinDialog controller={controller} file={localBin} pickDirectory={pickDirectory}
         close={() => { setLocalBin(undefined); setBinSourceOpen(false); controller.patch({ error: '' }); }}
         review={(resourceId, name) => setBinImport({ resourceId, name })}/>}
       {model && binImport && <BinImportDialog modelId={model.id} resourceId={binImport.resourceId} name={binImport.name}

@@ -23,11 +23,12 @@ const profileKey = (p: EnvelopeProfile) => {
     p.controlPrefixHex, p.controlSuffixHex, p.controlSplit994 ?? d?.split_994, d?.function_id, d?.interface_id, d?.unit_id]);
 };
 const builtin = (id: string) => id === 'standard' || id === 'dynamics';
+export const plainControlName = '主控封装（不补前后缀）';
 const generic = (r: Partial<EnvelopeProfile>) => !r.controlPrefixHex && !r.controlSuffixHex && !r.controlDefaults && r.controlSplit994 === undefined;
 const profileName = (r: CommunicationEndpoint) =>
   r.completeDatagramOnly ? '完整报文直发' : !r.wrapStandard ? '直发' :
   r.standardEnvelope === 'zlq_eb90' ? '闭环注入（旧 ZLQ）' : r.standardEnvelope === 'dms_eb90' ? 'DMS 注入' :
-  r.standardEnvelope !== 'sunwise_control' ? '标准前缀' : generic(r) ? '指令自带地址（不补前缀）' :
+  r.standardEnvelope !== 'sunwise_control' ? '标准前缀' : generic(r) ? plainControlName :
   r.interfaceName?.split(' · ')[0] || '自定义主控';
 function unique(name: string, rows: {name:string}[]) {
   let next = name;

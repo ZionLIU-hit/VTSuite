@@ -26,17 +26,19 @@ export async function pickLocalBin(controller: TelecommandController, selected: 
   });
 }
 
-export function LocalBinDialog({ controller, file, close, review }: {
+export function LocalBinDialog({ controller, file, pickDirectory, close, review }: {
   controller: TelecommandController;
   file?: PickedBin;
+  pickDirectory(): Promise<string | null>;
   close(): void;
   review(resourceId: string, name: string): void;
 }) {
   const state = useTc(controller);
   const roots = controller.library.getSnapshot().sources.filter(source => source.modelId === state.modelId &&
     (!file || source.type === 'directory') && source.exists && source.resourceKind === 'command_library' && !source.tags.includes('Runtime 产物'));
-  const [mode, setMode] = useState(file && (file.registered || file.container || !roots.length) ? 'reference' : 'copy');
-  const [sourceId, setSource] = useState(file ? roots[0]?.id ?? '' : '');
+  const [mode, setMode] = useState(file && (file.registered || file.container) ? 'reference' : 'copy');
+  const [directory, setDirectory] = useState(roots[0]?.absolutePath ?? '');
+  const [sourceId, setSource] = useState('');
   const root = roots.find(source => source.id === sourceId);
   const [folder, setFolder] = useState('');
   const [filename, setFilename] = useState(file?.filename ?? '');
@@ -45,7 +47,7 @@ export function LocalBinDialog({ controller, file, close, review }: {
   const busy = !!state.busy;
   const copy = mode === 'copy';
   useEffect(() => {
-    if (!copy || root?.type !== 'directory') return;
+    if (file || root?.type !== 'directory') return;
     const request = new AbortController();
     setDestination(undefined);
     setError('');
@@ -53,7 +55,7 @@ export function LocalBinDialog({ controller, file, close, review }: {
       .then(result => { if (!request.signal.aborted) setDestination({ path: result.path, children: result.children }); })
       .catch(reason => { if (!request.signal.aborted) setError(String(reason)); });
     return () => request.abort();
-  }, [copy, sourceId, root?.type, folder, controller, state.modelId]);
+  }, [file, sourceId, root?.type, folder, controller, state.modelId]);
   const submit = () => void controller.work('登记 BIN', async modelId => {
     if (!file) {
       if (!root) return;
@@ -63,7 +65,7 @@ export function LocalBinDialog({ controller, file, close, review }: {
     }
     const result = await controller.request('import_local_bin', {
       path: file.path, size: file.size, modifiedMs: file.modifiedMs, mode,
-      ...(copy ? { sourceId, folder, filename } : {}),
+      ...(copy ? { destinationDirectory: directory, filename } : {}),
     }, modelId);
     controller.catalogChanged(modelId);
     await controller.library.refresh();
@@ -73,24 +75,35 @@ export function LocalBinDialog({ controller, file, close, review }: {
     controller.patch({ mode: 'bin', page: 'catalog', presetFolder: undefined, catalogFilter: undefined,
       notice: `${result.copied ? '已复制并加载' : '已原地登记并加载'}：${result.path}（${result.size} 字节）` }, modelId);
   });
-  const folderReady = root && (root.type === 'file' || !!destination);
+  const folderReady = file ? !copy || (directory.trim() && filename.trim()) : root && (root.type === 'file' || !!destination);
   return <Frame title={file ? '导入 BIN' : '批量导入已登记 BIN'} controller={controller} onClose={close} footer={<>
     <button disabled={busy} onClick={close}>取消</button>
-    <button className="vtc-primary" disabled={busy || (copy && (!folderReady || (!!file && !filename.trim())))} onClick={submit}>
+    <button className="vtc-primary" disabled={busy || !folderReady} onClick={submit}>
       {!file ? '查看导入计划' : file.container ? '登记并查看拆分计划' : copy ? '复制并加载' : '原地登记并加载'}
     </button>
   </>}>
     {file && <label>来源文件（{file.size} 字节）<input readOnly value={file.path}/></label>}
     {file?.container ? <p>这是 VTCBIN01 容器。登记后将显示拆分计划，确认后导入其中的指令。</p> : <>
       {file ? <label>导入方式<select value={mode} disabled={busy} onChange={event => setMode(event.target.value)}>
-        <option value="copy" disabled={!roots.length}>复制到指令库</option>
+        <option value="copy">复制到指定文件夹并登记</option>
         <option value="reference">原地登记，引用源文件</option>
       </select></label> : <p>将所选来源中的 BIN 批量复制到运行库。每批最多 500 个，可逐级选择较小的子目录。</p>}
-      {copy ? <>
-        <label>{file ? '目标指令库' : '批量导入来源'}<select value={sourceId} disabled={busy} onChange={event => {
+      {file && copy ? <>
+        <label>目标文件夹<div className="vtc-path-input">
+          <input aria-label="BIN 导入目标文件夹" value={directory} disabled={busy} placeholder="选择文件夹或输入完整路径"
+            onChange={e => { setDirectory(e.target.value); setError(''); }}/>
+          <button type="button" disabled={busy} onClick={() => void pickDirectory().then(path => {
+            if (path) { setDirectory(path); setError(''); }
+          }).catch(reason => setError(String(reason)))}>浏览…</button>
+        </div></label>
+        <label>文件名<input value={filename} disabled={busy} onChange={event => setFilename(event.target.value)}/></label>
+        {directory && <code style={{ overflowWrap: 'anywhere' }}>{directory.replace(/[\\/]+$/, '') + '\\' + filename.trim()}</code>}
+        <p className="vtc-help">只导入这个文件。选在已登记指令库之外时，仅登记副本，不登记整个文件夹。</p>
+      </> : !file ? <>
+        <label>批量导入来源<select value={sourceId} disabled={busy} onChange={event => {
           setDestination(undefined); setSource(event.target.value); setFolder('');
-        }}>{!file && <option value="">选择来源</option>}{roots.map(root => <option key={root.id} value={root.id}>{root.absolutePath}</option>)}</select></label>
-        {root?.type === 'directory' && <label>{file ? '目标子目录' : '来源子目录'}<select disabled={busy || !destination} value="" onChange={event => {
+        }}><option value="">选择来源</option>{roots.map(root => <option key={root.id} value={root.id}>{root.absolutePath}</option>)}</select></label>
+        {root?.type === 'directory' && <label>来源子目录<select disabled={busy || !destination} value="" onChange={event => {
           const next = event.target.value;
           if (!next) return;
           setDestination(undefined);
@@ -100,12 +113,11 @@ export function LocalBinDialog({ controller, file, close, review }: {
           {folder && <option value="..">返回上一级</option>}
           {destination?.children.map(child => <option key={child} value={child}>{child}</option>)}
         </select></label>}
-        {file && <label>文件名<input value={filename} disabled={busy} onChange={event => setFilename(event.target.value)}/></label>}
-        {destination && <code style={{ overflowWrap: 'anywhere' }}>{destination.path}{file && '\\' + filename}</code>}
-        {error && <p className="vtc-form-error" role="alert">{error}</p>}
+        {destination && <code style={{ overflowWrap: 'anywhere' }}>{destination.path}</code>}
       </> : <p>{file?.registered ? '文件已在当前型号的指令库内，直接加载到工作集。'
         : '将当前路径登记为本型号的指令库文件。移动或删除源文件会影响引用。'}</p>}
-      {!roots.length && <p>当前型号没有已登记的指令库目录，可先原地登记。</p>}
+      {error && <p className="vtc-form-error" role="alert">{error}</p>}
+      {!file && !roots.length && <p>尚无已登记的来源，请先选择「导入 BIN…」或「导入指令库」。</p>}
       <p className="vtc-muted">带组合参数的指令请用「导入指令库」选择包含 bin-settings.json 的目录。</p>
     </>}
   </Frame>;

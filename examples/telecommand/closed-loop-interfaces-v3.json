@@ -45,7 +45,7 @@
   "envelopes": [
     {
       "id": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
-      "name": "指令自带地址（不补前缀）",
+      "name": "主控封装（不补前后缀）",
       "wrapStandard": true,
       "standardEnvelope": "sunwise_control"
     },

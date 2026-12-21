@@ -97,7 +97,15 @@ test('ordinary BINs inherit control defaults without copying them into the comma
   const picked = { ...raw, defaultInterfaceId: 'i' };
   const missing = catalogDraft(edit, picked);
   assert.deepEqual(missing.options, [control]);
-  assert.match(missing.issue, /未配置默认参数/);
+  assert.match(missing.issue, /主控 EB90.*功能号、接口号和部件号.*未配置默认参数/);
+  const direct = { ...route, wrapStandard: false, controlNode: 'VXWORK' };
+  for (const payloadSemantics of ['command_payload', 'full_datagram']) {
+    const plain = { ...raw, payloadSemantics };
+    const draft = catalogDraft({ ...edit, original: plain }, { ...plain, defaultInterfaceId: 'i' }, [direct]);
+    assert.equal(draft.issue, '');
+    assert.equal(draft.selected, direct);
+    assert.equal(draft.control, undefined);
+  }
   const inherited = catalogDraft(edit, picked, [{ ...control, controlDefaults: defaults }]);
   assert.equal(inherited.issue, '');
   assert.equal(inherited.control, undefined);

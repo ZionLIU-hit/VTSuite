@@ -1,6 +1,6 @@
-import { compatibleProfile, splitSettings, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
+import { compatibleProfile, plainControlName, splitSettings, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
 import { applySelection, createEndpoint, planCatalogImport, reviewCatalog, saveCatalog, type ImportPreview } from './split-editor.js';
-import { prefixAction, presetLabels, spacedHex } from './control-labels.js';
+import { prefixAction, profileLabel, presetLabels, spacedHex } from './control-labels.js';
 import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
 import React, { useEffect, useState } from 'react';
 import type { UiModel, UiResult } from './remote.js';
@@ -21,7 +21,7 @@ export function modeForTarget(host: string): CommunicationEndpoint['mode'] {
     octets.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? 'simulation' : 'real';
 }
 const envelopeNames = {
-  raw: '直发（不加封装）',
+  raw: '直发（无封装）',
   complete: '仅限完整报文（直发）',
   eb65: 'EB65 / 自定义前缀',
   zlq_eb90: '闭环注入（补 00 11 04）· ZLQ EB90',
@@ -219,8 +219,7 @@ function createProfile(id: string, name: string, layout: Layout): EnvelopeProfil
 
 function optionLabel(profile: EnvelopeProfile) {
   const name = profile.name || '未命名封装';
-  const action = prefixAction(profile);
-  return action && !name.includes(action) ? name + '（' + action + '）' : name;
+  return profileLabel(name, profile);
 }
 
 function profileSummary(profile: EnvelopeProfile) {
@@ -274,7 +273,7 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
     // Hand-entered names are retained when switching the layout.
     const presetNames = Object.values(presetLabels).map(label => label.split('（')[0]);
     const canRename = !profile.name || [
-      ...presetNames, ...Object.values(presetLabels), '闭环注入', 'B 令原码', '指令自带地址（不补前缀）',
+      ...presetNames, ...Object.values(presetLabels), '闭环注入', 'B 令原码', '指令自带地址（不补前缀）', plainControlName,
       '闭环注入（旧 ZLQ）', 'DMS 注入', '标准前缀', 'EB65 / 自定义前缀', '自定义主控', '完整报文直发', '直发',
     ].includes(profile.name);
     if (canRename) {
@@ -284,7 +283,7 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
         raw:'直发', complete:'完整报文直发', eb65:'EB65 / 自定义前缀',
         zlq_eb90:'闭环注入（旧 ZLQ）', dms_eb90:'DMS 注入',
         sunwise_control:key ? presetLabels[key].split('（')[0] :
-          next.controlPrefixHex || next.controlSuffixHex || next.controlDefaults ? '自定义主控' : '指令自带地址（不补前缀）',
+          next.controlPrefixHex || next.controlSuffixHex || next.controlDefaults ? '自定义主控' : plainControlName,
       };
       next.name = names[envelopeFor(next)];
     }
@@ -313,7 +312,7 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
       </select></label>
       {layout === 'sunwise_control' && <>
         <label>原码用途与前缀<select value={preset} onChange={e => changePreset(e.target.value as Preset)}>
-          <option value="custom">不补前缀 / 自定义</option>
+          <option value="custom">{plainControlName} / 自定义</option>
           {Object.entries(presetLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
         </select></label>
         <label>分帧方式<select value={split === undefined ? 'legacy' : split ? 'split' : 'single'} onChange={e => {
@@ -348,6 +347,7 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
         <label>前缀<input value={profile.standardPrefix ?? ''} onChange={e => patch({ standardPrefix: e.target.value })}/></label>
       </>}
     </div>
+    {layout === 'sunwise_control' && <p className="vt-form-help">主控封装会加 EB90 帧头和校验。前后缀只作用于数据区。功能号、接口号和部件号优先使用指令参数，缺少时使用封装默认参数。</p>}
     {layout === 'sunwise_control' && profile.controlDefaults && <div className="vt-comm-grid vt-comm-defaults">
       {([['function_id','功能号',65535], ['interface_id','接口号',65535], ['unit_id','部件号',255]] as const).map(([key,name,max]) => {
         const current = profile.controlDefaults![key];
@@ -554,9 +554,10 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                 {items.map(item => {
                   const description = 'host' in item ? (item.enabled ? '' : '停用 · ') +
                     (item.host && item.port ? item.host + ':' + item.port : '未设置地址') : profileSummary(item);
+                  const displayName = 'host' in item ? item.name : optionLabel(item);
                   return <button type="button" key={item.id} disabled={busy || removing} onClick={() => select(kind, item.id)}
-                    ref={item === current ? selectedButton : undefined} aria-pressed={item === current} title={item.name + ' · ' + description}>
-                    <span>{item.name || '未命名' + title}</span><small>{description}</small>
+                    ref={item === current ? selectedButton : undefined} aria-pressed={item === current} title={displayName + ' · ' + description}>
+                    <span>{displayName || '未命名' + title}</span><small>{description}</small>
                   </button>;
                 })}
               </div>

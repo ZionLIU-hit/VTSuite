@@ -1,4 +1,4 @@
-import { prefixAction } from '../../vtsuite-library-ui/src/control-labels.js';
+import { profileLabel } from '../../vtsuite-library-ui/src/control-labels.js';
 import type { PendingRoute } from './pending.js';
 
 // The runtime's legacy *binding* identifier is also used by frozen requests.
@@ -25,14 +25,12 @@ export function endpointLabel(r: PendingRoute) {
 }
 
 export function envelopeLabel(r: PendingRoute, semantics?: string) {
-  if (semantics === 'full_datagram') return '完整报文直发';
-  if (r.envelopeName) {
-    const action = prefixAction(r);
-    return action && !r.envelopeName.includes(action) ? r.envelopeName + '（' + action + '）' : r.envelopeName;
-  }
+  if (semantics === 'full_datagram') return r.envelopeName && r.envelopeName !== '完整报文直发'
+    ? '完整报文直发 · ' + r.envelopeName : '完整报文直发';
+  if (r.envelopeName) return profileLabel(r.envelopeName, r);
   if (r.completeDatagramOnly) return '仅限完整报文';
-  if (!r.wrapStandard) return '直发';
-  if (r.standardEnvelope === 'sunwise_control') return '主控 EB90 · ' + prefixAction(r);
+  if (!r.wrapStandard) return '直发（无封装）';
+  if (r.standardEnvelope === 'sunwise_control') return profileLabel('', r);
   if (r.standardEnvelope === 'zlq_eb90') return '闭环文件注入（补 00 11 04）';
   return r.standardEnvelope === 'dms_eb90' ? 'DMS 注入' : '标准封装';
 }

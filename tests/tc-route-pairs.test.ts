@@ -23,7 +23,10 @@ const routes: PendingRoute[] = ['A','B'].flatMap(endpointId =>
 test('BIN routing presents independent endpoints and envelopes and does not infer compatibility from names', () => {
   assert.equal(routeChoices(routes, 'endpoint').length, 2);
   assert.equal(routeChoices(routes, 'envelope').length, 3);
-  assert.equal(envelopeLabel(routes[0]), '指令自带地址（不补前缀）');
+  assert.equal(envelopeLabel(routes[0]), '主控封装（不补前后缀）');
+  assert.equal(envelopeLabel({ ...routes[0], envelopeName: '主控封装（不补前后缀）' }), '主控封装（不补前后缀）');
+  assert.equal(envelopeLabel({ ...routes[0], controlSuffixHex: 'ABCD' }), '主控封装（不补前缀 · 后缀 AB CD）');
+  assert.equal(envelopeLabel({ ...base, wrapStandard: false, standardEnvelope: undefined, envelopeName: '直发' }), '直发（无封装）');
   assert.equal(envelopeLabel(routes[1]), 'B 令裸码（补 00 11 01）');
   assert.equal(envelopeLabel(routes[2]), '闭环文件注入（补 00 11 04）');
   const html = renderToStaticMarkup(React.createElement(RouteSelectors, {

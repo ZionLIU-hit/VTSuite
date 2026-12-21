@@ -17,6 +17,6 @@
 
 用途检查也在 Runtime 执行。普通资料或遥测协议不能通过手工构造 resourceId 进入遥控协议 API；已加载协议改为其他用途后，缓存和待发送确认也会重新检查。相关错误为 `RESOURCE_KIND_REQUIRED`、`RESOURCE_KIND_MISMATCH` 或 `SOURCE_KIND_CONFLICT`。型号范围和原有发送审核继续生效。
 
-原有 11 个综合库 Agent Tools 不变；登记/修改来源可传 `resourceKind`，来源列表返回该字段。UI 和 Agent 使用同一份 Catalog。遥控工作台新建、另存或导出成功的 JSON/XML 自动登记为遥控协议；生成或导入的 BIN 登记为指令库。创建新文件仍须位于已授权的型号目录，不覆盖用途不符的现有文件。
+原有 11 个综合库 Agent Tools 不变；登记/修改来源可传 `resourceKind`，来源列表返回该字段。UI 和 Agent 使用同一份 Catalog。遥控工作台新建、另存或导出成功的 JSON/XML 自动登记为遥控协议；生成或导入的 BIN 登记为指令库。单文件「导入 BIN…」可显式选择库外的普通文件夹，只登记所选副本。其他受管文件仍按原有目录范围创建，不覆盖用途不符的现有文件。
 
 事件数据库、会话、通信配置和型号目录结构不迁移。升级后只需为需要使用的旧协议/BIN 来源设置用途；回退前保留升级前 Bundle 和 Profile 备份。

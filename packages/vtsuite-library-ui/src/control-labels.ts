@@ -1,3 +1,5 @@
+import { plainControlName } from '../../vtsuite-library/src/catalog/split-settings.js';
+
 // Labels describe the selected envelope. Never infer the route from the BIN or its name.
 export const presetLabels = {
   closedLoop: '闭环文件注入（补 00 11 04）',
@@ -33,4 +35,15 @@ export function controlRouteLabel(name: string, route: Layout) {
   if (action === '不补前缀' && /^(前置站 VX|综1模拟器|系统管理单元|高通模拟器) · 指令自带参数$/.test(name))
     return name.split(' · ')[0] + ' · 不补前缀';
   return name + ' · ' + action;
+}
+
+// Translate shipped labels at display time without rewriting saved bindings.
+export function profileLabel(name: string, route: Layout) {
+  if (route.wrapStandard === false && (!name || name === '直发' || name === '无封装')) return '直发（无封装）';
+  const action = prefixAction(route);
+  if (route.standardEnvelope === 'sunwise_control' && route.wrapStandard &&
+      (!name || name === '指令自带地址（不补前缀）' || name === plainControlName)) {
+    return action === '不补前缀' ? plainControlName : '主控封装（' + action + '）';
+  }
+  return action && !name.includes(action) ? name + '（' + action + '）' : name;
 }
