@@ -112,6 +112,36 @@ private slots:
   const auto stored=ProtocolJsonCodec::storageObject(root);QCOMPARE(stored["telemetryModel"].toObject()["templates"].toArray()[0].toObject()["fields"].toArray()[2].toObject()["lengthInterpretation"].toString(),QString("frame_bytes"));const auto formal=ProtocolJsonCodec::toJsonObject(defs,metadata,&error);QVector<TelemetryDefinition> loaded;QJsonObject reloaded;QVERIFY2(ProtocolJsonCodec::loadFromObject(formal,&loaded,&error,&reloaded),qPrintable(error));QCOMPARE(reloaded["telemetryModel"],metadata["telemetryModel"]);
   LegacyFrameDecoder decoder;QVERIFY2(decoder.configure(loaded,{0},reloaded["telemetryModel"].toObject(),&error),qPrintable(error));QByteArray frame(24,'\0');frame.replace(4,4,"DYN1");frame[8]=24;frame[12]=37;TelemetryBatch batch;QVERIFY2(decoder.decodePacket(frame,1,&batch,&error),qPrintable(error));QCOMPARE(batch.updates.first().rawInteger,QString("37"));frame[8]=0;QVERIFY2(!decoder.decodePacket(frame,1,&batch,&error),"A matched frame_bytes header declaring zero must reject before publishing values.");
  }
+ void burstLetsQueuedControlRunBeforeTheBacklogIsEmpty() {
+  QJsonObject configJson{{"schemaVersion","2.0"},{"protocolName","burst"},{"protocolId","burst"},{"telemetryModel",primary()},
+   {"telemetry",QJsonArray{QJsonObject{{"id","VALUE"},{"name","value"},{"dataType","UInt8"},{"streamPosition",0},{"declaredLength",1},
+    {"packetBindings",QJsonArray{QJsonObject{{"packetId","packet"}}}}}}}};
+  QVector<TelemetryDefinition> defs;
+  QJsonObject metadata;
+  QString error;
+  QVERIFY2(ProtocolJsonCodec::loadFromObject(configJson,&defs,&error,&metadata),qPrintable(error));
+  UdpTelemetrySource source;
+  UdpTelemetrySource::Config config;
+  config.listenAddress = QHostAddress::LocalHost;
+  config.multicastGroup = {};
+  config.port = 0;
+  config.dynamicsEnabled = false;
+  QVERIFY2(source.configure(config,defs,&error,primary()),qPrintable(error));
+  source.start();
+  QVERIFY(source.isRunning());
+  int observed = -1;
+  connect(&source, &UdpTelemetrySource::batchReady, &source, [&] {
+    if (source.decodedPacketCount() == 1)
+      QMetaObject::invokeMethod(&source, [&] { observed = int(source.decodedPacketCount()); }, Qt::QueuedConnection);
+  });
+  QUdpSocket sender;
+  constexpr int count = 192;
+  for (int i = 0; i < count; ++i)
+    QCOMPARE(sender.writeDatagram(packet(64,i), QHostAddress::LocalHost, source.localPort()), qint64(64));
+  QTRY_COMPARE(source.decodedPacketCount(), quint64(count));
+  QVERIFY(observed > 0 && observed < count);
+  source.stop();
+ }
  void liveAndOfflineUseSameProtocolAndRoundTrip() {
   auto model=primary();QJsonObject root{{"schemaVersion","2.0"},{"protocolName","framing"},{"protocolId","framing"},{"telemetryModel",model},
    {"telemetry",QJsonArray{QJsonObject{{"id","VALUE"},{"name","value"},{"dataType","UInt8"},{"streamPosition",0},{"declaredLength",1},

@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QObject>
 #include <QUdpSocket>
+#include <QSet>
 
 class UdpTelemetrySource : public QObject
 {
@@ -160,6 +161,7 @@ private:
     QHash<QString, quint64> rejectionReasons_;
     QJsonArray recentRejections_;
     QJsonObject lastDatagramDiagnostic_;
+    QSet<QUdpSocket*> scheduledReads_;
     QHash<QUdpSocket*, QString> channelEpochs_;
     QHash<QUdpSocket*, qint64> channelLastTimes_;
     QHash<QUdpSocket*, quint64> channelSegments_;

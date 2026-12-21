@@ -397,6 +397,12 @@ private slots:
     QTest::qWait(40);
     const auto paused = fixture.call("test.execute.pause", args).value("run").toObject();
     QCOMPARE(paused.value("status").toString(), QStringLiteral("PAUSED"));
+    const auto row = paused.value("steps").toArray().first().toObject();
+    const auto wait = row.value("diagnostics").toArray().first().toObject();
+    QCOMPARE(wait.value("deadlineElapsedMs").toInteger(), row.value("startedElapsedMs").toInteger() + 125);
+    QCOMPARE(wait.value("remainingMs").toInteger() + paused.value("elapsedMs").toInteger(),
+             wait.value("deadlineElapsedMs").toInteger());
+    QCOMPARE(row.value("diagnostics"), paused.value("currentStep").toObject().value("diagnostics"));
     QTest::qWait(200);
     QVERIFY(fixture.archives.isEmpty());
     QCOMPARE(fixture.state(id).value("elapsedMs"), paused.value("elapsedMs"));
@@ -406,6 +412,9 @@ private slots:
     const auto elapsed = archive.value("elapsedMs").toInteger();
     QVERIFY(elapsed >= 125);
     QVERIFY(elapsed < 250);
+    const auto done = archive.value("steps").toArray().first().toObject();
+    const auto effective = done.value("finishedElapsedMs").toInteger() - done.value("startedElapsedMs").toInteger();
+    QVERIFY(effective >= 125 && effective <= elapsed);
     QCOMPARE(fixture.sentCount, 0);
   }
   void manualConfirmationDoesNotRestartAnElapsedStepDelay() {

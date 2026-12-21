@@ -58,6 +58,7 @@
 .vt-run-title, .vt-run-state { min-width: 0; display: flex; align-items: center; gap: 6px; }
 .vt-run-sent-count { flex: none; padding-inline: 6px; }
 .vt-run-title { gap: 10px; }
+.vt-test-runtime .vt-monitor-meta, .vt-run-brief { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vt-run-title .vt-step-name { flex: 0 1 auto; }
 .vt-run-brief { color: var(--vt-test-muted); font-size: .93em; font-weight: 400; }
 .is-current .vt-run-brief {

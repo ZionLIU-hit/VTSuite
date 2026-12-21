@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { resizeRunColumns } from '../packages/vtsuite-testing-ui/src/run-columns.js';
+import { RunClock, seconds, relativeSeconds } from '../packages/vtsuite-testing-ui/src/run-clock.js';
 import { Running } from '../packages/vtsuite-testing-ui/src/running.js';
 import type { Json, Run } from '../packages/vtsuite-testing-ui/src/model.js';
 import { failedStepIdsOf } from '../packages/vtsuite-testing-ui/src/run-meta.js';
@@ -75,7 +76,7 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   assert.doesNotMatch(html, /data-split|data-lane|步骤 · 时间|vt-run-scale|耗时 \/ 时序/);
   const rows = html.split('data-run-step=').slice(1);
   assert.equal(rows.length, 4);
-  assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 = 0.*2.3 s/s);
+  assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 = 0.*2\.300 s/s);
   assert.doesNotMatch(rows[0], /<time |vt-run-times|T\+/);
   assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*触发 1.*test1.*触发 2.*test1/s);
   assert.match(rows[2], /"2".*单选分支.*选择通道/s);
@@ -115,7 +116,7 @@ test('duration and relative start use the run start, independently of the T0 anc
     diagnostics: [{ ...missing, criterionIndex: 0 }, { ...missing, criterionIndex: 1 }] };
   const html = timeline(step, { status: 'FAIL', startedAtUtc: runStart, elapsedMs: 7880, t0ElapsedMs: 1800 });
   const [summary, details] = html.split('data-run-step=')[1].split('</header>');
-  assert.match(visibleText(summary), /370 ms\s+T\+6\.45s/);
+  assert.match(visibleText(summary), /370 ms\s+T\+6\.450s/);
   assert.doesNotMatch(visibleText(summary), /\d\d:\d\d:\d\d|步骤起止|本机发令|判读起止/);
   assert.doesNotMatch(html, /vt-run-scale/);
   const [business, timing] = details.split('vt-run-times');
@@ -146,7 +147,7 @@ test('execution times distinguish step, physical writes and judgement across mid
   }, { startedAtUtc: at(-10), finishedAtUtc: at(800) });
   const row = html.split('data-run-step=')[1];
   const [summary, details] = row.split('</header>');
-  assert.match(visibleText(summary), /2 条发令.*600 ms\s+T\+0\.01s/);
+  assert.match(visibleText(summary), /2 条发令.*600 ms\s+T\+0\.010s/);
   assert.doesNotMatch(summary, /<time |vt-run-clock|vt-run-scale/);
   const timing = visibleText(details.split('vt-run-times')[1]);
   assert.match(timing, /步骤起止.*23:59:59\.790.*2026-12-14.*00:00:00\.390/);
@@ -160,7 +161,7 @@ test('companion mode uses observed receipts and preserves same-millisecond bound
     observedCommands: [{ receiveTimeNs: ns(stamp) }], sentCommands: [{ sentAtNs: ns('2026-12-13T13:08:10.012Z') }],
     judgement: { startNs: ns(stamp), endNs: ns(stamp) },
   }, { mode: 'JUDGE', startedAtUtc: stamp, finishedAtUtc: stamp });
-  assert.match(visibleText(html), /\b0 ms\s+T\+0s/);
+  assert.match(visibleText(html), /\b0 ms\s+T\+0\.000s/);
   assert.match(html, /指令观测.*13:08:13.045Z/s);
   assert.equal(html.match(/同毫秒/g)?.length, 2);
   assert.doesNotMatch(html, /本机发令|13:08:10.012Z|vt-run-scale|NaN/);
@@ -170,7 +171,7 @@ test('running and legacy steps do not invent judgement or send times', () => {
   const stamp = '2026-12-13T13:08:13.045Z';
   const html = timeline({ stepId: 's', status: 'WAITING', kind: 'VERDICT', phase: 'EXPECTATION', startedAtUtc: stamp },
     { status: 'RUNNING', stepId: 's', startedAtUtc: stamp });
-  assert.match(visibleText(html), /T\+0s.*正在判读.*进行中/);
+  assert.match(visibleText(html), /T\+0\.000s.*正在判读.*进行中/);
   assert.match(visibleText(html.split('vt-run-times')[1]), /步骤起止.*进行中/);
   assert.doesNotMatch(visibleText(html.split('vt-run-times')[1]), /本机发令|判读起止|—/);
   assert.equal(html.match(/<time /g)?.length, 1);
@@ -235,7 +236,7 @@ test('an unstarted step has empty timings and received identities use the catalo
 test('elapsed delay and total step duration are different measurements', () => {
   const html = timeline({ stepId: 's', status: 'PASS', kind: 'COMMAND', delayWaitMs: 3002,
     startedAtUtc: '2026-12-13T10:54:00.000Z', finishedAtUtc: '2026-12-13T10:54:03.100Z' });
-  assert.match(visibleText(html), /3\.1 s.*延时实测 3\.002 s/);
+  assert.match(visibleText(html), /3\.100 s.*延时实测 3\.002 s/);
 });
 
 test('the monitor exposes three internal dividers and keeps the status edge fixed', () => {
@@ -258,4 +259,36 @@ test('a drag stops at the adjacent minimum without borrowing from another column
   assert.deepEqual(resizeRunColumns(initial, 1, 200), [555, 114, 88, 142]);
   assert.deepEqual(resizeRunColumns(initial, 2, 200), [555, 94, 128, 122]);
   assert.deepEqual(resizeRunColumns([210, 82.25, 100.5, 134.25], 1, 24), [210, 94.75, 88, 134.25]);
+});
+
+test('one running segment is monotonic despite uneven polls and a blocked frame', () => {
+  const clock = new RunClock();
+  clock.sync('A', 10, true, 100);
+  assert.equal(clock.at(150), 60);
+  // Poll delivery time must not change the origin or restart a countdown.
+  clock.sync('A', 798, true, 900);
+  assert.equal(clock.at(900), 810);
+  clock.sync('A', 809, true, 910);
+  assert.equal(clock.at(910), 820);
+  assert.equal(clock.at(1240), 1150);
+  assert.equal(clock.at(1500, 1300), 1300);
+  clock.sync('A', 1300, false, 1520);
+  assert.equal(clock.at(4000), 1300);
+  clock.sync('A', 1300, true, 4050);
+  assert.equal(clock.at(4060), 1310);
+  clock.sync('A', 1308, false, 4070);
+  assert.equal(clock.at(4200), 1310);
+  clock.sync('A', 1308, true, 4500);
+  assert.equal(clock.at(4510), 1318);
+  clock.sync('B', 0, true, 5000);
+  assert.equal(clock.at(5020), 20);
+  assert.equal(seconds(12000), '12.000 s');
+  assert.equal(relativeSeconds(-50), '−0.050 s');
+});
+
+test('pause-adjusted step times take precedence over wall time and all monitor seconds have millisecond precision', () => {
+  const html = timeline({ stepId: 's', status: 'PASS', startedAtUtc: '2026-12-13T10:54:00.000Z',
+    finishedAtUtc: '2026-12-13T10:54:06.000Z', startedElapsedMs: 1200, finishedElapsedMs: 4200,
+    delayWaitMs: 3000 }, {status: 'PASS', elapsedMs: 4200, t0ElapsedMs: 200});
+  assert.match(visibleText(html), /运行 4\.200 s.*T0 \+4\.000 s.*3\.000 s.*T\+1\.200s.*延时实测 3\.000 s/s);
 });

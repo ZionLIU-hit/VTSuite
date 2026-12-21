@@ -10,7 +10,8 @@ import {
   asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
   type Abnormal, type Atom, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
-import { formatDuration, formatRelativeTime } from './duration.js';
+import { formatDuration } from './duration.js';
+import { useRunClock, seconds, relativeSeconds } from './run-clock.js';
 import type { LaunchMode } from './review.js';
 import {
   clearRunAttribution, compareRuns, failedStepIdsOf, readRunMetaStore, saveRunMeta, readableRunText as readable,
@@ -112,10 +113,19 @@ export function Running({
   const active = preferredRun(runs, selected);
   const archived = record && recordId === record.summary.runId ? ({ ...record.run, ...record.summary, steps: record.steps, abnormals: abnormalPage?.runId === record.summary.runId ? abnormalPage.items : (record.abnormalities ?? []) } as Run) : undefined;
   const displayed = section === 'live' ? (active && active.runId === details?.runId
-    ? { ...details, status: active.status, confirmation: active.confirmation } : active) : archived;
+    ? details : active) : archived;
   const readPlan = useMemo(() => section === 'live' && displayed?.runId
     ? planReader(call, displayed.runId) : undefined, [call, section, displayed?.runId]);
   const focused = displayed?.steps?.find(step => step.stepId === displayed.stepId) ?? displayed?.steps?.[displayed?.currentStepIndex ?? 0] ?? displayed?.steps?.[0];
+  // The launch result can be minutes old when this panel is reopened.
+  // Establish the display origin only from a fresh runtime snapshot.
+  const syncing = typeof window !== 'undefined' && section === 'live' &&
+    !!displayed && displayed === initialRun && isLive(displayed.status);
+  const waiting = evidenceRows(focused?.diagnostics).find(row => row.reason === 'WAITING_DELAY');
+  const deadline = typeof waiting?.deadlineElapsedMs === 'number' ? waiting.deadlineElapsedMs : undefined;
+  const clock = useRunClock(displayed, section === 'live' && !syncing && !!displayed && isLive(displayed.status), deadline);
+  const controlEpoch = useRef(0);
+  const refreshRun = useRef<() => void>();
   const confirmationKey = section === 'live' && active?.status === 'WAITING_CONFIRMATION' ? active.confirmation?.bindingMessage : undefined;
   const openAbnormalCount = (displayed?.abnormals ?? []).filter(item => !item.acknowledgements?.length).length;
   const monitorEvents = (section === 'record' ? record?.monitorEvents : displayed?.monitorEvents) as Json[] | undefined;
@@ -133,6 +143,7 @@ export function Running({
     if (stepsArea.current) stepsArea.current.scrollTop = 0;
   }, [displayed?.runId]);
   const retainRun = (updated: Run) => {
+    ++controlEpoch.current;
     setRuns(items => [updated, ...items.filter(item => item.runId !== updated.runId)]);
     setDetails(updated);
   };
@@ -147,31 +158,47 @@ export function Running({
     const poll = async () => {
       if (polling) return;
       polling = true;
+      const epoch = controlEpoch.current;
       try {
         const [snapshot, queued] = await Promise.all([
           call<{ runs?: Run[]; run?: Run }>('test.run.snapshot'),
           call<{ queue: QueueItem[] }>('test.queue.list'),
         ]);
-        if (disposed) return;
+        if (disposed || epoch !== controlEpoch.current || clock.hold.current) return;
         const fetched = snapshot.runs ?? (snapshot.run ? [snapshot.run] : []);
         const nextQueue = queued.queue ?? [];
-        setRuns(items => [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))]);
-        onSyncRuntime?.(fetched, nextQueue);
         const requestedRunId = selectedRef.current;
         const selectedRun = preferredRun(fetched, requestedRunId);
         if (selectedRun) {
           const detail = await call<{ run: Run }>('test.run.snapshot', { runId: selectedRun.runId });
-          if (!disposed && selectedRef.current === requestedRunId) setDetails(detail.run);
+          if (disposed || epoch !== controlEpoch.current || clock.hold.current || selectedRef.current !== requestedRunId) return;
+          setDetails(detail.run);
         }
+        setRuns(items => [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))]);
+        onSyncRuntime?.(fetched, nextQueue);
         if (errorSource.current === 'poll' && !disposed) { setError(''); errorSource.current = ''; }
       } catch (reason) {
         if (!disposed && !errorSource.current) { setError(reason instanceof Error ? reason.message : String(reason)); errorSource.current = 'poll'; }
       } finally { polling = false; }
     };
-    void poll();
-    const timer = setInterval(() => { if (!document.hidden) void poll(); }, 750);
-    return () => { disposed = true; clearInterval(timer); };
+    const refresh = () => { if (!document.hidden) void poll(); };
+    refreshRun.current = refresh;
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    const timer = setInterval(refresh, 750);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [call, refreshTick]);
+  useEffect(() => {
+    if (syncing || section !== 'live' || displayed?.status !== 'RUNNING' || displayed.elapsedMs == null) return;
+    const remaining = deadline != null ? deadline - displayed.elapsedMs : displayed.postMonitorRemainingMs;
+    if (remaining == null || remaining > 800) return;
+    const timer = setTimeout(() => refreshRun.current?.(), Math.max(25, remaining));
+    return () => clearTimeout(timer);
+  }, [syncing, section, displayed, deadline]);
   const act = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setError(''); setNotice(''); errorSource.current = '';
@@ -180,9 +207,13 @@ export function Running({
     finally { setBusy(false); }
   };
   const operation = (name: 'pause' | 'resume' | 'stop', target = active) => target && void act(async () => {
-    const { run } = await call<{ run: Run }>('test.' + (target.mode === 'JUDGE' ? 'judge' : 'execute') + '.' + name, { runId: target.runId });
-    if (run) retainRun(run);
-    setStopRun(undefined);
+    ++controlEpoch.current;
+    clock.hold.current = true;
+    try {
+      const { run } = await call<{ run: Run }>('test.' + (target.mode === 'JUDGE' ? 'judge' : 'execute') + '.' + name, { runId: target.runId });
+      if (run) retainRun(run);
+      setStopRun(undefined);
+    } finally { clock.hold.current = false; }
   });
   const finishMonitoring = (target = active) => target && void act(async () => {
     const { run } = await call<{ run: Run }>('test.run.finishMonitoring', { runId: target.runId });
@@ -336,8 +367,9 @@ export function Running({
               {section === 'record' && record && <span className="vt-monitor-meta">{recordTime(record.summary)}</span>}
               {displayedMeta?.dutVersion && <span className="vt-dut-pill">软件 {displayedMeta.dutVersion}</span>}
               {displayedMeta?.runPurpose === 'SW_REGRESSION' && <span className="vt-attr-badge is-regression">软件回归</span>}
-              {typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta">运行 {formatDuration(displayed.elapsedMs)}</span>}
-              {typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta">T0 {formatRelativeTime((displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)}</span>}
+              {syncing && <span className="vt-monitor-meta">同步计时…</span>}
+              {!syncing && typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.elapsed}>{'运行 ' + seconds(displayed.elapsedMs)}</span>}
+              {!syncing && typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.t0}>{'T0 ' + relativeSeconds((displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)}</span>}
             </div>
             <div className="vt-test-actions">
               {policy}
@@ -376,11 +408,11 @@ export function Running({
             <div className="vt-test-positive-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>
                 步骤已完成，正在执行后续过程监视
-                {typeof displayed.postMonitorRemainingMs === 'number'
-                  ? `（剩余 ${formatDuration(displayed.postMonitorRemainingMs)}）`
+                <span ref={clock.post}>{typeof displayed.postMonitorRemainingMs === 'number'
+                  ? '（剩余 ' + seconds(displayed.postMonitorRemainingMs) + '）'
                   : typeof displayed.postMonitorElapsedMs === 'number'
-                    ? `（已持续 ${formatDuration(displayed.postMonitorElapsedMs)}）`
-                    : ''}
+                    ? '（已持续 ' + seconds(displayed.postMonitorElapsedMs) + '）'
+                    : ''}</span>
               </span>
               <button type="button" className="vt-test-primary" disabled={busy} onClick={() => finishMonitoring(displayed)}>结束监视并完成</button>
             </div>
@@ -416,11 +448,15 @@ export function Running({
               const summary = readingSummary(step, rows, !isLive(displayed.status) || !!to);
               const brief = summary === '—' ? '' : summary;
               const unstarted = !from && ['NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED_BY_FLOW', 'SKIPPED'].includes(step.status);
-              const duration = from && to && to.ms >= from.ms ? to.ms - from.ms : undefined;
-              const offset = start && from && from.ms >= start.ms && (!end || from.ms <= end.ms)
-                && (!to || to.ms >= from.ms) ? (from.ms - start.ms) / 1000 : undefined;
-              const durationText = duration != null ? (duration < 1000 ? duration + ' ms' : formatDuration(duration)) : '';
-              const offsetText = offset == null ? '' : 'T+' + offset + 's';
+              // Legacy archives have only UTC timestamps. New ones record the
+              // pause-adjusted times separately from the wall-clock evidence.
+              const begin = typeof step.startedElapsedMs === 'number' ? step.startedElapsedMs : undefined;
+              const duration = begin != null && typeof step.finishedElapsedMs === 'number'
+                ? step.finishedElapsedMs - begin : from && to && to.ms >= from.ms ? to.ms - from.ms : undefined;
+              const offset = begin ?? (start && from && from.ms >= start.ms && (!end || from.ms <= end.ms)
+                && (!to || to.ms >= from.ms) ? from.ms - start.ms : undefined);
+              const durationText = duration != null ? (duration < 1000 ? duration + ' ms' : seconds(duration)) : '';
+              const offsetText = offset == null ? '' : 'T+' + (offset / 1000).toFixed(3) + 's';
               const timingHint = [
                 offsetText && '相对用例启动 ' + offsetText,
                 from && from.day + ' ' + from.clock + (to ? ' 至 ' + (to.day === from.day ? '' : to.day + ' ') + to.clock : ''),
@@ -436,9 +472,9 @@ export function Running({
                     <span className="vt-run-kind" data-kind={step.kind}>{kind}</span>
                     <span className="vt-run-title">
                       <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
-                      {isCurrent && section === 'live' && displayed.status === 'RUNNING' && rows.length === 1
+                      {isCurrent && section === 'live' && rows.length === 1
                         && rows[0].reason === 'WAITING_DELAY' && typeof rows[0].remainingMs === 'number'
-                        ? <LiveDelay key={rows[0].remainingMs} remainingMs={rows[0].remainingMs}/>
+                        ? !syncing && <span className="vt-run-brief" ref={clock.delay}>{'等待延时，剩余 ' + seconds(rows[0].remainingMs)}</span>
                         : brief && brief !== label && <span className="vt-run-brief" title={brief}>{brief}</span>}
                       {count > 1 && <span className="vt-run-sent-count">{count} 条{observed ? '观测' : '发令'}</span>}
                     </span>
@@ -458,7 +494,7 @@ export function Running({
                   <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
                   <dl className="vt-run-times">
                     {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
-                      <dt>延时实测</dt><dd>{formatDuration(step.delayWaitMs)}</dd></div>}
+                      <dt>延时实测</dt><dd>{seconds(step.delayWaitMs)}</dd></div>}
                     {(from || to) && <div><dt>步骤起止</dt>
                       <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
                     {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
@@ -562,24 +598,6 @@ export function Running({
 }
 // Only animate this label between snapshots. Expiry cannot advance a step or
 // predict a result, and a stalled poll must not keep a synthetic clock running.
-function LiveDelay({ remainingMs }: { remainingMs: number }) {
-  const [left, setLeft] = useState(remainingMs);
-  useEffect(() => {
-    const start = performance.now();
-    const timer = window.setInterval(() => {
-      const elapsed = Math.floor(performance.now() - start);
-      if (elapsed >= remainingMs || elapsed >= 1200) {
-        setLeft(0);
-        window.clearInterval(timer);
-      } else setLeft(remainingMs - elapsed);
-    }, 50);
-    return () => window.clearInterval(timer);
-  }, [remainingMs]);
-  return <span className="vt-run-brief" title="按最近一次运行状态估算剩余时间">
-    {left > 0 ? '等待延时，剩余 ' + formatDuration(left) : '等待状态更新'}
-  </span>;
-}
-
 function shortReference(value: unknown) {
   return readable(value).replace(/^[^/\s]*\/[^/\s]*\/(?=.)/, '');
 }

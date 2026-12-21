@@ -5,6 +5,7 @@
 #include "core/TelemetryProtocolAccess.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QNetworkDatagram>
 #include <QFileInfo>
 #include <QDir>
@@ -370,6 +371,10 @@ bool UdpTelemetrySource::bindChannel(QUdpSocket* target, quint16 port,
         emit channelRunningChanged(channel, false);
         return false;
     }
+    // Leave room for a burst while the model thread serves a status request.
+    constexpr int receiveBytes = 1024 * 1024;
+    if (target->socketOption(QAbstractSocket::ReceiveBufferSizeSocketOption).toInt() < receiveBytes)
+        target->setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, receiveBytes);
     if (!config_.multicastGroup.isNull()) {
         bool joined = false;
         if (config_.networkInterfaceName.isEmpty()) {
@@ -560,8 +565,22 @@ bool UdpTelemetrySource::decodeAndEmit(const QByteArray& packet, qint64 timestam
 
 void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
 {
-    if (!receiver) return;
+    if (!receiver || scheduledReads_.contains(receiver)) return;
+    QElapsedTimer slice;
+    slice.start();
+    int processed = 0;
     while (receiver->hasPendingDatagrams()) {
+        // A continuously readable socket must not starve testing checkpoints
+        // or pause/stop requests. Yield only between complete datagrams.
+        if (processed && (processed >= 128 || slice.elapsed() >= 2)) {
+            scheduledReads_.insert(receiver);
+            QMetaObject::invokeMethod(this, [this, receiver] {
+                scheduledReads_.remove(receiver);
+                if (receiver->state() == QAbstractSocket::BoundState) readPendingDatagrams(receiver);
+            }, Qt::QueuedConnection);
+            return;
+        }
+        ++processed;
         const QNetworkDatagram datagram = receiver->receiveDatagram();
         if (!datagram.isValid()) continue;
         ++receivedDatagramCount_;
