@@ -14,7 +14,7 @@ test('header, checksum and padding share the packet editor without a separate se
         const state = {
           modelId: 'example', commandId: 'example', fields: [], removed: [], added: [], edits: {},
           fieldIdsByCommand: {}, commandPatch: {}, busy,
-          definition: { packet_format, target_type: 'dynamics', parameters: [
+          definition: { packet_format, ...(packet_format === 'sunwise_control' && {metadata:{sunwise_control:{node:'VXWORK'}}}), target_type: 'dynamics', parameters: [
             { packet_role: 'primary_apid', packet_bit_width: 11, fixed_value: 1, packet_fixed_value_configured: true },
             { packet_role: 'packet_data_length', packet_bit_width: 16, packet_field_automatic: true },
           ] },
@@ -43,6 +43,8 @@ test('header, checksum and padding share the packet editor without a separate se
   assert.match(card, /帧头.*校验和.*填充/s);
   assert.match(render('tw2'), /包识别.*TW2 包尾校验/s);
   assert.doesNotMatch(render('tw2'), /高级设置/);
+  assert.match(render('sunwise_control'), /协议模板<select[^>]*>.*主控源包.*自定义协议.*TW2 标准模板.*ZLQ 标准模板/s);
+  assert.match(render('sunwise_control'), /vtc-packet-section" hidden=""/);
   assert.match(render('custom'), /自定义协议.*填充规则/s);
   assert.doesNotMatch(render('custom'), /主控源包|TW2 包尾校验|zlq校验算法/);
   assert.doesNotMatch(render('tw2'), /vtc-header-fixed|vtc-zlq-advanced/);

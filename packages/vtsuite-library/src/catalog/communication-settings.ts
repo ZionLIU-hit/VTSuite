@@ -96,9 +96,8 @@ const cleanEndpoint = (value: unknown, targetType: CommunicationTarget): Communi
   }
   if (result.standardEnvelope === 'sunwise_control') {
     if (typeof source.interfaceId !== 'string' || !routeId.test(source.interfaceId) ||
-        result.wrapStandard !== true || typeof result.controlNode !== 'string' ||
-        !isControlNode(result.controlNode))
-      fail('INVALID_ENVELOPE', '主控专用封装需要指定的接口和有效的终端节点。');
+        result.wrapStandard !== true || ('controlNode' in result && !isControlNode(result.controlNode)))
+      fail('INVALID_ENVELOPE', '主控封装的接口或终端标识无效。');
     if ('controlSplit994' in result && typeof result.controlSplit994 !== 'boolean')
       fail('INVALID_ENVELOPE', '主控接口分帧设置无效。');
     for (const key of controlHexKeys) {
@@ -442,6 +441,10 @@ export class ModelCommunicationSettingsService {
     const merged: Record<string, unknown> = { ...base, ...raw };
     // A complete layout selection replaces legacy flags. Editing IP alone never changes framing.
     const selectedLayout = !!identity && typeof fields.standardEnvelope === 'string' && typeof fields.wrapStandard === 'boolean';
+    // Legacy single-route edits need a node when converting a complete-only input.
+    // Split catalogs review the destination and its allowed profiles together.
+    if (prior?.completeDatagramOnly && fields.standardEnvelope === 'sunwise_control' && !fields.controlNode)
+      return fail('INVALID_ENVELOPE', '请在接口与封装中选择可用于主控源包的封装。');
     if (selectedLayout && !('completeDatagramOnly' in fields)) delete merged.completeDatagramOnly;
     if (selectedLayout) {
       for (const key of ['controlDefaults', ...controlHexKeys]) if (!(key in fields)) delete merged[key];

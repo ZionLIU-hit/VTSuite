@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 
 type Request = {
   datagramCount?: number;
-  vtcControl?: { node: string; function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
+  vtcControl?: { node?: string; function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   target?: { controlPrefixHex?: string; controlSuffixHex?: string; controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean; standardPrefix?: string; standardPrefixEncoding?: string };
   targetType?: string; semantics?: string; hex?: string; commandHex?: string;
   commandId?: string; commandName?: string; requestId?: string; payloadHash?: string; logicalPayloadHash?: string;
@@ -14,7 +14,7 @@ export function packetReviewInfo(request: Request) {
   const complete = request.semantics === 'full_datagram';
   const wrapped = !complete && target.wrapStandard;
   const format = !wrapped ? (complete ? '完整报文直发' : '直发')
-    : target.standardEnvelope === 'sunwise_control' ? '主控 EB90 · ' + prefixAction(target) + ' · ' + target.controlNode +
+    : target.standardEnvelope === 'sunwise_control' ? '主控 EB90 · ' + prefixAction(target) + (target.controlNode ? ' · ' + target.controlNode : '') +
       ((request.datagramCount ?? 1) > 1 ? ' · ' + request.datagramCount + ' 帧' : '')
     : target.standardEnvelope === 'zlq_eb90' ? presetLabels.closedLoop + ' · ZLQ 主控 EB90'
     : target.standardEnvelope === 'dms_eb90' ? 'DMS 注入 · EB90'
@@ -36,7 +36,7 @@ export function PacketReview({ request, onCopy }: { request: Request; onCopy(hex
       <span>{info.format}</span>
       <small>{info.dual ? `源包 ${info.inner} + 外层 ${info.total - info.inner} = ` : ''}{info.total} 字节</small>
     </div>
-    {request.vtcControl?.node && <div className="vtc-packet-caption">
+    {request.vtcControl && <div className="vtc-packet-caption">
       <span>功能号 {request.vtcControl.function_id}</span>
       <span>接口号 {request.vtcControl.interface_id}</span>
       <span>部件号 {request.vtcControl.unit_id}</span>

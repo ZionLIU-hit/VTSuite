@@ -1,4 +1,4 @@
-import { compatibleProfile, plainControlName, splitSettings, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
+import { plainControlName, splitSettings, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
 import { applySelection, createEndpoint, planCatalogImport, reviewCatalog, saveCatalog, type ImportPreview } from './split-editor.js';
 import { prefixAction, profileLabel, presetLabels, spacedHex } from './control-labels.js';
 import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
@@ -206,7 +206,6 @@ export function CommunicationSettingsDialog(props: CommunicationSettingsDialogPr
 
 type Kind = 'endpoints' | 'envelopes';
 const kindName = { endpoints: '接口', envelopes: '封装' };
-const nodeTitles = { VXWORK: '前置站 VX', VXWORKB: '综1模拟器', VXWORKBB: '系统管理单元', VXWORKC: '高通模拟器' };
 type Layout = keyof typeof envelopeNames;
 
 function createProfile(id: string, name: string, layout: Layout): EnvelopeProfile {
@@ -233,18 +232,9 @@ function profileSummary(profile: EnvelopeProfile) {
   return envelopeNames[envelopeFor(profile)];
 }
 
-function EndpointFields({ endpoint, catalog, update, create }: {
-    endpoint: SplitEndpoint; catalog: SplitCatalog;
-    update(item: SplitEndpoint): void; create(): void }) {
-  const patch = (fields: Partial<SplitEndpoint>) => {
-    const next = { ...endpoint, ...fields };
-    if (!next.controlNode) delete next.controlNode;
-    if (!catalog.envelopes.some(p => p.id === next.defaultEnvelopeId && compatibleProfile(next, p)))
-      next.defaultEnvelopeId = '';
-    update(next);
-  };
-  const options = catalog.envelopes.filter(profile => compatibleProfile(endpoint, profile));
-  const missing = !options.some(p => p.id === endpoint.defaultEnvelopeId);
+function EndpointFields({ endpoint, update }: {
+    endpoint: SplitEndpoint; update(item: SplitEndpoint): void }) {
+  const patch = (fields: Partial<SplitEndpoint>) => update({ ...endpoint, ...fields });
   return <div className="vt-comm-grid">
     <label>接口名称<input maxLength={48} value={endpoint.name} placeholder="输入接口名称"
       onChange={e => patch({ name: e.target.value })}/></label>
@@ -254,16 +244,6 @@ function EndpointFields({ endpoint, catalog, update, create }: {
       onChange={e => patch({ host: e.target.value.trim(), mode: modeForTarget(e.target.value.trim()) })}/></label>
     <label>UDP 端口<input type="number" min={1} max={65535} value={endpoint.port || ''} placeholder="1 – 65535"
       onChange={e => patch({ port: Number(e.target.value) })}/></label>
-    <label>主控终端<select value={endpoint.controlNode ?? ''}
-      onChange={e => patch({ controlNode: (e.target.value || undefined) as ControlNode | undefined })}>
-      <option value="">无</option>
-      {nodes.map(n => <option key={n} value={n}>{nodeTitles[n]} · {n}</option>)}
-    </select></label>
-    <label>默认封装<select value={missing ? '' : endpoint.defaultEnvelopeId} onChange={e => patch({ defaultEnvelopeId: e.target.value })}>
-      <option value="" disabled>{options.length ? '请选择封装' : '暂无兼容封装'}</option>
-      {options.map(p => <option key={p.id} value={p.id}>{optionLabel(p)}</option>)}
-    </select></label>
-    {!options.length && <button type="button" className="vt-route-create" onClick={create}>＋ 新增兼容封装</button>}
   </div>;
 }
 
@@ -287,7 +267,7 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
       };
       next.name = names[envelopeFor(next)];
     }
-    update(next);
+    update(profile.endpointIds ? { ...next, endpointIds: profile.endpointIds } : next);
   };
   const patch = (fields: Partial<EnvelopeProfile>) => {
     const next = { ...profile, ...fields };
@@ -347,7 +327,6 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
         <label>前缀<input value={profile.standardPrefix ?? ''} onChange={e => patch({ standardPrefix: e.target.value })}/></label>
       </>}
     </div>
-    {layout === 'sunwise_control' && <p className="vt-form-help">主控封装会加 EB90 帧头和校验。前后缀只作用于数据区。功能号、接口号和部件号优先使用指令参数，缺少时使用封装默认参数。</p>}
     {layout === 'sunwise_control' && profile.controlDefaults && <div className="vt-comm-grid vt-comm-defaults">
       {([['function_id','功能号',65535], ['interface_id','接口号',65535], ['unit_id','部件号',255]] as const).map(([key,name,max]) => {
         const current = profile.controlDefaults![key];
@@ -362,15 +341,7 @@ function ImportRows({ plan, selected, select }: {
     plan: ImportPreview; selected: Set<string>; select(ids: Set<string>): void }) {
   const toggle = (kind: Kind, id: string) => {
     const next = new Set(selected);
-    if (next.delete(kind + id)) {
-      if (kind === 'envelopes') {
-        for (const item of plan.endpoints) if (item.defaultEnvelopeId === id) next.delete('endpoints' + item.id);
-      }
-    } else {
-      next.add(kind + id);
-      const defaultId = plan.endpoints.find(item => item.id === id)?.defaultEnvelopeId;
-      if (kind === 'endpoints' && defaultId && plan.envelopes.some(item => item.id === defaultId)) next.add('envelopes' + defaultId);
-    }
+    if (!next.delete(kind + id)) next.add(kind + id);
     select(next);
   };
   return <div className="vt-split-import">
@@ -457,12 +428,18 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
     return () => { active = false; };
   }, [model.id]);
 
-  const createEnvelope = (forEndpoint?: SplitEndpoint) => {
-    const layout = forEndpoint?.controlNode ? 'sunwise_control' : 'raw';
-    const item = createProfile(newId(), '', layout);
-    change({ endpoints: forEndpoint ? catalog.endpoints.map(e => e === forEndpoint ? { ...e, defaultEnvelopeId: item.id } : e)
-      : catalog.endpoints, envelopes: [...catalog.envelopes, item] });
+  const createEnvelope = () => {
+    const item = createProfile(newId(), '', 'raw');
+    change({ ...catalog, envelopes: [...catalog.envelopes, item] });
     select('envelopes', item.id);
+  };
+  const changeEnvelope = (profile: EnvelopeProfile) => {
+    const endpoints = catalog.endpoints.map(item => {
+      if (item.defaultEnvelopeId !== profile.id || !profile.endpointIds || profile.endpointIds.includes(item.id)) return item;
+      const { defaultEnvelopeId, ...address } = item;
+      return address;
+    });
+    change({ endpoints, envelopes: catalog.envelopes.map(item => item === current ? profile : item) });
   };
   const add = () => {
     if (kind === 'envelopes') return createEnvelope();
@@ -473,14 +450,15 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   const remove = () => {
     if (!current || disabled) return;
     if (kind === 'envelopes') {
-      const inUse = catalog.endpoints.filter(item => item.defaultEnvelopeId === current.id);
-      if (inUse.length) {
-        setRemoving(false);
-        setError('请先更换以下接口的默认封装：' + inUse.map(item => item.name || '未命名接口').join('、'));
-        return;
-      }
-      change({ ...catalog, envelopes: catalog.envelopes.filter(item => item.id !== current.id) });
-    } else change({ ...catalog, endpoints: catalog.endpoints.filter(item => item.id !== current.id) });
+      const endpoints = catalog.endpoints.map(item => {
+        if (item.defaultEnvelopeId !== current.id) return item;
+        const { defaultEnvelopeId, ...address } = item;
+        return address;
+      });
+      change({ endpoints, envelopes: catalog.envelopes.filter(item => item.id !== current.id) });
+    } else change({ endpoints: catalog.endpoints.filter(item => item.id !== current.id),
+      envelopes: catalog.envelopes.map(p => p.endpointIds
+        ? { ...p, endpointIds: p.endpointIds.filter(id => id !== current.id) } : p) });
     setRemoving(false);
   };
   const loadFile = async (file: File) => {
@@ -572,10 +550,27 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
               </div> :
               <fieldset className="vt-route-fields" disabled={editing}>
                 {'host' in current ?
-                  <EndpointFields endpoint={current} catalog={catalog} create={() => createEnvelope(current)}
+                  <EndpointFields endpoint={current}
                     update={next => change({ ...catalog, endpoints: catalog.endpoints.map(item => item === current ? next : item) })}/> :
-                  <EnvelopeFields profile={current} update={next =>
-                    change({ ...catalog, envelopes: catalog.envelopes.map(item => item === current ? next : item) })}/>}
+                  <>
+                    <EnvelopeFields profile={current} update={changeEnvelope}/>
+                    <fieldset className="vt-envelope-scope">
+                      <legend>适用接口</legend>
+                      <label className="vt-checkbox"><input type="checkbox" checked={!current.endpointIds}
+                        onChange={event => {
+                          const { endpointIds, ...profile } = current;
+                          changeEnvelope(event.target.checked ? profile : { ...profile, endpointIds: [] });
+                        }}/>全部可用接口</label>
+                      {current.endpointIds && catalog.endpoints.map(e =>
+                        <label key={e.id} className="vt-checkbox" title={e.host + ':' + e.port}>
+                          <input type="checkbox" checked={current.endpointIds!.includes(e.id)}
+                            onChange={event => changeEnvelope({ ...current, endpointIds: event.target.checked
+                              ? [...current.endpointIds!, e.id] : current.endpointIds!.filter(id => id !== e.id) })}/>
+                          {e.name}
+                        </label>)}
+                      {current.endpointIds?.length === 0 && <small>未选择接口，此封装暂不可用。</small>}
+                    </fieldset>
+                  </>}
               </fieldset>}
           </div>
         </>}

@@ -119,7 +119,7 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
         <option value="command_payload">指令内容（按所选封装处理）</option>
         <option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option>
       </select></label>
-      <RouteSelectors options={options} active={route} mode="fields" restrictEnvelopes disabled={busy} semantics={payloadSemantics}
+      <RouteSelectors options={options} active={route} mode="fields" disabled={busy} semantics={payloadSemantics}
         draft={partial} onDraft={setPartial} recommendedNode={values.node}
         placeholder={values.defaultInterfaceId && !selected ? '不可用，需重选' : !options.length ? '暂无兼容接口' : '按发送管理分配'}
         resetLabel="按发送管理分配" onReset={values.defaultInterfaceId || partial ? () => update({ defaultInterfaceId: '' }) : undefined}
@@ -135,8 +135,6 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
       route.mode === 'simulation' ? '仿真' : '真实设备'} · {route.host}:{route.port}
       {!values.defaultInterfaceId && <button type="button" disabled={busy}
         onClick={() => update({ defaultInterfaceId: endpointId(route) })}>固定当前组合</button>}</div>}
-    {mainControl && <div className="vtc-help">主控 EB90 会加帧头和校验。{!route.controlPrefixHex && !route.controlSuffixHex
-      ? '数据区原样保留，不补前后缀。' : '前后缀只作用于数据区。'}</div>}
     {route && (!route.wrapStandard || payloadSemantics === 'full_datagram') && <div className="vtc-help">原样直发，不加帧头、前后缀或校验，不使用主控参数。</div>}
     {original.isB && route?.controlNode && route.controlNode !== values.node &&
       <div className="vtc-warning">默认接口节点与发送方向不同，发送时按所选接口封装。</div>}

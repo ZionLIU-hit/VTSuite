@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { batchAssignment, envelopeLabel, pairOf, resolvePair, routeChoices } from '../packages/vtsuite-telecommand-ui/src/route-pairs.js';
+import { batchAssignment, envelopeLabel, pairOf, pickerBindings, resolvePair, routeChoices } from '../packages/vtsuite-telecommand-ui/src/route-pairs.js';
 import { RouteSelectors } from '../packages/vtsuite-telecommand-ui/src/route-selectors.js';
 import { acceptsContent, type PendingRoute } from '../packages/vtsuite-telecommand-ui/src/pending.js';
 import { catalogDraft, catalogEditArgs } from '../packages/vtsuite-telecommand-ui/src/catalog-edit.js';
@@ -42,6 +42,18 @@ test('BIN routing presents independent endpoints and envelopes and does not infe
   assert.equal(resolvePair(routes, { endpoint:'A',envelope:'file' }), routes[2]);
 });
 
+test('only envelopes available for the chosen destination are listed', () => {
+  const render = (active?: PendingRoute) => renderToStaticMarkup(React.createElement(RouteSelectors, {
+    options: [routes[0],routes[1],routes[5]], active, onChange() {},
+  }));
+  assert.match(render(), /先选接口/);
+  assert.doesNotMatch(render(), /B 令裸码|闭环文件注入/);
+  assert.match(render(routes[0]), /主控封装.*B 令裸码/);
+  assert.doesNotMatch(render(routes[0]), /闭环文件注入/);
+  assert.match(render(routes[5]), /闭环文件注入/);
+  assert.doesNotMatch(render(routes[5]), /B 令裸码/);
+});
+
 test('bulk assignment preserves every other axis and never falls back to a default on missing pairs', () => {
   assert.equal(batchAssignment(routes, pairOf()), undefined);
   assert.deepEqual(batchAssignment(routes, pairOf(routes[4])), { defaultInterfaceId:'B-bin' });
@@ -72,4 +84,15 @@ test('single-edit selected pair is exactly the binding saved and previewed, with
   }
   assert.deepEqual(routes.filter(r => acceptsContent(r,'command_payload','VXWORKBB',true)),[routes[0],routes[3]]);
   assert.equal(routes.filter(r => acceptsContent(r,'full_datagram')).length,0);
+});
+
+test('old address aliases present one destination without changing the saved combination', () => {
+  const a={...routes[0],interfaceId:'old',endpointId:'A',envelopeId:'wire'};
+  const b={...routes[1],interfaceId:'alias',endpointId:'B',envelopeId:'wire',pickerEndpointId:'A'};
+  const c={...b,interfaceId:'eb90',envelopeId:'outer'};
+  const available=pickerBindings([a,b,c]);
+  assert.equal(routeChoices(available,'endpoint').length,1);
+  assert.equal(resolvePair(available,{endpoint:'A',envelope:'outer'})?.interfaceId,'eb90');
+  assert.equal(resolvePair(pickerBindings([a,b,c],b),{endpoint:'A',envelope:'wire'})?.interfaceId,'alias');
+  assert.equal(c.endpointId,'B');
 });

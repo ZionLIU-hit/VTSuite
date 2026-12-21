@@ -1,4 +1,4 @@
-import { availableBindings, batchAssignment, endpointLabel, envelopeLabel, pairOf, routeChoices, type RoutePair } from './route-pairs.js';
+import { availableBindings, batchAssignment, endpointLabel, envelopeLabel, pairOf, pickerBindings, routeChoices, type RoutePair } from './route-pairs.js';
 import React, { useContext, useState } from 'react';
 import { useTc } from './components.js';
 import { Frame } from './modal-frame.js';
@@ -20,7 +20,8 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
   const [pair, setPair] = useState<RoutePair>(pairOf());
   const [replaceExisting, setReplace] = useState(false);
   const [preview, setPreview] = useState<Preview>();
-  const options = availableBindings(routes).filter(r => r.revision === interfaceRevision);
+  const options = pickerBindings(availableBindings(routes).filter(r => r.revision === interfaceRevision));
+  const envelopes = pair.endpoint ? options.filter(r => pairOf(r).endpoint === pair.endpoint) : options;
   const assignment = batchAssignment(options, pair);
   const args = { ...(folder ? { folder } : { resourceIds }), injection: false, splitAssignment: true,
     replaceExisting, ...assignment, interfaceRevision };
@@ -56,7 +57,12 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
       {folder ? '含已加载子目录 · ' + folder : '已勾选 ' + resourceIds?.length + ' 条指令'}
     </div>
     <label>发送接口<select disabled={busy || !options.length} value={pair.endpoint}
-      onChange={e => { reset(); setPair({ ...pair, endpoint: e.target.value }); }}>
+      onChange={e => {
+        reset();
+        const endpoint = e.target.value;
+        const compatible = !endpoint || options.some(r => pairOf(r).endpoint === endpoint && pairOf(r).envelope === pair.envelope);
+        setPair({ endpoint, envelope: compatible ? pair.envelope : '' });
+      }}>
       <option value="">保留各条指令的接口</option>
       {routeChoices(options, 'endpoint').map(([key, r]) => <option key={key} value={key}>
         {endpointLabel(r)} · {r.host}:{r.port} · {r.mode === 'real' ? '真实设备' : '仿真'}
@@ -65,7 +71,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
     <label>封装<select disabled={busy || !options.length} value={pair.envelope}
       onChange={e => { reset(); setPair({ ...pair, envelope: e.target.value }); }}>
       <option value="">保留各条指令的封装</option>
-      {routeChoices(options, 'envelope').map(([key, r]) => <option key={key} value={key}>
+      {routeChoices(envelopes, 'envelope').map(([key, r]) => <option key={key} value={key}>
         {envelopeLabel(r)}
       </option>)}
     </select></label>

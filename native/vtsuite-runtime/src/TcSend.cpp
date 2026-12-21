@@ -66,8 +66,8 @@ static void validateEnvelope(const QJsonObject& config) {
     const auto node = config.value("controlNode").toString();
     require(config.value("wrapStandard").toBool()
             && !config.value("interfaceId").toString().isEmpty()
-            && validControlNode(node),
-            "INVALID_ENVELOPE", "请选择有效的主控节点及其封装。");
+            && (!config.contains("controlNode") || validControlNode(node)),
+            "INVALID_ENVELOPE", "主控封装或原终端标识无效。");
     require(!config.contains("controlSplit994") || config.value("controlSplit994").isBool(),
             "INVALID_ENVELOPE", "主控接口分帧设置无效。");
     if (config.contains("controlDefaults")) {

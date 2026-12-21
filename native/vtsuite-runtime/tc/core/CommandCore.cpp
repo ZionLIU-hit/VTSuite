@@ -1733,7 +1733,8 @@ bool CommandCatalog::fromJson(const QJsonObject &json, CommandDefinition *comman
         return false;
     }
     if (!out.binaryPassthrough && (controlFormat || out.metadata.contains("sunwise_control"))
-        && ((!controlFormat && !custom) || out.generatorType != "normal"
+        && ((!controlFormat && !custom && (out.metadata.contains("sunwise_payload_size")
+               || out.metadata.value("scene_template").toBool())) || out.generatorType != "normal"
             || !validSunwiseControl(out.metadata.value("sunwise_control").toObject()))) {
         if (error) *error = QStringLiteral("主控协议的生成器或封装绑定无效。");
         return false;

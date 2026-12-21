@@ -17,7 +17,7 @@ export function ProtocolInterface({metadata, disabled, onChange, hasControl = fa
   const id=metadata?.default_interface_id || '';
   const node=metadata?.sunwise_control?.node;
   const available=routeOptions(routes).filter(route=>
-    route.enabled && route.revision && acceptsContent(route,'command_payload',node,hasControl));
+    route.enabled && route.revision && acceptsContent(route,'command_payload',node,hasControl || !!metadata?.sunwise_control));
   const selected=resolveBinding(available,id);
   const loading=!interfaceRevision && !routes.length && !loadError;
   const label=selected ? routeLabel(selected,'command_payload')

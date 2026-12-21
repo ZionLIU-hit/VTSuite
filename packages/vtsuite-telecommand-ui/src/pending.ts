@@ -8,6 +8,7 @@ type Source = { kind: 'bin'; resourceId: string } |
   { kind: 'command'; protocolResourceId: string; protocolVersion: string; commandId: string; parameters: Record<string, unknown> };
 export interface PendingRoute {
   legacyTarget?: 'standard' | 'dynamics';
+  pickerEndpointId?: string; pickerEndpointName?: string;
   endpointId?: string; endpointName?: string; envelopeId?: string; envelopeName?: string; isEndpointDefault?: boolean;
   controlDefaults?: { function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   controlSplit994?: boolean; controlPrefixHex?: string; controlSuffixHex?: string;
@@ -82,7 +83,7 @@ export function acceptsContent(route: PendingRoute, semantics: unknown, node?: s
     if (node && (route.controlPrefixHex || route.controlSuffixHex)) return false;
     const c = route.controlDefaults;
     const defaults = validControl(c) && (typeof route.controlSplit994 === 'boolean' || typeof c?.split_994 === 'boolean');
-    return !!(node || defaults || hasControl) && !!route.interfaceId && controlNodes.has(route.controlNode ?? '') &&
+    return !!(node || defaults || hasControl) && !!route.interfaceId && (route.controlNode === undefined || controlNodes.has(route.controlNode)) &&
       route.wrapStandard === true &&
       !route.completeDatagramOnly && semantics === 'command_payload';
   }

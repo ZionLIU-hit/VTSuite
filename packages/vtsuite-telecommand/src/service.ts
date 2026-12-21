@@ -224,11 +224,22 @@ export class TelecommandService {
         throw new RuntimeFailure('INVALID_INTERFACE', '未找到该目标下的指定接口。');
       const endpoint = { ...(route ?? nativeCommunicationSettings(settings)[target]), revision:settings.revision };
       if (method === 'tc.interface.list') {
+        // Earlier catalogs could name a separate copy of the same UDP destination
+        // for each framing family. Keep every saved pair ID; group only the picker.
+        const destinations = settings.split?.endpoints ?? [];
+        const profiles = settings.split?.envelopes ?? [];
         const interfaces = routes.filter(r => !r.deleted).map(configuration => {
           const label = labels.get(configuration.interfaceId);
           const legacyTarget = label?.isEndpointDefault && (label.endpointId === 'standard' || label.endpointId === 'dynamics')
             ? label.endpointId : undefined;
+          const endpoint = destinations.find(e => e.id === label?.endpointId);
+          const aliases = endpoint?.controlNode && endpoint.defaultEnvelopeId && !profiles.some(p => p.endpointIds)
+            ? destinations.filter(e => !e.controlNode && e.defaultEnvelopeId && e.enabled === endpoint.enabled &&
+              e.host === endpoint.host && e.port === endpoint.port && e.mode === endpoint.mode &&
+              e.id !== 'standard' && e.id !== 'dynamics') : [];
+          const shared = aliases.length === 1 ? aliases[0] : undefined;
           return {targetType:configuration.targetType, configuration:{...configuration,...label,
+            ...(shared && { pickerEndpointId:shared.id, pickerEndpointName:shared.name }),
             ...(legacyTarget && {legacyTarget}), revision:settings.revision}};
         });
         return { status:'OK', interfaces, persisted:state.persisted, revision:settings.revision };

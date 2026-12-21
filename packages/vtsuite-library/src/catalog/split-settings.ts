@@ -2,12 +2,12 @@ import type { CommunicationEndpoint, ControlNode, ModelCommunicationSettings } f
 import { controlHex, controlHexKeys, validControlDefaults } from './control-envelope.js';
 
 export type SplitEndpoint = Pick<CommunicationEndpoint, 'host' | 'port' | 'enabled' | 'mode' | 'controlNode'> &
-  { id: string; name: string; defaultEnvelopeId: string;
+  { id: string; name: string; defaultEnvelopeId?: string;
     /** Read-only v2 migration input, omitted from new endpoint records. */
     targetType?: CommunicationEndpoint['targetType'] };
 export type EnvelopeProfile = Pick<CommunicationEndpoint, 'wrapStandard' | 'standardEnvelope' | 'standardPrefix' |
   'standardPrefixEncoding' | 'completeDatagramOnly' | 'controlSplit994' | 'controlPrefixHex' | 'controlSuffixHex' |
-  'controlDefaults'> & { id: string; name: string };
+  'controlDefaults'> & { id: string; name: string; endpointIds?: string[] };
 export type SplitCatalog = { endpoints: SplitEndpoint[]; envelopes: EnvelopeProfile[] };
 export type Pair = { endpointId: string; envelopeId: string; interfaceId: string };
 const nodes: Record<ControlNode, string> = {
@@ -20,7 +20,7 @@ const profileKey = (p: EnvelopeProfile) => {
   const d = p.controlDefaults;
   const layout = p.wrapStandard ? p.standardEnvelope ?? 'eb65' : 'raw';
   return JSON.stringify([layout, !!p.completeDatagramOnly, layout === 'eb65' ? [p.standardPrefixEncoding, p.standardPrefix] : null,
-    p.controlPrefixHex, p.controlSuffixHex, p.controlSplit994 ?? d?.split_994, d?.function_id, d?.interface_id, d?.unit_id]);
+    p.endpointIds?.slice().sort(), p.controlPrefixHex, p.controlSuffixHex, p.controlSplit994 ?? d?.split_994, d?.function_id, d?.interface_id, d?.unit_id]);
 };
 const builtin = (id: string) => id === 'standard' || id === 'dynamics';
 export const plainControlName = '主控封装（不补前后缀）';
@@ -37,9 +37,7 @@ function unique(name: string, rows: {name:string}[]) {
 }
 
 export function compatibleProfile(endpoint: SplitEndpoint, profile: EnvelopeProfile) {
-  // The presence of a main-control node, not the old command category,
-  // determines which envelope editor can supply the required fields.
-  return profile.standardEnvelope !== 'sunwise_control' || !!endpoint.controlNode;
+  return !profile.endpointIds || profile.endpointIds.includes(endpoint.id);
 }
 
 // V2 stored only these pairs. Check its original matrix before projection.
@@ -103,11 +101,14 @@ export function validateCatalog(input: unknown): SplitCatalog {
   }
   for (const p of c.envelopes) {
     if (Object.keys(p).some(k => !['id','name','wrapStandard','standardEnvelope','completeDatagramOnly','standardPrefix',
-        'standardPrefixEncoding','controlSplit994','controlPrefixHex','controlSuffixHex','controlDefaults'].includes(k)) ||
+        'standardPrefixEncoding','controlSplit994','controlPrefixHex','controlSuffixHex','controlDefaults','endpointIds'].includes(k)) ||
         typeof p.wrapStandard !== 'boolean' || (p.standardEnvelope !== undefined &&
         !['sunwise_control','eb65','zlq_eb90','dms_eb90'].includes(p.standardEnvelope)) ||
         (p.completeDatagramOnly !== undefined && (p.completeDatagramOnly !== true || p.wrapStandard)))
       fail('封装字段或类型无效。');
+    if (p.endpointIds !== undefined && (!Array.isArray(p.endpointIds) ||
+        p.endpointIds.some(id => !c.endpoints.some(e => e.id === id)) ||
+        new Set(p.endpointIds).size !== p.endpointIds.length)) fail('封装适用接口不存在或重复。');
     if (p.standardEnvelope === 'sunwise_control') {
       if (!p.wrapStandard || (p.controlSplit994 !== undefined && typeof p.controlSplit994 !== 'boolean')) fail('主控分帧设置无效。');
       const d = p.controlDefaults;
@@ -128,7 +129,7 @@ export function validateCatalog(input: unknown): SplitCatalog {
         (e.controlNode !== undefined && !Object.hasOwn(nodes,e.controlNode)) ||
         typeof e.host !== 'string' || !e.host.trim() || !Number.isInteger(e.port) || e.port < 1 || e.port > 65535 ||
         !['simulation','real'].includes(e.mode) || typeof e.enabled !== 'boolean') fail('通信地址、端口或终端配置无效。');
-    if (!c.envelopes.some(p => p.id === e.defaultEnvelopeId && compatibleProfile(e,p))) fail(e.name + ' 缺少兼容的默认封装。');
+    if (e.defaultEnvelopeId && !c.envelopes.some(p => p.id === e.defaultEnvelopeId && compatibleProfile(e,p))) fail(e.name + ' 缺少兼容的默认封装。');
   }
   return c;
 }
@@ -172,7 +173,12 @@ export function importSplitFile(text: string, catalog: SplitCatalog) {
   // must not reactivate another model's implicit legacy destinations.
   for (const e of incoming.endpoints) {
     delete e.targetType;
-    if (builtin(e.id)) e.id = newRouteId();
+    if (builtin(e.id)) {
+      const priorId = e.id;
+      e.id = newRouteId();
+      for (const profile of incoming.envelopes)
+        if (profile.endpointIds) profile.endpointIds = profile.endpointIds.map(id => id === priorId ? e.id : id);
+    }
   }
   const next = structuredClone(catalog), messages:string[] = [];
   const ids = new Map<string,string>();
@@ -189,7 +195,7 @@ export function importSplitFile(text: string, catalog: SplitCatalog) {
     }
   }
   for (const row of incoming.endpoints) {
-    const endpoint = { ...row, defaultEnvelopeId: ids.get(row.defaultEnvelopeId)! };
+    const endpoint = { ...row, ...(row.defaultEnvelopeId && { defaultEnvelopeId: ids.get(row.defaultEnvelopeId)! }) };
     const prior = next.endpoints.find(item => item.id === row.id ||
       item.name.toLowerCase() === row.name.toLowerCase() ||
       (row.controlNode && row.controlNode === item.controlNode && item.host === row.host && item.port === row.port));

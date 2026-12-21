@@ -4,7 +4,7 @@ import type { CommunicationSettingsCall } from './communication-settings.js';
 import type { UiResult } from './remote.js';
 
 export function createEndpoint(id: string): SplitEndpoint {
-  return { id, name: '', host: '', port: 0, enabled: false, mode: 'simulation', defaultEnvelopeId: '' };
+  return { id, name: '', host: '', port: 0, enabled: false, mode: 'simulation' };
 }
 
 export type ImportPreview = SplitCatalog & { messages: string[] };
@@ -40,12 +40,14 @@ export function planCatalogImport(text: string, current: SplitCatalog): ImportPr
 
 export function applySelection(current: SplitCatalog, plan: ImportPreview, selected: Set<string>): SplitCatalog {
   const additions = plan.endpoints.filter(e => selected.has('endpoints' + e.id));
-  const envelopes = [...current.envelopes, ...plan.envelopes.filter(e => selected.has('envelopes' + e.id))];
-  for (const item of additions) {
-    if (!envelopes.some(e => e.id === item.defaultEnvelopeId && compatibleProfile(item, e)))
-      throw Error('请同时勾选「' + item.name + '」的默认封装。');
-  }
-  return { endpoints: [...current.endpoints, ...additions], envelopes };
+  const endpoints = [...current.endpoints, ...additions];
+  const envelopes = [...current.envelopes, ...plan.envelopes.filter(e => selected.has('envelopes' + e.id)).map(p =>
+    p.endpointIds ? { ...p, endpointIds: p.endpointIds.filter(id => endpoints.some(e => e.id === id)) } : p)];
+  return { endpoints: [...current.endpoints, ...additions.map(item => {
+    if (!item.defaultEnvelopeId || envelopes.some(p => p.id === item.defaultEnvelopeId)) return item;
+    const { defaultEnvelopeId, ...address } = item;
+    return address;
+  })], envelopes };
 }
 
 export function formatEnvelope(profile: EnvelopeProfile) {
@@ -70,7 +72,7 @@ function checkedDraft(catalog: SplitCatalog): SplitCatalog {
     if (!item.name.trim()) throw Error('请输入接口名称。');
     if (!item.host || !Number.isInteger(item.port) || item.port < 1 || item.port > 65535)
       throw Error('请核对「' + item.name + '」的目标 IP 和 UDP 端口（1–65535）。');
-    if (!envelopes.some(p => p.id === item.defaultEnvelopeId && compatibleProfile(item, p)))
+    if (item.defaultEnvelopeId && !envelopes.some(p => p.id === item.defaultEnvelopeId && compatibleProfile(item, p)))
       throw Error('请为接口「' + item.name + '」选择兼容的默认封装。');
     const { targetType: _legacyType, ...endpoint } = item;
     return { ...endpoint, name: item.name.trim() };

@@ -367,3 +367,41 @@ test('generated BIN follows current EB90 defaults without copying them into comm
     assert.deepEqual(await preview(fixed, 'r2'), [333, 12, 0]);
   } finally { await f.dispose(); }
 });
+
+test('named saves validate fresh indexed source bytes before registration and reject later file changes', async () => {
+  const f = await tcFixture();
+  try {
+    const interfaceId = 'a47d479f-2a30-4b46-bf5b-267680117080';
+    Object.assign(f.scope, { actor:{kind:'ui'}, interfaceConfigurations:{revision:'r1', routes:[{
+      interfaceId, interfaceName:'模拟站', enabled:true, mode:'simulation', host:'127.0.0.1', port:50102,
+      targetType:'standard', wrapStandard:true, standardEnvelope:'sunwise_control', controlSplit994:true,
+    }]} });
+    const binding = { node:'VXWORK', function_id:221, interface_id:91, unit_id:4, split_994:true };
+    const doc = JSON.parse(await readFile(f.protocolPath, 'utf8'));
+    const base = doc.commands[0];
+    const metadata = { sunwise_control:binding };
+    const source = { ...base, packet_format:'sunwise_control', metadata,
+      format:{ ...base.format, include_header:false, checksum_bytes:4, packet_format:'sunwise_control' } };
+    await writeFile(f.protocolPath, JSON.stringify({ commands:[source, { ...base, command_id:'tw2', packet_format:'tw2', metadata }] }));
+    const protocolResourceId = f.protocolResourceId;
+    const opened = await f.call('tc.protocol.open', {protocolResourceId});
+    for (const commandId of ['TC-DEMO','tw2']) {
+      const args = { protocolResourceId, commandId, parameters:{ Mode:1, Value:7 } };
+      const preview = await f.call('tc.command.preview', args);
+      const relativePath = commandId + '.bin';
+      const saveTo = { sourceId:'source-dir', relativePath, protocolVersion:opened.version,
+        catalog:{defaultInterfaceId:interfaceId,interfaceRevision:'r1'} };
+      const result = await f.call('tc.command.generate', { ...args, saveTo });
+      assert.equal(result.sent,false);
+      const id = resourceId('source-dir',relativePath);
+      const bytes = await readFile(path.join(f.resources,relativePath));
+      assert.deepEqual(bytes,Buffer.from(String(preview.hex).replaceAll(' ',''),'hex'));
+      const verified = await f.call('tc.bin.verify',{resourceId:id});
+      assert.deepEqual((verified.metadata as any).vtcControl,binding);
+      assert.equal((verified.metadata as any).defaultInterfaceId,interfaceId);
+      bytes[0] ^= 1;
+      await writeFile(path.join(f.resources,relativePath),bytes);
+      await assert.rejects(f.call('tc.bin.verify',{resourceId:id}),code('RESOURCE_CHANGED'));
+    }
+  } finally { await f.dispose(); }
+});

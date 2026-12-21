@@ -203,8 +203,9 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     vtc::ArtifactService::BinaryInput input; input.bytes = r.encoded; input.sourceType = sourceType; input.sourceCommandId = c->commandId; input.name = c->name; input.category = c->category; input.checksumKnown = r.checksumKnown; input.checksumValid = r.checksumValid; input.sourceProtocolVersion = doc.version; input.physicalIndex = inputs.size(); input.createdBy = scope.actor.value("kind").toString("api");
     // Bind an interface by model-local ID, never by address or by packet bytes.
     const auto defaultId = c->metadata.value("default_interface_id").toString().trimmed();
+    // Validate the newly encoded payload and register the same bytes after export.
+    input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex());
     if (!namedSave) {
-      input.verifiedContentSha256 = QString::fromLatin1(QCryptographicHash::hash(r.encoded, QCryptographicHash::Sha256).toHex());
       checkBinDirectory(outputDirectory.absolutePath());
       // A shared filename would also share the workset binding when different
       // controls happen to have identical data and display names.
@@ -236,7 +237,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
     const auto control = input.metadata.value("sunwise_control").toObject();
     const auto defaultId = input.metadata.value("default_interface_id").toString();
     if (!single && control.isEmpty() && defaultId.isEmpty()) return;
-    const QString hash = QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex());
+    const auto& hash = input.verifiedContentSha256;
     QJsonObject metadata{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"},
         {"catalogHash", hash},
         {"sourceCommandId", input.sourceCommandId}, {"commandCode", input.sourceCommandId},
@@ -287,6 +288,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
       const auto control = input.metadata.value("sunwise_control").toObject();
       QJsonObject meta{{"targetType", input.metadata.value("target_type")}, {"payloadSemantics", "command_payload"}};
       if (!control.isEmpty()) {
+        meta["catalogHash"] = input.verifiedContentSha256;
         meta["vtcNode"] = control.value("node");
         meta["vtcControl"] = control;
       }
@@ -310,7 +312,7 @@ QJsonArray TcService::generate(TcModel& m, const QList<vtc::GeneratedMemoryComma
           {"source_command_id", input.sourceCommandId}, {"source_protocol_version", doc.version},
           {"physical_index", input.physicalIndex}, {"target_type", input.metadata.value("target_type")},
           {"binary_payload_semantics", "command_payload"}, {"size", input.bytes.size()},
-          {"sha256", QString::fromLatin1(QCryptographicHash::hash(input.bytes, QCryptographicHash::Sha256).toHex())}, {"saved", true}};
+          {"sha256", input.verifiedContentSha256}, {"saved", true}};
       if (single) {
         row["commandCode"] = identity.value("commandCode");
         row["generatedSourceId"] = outputSource;

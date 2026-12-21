@@ -60,7 +60,7 @@ export function expandSplit(raw: unknown, validate: (v:unknown)=>ModelCommunicat
     if (seen.has(key) || ids.has(pair.interfaceId)) invalid('接口封装组合重复。');
     seen.add(key); ids.add(pair.interfaceId);
     const {id,name,defaultEnvelopeId,...endpoint} = e;
-    const {id:profileId,name:profileName,...layout} = p;
+    const {id:profileId,name:profileName,endpointIds: _scope,...layout} = p;
     if (!isIP(e.host)) invalid('接口 IP 地址无效。');
     const cfg:CommunicationEndpoint = { ...endpoint, ...layout, targetType:legacy ? e.targetType! : 'standard' };
     if (cfg.standardEnvelope !== 'sunwise_control') delete cfg.controlNode;
@@ -84,8 +84,12 @@ export function expandSplit(raw: unknown, validate: (v:unknown)=>ModelCommunicat
       routes.push({ ...cfg, interfaceId:pair.interfaceId, interfaceName:display });
     }
   }
-  for (const e of endpoints) for (const p of envelopes)
+  for (const e of endpoints) for (const p of envelopes) {
+    // Older v3 catalogs never created EB90 pairs for untagged endpoints.
+    // Do not invent a new binding when opening one of those files.
+    if (!legacy && e.defaultEnvelopeId && !e.controlNode && !p.endpointIds && p.standardEnvelope === 'sunwise_control') continue;
     if (allowed(e,p) && !seen.has(e.id + '/' + p.id)) invalid('缺少接口封装组合，请重新核对配置。');
+  }
   return { ...validate({schemaVersion:1, revision, ...builtins, routes}), split, pairs,
     storageVersion: legacy ? 2 : 3 };
 }

@@ -21,7 +21,7 @@ export function resolveBinding(routes: PendingRoute[], id?: string) {
 }
 
 export function endpointLabel(r: PendingRoute) {
-  return r.endpointName || r.interfaceName || r.host + ':' + r.port;
+  return r.pickerEndpointName || r.endpointName || r.interfaceName || r.host + ':' + r.port;
 }
 
 export function envelopeLabel(r: PendingRoute, semantics?: string) {
@@ -37,6 +37,20 @@ export function envelopeLabel(r: PendingRoute, semantics?: string) {
 
 export function availableBindings(routes: PendingRoute[]) {
   return routes.filter(r => !!r.interfaceId && !r.deleted && r.enabled && !!r.revision);
+}
+
+// A legacy alias may have its own ID for a pair that already exists at the
+// same address. Keep an active alias and otherwise prefer the original pair.
+export function pickerBindings(routes: PendingRoute[], active?: PendingRoute) {
+  if (!routes.some(r => r.pickerEndpointId)) return routes;
+  const primary = new Map<string, PendingRoute>();
+  for (const r of routes) {
+    const key = JSON.stringify([r.pickerEndpointId ?? r.endpointId, r.envelopeId]);
+    const prior = primary.get(key);
+    if (!prior || r.interfaceId === active?.interfaceId ||
+        (prior.interfaceId !== active?.interfaceId && !r.pickerEndpointId)) primary.set(key, r);
+  }
+  return [...primary.values()].map(r => r.pickerEndpointId ? { ...r, endpointId:r.pickerEndpointId } : r);
 }
 
 export function routeChoices(routes: PendingRoute[], dimension: keyof RoutePair) {

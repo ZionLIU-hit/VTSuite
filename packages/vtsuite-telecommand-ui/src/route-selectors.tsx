@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { PendingRoute } from './pending.js';
-import { availableBindings, endpointLabel, envelopeLabel, pairOf, resolvePair, routeChoices, type RoutePair } from './route-pairs.js';
+import { availableBindings, endpointLabel, envelopeLabel, pairOf, pickerBindings, resolvePair, routeChoices, type RoutePair } from './route-pairs.js';
 
 type Dimension = keyof RoutePair;
 type Props = {
@@ -10,8 +10,6 @@ type Props = {
   // A full editor may keep the incomplete pair inline and block save until it
   // resolves. In a live send table the existing binding stays untouched instead.
   draft?: RoutePair; onDraft?(draft: RoutePair): void;
-  // In a step editor the user picks the destination first, then its framing.
-  restrictEnvelopes?: boolean;
 };
 
 const fields = { endpoint: '发送接口', envelope: '封装' };
@@ -20,25 +18,19 @@ export function RouteSelectors(props: Props) {
   const { active, disabled, recommendedNode, semantics, label, mode = 'inline' } = props;
   const [pending, setPending] = useState<{ dimension: Dimension; value: string; revision: string }>();
   const dialog = useRef<HTMLDialogElement>(null);
-  const options = availableBindings(props.options);
+  const options = pickerBindings(availableBindings(props.options),active);
   const revision = options[0]?.revision ?? '';
-  const pair = props.draft ?? pairOf(active);
-  const envelopes = props.restrictEnvelopes && pair.endpoint
-    ? options.filter(r => pairOf(r).endpoint === pair.endpoint) : options;
+  const pair = props.draft ?? pairOf(options.find(r => r.interfaceId === active?.interfaceId));
+  const envelopes = pair.endpoint ? options.filter(r => pairOf(r).endpoint === pair.endpoint) : [];
   const transient = mode === 'cells' && !!props.onReset;
   const tooltip = mode === 'cells' ? ' · 临时选择，永久设置请用「编辑指令」' : '';
   const choose = (dimension: Dimension, value: string) => {
     if (value === '__reset__') { props.onReset?.(); return; }
     const next = { ...pair, [dimension]: value };
     const route = resolvePair(options, next);
-    if (!route && props.restrictEnvelopes && dimension === 'endpoint') {
+    if (!route && dimension === 'endpoint' && !pair.envelope) {
       const compatible = options.filter(r => pairOf(r).endpoint === value);
-      const defaults = compatible.filter(r => r.isEndpointDefault);
-      const preferred = defaults.length === 1 ? defaults[0] : compatible.length === 1 ? compatible[0] : undefined;
-      if (preferred && resolvePair(compatible, pairOf(preferred)) === preferred) {
-        props.onChange(preferred);
-        return;
-      }
+      if (compatible.length === 1) { props.onChange(compatible[0]); return; }
     }
     if (route) { props.onChange(route); return; }
     // No compatible pair: make the missing choice explicit. Do not silently
@@ -60,7 +52,7 @@ export function RouteSelectors(props: Props) {
       aria-label={heading + (label ? ' ' + label : '')} value={selected ? pair[dimension] : ''}
       title={selected ? title(dimension, selected) + tooltip : props.placeholder ?? heading}
       onChange={e => choose(dimension, e.target.value)}>
-      {!selected && <option value="" disabled>{props.draft ? '请选择' + heading :
+      {!selected && <option value="" disabled>{dimension === 'envelope' && !pair.endpoint ? '先选接口' : props.draft ? '请选择' + heading :
         props.placeholder ?? (choices.length ? mode === 'fields' ? '选择' + heading : dimension === 'endpoint' ? '选接口' : '选封装' : '无可用' + heading)}</option>}
       {props.onReset && <option value="__reset__">{props.resetLabel ?? '恢复默认分配'}</option>}
       {routeChoices(choices, dimension).map(([key, r]) =>

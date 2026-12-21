@@ -1363,3 +1363,8 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 .vt-panel-actions button,.vt-panel-away button{font:inherit;font-size:13px;color:inherit;background:transparent;border:0;cursor:pointer;padding:3px 8px;border-radius:4px}
 .vt-panel-actions button:hover,.vt-panel-away button:hover,.vt-panel-actions [aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-state-business-primary)}
 .vt-rail-sep{width:28px;height:1px;border:0;margin:4px auto;background:var(--dsw-alias-border-l2,#d9dee7);flex:none}
+
+.vt-envelope-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; min-width:0; margin:12px 0 0; padding:10px 0 0; border:0; border-top:1px solid var(--dsw-alias-border-l2); }
+.vt-envelope-scope legend { padding:0 8px 0 0; }
+.vt-envelope-scope .vt-checkbox { margin:0; min-width:0; overflow-wrap:anywhere; }
+.vt-envelope-scope small { color:var(--dsw-alias-label-secondary); }

@@ -74,7 +74,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const structure = selectedStructure(state);
   const scene = !!structure?.scene || ((!!metadata.vtsuite_template_id || !!metadata.scene_template) && !!parseComposition(definition));
   const free = packetFormat === 'custom' || packetFormat === 'sunwise_control';
-  const preserveLayout = scene || !!control || !!metadata.scene_template;
+  const fixedLayout = scene || !!metadata.scene_template || metadata.sunwise_payload_size !== undefined;
+  const preserveLayout = fixedLayout || !!control;
   const groupSize = structure?.members.length ?? 0;
   const hasDraft = state.dirty || state.protocolDraft?.dirty || Object.keys(state.edits).length > 0 || state.removed.length > 0 || state.added.length > 0 || Object.keys(state.commandPatch).length > 0;
   const commonPatch = (patch: Record<string, any>, stale = false) => controller.patch({ commandPatch: { ...controller.getSnapshot().commandPatch, ...patch }, dirty: true, ...(stale ? { previewStale: true } : {}) });
@@ -91,7 +92,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
       let template: PacketParameter[] = [];
       let defaults: PacketParameter = {};
       if (action.kind !== 'reuse') {
-        const result = await controller.api('tc.protocol.template', { generatorType, packetFormat: nextFormat }, id);
+        const result = await controller.api('tc.protocol.template', { generatorType, packetFormat: nextFormat,
+          ...(nextFormat === 'sunwise_control' && { sunwiseControl: control }) }, id);
         if (result.definition?.packet_format !== nextFormat || !Array.isArray(result.definition.parameters)) throw new Error('未获取到完整报文模板，原设置已保留。');
         template = result.definition.parameters;
         defaults = result.definition.command_packet_template?.compiled_format ?? result.definition.format ?? {};
@@ -131,7 +133,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           }
         } else {
           // Header roles stay dormant in TW2, so a format round trip retains edits.
-          if (action.kind === 'generator' || nextFormat === 'custom') parameters = parameters.filter(field => !field.packet_role);
+          if (action.kind === 'generator' || nextFormat === 'custom' || nextFormat === 'sunwise_control') parameters = parameters.filter(field => !field.packet_role);
+          if (nextFormat === 'sunwise_control') delete metadataPatch.pad_payload_to_even;
           if (nextFormat === 'custom') {
             formatPatch = { ...formatPatch, include_header: false, auto_reserve: false, checksum_bytes: 0 };
             delete metadataPatch.pad_payload_to_even;
@@ -189,7 +192,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     const fields = [...packetFormatParameters.map((field, index) => ({ field, index })), ...state.added.map((field, offset) => ({ field, index: state.fieldCount + offset }))];
     const field = controller.currentField(row);
     const range = editor === 'checksum' || editor === 'length'
-      ? wireFieldOptions(control || blockLayout ? '' : packetFormat, format.include_header !== false,
+      ? wireFieldOptions(free || blockLayout ? '' : packetFormat, format.include_header !== false,
           fields.filter(item => !state.removed.includes(item.index)).map(item => ({
             ...item, field: { ...item.field, ...state.edits[item.index] },
           })), editor === 'checksum' ? row.index : Infinity, editor === 'checksum' ? field.checksum : field.computed_length)
@@ -250,7 +253,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   return <div className="vtc-original-editor" data-testid="protocol-editor">
     <header className="vtc-original-editor-heading"><div><PresetChoice state={state} controller={controller} name={commandPatch.name ?? definition.name ?? '指令'}/></div><button type="button" aria-expanded={metaOpen} onClick={() => setMetaOpen(open => !open)}>{metaOpen ? '收起指令设置' : '展开指令设置'}</button></header>
     <section ref={meta} className="vtc-original-editor-meta" style={{ height: metaHeight, display: metaOpen ? undefined : 'none' }}>
-      <div className="vtc-original-editor-panels" data-zlq={packetFormat === 'zlq' && !control ? true : undefined}>
+      <div className="vtc-original-editor-panels" data-zlq={packetFormat === 'zlq' ? true : undefined}>
         <fieldset className="vtc-original-editor-panel vtc-editor-identity"><legend>{structure ? '当前实例' : '基本信息'}</legend><div className="vtc-original-editor-basic">
           <label>指令 ID<input aria-label="指令 ID" value={commandPatch.command_id ?? state.commandId} onChange={event => basicChanged('command_id', event.target.value)}/></label>
           <label>指令名称<input aria-label="指令名称" value={commandPatch.name ?? definition.name ?? ''} onChange={event => basicChanged('name', event.target.value)}/></label>
@@ -285,9 +288,10 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           <label className="vtc-original-editor-description">说明<textarea aria-label="指令说明" rows={2} value={commandPatch.description ?? definition.description ?? ''} onChange={event => basicChanged('description', event.target.value)}/></label>
         </div></fieldset>
         <fieldset className="vtc-original-editor-panel vtc-editor-packet"><legend>报文设置</legend><section className="vtc-original-editor-format">
-          {preserveLayout ? <label>协议模板<output>{scene ? '动力学场景模板' : '自定义协议'}</output></label> : <>
+          {fixedLayout ? <label>协议模板<output>{scene || metadata.scene_template ? '动力学场景模板' : '固定偏移源包'}</output></label> : <>
             <label className="vtc-packet-format-picker">协议模板<select aria-label="协议模板" value={packetFormat}
               disabled={!!state.busy || dedicated} onChange={event => applyPacketAction({ kind: 'format', value: event.target.value })}>
+              {control && <option value="sunwise_control">主控源包</option>}
               {!templateFields && <option value="custom">自定义协议</option>}
               <option value="tw2">TW2 标准模板</option><option value="zlq">ZLQ 标准模板</option>
             </select></label>
@@ -337,7 +341,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
                 <label>校验起点<output>{format.include_header === false ? '数据区首字节' : '块类型 · 6'}</output></label>
               </>}
             </div>}
-            <div className="vtc-packet-section" hidden={!free && section !== 'fill'}>
+            <div className="vtc-packet-section" hidden={packetFormat === 'sunwise_control' || (!free && section !== 'fill')}>
               {generator === 'memory_write' && !metadata.zlq_memory_layout ?
                 <label>固定单元数<input type="number" min="0" value={format.fixed_count ?? 0} disabled={!!state.busy}
                   onChange={event => setFormat({ fixed_count: Number(event.target.value), fixed_length: Number(event.target.value) > 0 })}/></label> :
