@@ -192,7 +192,7 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
       <input type="search" value={search} aria-label="搜索指令" placeholder="搜索编号、名称或分类"
         onChange={e => { setSearch(e.target.value); choose(''); }}/>
       <ClearSearch value={search} onClear={() => { setSearch(''); choose(''); }}/>
-      {resources.refreshFiles && <button disabled={loading} onClick={() => { choose(''); resources.refreshFiles?.(); }}>刷新</button>}
+      {resources.refreshFiles && <button disabled={loading} onClick={() => { choose(''); resources.refreshFiles?.(bin); }}>刷新</button>}
     </div>
     {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
     <div className="vt-command-groups">

@@ -200,7 +200,7 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
       </div>
       <span>{query ? matches.length + ' / ' : ''}{items.length} 条</span>
       <button aria-label="刷新指令库" title="刷新指令库" disabled={!resources.refreshFiles || busy || loading}
-        onClick={() => resources.refreshFiles?.()}>↻</button>
+        onClick={() => resources.refreshFiles?.(bins)}>↻</button>
       {togglePin && <button type="button" className="vt-drawer-pin" aria-pressed={pinned}
         aria-label="固定指令库" title={pinned ? '取消固定指令库' : '固定指令库'} onClick={togglePin}>
         <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"

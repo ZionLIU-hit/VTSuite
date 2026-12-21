@@ -225,7 +225,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-file', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
-    if (id === 'bin-refresh' && menu.context === 'bin-empty') { controller.catalogChanged(state.modelId); return; }
+    if (id === 'bin-refresh' && menu.context === 'bin-empty') { await controller.scanBinLibraries(); return; }
     if (menu.context === 'bin-directory' && menu.folder) {
       const folder = menu.folder;
       if (id === 'bin-batch-interface') {

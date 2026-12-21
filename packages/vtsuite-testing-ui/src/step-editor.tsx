@@ -21,7 +21,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
-export type EditorResources = { commandActions?: CommandActions; routeRules?: RouteRule[]; routeError?: string; loadingRoutes?: boolean; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { commandActions?: CommandActions; routeRules?: RouteRule[]; routeError?: string; loadingRoutes?: boolean; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(scanBins?: boolean): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -362,7 +362,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
         rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>
       {specialKind && !filteredCommands.length && !commands?.loading && !commands?.error && !currentKey &&
         <p className="vt-test-full vt-test-inline-alert">请在遥控中加载包含{specialKind === 'parameter_injection' ? '参数注入' : '遥测替换'}指令的协议。</p>}
-      {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={resources.refreshFiles}>重试</button>}</p>}
+      {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={() => resources.refreshFiles?.()}>重试</button>}</p>}
     </>}
     {(source === 'protocol_command' || memory) && <div className="vt-test-full">
       {source === 'protocol_command' && resources.readCommand ? <CommandFields key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
@@ -384,7 +384,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
         onChange={chooseCommand} onBrowse={openBrowser}/>
       {!resources.loadingBins && (resources.binError || (payload.bin_resource_id && !selectedBin)) &&
         <p className="vt-test-full vt-test-inline-alert">{resources.binError || '此步骤引用的 BIN 未在遥控工作集中加载，原引用已保留。'}
-          {resources.refreshFiles && <button type="button" onClick={resources.refreshFiles}>刷新</button>}</p>}
+          {resources.refreshFiles && <button type="button" onClick={() => resources.refreshFiles?.(true)}>刷新</button>}</p>}
       {payload.scene_frame && <span title={payload.scene_frame.sha256}>场景帧 {payload.scene_frame.number}/{payload.scene_frame.total} · 完整报文 · <code>{payload.scene_frame.sha256.slice(0, 8)}</code></span>}
     </>}
     {['firmware_memory', 'memory_write'].includes(source) && <>

@@ -239,6 +239,34 @@ export class LibraryController {
     }
   }
 
+  async scanBinLibraries(modelId: string) {
+    const result = await this.call('scan_bin_libraries', { modelId });
+    notifyCommandChange(modelId, 'bins');
+    const errors = Array.isArray(result.errors) ? result.errors.map(String) : [];
+    if (result.skipped) errors.push(`跳过 ${result.skipped} 个缺少主控索引的 BIN，请用「导入指令库」导入完整目录。`);
+    return { scanned: Number(result.scanned), errors };
+  }
+  async refreshResources(modelId: string) {
+    await this.refresh();
+    if (this.state.selectedId !== modelId || !this.state.sources.some(s =>
+      s.modelId === modelId && s.type === 'directory' && s.resourceKind === 'command_library')) return;
+    try {
+      const result = await this.scanBinLibraries(modelId);
+      if (this.state.selectedId === modelId && result.errors.length) this.patch({ error: result.errors.join('\n') });
+    } catch (error) { if (this.state.selectedId === modelId) this.patch({ error: message(error) }); }
+  }
+  async refreshDirectory(source: UiSource, relativePath = '') {
+    if (source.resourceKind === 'command_library') {
+      try {
+        const result = await this.call('bin_workset_open', {
+          modelId: source.modelId, resourceId: resourceId(source.id, relativePath),
+        });
+        notifyCommandChange(source.modelId, 'bins');
+        this.patch({ notice: `已加载 ${Number(result.openedCount)} 个 BIN。` });
+      } catch (error) { this.patch({ error: message(error) }); }
+    }
+    await this.refresh();
+  }
   refresh(refreshDirectories = true) {
     this.refreshDirectories ||= refreshDirectories;
     if (this.refreshTask) return this.refreshTask;
@@ -749,7 +777,7 @@ function mountUi(root: Context) {
                   </div>
                 </details>
                 {model.rootPath && <button disabled={state.busy} onClick={() => controller.patch({ dialog: { kind: 'organize', model } })}>整理目录…</button>}
-                <button onClick={() => void controller.refresh()}>↻ 刷新资料</button>
+                <button onClick={() => void controller.refreshResources(model.id)}>↻ 刷新资料</button>
               </div>}
             </header>
             {(childrenByCategory.get('') ?? []).map(renderResourceGroup)}
@@ -799,7 +827,7 @@ function mountUi(root: Context) {
           }}>复制遥测资源…</button>
         </>}
         {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
-          setResourceMenu(undefined); void controller.refresh();
+          setResourceMenu(undefined); void controller.refreshDirectory(resourceMenu.source);
         }}>刷新目录</button>}
         {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
           const category = resourceCategory(resourceMenu.source);
@@ -1248,7 +1276,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
         {fileMenu.child.directory ? <button role="menuitem" onClick={() => {
           setExpandedPaths(paths => new Set([...paths, fileMenu.child.browseId]));
           setFileMenu(undefined);
-          void controller.refresh();
+          void controller.refreshDirectory(rootSource, fileMenu.child.relativePath);
         }}>刷新目录</button> : <>
         {directoryFileActions(fileMenu.kind).map(action => <button key={action.label} role="menuitem" onClick={() => useFileMenu(action.intent)}>{action.label}</button>)}
         <button role="menuitem" onClick={() => locateFile(fileMenu.child)}>定位文件</button>

@@ -464,7 +464,16 @@ function mount(ctx: Context) {
     const resources = {
       interfaces: currentRoutes?.rows, routeRules: currentRoutes?.rules,
       routeError: currentRoutes?.error, loadingRoutes: active && !currentRoutes,
-      readCommand, validateCriterion, refreshFiles: options.refreshFiles, fileRevision,
+      readCommand, validateCriterion, fileRevision,
+      refreshFiles: async (scanBins = false) => {
+        if (scanBins) {
+          try {
+            const result = await library.scanBinLibraries(modelId);
+            if (result.errors.length) c.patch({ error: result.errors.join('\n') });
+          } catch (error) { c.patch({ error: error instanceof Error ? error.message : String(error) }); }
+        }
+        options.refreshFiles();
+      },
       protocolRevision: JSON.stringify([source, remote.protocol, options.version]),
       fileError: loadedProtocols.length ? undefined : options.protocolError, loadingFiles: options.loadingProtocols,
       loadingBins: options.loadingBins, binError: options.binError, loadedProtocols,

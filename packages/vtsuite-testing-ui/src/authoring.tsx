@@ -472,7 +472,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     </div>
     {resources.routeError && <p role="alert" className="vt-test-inline-alert">
       指令接口与封装读取失败，{resources.routeError}
-      <button type="button" disabled={busy} onClick={resources.refreshFiles}>重新加载</button>
+      <button type="button" disabled={busy} onClick={() => resources.refreshFiles?.()}>重新加载</button>
     </p>}
     {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>

@@ -21,7 +21,8 @@ import { buildProtocolImportChanges, chunkProtocolImportChanges, protocolImportC
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 import type { TelemetryService } from '../../vtsuite-telemetry/src/service.js';
 import { createProtocolFile } from './create-protocol-file.js';
-import { runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
+import { scanBinLibraries } from '../../vtsuite-telecommand/src/scan-bin-libraries.js';
+import { LibraryScopeResolver, runtimeErrorResult } from '../../vtsuite-runtime-host/src/access.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { ModelCommunicationSettingsService, type CommunicationTarget } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { listRegisteredDirectoryChildren, DirectoryBrowseError } from './directory-browser.js';
@@ -342,11 +343,16 @@ export class LibraryUiHost extends TypertRemoteService {
         try { return await createProtocolFile(this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>, { tc, tm }, args, signal); }
         catch (error) { return runtimeErrorResult(error, signal); }
       }
+      if (operation === 'scan_bin_libraries') {
+        const library = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
+        const scope = await new LibraryScopeResolver(library).forModel(args.modelId, signal);
+        return await scanBinLibraries(scope, requireTelecommand(), signal);
+      }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };
-        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -in '1','3'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '3'); $picker.Title=if($picker.Multiselect){'导入遥测协议（可多选 XLSX、XML）'}else{'导入遥测协议'}; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; if($env:VTSUITE_PICK_TM -eq '2'){$picker.Title='导入分包 XLSX'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -eq '7'){$picker.Title='导入 B 令 · 发送指令集'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -in '5','6'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '6'); $picker.Title='选择动力学工作簿'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){if($picker.Multiselect){[Console]::Write((ConvertTo-Json -InputObject @($picker.FileNames) -Compress))}else{[Console]::Write($picker.FileName)}}}finally{$picker.Dispose();$owner.Dispose()}";
+        const script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='选择登记到 VTSuite 的文件'; if($env:VTSUITE_PICK_TM -in '1','3'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '3'); $picker.Title=if($picker.Multiselect){'导入遥测协议（可多选 XLSX、XML）'}else{'导入遥测协议'}; $picker.Filter='遥测协议 (*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx)|*.json;*.xlsx;*.xml;*.xls;*.lzp;*.docx|Excel 工作簿 (*.xlsx)|*.xlsx|XML (*.xml)|*.xml|JSON (*.json)|*.json|所有文件 (*.*)|*.*'}; if($env:VTSUITE_PICK_TM -eq '2'){$picker.Title='导入分包 XLSX'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -eq '7'){$picker.Title='导入 B 令 · 发送指令集'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -in '5','6'){$picker.Multiselect=($env:VTSUITE_PICK_TM -eq '6'); $picker.Title='选择动力学工作簿'; $picker.Filter='Excel 工作簿 (*.xlsx)|*.xlsx'}; if($env:VTSUITE_PICK_TM -eq '8'){$picker.Title='导入 BIN'; $picker.Filter='BIN 文件 (*.bin)|*.bin'}; $picker.CheckFileExists=$true; $owner=New-Object System.Windows.Forms.Form; $owner.TopMost=$true; $owner.ShowInTaskbar=$false; $owner.Opacity=0; $owner.Show(); try{if($picker.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){if($picker.Multiselect){[Console]::Write((ConvertTo-Json -InputObject @($picker.FileNames) -Compress))}else{[Console]::Write($picker.FileName)}}}finally{$picker.Dispose();$owner.Dispose()}";
         const result = await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-Command', script], { windowsHide: true, signal, encoding: 'utf8',
-          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'b-workbook' ? '7' : args.purpose === 'scene-batch' ? '6' : args.purpose === 'scene' ? '5' : args.purpose === 'tm-import-batch' ? '3' : args.purpose === 'tm-packet' ? '2' : args.purpose === 'tm-import' ? '1' : '0' } });
+          env: { ...process.env, VTSUITE_PICK_TM: args.purpose === 'bin' ? '8' : args.purpose === 'b-workbook' ? '7' : args.purpose === 'scene-batch' ? '6' : args.purpose === 'scene' ? '5' : args.purpose === 'tm-import-batch' ? '3' : args.purpose === 'tm-packet' ? '2' : args.purpose === 'tm-import' ? '1' : '0' } });
         if (args.purpose === 'tm-import-batch' || args.purpose === 'scene-batch') {
           const paths: string[] = JSON.parse(result.stdout.trim() || '[]');
           return { status: 'OK', path: paths[0] ?? null, paths };

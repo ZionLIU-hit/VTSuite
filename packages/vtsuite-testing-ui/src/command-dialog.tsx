@@ -69,7 +69,7 @@ export function CommandDialog({ resources, rows, initialBin, fill, close }: {
           {!actions.protocolId && <option value="" disabled>选择遥控协议文件</option>}
           {resources.protocols.map(file => <option key={file.id} value={file.id}>{file.label}</option>)}
         </select>}
-      {resources.refreshFiles && <button disabled={!!loading} onClick={() => { setKeys([]); resources.refreshFiles?.(); }}>刷新</button>}
+      {resources.refreshFiles && <button disabled={!!loading} onClick={() => { setKeys([]); resources.refreshFiles?.(bin); }}>刷新</button>}
     </div>
     <PickerCatalog key={bin ? "bin" : actions?.protocolId} bin={bin} items={bin ? bins : commands}
       selected={keys.filter(key => current.has(key))} loading={loading} error={error}

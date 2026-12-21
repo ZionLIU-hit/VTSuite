@@ -6,7 +6,7 @@ import { newProtocolModal } from './resource-menus.js';
 type Submenu = '协议库管理' | '导入' | '导出';
 const useMenuLayout = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-export function FileMenu({ controller, state, model, onOpenInterface, onProtocol, onCommands, onBin, onHistory }: {
+export function FileMenu({ controller, state, model, onOpenInterface, onProtocol, onCommands, onBin, onRegisteredBin, onHistory }: {
   controller: TelecommandController;
   state: TcState;
   model?: { name: string };
@@ -14,6 +14,7 @@ export function FileMenu({ controller, state, model, onOpenInterface, onProtocol
   onProtocol(): void;
   onCommands(): void;
   onBin(): void;
+  onRegisteredBin?(): void;
   onHistory(): void;
 }) {
   const blocked = !model || !!state.busy;
@@ -97,6 +98,7 @@ export function FileMenu({ controller, state, model, onOpenInterface, onProtocol
       <button role="menuitem" disabled={blocked} onClick={() => run(importIntoCurrent)}>合并导入协议…</button>
       <button role="menuitem" disabled={blocked} title="选择包含 bin-settings.json 的 commands 文件夹" onClick={() => run(onCommands)}>导入指令库…</button>
       <button role="menuitem" disabled={blocked} onClick={() => run(onBin)}>导入 BIN…</button>
+      {onRegisteredBin && <button role="menuitem" disabled={blocked} onClick={() => run(onRegisteredBin)}>批量导入已登记 BIN…</button>}
       <button role="menuitem" disabled={blocked} onClick={() => run(onHistory)}>导入记录与 B 令…</button>
     </>)}
     {flyout('导出', <>

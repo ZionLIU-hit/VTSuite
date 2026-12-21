@@ -17,6 +17,7 @@ import { protocolSelection } from './protocol-selection.js';
 import { checkSendOwner, checkTestingReader } from './send-owner.js';
 import { storeSplitRange } from './zlq-split-store.js';
 import { listBinFolders, prepareBinDirectory } from './bin-directory.js';
+import { importLocalBin, inspectLocalBin } from './local-bin.js';
 import { injectionFormats } from './injection-format-store.js';
 import { SceneStore } from './scene-store.js';
 import { VtcCatalogStore } from './vtc-catalog-store.js';
@@ -108,10 +109,16 @@ export class TelecommandGateway extends TypertRemoteService {
         }
         return { status: 'REGISTRATION_REQUIRED', path: selected.absolutePath, type: selected.type, message: '此路径尚未登记到当前型号。可先登记引用，再打开；不会复制原文件。' };
       }
+      if (operation === 'inspect_local_bin') return await inspectLocalBin(scope, args.path, signal);
+      if (operation === 'import_local_bin') {
+        if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用。');
+
+        return await importLocalBin(scope, args, library.catalog, service, signal);
+      }
       if (operation === 'pick_path') {
         const picker = this.ctx.get('vtsuiteLibraryUi') as { request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> } | undefined;
         if (!picker) throw new RuntimeFailure('PICKER_UNAVAILABLE', '请手动填写路径，或启用型号工作台的原生路径选择能力。');
-        return await picker.request('pick_file', {}, signal);
+        return await picker.request('pick_file', args.purpose === 'bin' ? { purpose: 'bin' } : {}, signal);
       }
       if (operation === 'bin_folders')
         return await listBinFolders(scope, String(args.sourceId ?? ''), String(args.folder ?? ''), signal);

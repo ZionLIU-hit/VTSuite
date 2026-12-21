@@ -1,4 +1,5 @@
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
+import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { createVtModeControl } from './vt-mode-control.js';
@@ -15,9 +16,9 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { CommunicationSettingsDialog } from '../../vtsuite-library-ui/src/communication-settings.js';
-import { BinImportDialog, BinImportSourceDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
-import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
+import { BinImportDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
 import { FileMenu } from './file-menu.js';
+import { LocalBinDialog, pickLocalBin, type PickedBin } from './local-bin-dialog.js';
 import { telecommandRemote, type TcCall } from './remote.js';
 import { TelecommandController } from './controller.js';
 import { ProtocolRoutes } from './protocol-interface.js';
@@ -128,6 +129,12 @@ function mount(root: Context) {
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
     const sendRoutes = useSendRoutes(controller, state);
+    useEffect(() => {
+      if (!state.modelId) return;
+      return watchCommandChanges(state.modelId, kind => {
+        if (kind === 'bins') controller.invalidateCatalog(state.modelId);
+      });
+    }, [state.modelId]);
     const presets = React.useMemo(() => presetCommands(state.protocolDraft?.commands ?? []), [state.protocolDraft?.commands]);
     const visiblePresets = React.useMemo(() => {
       const folder = state.presetFolder;
@@ -138,12 +145,13 @@ function mount(root: Context) {
     const importCommands = () => void pickCommandDirectory(controller, pickDirectory, setCatalog);
     useEffect(() => setCatalog(undefined), [state.modelId]);
     const [binSourceOpen, setBinSourceOpen] = useState(false);
+    const [localBin, setLocalBin] = useState<PickedBin>();
     const [binImport, setBinImport] = useState<{ resourceId: string; name: string }>();
     useEffect(() => {
-      if (!interfacesOpen && !binSourceOpen && !binImport && (!catalog || catalog === 'history')) return;
+      if (!interfacesOpen && !binSourceOpen && !localBin && !binImport && (!catalog || catalog === 'history')) return;
       return library.registerPanelGuard(PANEL, () => '请先关闭遥控接口配置或导入窗口。');
-    }, [interfacesOpen, binSourceOpen, binImport, catalog]);
-    useEffect(() => { setInterfacesOpen(false); setBinSourceOpen(false); setBinImport(undefined); }, [state.modelId]);
+    }, [interfacesOpen, binSourceOpen, localBin, binImport, catalog]);
+    useEffect(() => { setInterfacesOpen(false); setBinSourceOpen(false); setBinImport(undefined); setLocalBin(undefined); }, [state.modelId]);
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
     const active = controller.runtime.status === 'OK';
@@ -157,7 +165,8 @@ function mount(root: Context) {
           <span className={'vtc-runtime-status ' + (active ? 'is-ready' : '')}>{active ? controller.runtime.health?.state === 'BUSY' ? '服务忙' : '运行服务就绪' : controller.runtime.status === 'STARTING' ? '服务启动中' : '遥控服务不可用'}</span>
         </>}>
         <FileMenu controller={controller} state={state} model={model}
-          onProtocol={() => openModelFileDialog('import')} onCommands={importCommands} onBin={() => setBinSourceOpen(true)}
+          onProtocol={() => openModelFileDialog('import')} onCommands={importCommands} onBin={() => void pickLocalBin(controller, setLocalBin)}
+          onRegisteredBin={() => setBinSourceOpen(true)}
           onHistory={() => setCatalog('history')} onOpenInterface={() => setInterfacesOpen(true)}/><button aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button>
       </WorkbenchHeader>
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
@@ -204,11 +213,9 @@ function mount(root: Context) {
         directory={catalog === 'history' ? undefined : catalog} close={() => setCatalog(undefined)}/>}
       {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
         onClose={() => setInterfacesOpen(false)} onChanged={settings => library.publishCommunicationRevision(model.id, settings)}/>}
-      {model && binSourceOpen && <BinImportSourceDialog sources={shared.sources.filter(source => source.modelId === model.id)}
-        onClose={() => setBinSourceOpen(false)} onSelect={source => {
-          setBinSourceOpen(false);
-          setBinImport({ resourceId: uiResourceId(source.id, ''), name: source.displayName || source.absolutePath });
-        }}/>}
+      {model && (localBin || binSourceOpen) && <LocalBinDialog controller={controller} file={localBin}
+        close={() => { setLocalBin(undefined); setBinSourceOpen(false); controller.patch({ error: '' }); }}
+        review={(resourceId, name) => setBinImport({ resourceId, name })}/>}
       {model && binImport && <BinImportDialog modelId={model.id} resourceId={binImport.resourceId} name={binImport.name}
         request={library.call} onClose={() => setBinImport(undefined)} onComplete={notice => {
           setBinImport(undefined);

@@ -1542,13 +1542,25 @@ export class TelecommandController {
     if (this.folderLoad === load)
       this.patch({ catalogIndex: { folders, total: page.openedTotal ?? page.total, opened: load.opened } }, load.modelId);
   }
-  catalogChanged(modelId = this.activeId) {
+  invalidateCatalog(modelId = this.activeId) {
     if (this.folderLoad?.modelId === modelId) this.folderLoad = undefined;
     for (const [key, page] of this.catalogPages)
       if (page.modelId === modelId) this.catalogPages.delete(key);
     const s = this.states.get(modelId);
     if (s) this.patch({ catalogRevision: s.catalogRevision + 1 }, modelId);
+  }
+  catalogChanged(modelId = this.activeId) {
+    this.invalidateCatalog(modelId);
     notifyCommandChange(modelId, 'bins');
+  }
+  async scanBinLibraries() {
+    await this.work('扫描已登记指令库', async modelId => {
+      try {
+        const result = await this.library.scanBinLibraries(modelId);
+        const notice = result.scanned ? `已重新加载 ${result.scanned} 个指令库目录及子目录。` : '当前型号没有可扫描的指令库目录。';
+        this.patch({ notice, error: result.errors.join('\n') }, modelId);
+      } finally { this.invalidateCatalog(modelId); }
+    });
   }
   async refreshBins(offset = 0, preserveLoaded = false) {
     const state = this.getSnapshot(), id = state.modelId; if (!id) return;
