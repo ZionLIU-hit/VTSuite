@@ -32,7 +32,7 @@ import { bindTestingAgent } from './agent-context.js';
 import { TestingController, isPublished, explorerVersion, type CommandDestination, type CommandTransfer } from './controller.js';
 import { ImportDialog } from './imports.js';
 import { LaunchDialog, startQueuedItem, type LaunchMeta } from './launch.js';
-import { asJson, statusLabels, isLive, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
+import { asJson, statusLabels, isLive, publicationCommands, publicRef, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { saveRunMeta, type RunPurpose } from './run-meta.js';
@@ -236,10 +236,15 @@ function mount(ctx: Context) {
     };
   });
 
+  const exportDelivery = (pub: Publication) => void c.exportDelivery(pub, () => {
+    const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
+    return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
+  });
+
   function Explorer() {
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
     const create = (folder?: string) => { c.newDraft(folder); select(); };
-    const menu = useSpecMenu(c, state, create);
+    const menu = useSpecMenu(c, state, create, exportDelivery);
     const [query, setQuery] = useState('');
     const [creatingFolder, setCreatingFolder] = useState(false);
     const [newFolderName, setNewFolderName] = useState('');
@@ -331,7 +336,7 @@ function mount(ctx: Context) {
       })}
       {rootDrafts.map(renderDraftRow)}
       {!activeFocus.length && released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
-        onContextMenu={event => menu.open(event, 'released')}
+        onContextMenu={event => menu.open(event, 'released', item)}
         disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
         <Mark/><span><strong>{highlight(String(item.name || '未命名细则'))}</strong><small>{highlight('第 ' + item.publication_revision + ' 版 ')}<Status value="APPROVED" highlight={highlight}/></small></span>
       </button>)}
@@ -421,6 +426,41 @@ function mount(ctx: Context) {
         if (!owner || kind === 'routes' || (kind === 'protocol' && !activeId)) setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
       });
     }, [modelId, owner, activeId]);
+    // Monitor just the files used by the displayed release. Internal BIN edits
+    // change the workset revision even if the underlying file was not touched.
+    useEffect(() => {
+      const shown = state.publication;
+      if (editing || !shown || modal) return;
+      const ids = [...new Set(publicationCommands(shown.frozen_steps ?? [])
+        .map(cmd => asJson(cmd.dependency).bin_resource_id).filter((id): id is string => typeof id === 'string' && !!id))];
+      if (!ids.length) return;
+      let stopped = false, loading = false, stamp = '', warning = '';
+      const check = async (force = false) => {
+        if (loading || document.hidden || c.getSnapshot().busy || ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL) return;
+        loading = true;
+        try {
+          const current = JSON.stringify((await call('test.publish.binState', { ids })).files);
+          if (stopped || (!force && !warning && current === stamp)) return;
+          const result = await call<{ publication: Publication }>('test.publish.get', publicRef(shown));
+          if (stopped || c.getSnapshot().publication !== shown) return;
+          stamp = current;
+          if (warning && c.getSnapshot().error === warning) c.patch({ error: '' });
+          warning = '';
+          if (result.publication.snapshot_sha256 !== shown.snapshot_sha256) c.patch({ publication: result.publication });
+        } catch (e) {
+          if (stopped || c.getSnapshot().publication !== shown) return;
+          const message = '关联 BIN 同步失败，请核对来源。' + c.message(e);
+          if (warning !== message) c.patch({ error: message });
+          warning = message;
+        } finally { loading = false; }
+      };
+      const refresh = () => void check(true);
+      refresh();
+      const timer = setInterval(() => void check(), 2000);
+      window.addEventListener('focus', refresh);
+      const unsubscribe = ctx.layout.panelInfo.subscribe(refresh);
+      return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', refresh); unsubscribe(); };
+    }, [state.publication, editing, modal, call, workset, remote.bins, shared.directoryRevision]);
     const options = useCommandFiles(readCommand, active, shared.directoryRevision,
       JSON.stringify([owner, workset, remote.bins, shared.directoryRevision]));
     // A detached panel or a fresh session may not have mounted the TC UI.
@@ -544,10 +584,7 @@ function mount(ctx: Context) {
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onLocate={browsing ? undefined : target => c.locate(target)} onApprove={() => void c.publish()}
             onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
-            onExportBins={pub => void c.exportBins(pub, () => {
-              const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
-              return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
-            })}
+            onExportDelivery={exportDelivery}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>

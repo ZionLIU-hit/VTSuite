@@ -1,8 +1,8 @@
 import path from 'node:path';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { resourceId } from '../../vtsuite-library/src/search/resources.js';
-import { exportPublicationBins, type FrozenPublication } from './publication-bins.js';
+import { decodeResourceId, resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { exportDelivery, type FrozenPublication } from './delivery.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
@@ -19,7 +19,7 @@ const uiMethods = new Set([
   'test.spec.list', 'test.spec.get', 'test.spec.saveDraft', 'test.spec.delete',
   'test.spec.folder.create', 'test.spec.folder.rename', 'test.spec.folder.remove', 'test.spec.move', 'test.spec.duplicate',
   'test.spec.submitReview', 'test.spec.preflight', 'test.spec.diff', 'test.spec.validateCriterion', 'test.publish.review',
-  'test.publish.list', 'test.publish.get', 'test.publish.exportBins',
+  'test.publish.list', 'test.publish.get', 'test.publish.exportDelivery', 'test.publish.binState',
   'test.queue.list', 'test.queue.add', 'test.queue.updateSelection', 'test.queue.reorder', 'test.queue.remove', 'test.queue.clear',
   'test.execute.reviewGrant', 'test.execute.pause', 'test.execute.resume', 'test.execute.stop',
   'test.judge.start', 'test.judge.stop', 'test.judge.list', 'test.judge.state',
@@ -119,13 +119,29 @@ export class TestingService {
     }
     if (!uiMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作没有常规调用入口。');
     const scope = await this.access.forModel(modelId, signal);
-    if (method === 'test.publish.exportBins') {
+    if (method === 'test.publish.binState') {
+      const sources = new Map(scope.sources.map(s => [s.id, s]));
+      const files = [];
+      for (const id of new Set(Array.isArray(args.ids) ? args.ids : [])) {
+        signal.throwIfAborted();
+        const [sourceId, relative] = decodeResourceId(id);
+        const source = sources.get(sourceId);
+        if (source?.resourceKind !== 'command_library' || (source.type === 'file' && relative))
+          throw new RuntimeFailure('RESOURCE_CHANGED', '关联指令库已变化，请核对登记来源。');
+        const file = path.join(source.absolutePath, relative);
+        if (path.extname(file).toLowerCase() !== '.bin') throw new RuntimeFailure('INVALID_ARGUMENT', '请选择 BIN 文件。');
+        const info = await stat(file);
+        files.push([info.size, info.mtimeMs, info.ctimeMs]);
+      }
+      return { status: 'OK', files };
+    }
+    if (method === 'test.publish.exportDelivery') {
       const { specificationId, publicationRevision, directory } = args;
       if (typeof directory !== 'string' || !Number.isInteger(publicationRevision) || Number(publicationRevision) < 1)
         throw new RuntimeFailure('INVALID_ARGUMENT', '请选择已发布版本和导出文件夹。');
       const result = await this.request(scope, 'test.publish.get', { specificationId, publicationRevision }, signal);
       if (result.status !== 'OK') return result;
-      return exportPublicationBins(result.publication as FrozenPublication, directory, signal);
+      return exportDelivery(result.publication as FrozenPublication, directory, signal, path.dirname(this.runtime.options.executable));
     }
     if (method.startsWith('test.report.')) {
       this.reports ??= new ReportService(this.runtime.options.executable, path.join(this.runtime.options.stateDirectory, 'test-report-cache'));

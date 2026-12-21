@@ -43,6 +43,7 @@ public:
   QJsonObject call(const QString& method, const QJsonObject& parameters);
   // In-process test integration. Frozen dispatch is not registered as an RPC.
   QJsonObject previewForTesting(const QJsonObject& parameters);
+  QJsonObject refreshTestingBin(const ResourceScope& scope, QJsonObject command);
   void checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources);
   QJsonObject sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
                                    const QString& runId, const QString& stepId);

@@ -477,16 +477,15 @@ void TcService::patchEditedBinMetadata(QJsonObject& meta, const QJsonObject& inp
   }
 }
 
-static QString nextBinCode(const BinIndex& index, const QString& stem, const QString& preferred = {}) {
+static QString nextBinCode(const BinIndex& index, const QString& stem) {
   QSet<QString> reserved;
   for (auto it = index.cbegin(); it != index.cend(); ++it) {
     const auto code = it->value("commandCode").toString().toUpper();
     if (!code.isEmpty()) reserved.insert(code);
   }
-  if (!preferred.isEmpty() && !reserved.contains(preferred)) return preferred;
   for (int ordinal = 1; ; ++ordinal) {
     const auto code = stem + '-' + QString::number(ordinal).rightJustified(3, '0');
-    if (!reserved.contains(code)) return code;
+    if (!reserved.contains(code.toUpper())) return code;
   }
 }
 
@@ -961,10 +960,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       putState(m.id, "bin-meta:" + rid, meta);
     } else if (p.value("assignImportCode").toBool() && meta.value("commandCode").toString().isEmpty()
                && meta.value("sourceCommandId").toString().isEmpty() && !meta.contains("sceneFrame") && !meta.contains("vtcNode")) {
-      const auto preferred = p.value("suggestedCode").toString().toUpper();
-      static const QRegularExpression filenameCode(QStringLiteral("^YK[EM][0-9]+$"));
-      meta["commandCode"] = nextBinCode(binIndex(events_.database(), m.id), "BIN",
-        preferred.size() <= 48 && filenameCode.match(preferred).hasMatch() ? preferred : QString{});
+      auto stem = p.value("scope").toObject().value("modelName").toString().trimmed();
+      stem.replace(QRegularExpression(QStringLiteral("[\\s\\x00-\\x1f\\x7f]+")), "_");
+      meta["commandCode"] = nextBinCode(binIndex(events_.database(), m.id), stem.isEmpty() ? "BIN" : stem.left(40));
       putState(m.id, "bin-meta:" + rid, meta);
     }
     if (!items.contains(rid)) items.append(rid); state["items"] = items; putState(m.id, "bin-workset", state);

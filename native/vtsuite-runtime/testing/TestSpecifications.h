@@ -11,6 +11,7 @@ class TestSpecifications final {
 public:
   TestSpecifications(TcService& tc, TmService& tm, QString operatorSecret);
   QJsonObject call(const QString& method, const QJsonObject& p, const ResourceScope& scope);
+  QJsonObject currentPublication(const ResourceScope& scope, const QJsonObject& p);
   QJsonObject publication(const ResourceScope& scope, const QJsonObject& p) const;
 
 private:

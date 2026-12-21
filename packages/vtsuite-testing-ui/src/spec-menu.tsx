@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from './components.js';
 import { listedDeletionBlock, type TestingController, type TestingState } from './controller.js';
-import type { Specification } from './model.js';
+import type { Publication, Specification } from './model.js';
 import styles from './spec-menu.css';
 
 type Target = Specification | 'released';
-type Menu = { modelId: string; x: number; y: number; trigger: HTMLElement; target?: Target };
+type Menu = { modelId: string; x: number; y: number; trigger: HTMLElement; target?: Target; publication?: Publication };
 
-export function useSpecMenu(controller: TestingController, state: TestingState, create: (folder?: string) => void) {
+export function useSpecMenu(controller: TestingController, state: TestingState, create: (folder?: string) => void, exportDelivery: (pub: Publication) => void) {
   const [menu, setMenu] = useState<Menu>();
   const [confirm, setConfirm] = useState<Specification>();
   const [dupTarget, setDupTarget] = useState<Specification>();
@@ -41,14 +41,17 @@ export function useSpecMenu(controller: TestingController, state: TestingState, 
     };
   }, [menu]);
 
-  const open = (event: React.MouseEvent<HTMLElement>, target?: Target) => {
+  const open = (event: React.MouseEvent<HTMLElement>, target?: Target, published?: Publication) => {
     if ((event.target as HTMLElement).closest('input,textarea,dialog,[role=menu]')) return;
     event.preventDefault();
     event.stopPropagation();
     if (!state.modelId || state.busy || state.pendingNavigation) return;
     const trigger = event.currentTarget;
     const anchor = trigger.getBoundingClientRect();
-    setMenu({ modelId: state.modelId, x: event.clientX || anchor.left, y: event.clientY || anchor.top, target, trigger });
+    const publication = published ?? (target && target !== 'released' ? state.catalogPublications
+      .filter(item => item.specification_id === target.specification_id)
+      .sort((a, b) => b.publication_revision - a.publication_revision)[0] : undefined);
+    setMenu({ modelId: state.modelId, publication, x: event.clientX || anchor.left, y: event.clientY || anchor.top, target, trigger });
   };
   const closeMenu = () => {
     setMenu(undefined);
@@ -82,6 +85,8 @@ export function useSpecMenu(controller: TestingController, state: TestingState, 
         setFolderName(target && target !== 'released' && target.folder ? target.folder + '/' : '');
         setFolderDialog(true);
       }}>新建分类…</button>
+      {menu.publication && <button type="button" role="menuitem" disabled={disabled}
+        onClick={() => { closeMenu(); exportDelivery(menu.publication!); }}>导出交付包（第 {menu.publication.publication_revision} 版）…</button>}
       {target && target !== 'released' && <>
         <button type="button" role="menuitem" disabled={disabled} onClick={() => {
           closeMenu();

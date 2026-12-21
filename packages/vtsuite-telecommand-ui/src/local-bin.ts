@@ -4,7 +4,6 @@ import path from 'node:path';
 import { inspectSourcePath, type CatalogService } from '../../vtsuite-library/src/catalog/catalog.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
-import { suggestBinIdentity } from './bin-identity.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
 
@@ -87,8 +86,7 @@ export async function importLocalBin(scope: NativeModelScope, args: Record<strin
     const id = owner?.resourceKind === 'command_library' ? commandId(owner, file)
       : resourceId((await catalog.register({ modelId, path: file, resourceKind: 'command_library', category: '指令' }, signal)).id, '');
     if (selected.container) return { status: 'OK', container: true, resourceId: id, path: file };
-    const opened = await service.forModel('tc.bin.workset.openFile', { modelId, resourceId: id, assignImportCode: true,
-      suggestedCode: suggestBinIdentity(path.basename(file))?.commandCode ?? '' }, signal);
+    const opened = await service.forModel('tc.bin.workset.openFile', { modelId, resourceId: id, assignImportCode: true }, signal);
     if (opened.status !== 'OK') throw new Error(String(opened.message ?? opened.status));
     return { status: 'OK', resourceId: id, path: file, copied, size: selected.size, commandCode: opened.commandCode };
   } catch (error) {

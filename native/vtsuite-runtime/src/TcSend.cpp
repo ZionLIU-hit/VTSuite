@@ -771,6 +771,44 @@ QJsonObject TcService::currentTestingInterface(const ResourceScope& scope, const
   }
   return endpoint(configuration, target, interfaceId);
 }
+// Resolve a registered BIN for a new review. Never change the destination,
+ // the payload semantics or an already authorized execution.
+QJsonObject TcService::refreshTestingBin(const ResourceScope& scope, QJsonObject command) {
+  auto dep = command.value("dependency").toObject();
+  const auto id = dep.value("bin_resource_id").toString();
+  const auto file = scope.resolveKind(id, "command_library");
+  auto& m = model(scope);
+  const auto info = bin("tc.bin.metadata.get", {{"resourceId", id}}, scope, m).value("metadata").toObject();
+  const auto config = command.value("interface_snapshot").toObject();
+  const auto payload = workingBin(scope.modelId, id, file, info, payloadReadLimit(config));
+  const auto hash = sha(payload);
+  const auto meta = reviewedBinMetadata(info);
+  if (hash == dep.value("bin_sha256").toString() && meta == dep.value("bin_metadata").toObject()) return command;
+  require(!payload.isEmpty() && !payload.startsWith("VTCBIN01") && !info.contains("vtcUnindexed"),
+          "INVALID_BIN_CATALOG", "关联 BIN 无效或为容器，请核对指令库。");
+  require(!info.contains("sceneFrame") && !dep.value("bin_metadata").toObject().contains("sceneFrame"),
+          "TEST_SCENE_FRAME_CHANGED", "场景分帧已变化，请重新生成整组场景。");
+  require(info.value("payloadSemantics") == command.value("semantics") &&
+          info.value("targetType") == command.value("target_type"),
+          "BIN_METADATA_CHANGED", "关联 BIN 的目标或内容语义已变化，请重新核对细则。");
+  const auto frames = wireDatagrams(payload, command.value("semantics").toString(), config, info);
+  const int limit = QHostAddress(config.value("host").toString()).protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
+  for (const auto& frame : frames) require(frame.size() <= limit, "DATAGRAM_TOO_LARGE", "更新后的 BIN 超过 UDP 报文上限。");
+  const auto wire = frames.join();
+  dep["bin_sha256"] = hash;
+  dep["bin_metadata"] = meta;
+  command["dependency"] = dep;
+  command["command_payload_hex"] = QString::fromLatin1(payload.toHex().toUpper());
+  command["payload_sha256"] = hash;
+  command["wire_hex"] = QString::fromLatin1(wire.toHex().toUpper());
+  command["wire_sha256"] = sha(wire);
+  command["datagram_count"] = frames.size();
+  command["command_id"] = info.value("commandCode").toString(info.value("sourceCommandId").toString());
+  command["command_name"] = info.value("commandName").toString(QFileInfo(file).fileName());
+  command["review_layout"] = reviewLayout(config, int(payload.size()), frameSizes(frames), {});
+  return command;
+}
+
 void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources) {
   const auto target = frozen.value("target_type").toString();
   require(target == "standard" || target == "dynamics", "INVALID_TARGET_TYPE", "固化指令目标无效。");

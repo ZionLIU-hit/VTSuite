@@ -80,6 +80,7 @@ export type Publication = Json & {
   publication_revision: number;
   published_at_utc?: string;
   specification?: Specification;
+  linked_bin_updates?: string[];
   frozen_steps?: Json[];
   monitoring_snapshot?: Json;
 };

@@ -12,7 +12,7 @@ TestService::TestService(std::shared_ptr<TcService> tc, std::shared_ptr<TmServic
     specifications_(*tc_, *tm_, operatorSecret),
     runner_(*tc_, *tm_, events, operatorSecret,
       [this](const ResourceScope& scope, const QJsonObject& p) {
-        return specifications_.publication(scope, p);
+        return specifications_.currentPublication(scope, p);
       },
       [this](const ResourceScope& scope, const QJsonObject& run, const QJsonObject& publication) {
         return records_.archive(scope, run, publication);

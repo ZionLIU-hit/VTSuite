@@ -354,6 +354,99 @@ def local_path(value):
     return Path(value)
 
 
+def write_delivery(plan, destination):
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    doc = Document()
+    title = plain_xml(plan.get("name")) or "测试细则"
+    doc.core_properties.title = title
+    section = doc.sections[0]
+    section.page_width, section.page_height = Cm(21), Cm(29.7)
+    section.left_margin = section.right_margin = Cm(2)
+    section.top_margin = section.bottom_margin = Cm(1.9)
+    for key, size, color in (("Normal", 10.5, "233746"), ("Title", 23, "163650"),
+                             ("Heading 1", 15, "205175"), ("Heading 2", 12, "22536E")):
+        style = doc.styles[key]
+        style.font.name = "Calibri"
+        style.font.size = Pt(size)
+        style.font.color.rgb = RGBColor.from_string(color)
+        style.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "微软雅黑")
+    section.header.paragraphs[0].text = "VTSuite     /     测试细则"
+    footer = section.footer.paragraphs[0]
+    footer.alignment = 2
+    footer.add_run("第 ")
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE")
+    footer._p.append(field)
+    footer.add_run(" 页")
+    steps = records(plan, "steps")
+    revision = plan["publication"]["publication_revision"]
+    doc.add_heading(title, 0)
+    doc.add_paragraph(f"第 {revision} 版    ·    {len(steps)} 个步骤    ·    " + plain_xml(plan.get("specification_id")))
+    if plan.get("description"):
+        doc.add_paragraph(plain_xml(plan["description"]))
+    kinds = {"COMMAND": "发令", "CONDITIONAL_SINGLE": "单选分支", "VERDICT": "判读", "TEXT": "说明",
+             "CALL": "引用细则", "JUMP": "跳转"}
+    for number, step in enumerate(steps, 1):
+        label = plain_xml(step.get("step_name") or step.get("step_id"))
+        doc.add_heading(f"{number:02d}    {label}", level=1)
+        kind = step.get("step_kind", "")
+        info = step["business_presentation"]
+        details = [kinds.get(kind, kind), info["dispatch"]]
+        if step.get("require_manual_confirm"):
+            details.append("人工确认")
+        if step.get("establishes_anchor"):
+            details.append("建立时间基准 " + step["establishes_anchor"])
+        doc.add_paragraph("    ·    ".join(filter(None, details)))
+        if step.get("description"):
+            doc.add_paragraph(plain_xml(step["description"]))
+        def rules(group):
+            for key, caption in (("conditions", "触发条件"), ("expectations", "判读要求")):
+                if group.get(key):
+                    doc.add_paragraph(caption + "    " + plain_xml("，".join(group[key])))
+        rules(info)
+        for branch in info.get("branches", []):
+            doc.add_heading("分支    " + plain_xml(branch["name"]), level=2)
+            rules(branch)
+        if step.get("target_step_id"):
+            doc.add_paragraph("跳转目标    " + plain_xml(step["target_step_id"]))
+        commands = info["published_bins"]
+        if not commands:
+            continue
+        table = doc.add_table(rows=0, cols=2)
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        table.autofit = False
+        table.columns[0].width, table.columns[1].width = Cm(3.3), Cm(13.7)
+        def row(caption, value):
+            cells = table.add_row().cells
+            for i, content in enumerate((caption, value)):
+                cells[i].width = Cm(3.3 if i == 0 else 13.7)
+                cells[i].text = plain_xml(content)
+                cells[i].paragraphs[0].paragraph_format.space_after = Pt(3)
+                shade = OxmlElement("w:shd")
+                shade.set(qn("w:fill"), "E1EDF4" if i == 0 else "F4F8FA")
+                cells[i]._tc.get_or_add_tcPr().append(shade)
+        for cmd in commands:
+            route = cmd.get("interface_snapshot") or {}
+            row("指令", "  ".join(str(x) for x in (cmd.get("command_id"), cmd.get("command_name")) if x))
+            if cmd.get("branch_id"):
+                row("分支", cmd["branch_id"])
+            row("BIN 文件", cmd["file"] + "    " + str(cmd["size"]) + " 字节")
+            row("发送接口", f"{route.get('interfaceName', '')}    {route.get('host', '')}:{route.get('port', '')}")
+            fmt = route.get("standardEnvelope") if route.get("wrapStandard") and cmd.get("binary_payload_semantics") != "full_datagram" else "raw"
+            row("封装", {"sunwise_control": "主控 EB90", "zlq_eb90": "闭环注入（旧 ZLQ）", "dms_eb90": "DMS EB90",
+                         "eb65": "标准前缀", "raw": "直发"}.get(fmt, fmt or "标准前缀") + "    " + str(cmd.get("datagram_count", 1)) + " 帧")
+            meta = cmd.get("bin_metadata") or {}
+            control = meta.get("vtcControlOverride") or meta.get("vtcControl") or route.get("controlDefaults")
+            if fmt == "sunwise_control" and control:
+                row("主控参数", f"功能号 {control.get('function_id')}    接口号 {control.get('interface_id')}    部件号 {control.get('unit_id')}")
+    doc.save(str(destination))
+
+
 def main():
     _, kind, source, destination = sys.argv
     with local_path(source).open(encoding="utf-8") as stream:
@@ -361,7 +454,7 @@ def main():
     if kind == "report":
         render_report(snapshot, local_path(source).parent, local_path(destination))
     else:
-        {"csv": write_csv, "xlsx": write_xlsx, "docx": write_docx}[kind](snapshot, local_path(destination))
+        {"csv": write_csv, "xlsx": write_xlsx, "docx": write_docx, "delivery": write_delivery}[kind](snapshot, local_path(destination))
 
 
 def result_counts(items):

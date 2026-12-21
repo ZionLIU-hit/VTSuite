@@ -700,6 +700,72 @@ QJsonObject TestSpecifications::publication(const ResourceScope& scope, const QJ
   return snapshot;
 }
 
+// Rebuild only linked command data. Historical records keep their captured
+// publication, while launch grants bind to this exact resolved snapshot.
+QJsonObject TestSpecifications::currentPublication(const ResourceScope& scope, const QJsonObject& p) {
+  auto snapshot = publication(scope, p);
+  auto steps = snapshot.value("frozen_steps").toArray();
+  auto layouts = snapshot.value("review_layouts").toObject();
+  auto byCommand = layouts.value("byCommand").toObject(), maps = layouts.value("maps").toObject();
+  QSet<QString> hashes;
+  QJsonArray updates;
+  auto refresh = [&](QJsonObject& group) {
+    auto commands = group.value("compiled_commands").toArray();
+    for (qsizetype i = 0; i < commands.size(); ++i) {
+      const auto original = commands.at(i).toObject();
+      auto dep = original.value("dependency").toObject();
+      if (!dep.value("bin_resource_id").toString().isEmpty()) {
+        RequestGuard::checkpoint();
+        auto command = tc_.refreshTestingBin(scope, original);
+        if (command != original) {
+          const auto physical = command.value("physical_step_id").toString();
+          const auto key = "linked:" + physical;
+          maps[key] = command.take("review_layout");
+          byCommand[physical] = key;
+          commands[i] = command;
+          dep = command.value("dependency").toObject();
+          updates.append(physical);
+        }
+      }
+      const auto hash = dep.value("bin_sha256").toString();
+      if (!hash.isEmpty()) hashes.insert(hash);
+    }
+    if (!commands.isEmpty()) group["compiled_commands"] = commands;
+  };
+  for (qsizetype i = 0; i < steps.size(); ++i) {
+    auto step = steps.at(i).toObject();
+    refresh(step);
+    auto branches = step.value("compiled_branches").toArray();
+    QSet<QString> firstFrames, firstPayloads;
+    for (qsizetype j = 0; j < branches.size(); ++j) {
+      auto branch = branches.at(j).toObject();
+      refresh(branch);
+      branches[j] = branch;
+      const auto first = branch.value("compiled_commands").toArray().at(0).toObject();
+      if (first.isEmpty()) continue;
+      const auto wire = first.value("wire_hex").toString(), payload = first.value("command_payload_hex").toString();
+      require(!firstFrames.contains(wire) && !firstPayloads.contains(payload), "TEST_BRANCH_HEX_AMBIGUOUS",
+              "关联 BIN 更新后无法区分条件分支，请核对首条指令。");
+      firstFrames.insert(wire);
+      firstPayloads.insert(payload);
+    }
+    if (!branches.isEmpty()) step["compiled_branches"] = branches;
+    steps[i] = step;
+  }
+  if (updates.isEmpty()) return snapshot;
+  auto sorted = hashes.values();
+  std::sort(sorted.begin(), sorted.end());
+  auto dependencies = snapshot.value("dependency_fingerprint").toObject();
+  dependencies["bin_sha256s"] = QJsonArray::fromStringList(sorted);
+  snapshot["dependency_fingerprint"] = dependencies;
+  snapshot["frozen_steps"] = steps;
+  snapshot["review_layouts"] = QJsonObject{{"byCommand", byCommand}, {"maps", maps}};
+  snapshot["linked_bin_updates"] = updates;
+  snapshot["published_snapshot_sha256"] = snapshot.take("snapshot_sha256");
+  snapshot["snapshot_sha256"] = digest(snapshot);
+  return snapshot;
+}
+
 QJsonArray TestSpecifications::publicationList(const ResourceScope& scope, const QString& id) const {
   if (id.isEmpty()) {
     QJsonArray all;
@@ -890,7 +956,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
           if (number > 0) {
             const auto key = target + "#" + QString::number(number);
             if (!publicationTargets.contains(key))
-              publicationTargets.insert(key, publication(scope, {{"specificationId", target}, {"publicationRevision", number}}));
+              publicationTargets.insert(key, currentPublication(scope, {{"specificationId", target}, {"publicationRevision", number}}));
             pinned = publicationTargets.value(key);
             destination = pinned.value("specification").toObject();
             const auto prior = pinned.value("dependency_fingerprint").toObject();
@@ -1350,7 +1416,7 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
     if (!targetFolder.isEmpty()) copy["folder"] = targetFolder;
     return {{"status", "OK"}, {"specification", copy}, {"folder", targetFolder}};
   }
-  if (method == "test.publish.get") return {{"status", "OK"}, {"publication", publication(scope, p)}};
+  if (method == "test.publish.get") return {{"status", "OK"}, {"publication", currentPublication(scope, p)}};
   if (method == "test.publish.list") return {{"status", "OK"}, {"publications", publicationList(scope, id)}};
   if (method == "test.spec.get") {
     const auto found = requireDraft(scope, id);

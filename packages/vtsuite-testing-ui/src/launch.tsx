@@ -2,7 +2,7 @@ import { needsReception, startError, TelemetryStartAlert } from './start-alert.j
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
 import { selectionIssue } from './launch-selection.js';
-import { Dialog, NumberField, SelectField, TextField } from './components.js';
+import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
 import { asJson, publicRef, stepKinds, type Call, type EndStrategy, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
 import type { LaunchMode } from './review.js';
 import type { RunPurpose } from './run-meta.js';
@@ -226,6 +226,7 @@ function LaunchSetup({
     {error && (needsReception(error)
       ? <TelemetryStartAlert dismiss={() => setError('')}/>
       : <p className="vt-test-inline-alert" role="alert">{error}</p>)}
+    {!!publication.linked_bin_updates?.length && <p className="vt-test-inline-alert">已按当前登记 BIN 更新 {publication.linked_bin_updates.length} 条指令，请核对本次内容。</p>}
     <div className="vt-launch-heading">
       <strong>{publication.specification.name || '测试细则'}</strong><span>第 {publication.publication_revision} 版</span>
       {mode !== 'judge' && <span>已选 {selected.size} / {steps.length} 步</span>}
@@ -285,6 +286,8 @@ function LaunchSetup({
         </div>
       </details>
     </fieldset>
+    {!!publication.linked_bin_updates?.length && !!grant?.commands.length &&
+      <details><summary>核对本次发令内容（{grant.commands.length} 条）</summary><CommandBytes commands={grant.commands}/></details>}
     {authorization.error && <div className="vt-test-inline-alert" role="alert">
       {authorization.error}<button type="button" onClick={authorization.retry}>重试</button>
     </div>}

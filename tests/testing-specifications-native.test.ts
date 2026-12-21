@@ -6,7 +6,7 @@ import ExcelJS from 'exceljs';
 import { randomUUID } from 'node:crypto';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { nativeCommunicationSettings, parseSaved } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
-import { exportPublicationBins, type FrozenPublication } from '../packages/vtsuite-testing/src/publication-bins.js';
+import { exportDelivery, type FrozenPublication } from '../packages/vtsuite-testing/src/delivery.js';
 import { tcFixture } from './tc-fixtures.js';
 
 const textStep = (step_id: string) => ({ step_id, step_kind: 'TEXT', step_name: step_id });
@@ -94,8 +94,8 @@ test('approval freezes protocol commands without creating BINs and explicit expo
     assert.deepEqual(await readdir(draftFolder), namedFiles);
     const snapshot = publication as FrozenPublication;
     const signal = new AbortController().signal;
-    const out = await exportPublicationBins(snapshot, f.root, signal);
-    const manifest = JSON.parse(await readFile(path.join(out.directory, '指令清单.json'), 'utf8'));
+    const out = await exportDelivery(snapshot, f.root, signal, path.dirname(f.manager.options.executable));
+    const manifest = JSON.parse(await readFile(path.join(out.directory, 'manifest.json'), 'utf8'));
     assert.equal(out.count, 2);
     assert.equal(manifest.publication_revision, publication.publication_revision);
     assert.equal(manifest.commands.length, 2);
@@ -106,7 +106,10 @@ test('approval freezes protocol commands without creating BINs and explicit expo
       assert.deepEqual(item.interface_snapshot, frozen[index].interface_snapshot);
       assert.ok(item.interface_snapshot.host);
     }
-    await assert.rejects(exportPublicationBins(snapshot, f.root, signal), /已存在/);
+    const plan = JSON.parse(await readFile(path.join(out.directory, 'testplan.json'), 'utf8'));
+    assert.deepEqual(plan.steps[0].business_presentation.published_bins, manifest.commands);
+    assert.deepEqual(JSON.parse(await readFile(path.join(out.directory, 'resources/release-snapshot.json'), 'utf8')), snapshot);
+    assert.equal((await readFile(path.join(out.directory, '测试细则.docx'))).subarray(0, 2).toString(), 'PK');
     await assert.rejects(readdir(commandFolder), { code: 'ENOENT' });
   } finally { await f.dispose(); }
 });
@@ -341,7 +344,7 @@ test('unassigned steps stay blocked, old bindings are not guessed and projected 
   } finally { await f.dispose(); }
 });
 
-test('registered BIN remains the only source, new checks see updates and R1 still exports its own bytes', async () => {
+test('a linked BIN updates the published view and its delivery package without a second approval', async () => {
   const f = await fixture();
   try {
     const file = path.join(f.resources, '轨控.bin');
@@ -354,7 +357,7 @@ test('registered BIN remains the only source, new checks see updates and R1 stil
     const route = f.scope.interfaceConfigurations.routes.find(r => r.targetType === 'standard')!;
     const step = { ...textStep('switch'), step_kind: 'COMMAND', payload: { command_source: 'bin', bin_resource_id: id,
       interface_id: route.interfaceId, interface_name: route.interfaceName } };
-    const original = await f.save(specificationId, [step]);
+    const original = await f.save(specificationId, [step, { ...step, step_id: 'repeat', step_name: '第二次引用' }]);
     assert.deepEqual(((await f.call('test.spec.preflight', { specificationId })).preflight as Record<string, any>).errors, []);
     const published = await f.publish(specificationId, original.revision);
     const ref = { specificationId, publicationRevision: published.publication_revision };
@@ -366,12 +369,28 @@ test('registered BIN remains the only source, new checks see updates and R1 stil
     assert.deepEqual(check.errors, []);
     assert.equal(check.frozen_steps[0].compiled_commands[0].command_payload_hex, '040506');
     const snapshot = (await f.call('test.publish.get', ref)).publication as FrozenPublication;
-    const out = await exportPublicationBins(snapshot, f.root, new AbortController().signal);
-    const manifest = JSON.parse(await readFile(path.join(out.directory, '指令清单.json'), 'utf8'));
-    assert.equal(manifest.commands[0].bin_resource_id, id);
+    const out = await exportDelivery(snapshot, f.root, new AbortController().signal, path.dirname(f.manager.options.executable));
+    const manifest = JSON.parse(await readFile(path.join(out.directory, 'manifest.json'), 'utf8'));
+    assert.equal(out.count, 1);
+    assert.equal(manifest.commands.length, 2);
+    assert.equal(manifest.commands[1].logical_step_id, 'repeat');
+    assert.equal(manifest.commands[0].file, manifest.commands[1].file);
+    assert.equal(manifest.commands[0].resource_id, id);
     assert.doesNotMatch(manifest.commands[0].file, /\.bin\.bin$/i);
     assert.equal(manifest.commands[0].bin_metadata.commandCode, 'BIN-001');
-    assert.deepEqual(await readFile(path.join(out.directory, manifest.commands[0].file)), first);
+    assert.deepEqual(await readFile(path.join(out.directory, manifest.commands[0].file)), second);
+    const plan = JSON.parse(await readFile(path.join(out.directory, 'testplan.json'), 'utf8'));
+    assert.equal(plan.steps[0].payload.bin_resource_id, manifest.commands[0].file);
+    assert.equal(snapshot.frozen_steps[0].compiled_commands[0].wire_hex, '040506');
+    assert.notEqual(snapshot.snapshot_sha256, published.snapshot_sha256);
+    const grant = await f.call('test.execute.reviewGrant', { ...ref, selectedSteps: ['switch'] });
+    assert.equal((grant.commands as any[])[0].command_payload_hex, '040506');
+    await writeFile(file, first);
+    await assert.rejects(f.manager.confirmOperatorAction('test.execute.start', { grantId: grant.grantId,
+      bindingMessage: grant.bindingMessage, modelId: f.scope.modelId, scope: f.scope }), { code: 'PUBLICATION_CHANGED' });
+    await writeFile(file, second);
     assert.deepEqual(await readFile(file), second);
+    await rename(file, file + '.missing');
+    await assert.rejects(f.call('test.publish.get', ref), /文件|资源|来源|路径/);
   } finally { await f.dispose(); }
 });

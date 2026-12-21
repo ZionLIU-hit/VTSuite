@@ -28,7 +28,7 @@ type ReviewProps = {
   publication?: Publication; resources?: EditorResources; busy: boolean; onAuthor(): void; onCheck(): void; onApprove(): void;
   onSelectPublication(revision: number): void; onLaunch(mode: LaunchMode): void;
   onRestorePublication?(publication: Publication): void;
-  onExportBins?(publication: Publication): void;
+  onExportDelivery?(publication: Publication): void;
 };
 type Issue = {
   subject: string; problem: string; tone: 'bad' | 'warn'; target: ReviewTarget; nested: boolean;
@@ -334,7 +334,7 @@ export function Review(props: ReviewProps) {
 
 function VersionReview({
   specification, dirty, preflight, publications, publication, resources, busy, browsing,
-  onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication, onExportBins,
+  onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication, onExportDelivery,
 }: ReviewProps) {
   // The controller also loads the latest release while reviewing an unpublished draft.
   // Keep the displayed document, validation results, bytes and executable version together.
@@ -397,8 +397,8 @@ function VersionReview({
         {release ? <>
           <button disabled={busy} onClick={() => onLaunch('queue')}>加入测试序列…</button>
           <button className="vt-test-primary" disabled={busy} onClick={() => onLaunch('direct')}>直接执行…</button>
-          {onExportBins && commands.length > 0 && <button disabled={busy}
-            title="按当前发布版本导出 BIN 和接口、封装清单" onClick={() => onExportBins(release)}>导出 BIN…</button>}
+          {onExportDelivery && <button disabled={busy}
+            title="导出测试细则、Word、关联 BIN 和接口封装清单" onClick={() => onExportDelivery(release)}>导出交付包…</button>}
           <MoreActions>
             <button disabled={busy} onClick={() => onLaunch('judge')}>伴随判读…</button>
             {onRestorePublication && <button disabled={busy || dirty} title={dirty ? '请先保存当前草稿' : undefined}
@@ -414,6 +414,9 @@ function VersionReview({
       </div>
     </div>
 
+    {!!release?.linked_bin_updates?.length && <div className="vt-test-positive-note" role="status">
+      已按当前登记文件更新 {release.linked_bin_updates.length} 条指令，导出和下次启动会重新读取。
+    </div>}
     <div className="vt-test-review-content">
       <section className="vt-test-review-section">
         <div className="vt-test-section-head">
