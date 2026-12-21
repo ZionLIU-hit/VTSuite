@@ -477,6 +477,19 @@ void TcService::patchEditedBinMetadata(QJsonObject& meta, const QJsonObject& inp
   }
 }
 
+static QString nextBinCode(const BinIndex& index, const QString& stem, const QString& preferred = {}) {
+  QSet<QString> reserved;
+  for (auto it = index.cbegin(); it != index.cend(); ++it) {
+    const auto code = it->value("commandCode").toString().toUpper();
+    if (!code.isEmpty()) reserved.insert(code);
+  }
+  if (!preferred.isEmpty() && !reserved.contains(preferred)) return preferred;
+  for (int ordinal = 1; ; ++ordinal) {
+    const auto code = stem + '-' + QString::number(ordinal).rightJustified(3, '0');
+    if (!reserved.contains(code)) return code;
+  }
+}
+
 QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJsonObject& requested,
     const QString& commandId, const QString& name, const QString& category, const QString& outputPath) const {
   RegisteredVtc registered(scope);
@@ -488,24 +501,16 @@ QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJson
   const auto requestedCode = fields.value("commandCode").toString();
   auto stem = commandId.toUpper().left(36).replace(QRegularExpression(QStringLiteral("[\\s\\x00-\\x1f\\x7f]+")), "_");
   if (stem.isEmpty() || stem.startsWith("SW_")) stem = "TC";
-  QSet<QString> reserved;
-  for (auto it = index.cbegin(); it != index.cend(); ++it) {
-    const auto code = it->value("commandCode").toString().toUpper();
-    if (requestedCode.isEmpty()) {
-      if (code.startsWith(stem + '-')) reserved.insert(code);
-    } else if (code == requestedCode) {
+  if (requestedCode.isEmpty()) fields["commandCode"] = nextBinCode(index, stem);
+  else {
+    for (auto it = index.cbegin(); it != index.cend(); ++it) {
+      if (it->value("commandCode").toString().toUpper() != requestedCode) continue;
       QString existing;
       try { existing = scope.resolveKind(it.key(), "command_library"); }
       catch (const RuntimeError&) { continue; }
       throw RuntimeError("BIN_CODE_CONFLICT", QStringLiteral("编号 %1 已用于 %2，请改用其他编号。")
-                         .arg(code, QFileInfo(existing).fileName()));
+                         .arg(requestedCode, QFileInfo(existing).fileName()));
     }
-  }
-  if (requestedCode.isEmpty()) {
-    int ordinal = 0;
-    QString candidate;
-    do { candidate = stem + '-' + QString::number(++ordinal).rightJustified(3, '0'); } while (reserved.contains(candidate));
-    fields["commandCode"] = candidate;
   }
   fields["generatedIdentityId"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
   return fields;
@@ -950,10 +955,21 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const auto file = scope.resolveKind(rid, "command_library"); require(QFileInfo(file).suffix().compare("bin", Qt::CaseInsensitive) == 0, "BIN_EXTENSION_REQUIRED", "需要 BIN 文件。");
     const auto binding = registered.lookup(file);
     require(!binding.contains("vtcUnindexed"), "VTC_INDEX_INVALID", "BIN 未在主控索引中登记。");
-    if (!binding.isEmpty()) putState(m.id, "bin-meta:" + rid, mergedBinding(getState(m.id, "bin-meta:" + rid),binding));
+    auto meta = getState(m.id, "bin-meta:" + rid);
+    if (!binding.isEmpty()) {
+      meta = mergedBinding(meta, binding);
+      putState(m.id, "bin-meta:" + rid, meta);
+    } else if (p.value("assignImportCode").toBool() && meta.value("commandCode").toString().isEmpty()
+               && meta.value("sourceCommandId").toString().isEmpty() && !meta.contains("sceneFrame") && !meta.contains("vtcNode")) {
+      const auto preferred = p.value("suggestedCode").toString().toUpper();
+      static const QRegularExpression filenameCode(QStringLiteral("^YK[EM][0-9]+$"));
+      meta["commandCode"] = nextBinCode(binIndex(events_.database(), m.id), "BIN",
+        preferred.size() <= 48 && filenameCode.match(preferred).hasMatch() ? preferred : QString{});
+      putState(m.id, "bin-meta:" + rid, meta);
+    }
     if (!items.contains(rid)) items.append(rid); state["items"] = items; putState(m.id, "bin-workset", state);
     event(scope, "tc.bin.opened", "OPENED", "BIN 已加入工作集，尚未读取报文字节。", {{"resourceRef", rid}});
-    return {{"status", "OK"}, {"resourceId", rid}, {"state", "OPENED"}, {"file", fileMetadata(file)}};
+    return {{"status", "OK"}, {"resourceId", rid}, {"state", "OPENED"}, {"file", fileMetadata(file)}, {"commandCode", meta.value("commandCode")}};
   }
   if (method == "tc.bin.workset.openDirectory") {
     const auto directory = scope.resolveKind(rid, "command_library", true); require(QFileInfo(directory).isDir(), "DIRECTORY_REQUIRED", "需要目录来源。"); const auto [sid, relative] = ResourceScope::decode(rid);

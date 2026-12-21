@@ -44,6 +44,8 @@ test('import one local BIN to a nested folder in a 501-file library, register by
     await assert.rejects(load({ ...args, destinationDirectory: file }), /目标文件夹/);
     const copy = await load(args);
     assert.equal(copy.path, path.join(target, '新样本.bin'));
+    assert.equal(copy.commandCode, 'BIN-001');
+    assert.equal((await service.forModel('tc.bin.list', { modelId: model.id, openedOnly: true, query: 'BIN-001' }, signal)).total, 1);
     assert.deepEqual(await readFile(copy.path), payload);
     assert.deepEqual(await readFile(file), payload);
     assert.equal((await list()).total, 1);
@@ -51,9 +53,9 @@ test('import one local BIN to a nested folder in a 501-file library, register by
     assert.deepEqual(await readdir(target), ['新样本.bin']);
     const sameFile = await inspectLocalBin(scope, copy.path, signal);
     assert.equal(sameFile.registered, true);
-    await load({ ...sameFile, mode: 'reference' });
+    assert.equal((await load({ ...sameFile, mode: 'reference' })).commandCode, 'BIN-001');
     assert.equal((await list()).total, 1);
-    await load({ ...source, mode: 'reference' });
+    assert.equal((await load({ ...source, mode: 'reference' })).commandCode, 'BIN-002');
     assert.equal((await list()).total, 2);
     const registeredScope = await modelScope();
     await importLocalBin(registeredScope, { ...source, mode: 'reference' }, library.catalog, service, signal);
@@ -81,6 +83,11 @@ test('import one local BIN to a nested folder in a 501-file library, register by
     assert.equal(same.resourceId, other.resourceId);
     await scanBinLibraries(updated, service, signal);
     assert.equal((await list()).total, 505);
+    assert.equal(other.commandCode, 'BIN-003');
+    const named = await load({ ...args, filename: 'YKE1234_开机.bin' });
+    assert.equal(named.commandCode, 'YKE1234');
+    const conflicting = await load({ ...args, filename: 'YKE1234_重名.bin' });
+    assert.equal(conflicting.commandCode, 'BIN-004');
     await writeFile(path.join(path.dirname(outside), 'bin-settings.json'), '{}');
     await assert.rejects(load({ ...args, destinationDirectory: outside, filename: '孤立.bin' }), /主控索引/);
     assert.equal((await readdir(outside)).includes('孤立.bin'), false);

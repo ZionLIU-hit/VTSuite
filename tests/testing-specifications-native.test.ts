@@ -6,6 +6,7 @@ import ExcelJS from 'exceljs';
 import { randomUUID } from 'node:crypto';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { nativeCommunicationSettings, parseSaved } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
+import { exportPublicationBins, type FrozenPublication } from '../packages/vtsuite-testing/src/publication-bins.js';
 import { tcFixture } from './tc-fixtures.js';
 
 const textStep = (step_id: string) => ({ step_id, step_kind: 'TEXT', step_name: step_id });
@@ -47,7 +48,7 @@ async function fixture() {
   return { ...native, scope, call, save, publish, configure, file };
 }
 
-test('draft names follow the VTP format and approved BINs share the draft basename', { timeout: 30_000 }, async () => {
+test('approval freezes protocol commands without creating BINs and explicit export preserves each interface', { timeout: 30_000 }, async () => {
   const f = await fixture();
   try {
     const specificationId = 'spec-legacy-name';
@@ -88,16 +89,25 @@ test('draft names follow the VTP format and approved BINs share the draft basena
     await f.call('test.spec.preflight', { specificationId });
     await assert.rejects(readdir(commandFolder), { code: 'ENOENT' });
     const publication = await f.publish(specificationId, edited.revision);
-    assert.equal(publication.bin_directory, stem);
+    assert.equal(publication.bin_directory, undefined);
+    await assert.rejects(readdir(commandFolder), { code: 'ENOENT' });
     assert.deepEqual(await readdir(draftFolder), namedFiles);
-    const bins = (await readdir(commandFolder)).sort();
-    assert.equal(bins.length, 2);
+    const snapshot = publication as FrozenPublication;
+    const signal = new AbortController().signal;
+    const out = await exportPublicationBins(snapshot, f.root, signal);
+    const manifest = JSON.parse(await readFile(path.join(out.directory, '指令清单.json'), 'utf8'));
+    assert.equal(out.count, 2);
+    assert.equal(manifest.publication_revision, publication.publication_revision);
+    assert.equal(manifest.commands.length, 2);
     const frozen = publication.frozen_steps[0].compiled_commands;
-    for (const [index, bin] of bins.entries()) {
-      assert.match(bin, /\.bin$/);
-      assert.deepEqual(await readFile(path.join(commandFolder, bin)),
-        Buffer.from(frozen[index].command_payload_hex, 'hex'));
+    for (const [index, item] of manifest.commands.entries()) {
+      assert.match(item.file, /\.bin$/);
+      assert.deepEqual(await readFile(path.join(out.directory, item.file)), Buffer.from(frozen[index].command_payload_hex, 'hex'));
+      assert.deepEqual(item.interface_snapshot, frozen[index].interface_snapshot);
+      assert.ok(item.interface_snapshot.host);
     }
+    await assert.rejects(exportPublicationBins(snapshot, f.root, signal), /已存在/);
+    await assert.rejects(readdir(commandFolder), { code: 'ENOENT' });
   } finally { await f.dispose(); }
 });
 
@@ -328,5 +338,40 @@ test('unassigned steps stay blocked, old bindings are not guessed and projected 
     assert.equal(current.wire_hex,original.wire_hex);
     await writeFile(f.file, JSON.stringify(split,null,2));
     assert.equal((await check('named')).errors[0].code, 'INTERFACE_CHANGED');
+  } finally { await f.dispose(); }
+});
+
+test('registered BIN remains the only source, new checks see updates and R1 still exports its own bytes', async () => {
+  const f = await fixture();
+  try {
+    const file = path.join(f.resources, '轨控.bin');
+    const id = resourceId('source-dir', '轨控.bin');
+    const first = Buffer.from([1, 2, 3]), second = Buffer.from([4, 5, 6]);
+    await writeFile(file, first);
+    const loaded = await f.call('tc.bin.workset.openFile', { resourceId: id, assignImportCode: true });
+    assert.equal(loaded.commandCode, 'BIN-001');
+    const specificationId = 'registered-bin';
+    const route = f.scope.interfaceConfigurations.routes.find(r => r.targetType === 'standard')!;
+    const step = { ...textStep('switch'), step_kind: 'COMMAND', payload: { command_source: 'bin', bin_resource_id: id,
+      interface_id: route.interfaceId, interface_name: route.interfaceName } };
+    const original = await f.save(specificationId, [step]);
+    assert.deepEqual(((await f.call('test.spec.preflight', { specificationId })).preflight as Record<string, any>).errors, []);
+    const published = await f.publish(specificationId, original.revision);
+    const ref = { specificationId, publicationRevision: published.publication_revision };
+    assert.equal(published.frozen_steps[0].compiled_commands[0].dependency.bin_resource_id, id);
+    assert.equal(published.bin_directory, undefined);
+    await assert.rejects(readdir(path.join(f.resources, '指令')), { code: 'ENOENT' });
+    await writeFile(file, second);
+    const check = (await f.call('test.spec.preflight', { specificationId })).preflight as Record<string, any>;
+    assert.deepEqual(check.errors, []);
+    assert.equal(check.frozen_steps[0].compiled_commands[0].command_payload_hex, '040506');
+    const snapshot = (await f.call('test.publish.get', ref)).publication as FrozenPublication;
+    const out = await exportPublicationBins(snapshot, f.root, new AbortController().signal);
+    const manifest = JSON.parse(await readFile(path.join(out.directory, '指令清单.json'), 'utf8'));
+    assert.equal(manifest.commands[0].bin_resource_id, id);
+    assert.doesNotMatch(manifest.commands[0].file, /\.bin\.bin$/i);
+    assert.equal(manifest.commands[0].bin_metadata.commandCode, 'BIN-001');
+    assert.deepEqual(await readFile(path.join(out.directory, manifest.commands[0].file)), first);
+    assert.deepEqual(await readFile(file), second);
   } finally { await f.dispose(); }
 });

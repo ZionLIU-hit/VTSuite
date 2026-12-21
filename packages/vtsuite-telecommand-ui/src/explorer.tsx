@@ -474,15 +474,15 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     {active && state.modelId && (state.page === 'generate' || state.page === 'scenes') &&
       <SceneProtocols controller={controller} model={state.modelId} current={state.page === 'scenes'} query={state.page === 'generate' ? state.commandQuery : ''}/>}
     <div className="vtc-explorer-mode" hidden={!catalog}>
-      <div className="vtc-tree-heading">
+      <div className="vtc-tree-heading vtc-workset-heading">
         <strong>指令工作集</strong>
         {!presetView && <button type="button" className="vtc-clear-open" title="加载文件或加载目录" aria-haspopup="menu"
           onClick={event => {
             const rect = event.currentTarget.getBoundingClientRect();
             controller.patch({ modal: { kind: 'resource-menu', context: 'bin-empty', x: rect.left, y: rect.bottom } });
           }}>加载 ▾</button>}
-        {!presetView && <button className="vtc-clear-open" disabled={!!state.busy || !index?.opened}
-          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空工作集</button>}
+        {!presetView && <button className="vtc-clear-open" title="清空工作集（保留文件和登记）" aria-label="清空工作集" disabled={!!state.busy || !index?.opened}
+          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空</button>}
       </div>
       {!!presets.length && <div className="vtc-library-switch">
         <button aria-pressed={!presetView} onClick={() => controller.patch({ presetFolder: undefined })}>BIN{index ? ' · ' + index.opened : ''}</button>

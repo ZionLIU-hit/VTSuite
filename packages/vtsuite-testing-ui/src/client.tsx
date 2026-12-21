@@ -544,6 +544,10 @@ function mount(ctx: Context) {
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onLocate={browsing ? undefined : target => c.locate(target)} onApprove={() => void c.publish()}
             onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
+            onExportBins={pub => void c.exportBins(pub, () => {
+              const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
+              return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
+            })}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
         {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>

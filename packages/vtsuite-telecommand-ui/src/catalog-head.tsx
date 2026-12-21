@@ -4,12 +4,12 @@ type Column = { label: string; tooltip?: string; min: number; basis: number; max
 const columns: Record<'bin' | 'preset' | 'picker', Column[]> = {
   bin: [
     { label: '', min: 30, basis: 30 },
-    { label: '编号', min: 62, basis: 128 },
-    { label: '指令名称 / 文件', min: 96, basis: 124, grow: 3 },
-    { label: '内容', min: 55, basis: 76 },
-    { label: '发送接口', min: 94, basis: 120, grow: 1 },
-    { label: '封装', min: 104, basis: 155, grow: 2 },
-    { label: '操作', min: 86, basis: 86 },
+    { label: '编号', min: 78, basis: 128 },
+    { label: '指令名称', tooltip: '指令名称 / 文件', min: 90, basis: 124, grow: 3 },
+    { label: '内容', min: 44, basis: 76 },
+    { label: '发送接口', min: 78, basis: 120, grow: 1 },
+    { label: '封装', min: 84, basis: 155, grow: 2 },
+    { label: '操作', min: 75, basis: 86 },
   ],
   picker: [
     { label: '', min: 36, basis: 36 },
@@ -33,7 +33,9 @@ const clamp = (column: Column, value: number) => Math.max(column.min, Math.min(c
 export function catalogWidths(kind: Kind, available: number, saved: Widths, visible: boolean[]) {
   const schema = columns[kind];
   const widths = fitColumns(schema, available, saved, visible);
-  // Older drags could leave a gap. Fill it without shrinking saved widths on narrow panes.
+  // Refit from the saved preferences, never persist a temporary sidebar resize.
+  if (kind !== 'picker') shrinkToPane(schema, widths, available);
+  // Older drags could leave a gap.
   let gap = Math.floor(available) - widths.reduce((a, b) => a + b, 0);
   if (gap > 0) {
     for (const [i, column] of schema.entries()) {
@@ -45,6 +47,20 @@ export function catalogWidths(kind: Kind, available: number, saved: Widths, visi
     }
   }
   return widths;
+}
+
+function shrinkToPane(schema: Column[], widths: number[], available: number) {
+  let excess = widths.reduce((a, b) => a + b, 0) - Math.floor(available);
+  if (excess <= 0) return;
+  const room = widths.map((width, i) => Math.max(0, width - schema[i].min));
+  let total = room.reduce((a, b) => a + b, 0);
+  for (const [i, capacity] of room.entries()) {
+    if (!capacity) continue;
+    const reduction = Math.min(capacity, Math.round(excess * capacity / total));
+    widths[i] -= reduction;
+    total -= capacity;
+    excess -= reduction;
+  }
 }
 
 // Move one separator. Hidden columns take no space, and the table edges stay fixed.
@@ -156,7 +172,10 @@ function TableHeader({ schema, catalog, storageKey: key, selection, onResizeStar
     const layout = () => {
       if (!pane.clientWidth || cancel) return;
       const visible = cells.map(c => getComputedStyle(c).display !== 'none');
-      draw(catalog ? catalogWidths(catalog, available(), saved, visible) : fitColumns(schema, available(), saved, visible));
+      const space = available();
+      const next = catalog ? catalogWidths(catalog, space, saved, visible) : fitColumns(schema, space, saved, visible);
+      if (table.closest('.vtc-pending')) shrinkToPane(schema, next, space);
+      draw(next);
     };
     const persist = () => {
       saved = freezeVisibleColumns(saved, widths);

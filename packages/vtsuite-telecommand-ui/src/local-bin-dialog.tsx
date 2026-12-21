@@ -73,7 +73,7 @@ export function LocalBinDialog({ controller, file, pickDirectory, close, review 
     close();
     if (result.container) { review(result.resourceId, file.filename); return; }
     controller.patch({ mode: 'bin', page: 'catalog', presetFolder: undefined, catalogFilter: undefined,
-      notice: `${result.copied ? '已复制并加载' : '已原地登记并加载'}：${result.path}（${result.size} 字节）` }, modelId);
+      notice: (result.commandCode ? result.commandCode + ' · ' : '') + `${result.copied ? '已复制并加载' : '已原地登记并加载'}：${result.path}（${result.size} 字节）` }, modelId);
   });
   const folderReady = file ? !copy || (directory.trim() && filename.trim()) : root && (root.type === 'file' || !!destination);
   return <Frame title={file ? '导入 BIN' : '批量导入已登记 BIN'} controller={controller} onClose={close} footer={<>

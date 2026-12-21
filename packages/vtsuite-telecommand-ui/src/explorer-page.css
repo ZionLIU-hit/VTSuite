@@ -8,6 +8,14 @@
   line-height: 20px;
 }
 .vtc-tree-heading > strong { font-weight: 600; }
+.vtc-explorer .vtc-workset-heading {
+  padding-inline: 7px;
+  gap: 3px;
+  white-space: nowrap;
+  align-items: center;
+}
+.vtc-workset-heading > strong { margin-right: auto; }
+.vtc-explorer .vtc-workset-heading .vtc-clear-open { padding-inline: 2px; }
 .vtc-tree-heading > span { color: var(--tc-muted); font-variant-numeric: tabular-nums; font-size: 13px; }
 .vtc-explorer .vtc-explorer-mode > footer .vtc-queue-selection:not(:disabled) {
   color: var(--tc-accent);

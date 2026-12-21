@@ -2,16 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalogWidths, freezeVisibleColumns, resizeCatalogColumns } from '../packages/vtsuite-telecommand-ui/src/catalog-head.js';
 
-test('BIN 列宽只分配自动列，保留勾选框、手动列和最小可用宽度', () => {
+test('BIN 宽窗保留手动列，窄窗压缩到可用宽度且不覆盖手动偏好', () => {
   const visible = Array(7).fill(true);
   const saved = [500, 208, null, 2, null, null];
   const wide = catalogWidths('bin', 980, saved, visible);
   assert.equal(wide[0], 30);
   assert.equal(wide[1], 208);
-  assert.equal(wide[3], 55);
+  assert.equal(wide[3], 44);
   assert.equal(wide.reduce((s, w) => s + w), 980);
-  assert.deepEqual(catalogWidths('bin', 250, saved, visible), [30, 208, 96, 55, 94, 104, 86]);
-  assert.equal(catalogWidths('bin', 980, [null, 5000], visible)[1], 1400);
+  assert.deepEqual(catalogWidths('bin', 250, saved, visible), [30, 78, 90, 44, 78, 84, 75]);
+  assert.equal(catalogWidths('bin', 980, [null, 5000], visible).reduce((sum, n) => sum + n), 980);
+  for (const space of [499, 530, 575, 614]) {
+    const next = catalogWidths('bin', space, saved, visible);
+    assert.equal(next.reduce((sum, n) => sum + n), space);
+    assert.ok(next[6] >= 75);
+  }
+  assert.deepEqual(catalogWidths('bin', 980, saved, visible), wide);
 });
 
 test('预设列在窄窗隐藏再展开时恢复用户宽度', () => {
@@ -20,27 +26,25 @@ test('预设列在窄窗隐藏再展开时恢复用户宽度', () => {
   assert.deepEqual(catalogWidths('preset', 800, saved, Array(5).fill(true)), [160, 145, 333, 102, 60]);
 });
 
-test('指令库拖动仅改变分隔线两侧列宽，重开和横向滚动不改变总宽', () => {
+test('指令库分隔线只调整相邻列，缩窄后重新展开恢复手动宽度', () => {
   const visible = Array(7).fill(true);
   const original = catalogWidths('bin', 980, [], visible);
-  for (const delta of [-60, 110]) {
+  for (const delta of [-50, 110]) {
     const result = resizeCatalogColumns('bin', original, 1, original[1] + delta);
     const expected = original.slice();
     expected[1] += delta;
     expected[2] -= delta;
     assert.deepEqual(result, expected);
     const saved = freezeVisibleColumns([], result);
-    for (const viewport of [450, 980]) {
-      const next = catalogWidths('bin', viewport, saved, visible);
-      assert.deepEqual(next, result);
-      assert.equal(next.reduce((sum, width) => sum + width, 0), 980);
-    }
+    const next = catalogWidths('bin', 500, saved, visible);
+    assert.equal(next.reduce((sum, width) => sum + width, 0), 500);
+    assert.deepEqual(catalogWidths('bin', 980, saved, visible), result);
   }
 });
 
 test('指令库修复旧版拖窄后留下的空白，保留编号宽度', () => {
-  const saved = [30, 68, 254, 76, 163, 241, 86];
-  assert.deepEqual(catalogWidths('bin', 978, saved, Array(7).fill(true)), [30, 68, 314, 76, 163, 241, 86]);
+  const saved = [30, 88, 254, 76, 163, 241, 86];
+  assert.deepEqual(catalogWidths('bin', 978, saved, Array(7).fill(true)), [30, 88, 294, 76, 163, 241, 86]);
 });
 
 test('分隔线尊重左右最小宽度、固定勾选列和表格外边界', () => {

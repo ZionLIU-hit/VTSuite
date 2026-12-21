@@ -396,6 +396,17 @@ export class TestingController {
       if (stillOpen()) this.patch({ publication }, id);
     } else this.patch({ publication: undefined }, id);
   }
+  exportBins(publication: Publication, pickDirectory: () => Promise<string | null>) {
+    return this.act(async (id, call) => {
+      const directory = await pickDirectory();
+      if (!directory || this.snapshot.modelId !== id) return;
+      const result = await call<{ count: number; directory: string }>('test.publish.exportBins', {
+        ...publicRef(publication), directory,
+      });
+      this.patch({ notice: '已导出第 ' + publication.publication_revision + ' 版的 ' + result.count +
+        ' 个 BIN 和指令清单至 ' + result.directory }, id);
+    });
+  }
   selectPublication(rev: number) {
     const specificationId = (this.snapshot.draft ?? this.snapshot.publication)?.specification_id;
     if (!specificationId || !rev) return;

@@ -17,7 +17,6 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -476,7 +475,7 @@ QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, cons
   const auto timestamp = QDateTime::fromString(clean.value("updated_at_utc").toString(), Qt::ISODateWithMs);
   const auto date = (timestamp.isValid() ? timestamp.toLocalTime() : QDateTime::currentDateTime())
     .toString("yyyyMMdd-HHmmss");
-  // Moving a dated legacy draft during review must keep its existing BIN stem.
+  // Keep the original date when moving an unchanged draft.
   const auto filename = sameContent ? previous.fileName()
     : safeFilePart(clean.value("name").toString(), "测试细则", 70) + "_" + date + suffix;
   const auto path = target.filePath(filename);
@@ -487,46 +486,6 @@ QString saveDraftFile(const ResourceScope& scope, const QJsonObject& draft, cons
     throw RuntimeError("TEST_STORAGE_FAILED", "无法替换原测试细则文件。");
   }
   return path;
-}
-
-QString savePublishedBins(const ResourceScope& scope, const QString& draftPath, const QJsonArray& frozen,
-                           int revision, QStringList& createdFiles, QString& createdDirectory) {
-  QJsonArray commands;
-  for (const auto& value : frozen) {
-    const auto step = value.toObject();
-    for (const auto& command : step.value("compiled_commands").toArray()) commands.append(command);
-    for (const auto& branch : step.value("compiled_branches").toArray())
-      for (const auto& command : branch.toObject().value("compiled_commands").toArray()) commands.append(command);
-  }
-  if (commands.isEmpty()) return {};
-  const auto stem = QFileInfo(draftPath).fileName().chopped(kDraftExtension.size());
-  const auto commandRoot = childDirectory(modelRoot(scope), "指令", true);
-  const bool folderExists = QFileInfo::exists(QDir(commandRoot).filePath(stem));
-  const auto folder = childDirectory(commandRoot, stem, true);
-  if (!folderExists) createdDirectory = folder;
-
-  for (qsizetype i = 0; i < commands.size(); ++i) {
-    RequestGuard::checkpoint();
-    const auto command = commands.at(i).toObject();
-    const auto hex = command.value("command_payload_hex").toString().toLatin1();
-    const auto bytes = QByteArray::fromHex(hex);
-    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    require(!bytes.isEmpty() && bytes.toHex() == hex.toLower() && hash == command.value("payload_sha256").toString().toLatin1(),
-      "PUBLICATION_INTEGRITY_FAILED", "固化指令的 BIN 内容校验失败。");
-    const auto label = safeFilePart(command.value("command_name").toString(), "指令", 48);
-    const auto filename = QString("R%1_%2_%3.bin").arg(revision).arg(i + 1, 3, 10, QLatin1Char('0')).arg(label);
-    const auto path = QDir(folder).filePath(filename);
-    const QFileInfo info(path);
-    require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "BIN 文件不能重定向。");
-    if (info.exists()) {
-      require(info.isFile() && info.size() == bytes.size() && readBounded(path, bytes.size()) == bytes,
-        "TEST_STORAGE_CONFLICT", "同名 BIN 文件已存在且内容不同。");
-      continue;
-    }
-    writeFile(path, bytes);
-    createdFiles.append(path);
-  }
-  return stem;
 }
 
 bool hasMonitoring(const QJsonObject& snapshot) {
@@ -1479,23 +1438,14 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
   const auto file = revisionPath(scope, id, revision, true);
   require(!QFileInfo::exists(file), "VERSION_CONFLICT", "发布版本已存在，请刷新。");
 
-  auto draftPath = existing.path;
   const auto expectedDir = draftSubdirectory(scope, existing.folder, false);
-  if (QFileInfo(draftPath).absolutePath() != QFileInfo(expectedDir).absoluteFilePath()
-      || !draftPath.endsWith("_" + draftChecksum(draft) + kDraftExtension))
-    draftPath = saveDraftFile(scope, draft, draftPath, existing.folder);
-  QStringList createdBins;
-  QString createdBinDirectory;
-  auto rollbackBins = qScopeGuard([&] {
-    for (const auto& path : createdBins) QFile::remove(path);
-    if (!createdBinDirectory.isEmpty()) QDir().rmdir(createdBinDirectory);
-  });
-  const auto binDirectory = savePublishedBins(scope, draftPath, check.value("frozen_steps").toArray(),
-    revision, createdBins, createdBinDirectory);
-  if (!binDirectory.isEmpty()) snapshot["bin_directory"] = binDirectory;
+  if (QFileInfo(existing.path).absolutePath() != QFileInfo(expectedDir).absoluteFilePath()
+      || !existing.path.endsWith("_" + draftChecksum(draft) + kDraftExtension))
+    saveDraftFile(scope, draft, existing.path, existing.folder);
+  // Frozen commands already contain the payload, wire bytes and source bindings.
+  // Publishing must never add copies to the operator's command library.
   snapshot["snapshot_sha256"] = digest(snapshot);
   writeJson(file, snapshot);
-  rollbackBins.dismiss();
   return {{"status", "OK"}, {"publication", snapshot}};
 }
 

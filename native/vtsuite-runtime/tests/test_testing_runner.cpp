@@ -941,7 +941,7 @@ private slots:
     QCOMPARE(fixture.sentCount, 0);
   }
 
-  void approvedBinsFollowTheNamedDraft() {
+  void approvalKeepsBinsInSnapshotOnly() {
     Fixture fixture;
     QVERIFY(fixture.setup());
     TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
@@ -976,15 +976,12 @@ private slots:
     QVERIFY(check.value("review_layouts").isObject());
     QCOMPARE(published.value("review_layouts"), check.value("review_layouts"));
     QCOMPARE(published.value("frozen_steps"), check.value("frozen_steps"));
-    const auto stem = published.value("bin_directory").toString();
-    QVERIFY(!stem.isEmpty());
-    QCOMPARE(drafts.entryList({"*.vtspec.json"}, QDir::Files), QStringList{stem + ".vtspec.json"});
-    const QDir bins(fixture.directory.filePath("指令/" + stem));
-    const auto binFiles = bins.entryList({"*.bin"}, QDir::Files);
-    QCOMPARE(binFiles.size(), 1);
-    QFile output(bins.filePath(binFiles.first()));
-    QVERIFY(output.open(QIODevice::ReadOnly));
-    QCOMPARE(output.readAll(), QByteArray::fromHex("010203"));
+    QVERIFY(!published.contains("bin_directory"));
+    QVERIFY(!QFileInfo::exists(fixture.directory.filePath("指令")));
+    QCOMPARE(drafts.entryList({"*.vtspec.json"}, QDir::Files).size(), 1);
+    const auto frozen = published.value("frozen_steps").toArray().first().toObject();
+    QCOMPARE(frozen.value("compiled_commands").toArray().first().toObject()
+      .value("command_payload_hex").toString(), QString("010203"));
     QCOMPARE(fixture.sentCount, 0);
   }
   void storedProfileRunsGloballyAndInDisjointPhases() {

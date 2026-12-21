@@ -165,7 +165,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       <button disabled={blocked || !list.length} onClick={() => c.editQueue(key, 'clear')}>清空</button>
     </header>
     <div className="vtc-catalog-list">
-      <table><TableHead name="pending" titles={['', '序号', '指令', '接口', '发送 / 状态']} bases={[29,54,162,140,100]} minimum={[29,48,86,103,89]} grow={[0,0,3,1,0]}
+      <table><TableHead name="pending" titles={['', '序号', '指令', '接口 / 封装', '发送/状态']} bases={[29,54,162,140,100]} minimum={[25,42,74,100,74]} grow={[0,0,3,1,0]}
         selection={<input ref={all} type="checkbox" title="勾选仅用于转入测试细则" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
           onChange={e => setChecked(e.target.checked ? list.map(r => r.key) : [])}/>}/>
       <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}

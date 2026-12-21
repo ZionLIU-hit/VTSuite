@@ -61,7 +61,7 @@ export function RouteSelectors(props: Props) {
       title={selected ? title(dimension, selected) + tooltip : props.placeholder ?? heading}
       onChange={e => choose(dimension, e.target.value)}>
       {!selected && <option value="" disabled>{props.draft ? '请选择' + heading :
-        props.placeholder ?? (choices.length ? '选择' + heading : '无可用' + heading)}</option>}
+        props.placeholder ?? (choices.length ? mode === 'fields' ? '选择' + heading : dimension === 'endpoint' ? '选接口' : '选封装' : '无可用' + heading)}</option>}
       {props.onReset && <option value="__reset__">{props.resetLabel ?? '恢复默认分配'}</option>}
       {routeChoices(choices, dimension).map(([key, r]) =>
         <option key={key} value={key} title={title(dimension, r)}>{text(dimension, r)}</option>)}
