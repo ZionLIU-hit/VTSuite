@@ -128,7 +128,15 @@ export function requiresRoute(row: PendingItem) {
   return !!row.needsInterface || !!(row.controlNode || row.controlSignature || row.defaultInterfaceId) && !row.interfaceRevision;
 }
 export function canSendPending(row: PendingItem) {
-  return !row.result || ['LOCAL_SEND_FAILED', 'CANCELLED', 'AUTH_REJECTED', 'EXPIRED'].includes(row.result);
+  return !row.result || ['LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'CANCELLED', 'AUTH_REJECTED', 'EXPIRED'].includes(row.result);
+}
+export function removePending(items: PendingItem[], current: string, keys: string[]) {
+  const selected = new Set(keys);
+  const pending = items.filter(row => !selected.has(row.key));
+  if (pending.some(row => row.key === current)) return { pending, currentPending: current };
+  const index = items.findIndex(row => row.key === current);
+  const next = items.find((row, i) => i > index && !selected.has(row.key));
+  return { pending, currentPending: (next ?? pending.at(-1))?.key ?? '' };
 }
 export type QueueEdit = 'up' | 'down' | 'duplicate' | 'remove' | 'clear';
 export function editPending(items: PendingItem[], key: string, action: QueueEdit | number) {

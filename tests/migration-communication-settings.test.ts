@@ -700,7 +700,7 @@ test('split save checks real approvals per changed binding, keeps disabled endpo
   assert.deepEqual(importSplitFile(JSON.stringify(json),final.settings!.split!).catalog,final.settings!.split);
 });
 
-test('legacy VX and ZLQ share a single front station without rebinding either wire format', async () => {
+test('legacy VX and ZLQ keep both configured names and IDs even at the same address', async () => {
   const { parseSaved } = await import('../packages/vtsuite-library/src/catalog/communication-settings.js');
   const { splitSettings } = await import('../packages/vtsuite-library/src/catalog/split-settings.js');
   const { splitFile } = await import('../packages/vtsuite-library/src/catalog/split-runtime.js');
@@ -713,21 +713,22 @@ test('legacy VX and ZLQ share a single front station without rebinding either wi
     const old = load(order);
     const original = structuredClone(old);
     const catalog = splitSettings(old);
-    assert.deepEqual(catalog.endpoints.map(e => e.name), ['前置站 VX']);
+    assert.deepEqual(catalog.endpoints.map(e => e.name), order.map(row => row.interfaceName));
     const saved = parseSaved(Buffer.from(JSON.stringify(splitFile(catalog, old))));
     for (const settings of [old, saved]) {
       const { routes, labels } = boundRoutes(settings);
       const options = routes.map(r => ({ ...r, ...labels.get(r.interfaceId), revision: settings.revision }));
-      assert.equal(routeChoices(options, 'endpoint').length, 1);
+      assert.equal(routeChoices(options, 'endpoint').length, 2);
       assert.equal(routeChoices(options, 'envelope').length, 2);
-      const endpoint = catalog.endpoints[0].id;
       for (const input of order) {
+        const endpoint = input.interfaceId;
+        assert.equal(labels.get(input.interfaceId)?.endpointName, input.interfaceName);
         const envelope = labels.get(input.interfaceId)!.envelopeId;
         const actual = resolvePair(options, { endpoint, envelope })!;
         assert.equal(actual.interfaceId, input.interfaceId);
         assert.equal(actual.standardEnvelope, input.standardEnvelope);
         assert.equal(actual.controlNode, input === main ? 'VXWORK' : undefined);
-        assert.equal(actual.isEndpointDefault, input === main);
+        assert.equal(actual.isEndpointDefault, true);
         assert.equal(envelopeLabel(actual), input === main ? '主控封装（不补前后缀）' : '闭环注入（旧 ZLQ，补 00 11 04）');
       }
     }

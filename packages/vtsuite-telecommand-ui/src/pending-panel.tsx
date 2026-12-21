@@ -10,7 +10,7 @@ import { acceptsContent, canSendPending, requiresRoute, routeKey, routeOptions, 
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
-  LOCAL_UDP_WRITTEN: '本机已写入', PENDING_AUTH: '待授权', STATE_UNCERTAIN: '状态未知', LOCAL_SENDING: '写入中', CANCELLED: '已取消',
+  PENDING_AUTH: '待授权', STATE_UNCERTAIN: '状态未知', LOCAL_SENDING: '写入中', CANCELLED: '已取消',
   LOCAL_SEND_FAILED: '写入失败', AUTH_REJECTED: '已拒绝', EXPIRED: '已过期'
 };
 export function useSendRoutes(c: TelecommandController, s: TcState) {
@@ -89,6 +89,14 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
     return route;
   };
   const endpoint = current && sendRoute(current);
+  const hasSelection = selected.length > 0;
+  const sendReady = hasSelection ? selected.every(sendRoute) : !!endpoint;
+  const sendSelection = async () => {
+    const done = await c.sendChecked(selected.map(row => row.key));
+    // Keep the selection for an intentional repeat. On partial failure exclude
+    // completed rows so retrying does not inadvertently send them twice.
+    if (done.length && done.length < selected.length) setChecked(old => old.filter(k => !done.includes(k)));
+  };
   const sendIcon = (row: PendingItem, i: number) => {
     const route = sendRoute(row);
     const label = '立即发送第 ' + (i + 1) + ' 条 · ' + row.name;
@@ -161,32 +169,41 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
       <button title="上移当前行" aria-label="上移" disabled={blocked || index <= 0} onClick={() => c.editQueue(key, 'up')}>↑</button>
       <button title="下移当前行" aria-label="下移" disabled={blocked || index < 0 || index === list.length - 1} onClick={() => c.editQueue(key, 'down')}>↓</button>
       <button disabled={blocked || !current} onClick={() => c.editQueue(key, 'duplicate')}>复制</button>
-      <button disabled={blocked || !current} onClick={() => c.editQueue(key, 'remove')}>移除</button>
+      <button disabled={blocked || (!hasSelection && !current)} title={hasSelection ? '只移除勾选的待发项' : '移除当前行'}
+        onClick={() => hasSelection ? c.removeChecked(selected.map(row => row.key)) : c.editQueue(key, 'remove')}>
+        {hasSelection ? '移除选中' : '移除'}</button>
       <button disabled={blocked || !list.length} onClick={() => c.editQueue(key, 'clear')}>清空</button>
     </header>
     <div className="vtc-catalog-list">
       <table><TableHead name="pending" titles={['', '序号', '指令', '接口 / 封装', '发送/状态']} bases={[29,54,162,140,100]} minimum={[25,42,74,100,74]} grow={[0,0,3,1,0]}
-        selection={<input ref={all} type="checkbox" title="勾选仅用于转入测试细则" aria-label="全选转入测试细则" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
+        selection={<input ref={all} type="checkbox" title="全选或取消全选" aria-label="全选待发指令" disabled={!list.length || blocked} checked={!!list.length && selected.length === list.length}
           onChange={e => setChecked(e.target.checked ? list.map(r => r.key) : [])}/>}/>
       <tbody>{list.map((row, i) => <tr key={row.key} ref={row.key === key ? focusRow : undefined}
         aria-selected={row.key === key} onDrop={e => drop(e, i)}
         onClick={() => { if (!blocked && key !== row.key) c.patch({ currentPending: row.key }); }}>
-        <td onClick={e => e.stopPropagation()}><input type="checkbox" title="勾选仅用于转入测试细则" aria-label={'选择第 ' + (i + 1) + ' 条转入测试细则'} checked={checked.includes(row.key)} disabled={blocked}
+        <td onClick={e => e.stopPropagation()}><input type="checkbox" title="勾选后可发送、移除或转入测试细则" aria-label={'选择第 ' + (i + 1) + ' 条待发指令'} checked={checked.includes(row.key)} disabled={blocked}
           onChange={e => setChecked(e.target.checked ? [...checked, row.key] : checked.filter(k => k !== row.key))}/></td>
         <td><span className="vtc-drag-grip" title="拖动排序" draggable={!blocked} onDragEnd={() => setOver(false)}
           onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(dragType, row.key); }}>⠿</span>{i + 1}</td>
         <td title={row.name + ' · ' + row.size + ' 字节'}><div className="vtc-pending-name"><button className="vtc-bin-link" disabled={blocked}>{row.source.kind === 'bin' ? displayBinName(row.name) : row.name}</button>
           {row.code && row.code !== row.name && <small title={row.code}>{displayCommandCode(row.code, row.controlNode)}</small>}</div></td>
         <td onClick={e => { if ((e.target as HTMLElement).closest('select')) e.stopPropagation(); }}>{routeEditor(row, i)}</td>
-        <td>{row.result ? statuses[row.result] ?? row.result : sendIcon(row, i)}</td>
+        <td>{row.result && !canSendPending(row) ? statuses[row.result] ?? row.result : sendIcon(row, i)}</td>
       </tr>)}</tbody></table>
       {!list.length && <div className="vtc-drop-hint">点击 ＋ 或拖入指令，也可勾选后批量加入</div>}
     </div>
     <footer>
       <button disabled={blocked || !rows.length} onClick={openTransfer}>{selected.length ? '选中 ' + selected.length + ' 条' : '全部'}转入测试细则…</button>
       <button disabled={blocked || !current || s.binSettingsDirty} onClick={() => void c.inspectCommand({ pendingKey: key })}>反解指令</button>
-      <button className="vtc-primary" title={endpoint ? endpoint.host + ':' + endpoint.port : undefined} disabled={!endpoint}
-        onClick={event => { if (event.detail <= 1 && endpoint) void c.sendPending(key, endpoint.revision); }}>{current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
+      <button className="vtc-primary" disabled={!sendReady}
+        title={hasSelection ? (sendReady ? '按待发区顺序发送勾选项' : '请核对所有勾选项的接口、封装和状态')
+          : endpoint ? endpoint.host + ':' + endpoint.port : undefined}
+        onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
+        onClick={event => {
+          if (!sendReady || event.detail > 1) return;
+          if (hasSelection) void sendSelection();
+          else if (endpoint) void c.sendPending(key, endpoint.revision);
+        }}>{hasSelection ? '发送选中 ' + selected.length + ' 条' : current ? '立即发送第 ' + (index + 1) + ' 条' : '立即发送'}</button>
     </footer>
     {transfer && testing && <Frame controller={c} title="转入测试细则" footer={<>
       <button disabled={!!s.busy} onClick={() => c.patch({ modal: null, error: '' })}>取消</button>

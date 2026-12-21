@@ -540,12 +540,12 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                 aria-pressed={kind === tab} disabled={busy || removing} onClick={() => select(tab)}>
                 {kindName[tab]} <small>{catalog[tab].length}</small></button>)}
             </div>
-            <input type="file" ref={fileInput} accept=".json" hidden onChange={event => {
+            <input type="file" ref={fileInput} accept=".json,.xml" hidden onChange={event => {
               const file = event.target.files?.[0];
               event.target.value = '';
               if (file) void loadFile(file);
             }}/>
-            <button type="button" disabled={editing} onClick={() => fileInput.current?.click()}>导入配置…</button>
+            <button type="button" disabled={editing} title="导入接口 JSON 或主控 TestNodeConfig.xml" onClick={() => fileInput.current?.click()}>导入配置…</button>
           </div>
           <div className="vt-route-editor">
             <nav aria-label={'型号' + title}>

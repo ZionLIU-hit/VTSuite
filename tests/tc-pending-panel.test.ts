@@ -39,7 +39,7 @@ test('staging and immediate send have distinct controls and transfer identifies 
   assert.match(base,/C1/);
   assert.match(base,/全部转入测试细则/);
   assert.doesNotMatch(base,/复核发送|确认本次发送/);
-  for (const status of ['LOCAL_UDP_WRITTEN','STATE_UNCERTAIN','PENDING_AUTH']) {
+  for (const status of ['STATE_UNCERTAIN','PENDING_AUTH']) {
     const after = render({ ...state, pending:[{ ...row, result: status }] });
     assert.match(after, /<button[^>]*disabled[^>]*>立即发送第 1 条/);
   }
@@ -55,11 +55,13 @@ test('each pending icon follows its own route and result, independent of the cur
     payloadHash: 'hash', resourceId: 'asset' });
   const route = { targetType: 'dynamics', interfaceId: 'a', revision: '2', enabled: true, host: 'localhost', port: 1 };
   const bound = { ...row, interfaceId: route.interfaceId, interfaceRevision: route.revision };
-  const rows = [bound, { ...bound, key: 'other', interfaceRevision: '1' }, { ...row, key: 'done', result: 'LOCAL_UDP_WRITTEN' }];
+  const rows = [bound, { ...bound, key: 'other', interfaceRevision: '1' }, { ...bound, key: 'done', result: 'LOCAL_UDP_WRITTEN' }];
   const state = { page: 'catalog', modelId: 'm', pending: rows, currentPending: 'other', binSettings: {} };
   const icons = (html: string) => html.match(/<button[^>]+vtc-pending-send[^>]*>/g) ?? [];
   const list = icons(render(state, [route]));
-  assert.equal(list.length, 2);
+  assert.equal(list.length, 3);
+  assert.doesNotMatch(list[2], /disabled/);
+  assert.doesNotMatch(render(state, [route]), /本机已写入|已发送|LOCAL_UDP_WRITTEN/);
   assert.match(list[0], /立即发送第 1 条 · demo/);
   assert.doesNotMatch(list[0], /disabled/);
   assert.match(list[1], /disabled/);

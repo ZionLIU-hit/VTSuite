@@ -78,23 +78,8 @@ export function legacyPairs(s: ModelCommunicationSettings) {
     } else if (generic(row)) endpoint.defaultEnvelopeId = envelopeId;
     pairs.push({endpointId:endpoint.id, envelopeId, interfaceId:id});
   }
-  // V1 stored the front station twice: the ZLQ layout has no node field
-  // and the main-control entry received a numeric name suffix. Only join
-  // that known pair when the transport is identical and unambiguous.
-  const zlq = s.routes?.find(r => !r.deleted && r.interfaceName === nodes.VXWORK &&
-    r.wrapStandard && r.standardEnvelope === 'zlq_eb90');
-  if (zlq) {
-    const vx = endpoints.filter(e => e.controlNode === 'VXWORK' &&
-      e.name.replace(/ \d+$/, '') === nodes.VXWORK && e.host === zlq.host && e.port === zlq.port &&
-      e.mode === zlq.mode && e.enabled === zlq.enabled);
-    if (vx.length === 1) {
-      const station = vx[0];
-      station.name = nodes.VXWORK;
-      // Keep the station's main-control default and both original binding IDs.
-      pairs.find(pair => pair.interfaceId === zlq.interfaceId)!.endpointId = station.id;
-      endpoints.splice(endpoints.findIndex(e => e.id === zlq.interfaceId), 1);
-    }
-  }
+  // Distinct named ZLQ and main-control routes retain their own IDs and
+  // labels. A shared UDP address and a numeric suffix do not imply an alias.
   return { catalog: { endpoints, envelopes }, pairs };
 }
 export function splitSettings(s: ModelCommunicationSettings): SplitCatalog {

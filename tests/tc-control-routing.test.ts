@@ -153,7 +153,7 @@ test('catalog direct action binds the displayed control interface without accept
   assert.equal(prepared.vtcControl, undefined);
 });
 
-test('staged commands send only the chosen row once without a second prompt on any valid route', async t => {
+test('each deliberate pending send gets a fresh request on every supported route', async t => {
   for (const selected of [ordinary, { ...ordinary, standardEnvelope: 'zlq_eb90', wrapStandard: true }, other, route]) {
     const library = { getSnapshot: () => ({ selectedId: 'm' }), subscribe: () => () => {} };
     const prepared: string[] = [], confirmed: string[] = [];
@@ -187,12 +187,13 @@ test('staged commands send only the chosen row once without a second prompt on a
     await c.sendPending(original.key, selected.revision);
     const [row] = c.getSnapshot().pending;
     assert.equal(c.getSnapshot().modal, null);
-    assert.equal(c.getSnapshot().error, '此项已写入或状态待核对，请查看发令记录。');
-    assert.equal(prepared.length, 1);
+    assert.equal(c.getSnapshot().error, '');
+    assert.equal(prepared.length, 2);
+    assert.notEqual(prepared[0], prepared[1]);
     assert.deepEqual(confirmed, prepared);
     assert.equal(row.controlSignature, original.controlSignature);
     assert.equal(row.result, 'LOCAL_UDP_WRITTEN');
-    assert.equal(row.requestId, prepared[0]);
+    assert.equal(row.requestId, prepared[1]);
   }
 });
 

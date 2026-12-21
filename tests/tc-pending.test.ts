@@ -127,7 +127,7 @@ test('unbound rows never prepare a send, while legacy sources can explicitly use
   assert.equal(calls.filter(r => r.decision === 'approve').length, 1);
 });
 
-test('a manual click writes only the selected row once, with no review or result dialogs', async t => {
+test('a new manual click reuses the selected row but never its previous request', async t => {
   const { c, calls } = fixture(); t.after(() => c.dispose());
   await c.enqueueBins(['first','second']);
   const [first,row] = c.getSnapshot().pending;
@@ -138,12 +138,12 @@ test('a manual click writes only the selected row once, with no review or result
   await Promise.all([c.sendPending(row.key), c.sendPending(row.key)]);
   await c.sendPending(row.key);
   const requests = calls.filter(r => r.method === 'tc.send.prepare');
-  assert.equal(requests.length,1);
-  assert.equal(requests[0].resourceId, 'second');
-  assert.equal(requests[0].expectedVersion, 'binary');
-  assert.equal(calls.filter(r => r.decision === 'approve').length, 1);
+  assert.equal(requests.length,2);
+  assert.notEqual(requests[0].requestId,requests[1].requestId);
+  assert.ok(requests.every(r => r.resourceId === 'second' && r.expectedVersion === 'binary'));
+  assert.equal(calls.filter(r => r.decision === 'approve').length, 2);
   assert.equal(c.getSnapshot().modal, null);
-  assert.equal(c.getSnapshot().eventsCollapsed, false);
+  assert.equal(c.getSnapshot().eventsCollapsed, true);
   assert.deepEqual(c.getSnapshot().pending.map(r => r.result), [undefined, 'LOCAL_UDP_WRITTEN']);
 });
 test('changed selection, mismatched hash and stale interfaces abort the manual request', async t => {
@@ -173,7 +173,7 @@ test('lost acknowledgement reads status once and never replays an uncertain data
     const key = c.getSnapshot().currentPending;
     bindSelected(c);
     await c.sendPending(key);
-    await c.sendPending(key);
+    if (lost === 'unknown') await c.sendPending(key);
     assert.equal(calls.filter(r => r.decision === 'approve').length,1);
     assert.equal(calls.filter(r => r.method === 'tc.command.status').length,1);
     assert.equal(c.getSnapshot().pending[0].result, lost === 'written' ? 'LOCAL_UDP_WRITTEN' : 'STATE_UNCERTAIN');
@@ -275,4 +275,45 @@ test('catalog retains the chosen interface on enqueue and refuses stale or incom
   const [row] = c.getSnapshot().pending;
   assert.deepEqual([row.interfaceId, row.interfaceName, row.interfaceRevision], ['a', '专用', '2']);
   assert.equal(calls.some(x => x.method === 'tc.send.prepare'), false);
+});
+
+test('checked rows are sent in queue order with separate requests and can be removed together', async t => {
+  const { c, calls } = fixture(); t.after(() => c.dispose());
+  await c.enqueueBins(['first', 'unselected', 'last']);
+  const [a,b,d] = c.getSnapshot().pending;
+  for (const row of [a,b,d]) c.setPendingInterface(row.key, boundRoute);
+  c.patch({ currentPending: b.key });
+  const keys = [d.key, a.key];
+  assert.deepEqual(await c.sendChecked(keys), [a.key, d.key]);
+  assert.deepEqual(await c.sendChecked(keys), [a.key, d.key]);
+  const requests = calls.filter(r => r.method === 'tc.send.prepare');
+  assert.deepEqual(requests.map(r => r.resourceId), ['first','last','first','last']);
+  assert.equal(new Set(requests.map(r => r.requestId)).size, 4);
+  assert.equal(calls.filter(r => r.decision === 'approve').length, 4);
+  assert.equal(c.getSnapshot().currentPending, b.key);
+  c.removeChecked(keys);
+  assert.deepEqual(c.getSnapshot().pending.map(r => r.key), [b.key]);
+  assert.equal(c.getSnapshot().currentPending, b.key);
+  c.removeChecked([b.key]);
+  assert.deepEqual(c.getSnapshot().pending, []);
+  assert.equal(c.getSnapshot().currentPending, '');
+});
+
+test('batch checks all rows first, stops on failure and never repeats an uncertain write', async t => {
+  for (const opts of [{failWrite:true}, {lost:'unknown' as const}]) {
+    const { c, calls } = fixture(opts); t.after(() => c.dispose());
+    await c.enqueueBins(['a','b','c']);
+    const [a,b,d] = c.getSnapshot().pending;
+    c.setPendingInterface(a.key, boundRoute);
+    const keys = [a.key, d.key];
+    assert.deepEqual(await c.sendChecked(keys), []);
+    assert.equal(calls.filter(r => r.method === 'tc.send.prepare').length, 0);
+    c.setPendingInterface(d.key, boundRoute);
+    assert.deepEqual(await c.sendChecked(keys), []);
+    assert.match(c.getSnapshot().error, /已停止批量发送/);
+    if (opts.lost) assert.deepEqual(await c.sendChecked(keys), []);
+    assert.equal(calls.filter(r => r.decision === 'approve').length, 1);
+    c.removeChecked([a.key, d.key]);
+    assert.equal(c.getSnapshot().currentPending, b.key);
+  }
 });

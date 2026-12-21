@@ -46,7 +46,7 @@ export function reconcileFieldIds(fieldIds: string[], removedIndices: number[], 
   addedIds.forEach((id, index) => ids.splice(insertionIndex + index, 0, id));
   return ids;
 }
-import { acceptsContent, routeKey, controlSignature, previewControlSignature, canSendPending, editPending, pendingBin, pendingInput, pendingStep, sceneItems, type ScenePart, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
+import { acceptsContent, routeKey, controlSignature, previewControlSignature, canSendPending, editPending, removePending, pendingBin, pendingInput, pendingStep, sceneItems, type ScenePart, validatePending, type PendingItem, type PendingRoute, type QueueEdit, type TestBridge } from './pending.js';
 import { hasUniqueDecodedMatch } from './workspace-actions.js';
 import { compileInjection, injectionName, isParameterInjection, type ParameterItem } from './parameter-table.js';
 import { compileReplacement, replacementName, isTelemetryReplacement, type ReplacementRow } from './telemetry-replacement.js';
@@ -1803,6 +1803,10 @@ export class TelecommandController {
     const s = this.getSnapshot();
     if (!s.busy && !s.modal) this.patch(editPending(s.pending, key, action));
   }
+  removeChecked(keys: string[]) {
+    const s = this.getSnapshot();
+    if (!s.busy && !s.modal && keys.length) this.patch(removePending(s.pending, s.currentPending, keys));
+  }
   private async checkPending(row: PendingItem, model: string) {
     const live = this.getSnapshot();
     if (live.modelId !== model || !live.pending.includes(row)) throw Error('待发区或型号已变化。');
@@ -1811,27 +1815,60 @@ export class TelecommandController {
     await validatePending(row, model, this.api.bind(this));
     if (this.activeId !== model) throw Error('型号已切换。');
   }
-  // A manual click authorizes exactly the visible queue item. Never use the
-  // catalog selection, bulk checkboxes, or a request prepared by another caller.
+  // Row buttons never inherit the checkbox selection.
   async sendPending(key: string, expectedRevision?: string) {
-    const s = this.getSnapshot(), row = s.pending.find(r => r.key === key);
-    if (!row || key !== s.currentPending || s.busy || s.modal || s.page !== 'catalog') return;
-    if (!row.interfaceId) return this.patch({ error: '请先选择发送接口和封装。' });
-    if (!canSendPending(row))
-      return this.patch({ error: '此项已写入或状态待核对，请查看发令记录。' });
-    await this.work('发送当前指令', async id => {
-      const current = () => {
+    const s = this.getSnapshot();
+    if (key !== s.currentPending || !s.pending.some(row => row.key === key)) return;
+    await this.sendRows([key], expectedRevision);
+  }
+
+  async sendChecked(keys: string[]) {
+    return this.sendRows(keys);
+  }
+
+  private async sendRows(keys: string[], expectedRevision?: string) {
+    const s = this.getSnapshot();
+    const sent: string[] = [];
+    if (!keys.length || s.busy || s.modal || s.page !== 'catalog') return sent;
+    const selected = new Set(keys);
+    const rows = s.pending.filter(r => selected.has(r.key));
+    const revision = this.library.windowContext?.().modelRevision;
+    await this.work(rows.length > 1 ? '发送选中指令' : '发送当前指令', async id => {
+      if (rows.length !== selected.size) throw Error('所选待发项已变化。');
+      const current = (row: PendingItem) => {
         const live = this.getSnapshot();
         return live.modelId === id && live.page === 'catalog' && !live.modal &&
-          live.currentPending === key && live.pending.includes(row) &&
+          live.currentPending === s.currentPending && live.pending.includes(row) &&
           live.communicationRevision === s.communicationRevision &&
+          this.library.windowContext?.().modelRevision === revision &&
           !(row.source.kind === 'bin' && live.binSettingsDirty) &&
           !(row.source.kind === 'command' && live.protocol?.resourceId === row.source.protocolResourceId &&
             (live.dirty || live.externalChange));
       };
-      await this.checkPending(row, id);
-      await this.dispatchOne(row, id, current, expectedRevision);
+      // Validate the entire selection before the first write. Each prepare then
+      // checks its own source version and route and receives a fresh request ID.
+      for (const row of rows) {
+        if (!row.interfaceId) throw Error('请先选择发送接口和封装。');
+        if (!canSendPending(row)) throw Error('此项正在写入或状态待核对，请查看发令记录。');
+        if (!current(row)) throw Error('待发区、接口或草稿已变化，请重新核对。');
+        await this.checkPending(row, id);
+      }
+      for (const row of rows) {
+        try {
+          const state = await this.dispatchOne(row, id, () => current(row), expectedRevision ?? row.interfaceRevision);
+          if (state !== 'LOCAL_UDP_WRITTEN') {
+            if (rows.length > 1) throw Error(this.states.get(id)?.error || '请核对发令记录。');
+            return;
+          }
+          sent.push(row.key);
+        } catch (error) {
+          if (rows.length === 1) throw error;
+          throw Error('已停止批量发送，已完成 ' + sent.length + '/' + rows.length + ' 条。' +
+            '「' + row.name + '」' + (error instanceof Error ? error.message : String(error)));
+        }
+      }
     });
+    return sent;
   }
 
   // A catalog gesture is bound to the displayed file and route, independent of
@@ -1910,7 +1947,7 @@ export class TelecommandController {
         return state;
       }
       const pending = this.states.get(id)!.pending.map(item => item === row ? { ...item, requestId, result: state } : item);
-      this.patch({ pending, eventsCollapsed: false }, id);
+      this.patch({ pending, ...(state !== 'LOCAL_UDP_WRITTEN' && { eventsCollapsed: false }) }, id);
       return state;
     };
     try {
@@ -1919,6 +1956,7 @@ export class TelecommandController {
       const state = finish(response);
       if (state === 'LOCAL_SEND_FAILED') this.patch({ error: row.name + ' 写入失败。' + (response.request?.error || '') }, id);
       else if (state !== 'LOCAL_UDP_WRITTEN') this.patch({ error: '请核对发令记录，本次不会自动重发。' }, id);
+      return state;
     } catch (error) {
       // Recover the same request after a lost reply. Never issue a second write.
       let response;
@@ -1926,7 +1964,9 @@ export class TelecommandController {
         response = await this.api('tc.command.status', { requestId }, id);
         if (response.request?.state === 'PENDING_AUTH') response = await this.api('tc.command.abort', { requestId }, id);
       } catch { response = undefined; }
-      if (finish(response) !== 'LOCAL_UDP_WRITTEN') throw error;
+      const state = finish(response);
+      if (state !== 'LOCAL_UDP_WRITTEN') throw error;
+      return state;
     }
   }
   async transferPending(keys: string[], testing: TestBridge, destination: ReturnType<TestBridge['commandDestination']>) {

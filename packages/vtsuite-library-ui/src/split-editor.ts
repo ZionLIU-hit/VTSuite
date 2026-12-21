@@ -9,8 +9,27 @@ export function createEndpoint(id: string): SplitEndpoint {
 
 export type ImportPreview = SplitCatalog & { messages: string[] };
 
+// Read only the original station's unicast command nodes, not its other buses.
+function readStationXml(text: string) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.documentElement.tagName !== 'TestNodes') throw Error('请选择主控 TestNodeConfig.xml 或接口 JSON 文件。');
+  const controlRoutes = [];
+  for (const node of Array.from(doc.documentElement.children)) {
+    const controlNode = node.getAttribute('id');
+    if (node.tagName !== 'TestNode' || !controlNode || !['VXWORK','VXWORKB','VXWORKBB','VXWORKC'].includes(controlNode)) continue;
+    const config = node.querySelector('CommunicationMode[name="UDP"] > ConfigList');
+    const interfaceName = node.getAttribute('name')?.trim();
+    const host = config?.querySelector('Config[name="ip"]')?.getAttribute('value')?.trim();
+    const port = Number(config?.querySelector('Config[name="port"]')?.getAttribute('value'));
+    if (!interfaceName || !host || !Number.isInteger(port) || port < 1 || port > 65535)
+      throw Error('主控终端 ' + controlNode + ' 的名称、UDP 地址或端口无效。');
+    controlRoutes.push({ interfaceName, host, port, controlNode });
+  }
+  return JSON.stringify({ schemaVersion: 1, controlRoutes });
+}
+
 export function planCatalogImport(text: string, current: SplitCatalog): ImportPreview {
-  const { catalog, messages } = importSplitFile(text, current);
+  const { catalog, messages } = importSplitFile(text.trimStart().startsWith('<') ? readStationXml(text) : text, current);
   // Existing rows are never replaced as a side effect of importing a file.
   return {
     endpoints: catalog.endpoints.filter(item => !current.endpoints.some(e => e.id === item.id)),
