@@ -159,10 +159,9 @@
   .vt-test-inspector-body .vt-test-criterion-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.vt-card-tools > .vtc-route-pair {
-  display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.35fr);
-  gap:4px; min-width:0; max-width:min(100%, 390px);
+.vt-test-command-route {
+  display:flex; align-items:center; gap:4px 14px; flex-wrap:wrap; min-width:0;
+  font-size:inherit; line-height:1.5;
 }
-.vt-card-tools > .vtc-route-pair select { min-width:0; width:100%; padding:2px 6px; text-overflow:ellipsis; }
-.vt-card-tools .vtc-route-confirm[open] { max-width:min(90vw, 560px); padding:16px; background:var(--control); }
-.vt-card-tools .vtc-route-confirm button { display:block; width:100%; margin-top:6px; }
+.vt-test-command-route > span { min-width:0; overflow-wrap:anywhere; }
+.vt-test-command-route small { margin-right:6px; color:var(--vt-test-muted); }

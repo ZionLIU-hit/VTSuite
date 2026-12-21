@@ -1,7 +1,6 @@
 import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
-import { RouteSelectors } from '../../vtsuite-telecommand-ui/src/route-selectors.js';
 import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
-import { availableBindings, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
+import { availableBindings, endpointLabel, envelopeLabel, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
 import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorCard, GroupOptions, Timing } from './editor-card.js';
@@ -250,31 +249,20 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       || payload.memory_writes?.length || payload.physical_commands?.length) setNext({ value, label });
     else apply({ value, label });
   };
-  // A step-specific choice takes priority over the selected resource's default.
+  // Display the same binding that will be submitted for review.
   const boundId = payload.interface_id ?? (typeof payload.interfaceId === 'string' ? payload.interfaceId : undefined);
   const legacy = payload.target_type ?? (typeof payload.targetType === 'string' ? payload.targetType : undefined);
   const boundName = payload.interface_name ?? (typeof payload.interfaceName === 'string' ? payload.interfaceName : undefined);
-  const routeFor = (row: ResourceChoice) => {
-    // Replace the old resource's inherited default together with the resource.
-    // Explicit overrides, including unavailable ones, belong to this step.
-    const kind = source === 'bin' ? 'bin' : 'protocol';
-    const inherited = prior && initialCommandRoute(prior, resources.interfaces, resources.routeRules, kind);
-    return boundId && boundId !== inherited?.interface_id
-      ? { target_type: row.targetType, interface_id: boundId, interface_name: boundName }
-      : initialCommandRoute(row, resources.interfaces, resources.routeRules, kind);
-  };
-  // When changing the resource remove stale route metadata, including
-  // camelCase keys from imported drafts. Preserve the operator's named ID.
-  const { interfaceId, interfaceName, targetType, interface_name, target_type, ...unchanged } = payload;
-  // Both pickers commit through the same replacement guard. Never copy protocol
-  // fields onto BIN payloads or replace a manually chosen route on same-type edits.
+  // A replacement always inherits its own catalog assignment, including
+  // an empty assignment. Never carry a previous command's destination over.
+  const { interface_id, interfaceId, interfaceName, targetType, interface_name, target_type, ...unchanged } = payload;
   const chooseCommand = (item: PickerItem) => {
     const { row } = item;
     const label = commandStepName(row, item.kind === 'bin');
     if (item.kind === 'bin') {
       if (source === 'bin') {
         if (row.id === payload.bin_resource_id) return;
-        apply({ value: { ...unchanged, bin_resource_id: row.id, scene_frame: undefined, ...routeFor(row) },
+        apply({ value: { ...unchanged, bin_resource_id: row.id, scene_frame: undefined, ...initialCommandRoute(row, resources.interfaces, resources.routeRules) },
           label });
       } else {
         replace({ command_source: 'bin', dispatch_mode: 'FIXED', bin_resource_id: row.id,
@@ -283,7 +271,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       return;
     }
     if (source !== 'bin' && item.key === currentKey) return;
-    const route = source === 'bin' ? initialCommandRoute(row, resources.interfaces, resources.routeRules, 'protocol') : routeFor(row);
+    const route = initialCommandRoute(row, resources.interfaces, resources.routeRules, 'protocol');
     const binding = { protocol_resource_id: item.protocolResourceId, command_id: row.id, ...route };
     if (memory && !row.specialKind) replace({ ...unchanged, ...binding, header_parameters: {} });
     else replace({ dispatch_mode: 'FIXED', command_source: 'protocol_command', ...binding, parameters: {},
@@ -337,6 +325,12 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   // Only an omitted ID allows that lookup. New steps persist '' until assigned.
   const key = boundId ?? legacy ?? prior?.targetType;
   const activeBinding = resolveBinding(bindings, key);
+  const status = resources.loadingRoutes ? '加载中…' : resources.routeError ? '读取失败' :
+    key ? (boundName || boundId || '原接口') + '（不可用）' : '未配置';
+  const endpoint = activeBinding ? endpointLabel(activeBinding) : status;
+  const envelope = activeBinding ? envelopeLabel(activeBinding, semantics) : '—';
+  const routeHint = activeBinding ? endpoint + ' · ' + activeBinding.host + ':' + activeBinding.port + ' · ' + envelope
+    : '请在遥控指令库中配置接口和封装';
   return <>
     {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>
       <button onClick={() => setNext(undefined)}>取消</button>
@@ -351,10 +345,10 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
       onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
         ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
         : { command_source, dispatch_mode: 'FIXED' }, '')}/>
-    <RouteSelectors restrictEnvelopes options={bindings} active={activeBinding} recommendedNode={node} semantics={semantics}
-      placeholder={resources.loadingRoutes ? '加载中…' : resources.routeError ? '读取失败' : key && !activeBinding ? (boundName || boundId || '原接口') + '（不可用）' : undefined}
-      onChange={r => patch({ interface_id: r.interfaceId, interface_name: r.interfaceName,
-        interfaceId: undefined, interfaceName: undefined })}/>
+    <div className="vt-test-command-route" title={routeHint}>
+      <span><small>发送接口</small>{endpoint}</span>
+      <span><small>封装</small>{envelope}</span>
+    </div>
     </>}>
     <div className="vt-test-step-row vt-test-payload">
     {(source === 'protocol_command' || memory) && <>

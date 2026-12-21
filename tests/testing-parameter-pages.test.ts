@@ -77,7 +77,7 @@ test('new protocol and BIN steps resolve named defaults once; unavailable inputs
   assert.equal(initialCommandRoute({...incoming,defaultInterfaceId:'prior'},[automatic]).interface_id,'prior');
   const html=renderToStaticMarkup(React.createElement(StepEditor, {step:item,definitions:[],update(){},
     resources:{...files,firmware:[],interfaces:[{...interfaces[0],enabled:false}]}}));
-  assert.match(html,/disabled="" selected="">示例接口（不可用）/);
+  assert.match(html,/发送接口<\/small>示例接口（不可用）/);
   assert.equal(item.payload?.interface_id,id);
 });
 
@@ -89,11 +89,11 @@ test('legacy drafts display only their original alias without mutating the old p
     step: {...step, payload: {...step.payload, ...extra}}, definitions:[], update(){assert.fail('display must not mutate the draft');},
     resources: {protocols:[], bins:[{id:'b',label:'旧文件',targetType:'dynamics'}], firmware:[], interfaces:[{...route, legacyTarget}]}
   }));
-  assert.match(render('dynamics'), /selected="">原工位/);
-  assert.match(render('dynamics',{target_type:undefined}), /selected="">原工位/);
+  assert.match(render('dynamics'), /发送接口<\/small>原工位/);
+  assert.match(render('dynamics',{target_type:undefined}), /发送接口<\/small>原工位/);
   assert.match(render('standard'), /原接口（不可用）/);
   assert.match(render('dynamics',{interface_id:'removed'}), /removed（不可用）/);
-  assert.doesNotMatch(render('dynamics',{interface_id:''}), /selected="">原工位/);
+  assert.doesNotMatch(render('dynamics',{interface_id:''}), /发送接口<\/small>原工位/);
   assert.doesNotMatch(render('standard'), /标准通道|动力学通道/);
 });
 
@@ -120,7 +120,7 @@ test('authoring uses command, group, then indexed node defaults without silently
   assert.equal(step.payload?.interface_id, 'override');
 });
 
-test('repairing unassigned drafts fills BINs and branch protocol references once, preserving unavailable and legacy routes', () => {
+test('draft commands and branches follow the catalog, preserving missing resources, reviewed versions and scene frames', () => {
   const unassigned = {command_source:'bin',bin_resource_id:'b',interface_id:''};
   const branches = [{branch_id:'one',payload:{command_source:'protocol_command',command_id:'C',protocol_resource_id:'p',interface_id:''}},
     {branch_id:'two',payload:{...unassigned,interface_id:'manual'}}];
@@ -146,12 +146,20 @@ test('repairing unassigned drafts fills BINs and branch protocol references once
   assert.equal(changed.steps[0].payload?.interface_id,'b-route');
   assert.equal(changed.steps[0].payload?.interface_name,'BIN 设备');
   assert.equal(changed.steps[1].payload?.conditional_branches?.[0].payload?.interface_id,'c-route');
-  assert.equal(changed.steps[1].payload?.conditional_branches?.[1],branches[1]);
-  for (let i=2; i<steps.length; ++i) assert.equal(changed.steps[i],steps[i]);
+  assert.equal(changed.steps[1].payload?.conditional_branches?.[1].payload?.interface_id,'b-route');
+  assert.equal(changed.steps[2].payload?.interface_id,'b-route');
+  assert.equal(changed.steps[3].payload?.interface_id,'b-route');
+  assert.equal(changed.steps[4], steps[4]);
+  const scene = {...spec, steps:[{...steps[0],payload:{...unassigned,interface_id:'scene',scene_frame:{number:1,total:1,sha256:'0'.repeat(64)}}}]};
+  assert.equal(inheritDraftRoutes(scene,resources),scene);
+  const cleared = inheritDraftRoutes(changed,{...resources,bins:[{id:'b',label:'示例'}]});
+  assert.equal(cleared.steps[0].payload?.interface_id,'');
+  assert.equal(cleared.steps[0].payload?.interface_name,undefined);
+  assert.equal(inheritDraftRoutes(cleared,{...resources,bins:[{id:'b',label:'示例'}]}),cleared);
   assert.equal(inheritDraftRoutes(changed,resources),changed);
 });
 
-test('a step shows only the envelopes on its selected endpoint while keeping all destinations', () => {
+test('a step shows the effective endpoint and envelope as read-only text without alternate choices', () => {
   const route = { enabled:true,revision:'1',host:'127.0.0.1',port:5001 };
   const resources = {protocols:[],bins:[],firmware:[],interfaces:[
     {...route,endpointId:'a',endpointName:'设备 A',envelopeId:'old',envelopeName:'封装 A',interfaceId:'first'},
@@ -160,6 +168,6 @@ test('a step shows only the envelopes on its selected endpoint while keeping all
   ]};
   const step = {...makeStep('COMMAND'),payload:{interface_id:'second'}};
   const html = renderToStaticMarkup(React.createElement(StepEditor,{step,resources,definitions:[],update(){}}));
-  assert.match(html,/设备 A.*设备 B.*封装 B1.*封装 B2/s);
-  assert.doesNotMatch(html,/封装 A/);
+  assert.match(html,/发送接口<\/small>设备 B.*封装<\/small>封装 B1/s);
+  assert.doesNotMatch(html,/设备 A|封装 A|封装 B2|<select[^>]*aria-label="(?:发送接口|封装)"|vtc-route-confirm/);
 });

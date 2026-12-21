@@ -106,11 +106,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   // A draft can refer to protocols other than the one open in the drawer.
   // Read their summaries once per file, without changing the active picker.
   const draft = !published || dirty ? specification : undefined;
-  const unassigned = React.useMemo(() => {
+  const routeReferences = React.useMemo(() => {
     const ids = new Set<string>();
     let bins = false;
     const collect = (p?: Payload) => {
-      if (!p || (p.interface_id ?? p.interfaceId) !== '' || p.interface_name || p.interfaceName) return;
+      if (!p || p.scene_frame) return;
       if (p.bin_resource_id) bins = true;
       else if (p.command_id && p.protocol_resource_id) ids.add(p.protocol_resource_id);
     };
@@ -121,14 +121,14 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     }
     return { ids, bins };
   }, [draft?.steps, draft?.review_status]);
-  const additional = React.useMemo(() => protocols.filter(p => p.id !== protocol?.id && unassigned.ids.has(p.id)),
-    [protocols, protocol?.id, unassigned]);
+  const additional = React.useMemo(() => protocols.filter(p => p.id !== protocol?.id && routeReferences.ids.has(p.id)),
+    [protocols, protocol?.id, routeReferences]);
   const extra = useCommandCatalog({ ...resources, loadedProtocols: additional }, !!additional.length);
-  const activeRows = protocol && unassigned.ids.has(protocol.id) ? catalog.rows : undefined;
+  const activeRows = protocol && routeReferences.ids.has(protocol.id) ? catalog.rows : undefined;
   const otherRows = additional.length ? extra.rows : undefined;
-  const waiting = (unassigned.bins && resources.loadingBins) ||
-    (unassigned.ids.size > 0 && (resources.loadingFiles || (protocol && unassigned.ids.has(protocol.id) && catalog.loading) || extra.loading)) ||
-    ((unassigned.bins || unassigned.ids.size > 0) && resources.loadingRoutes);
+  const waiting = (routeReferences.bins && resources.loadingBins) ||
+    (routeReferences.ids.size > 0 && (resources.loadingFiles || (protocol && routeReferences.ids.has(protocol.id) && catalog.loading) || extra.loading)) ||
+    ((routeReferences.bins || routeReferences.ids.size > 0) && resources.loadingRoutes);
   const targets = useRef<CommandActions['targets']>(new Map());
   const hoverCard = useRef<HTMLElement>();
   const [dropAt, setDropAt] = useState<number>();
@@ -148,12 +148,12 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
   React.useLayoutEffect(() => {
-    if (!draft || busy || adding || waiting || !resources.interfaces || latest.current !== draft ||
-        (!unassigned.bins && !unassigned.ids.size)) return;
+    if (!draft || busy || adding || waiting || resources.routeError || !resources.interfaces || latest.current !== draft ||
+        (!routeReferences.bins && !routeReferences.ids.size)) return;
     const rows = [...(activeRows ?? []), ...(otherRows ?? [])];
     const next = inheritDraftRoutes(draft, { ...resources, catalog: { rows } });
     if (next !== draft) onUpdate(next);
-  }, [draft, busy, adding, waiting, unassigned, resources.interfaces, resources.routeRules, resources.bins, activeRows, otherRows]);
+  }, [draft, busy, adding, waiting, routeReferences, resources.routeError, resources.interfaces, resources.routeRules, resources.bins, activeRows, otherRows]);
   const [localMonitor, setLocalMonitor] = useState(false);
   const showMonitor = controlledMonitor ?? localMonitor;
   const setShowMonitor = onShowMonitor ?? setLocalMonitor;

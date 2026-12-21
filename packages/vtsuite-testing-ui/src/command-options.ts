@@ -50,31 +50,33 @@ export function initialCommandRoute(source: RouteSource, interfaces?: Json[], ru
   };
 }
 
-// Repair only explicitly unassigned draft rows, e.g. steps inserted before
-// interface loading completed. Missing IDs in old documents retain their legacy
-// destination. Never rewrite a selected endpoint, even if it is now disabled.
+// Editable steps follow the same assignment as the command catalog. Published
+// snapshots and complete scene frames keep their reviewed destination.
 export function inheritDraftRoutes(spec: Specification,
     resources: Pick<EditorResources, 'interfaces' | 'bins' | 'catalog' | 'routeRules'>): Specification {
   if (spec.review_status !== 'DRAFT' || !resources.interfaces) return spec;
   let bins: Map<string, CommandOption> | undefined;
   let commands: Map<string, CommandOption> | undefined;
   function inherit(payload?: Payload) {
-    if (!payload || (payload.interface_id ?? payload.interfaceId) !== '' || payload.interfaceId ||
-        payload.interface_name || payload.interfaceName) return payload;
+    if (!payload || payload.scene_frame) return payload;
     let row: CommandOption | undefined;
     const bin = payload.command_source === 'bin' || payload.command_source === 'bin_artifact';
     if (bin && payload.bin_resource_id) {
       bins ??= new Map(resources.bins.map(item => [item.id, item]));
       row = bins.get(payload.bin_resource_id);
-      if (row && payload.scene_frame) row = { ...row, payloadSemantics: 'full_datagram' };
     } else if (!bin && payload.protocol_resource_id && payload.command_id) {
       commands ??= new Map(resources.catalog?.rows.map(item => [JSON.stringify([item.protocolResourceId, item.id]), item]));
       row = commands.get(JSON.stringify([payload.protocol_resource_id, payload.command_id]));
     }
     if (!row) return payload;
     const binding = initialCommandRoute(row, resources.interfaces, resources.routeRules, bin ? 'bin' : 'protocol');
-    if (!binding.interface_id) return payload;
-    const { interfaceId, interfaceName, ...rest } = payload;
+    // Older drafts with only a legacy target still resolve through its alias
+    // when the catalog has no named assignment.
+    if (!binding.interface_id && payload.interface_id == null && payload.interfaceId == null) return payload;
+    if (payload.interface_id === binding.interface_id && payload.interface_name === binding.interface_name &&
+        payload.interfaceId == null && payload.interfaceName == null &&
+        (!binding.target_type || payload.target_type === binding.target_type)) return payload;
+    const { interfaceId, interfaceName, interface_name, ...rest } = payload;
     return { ...rest, ...binding };
   }
   const steps = spec.steps.map(step => {
