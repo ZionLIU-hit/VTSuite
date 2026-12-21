@@ -144,10 +144,7 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
       <small>{hex.length / 2} B</small>}</span>
       <textarea aria-label={label + '（HEX）'} disabled={busy} spellCheck={false} rows={3}
         value={values.hex} onChange={e => update({ hex: e.target.value })}/></label>
-    {error ? <div className="vtc-form-error" role="alert">{error}</div>
-      : payloadSemantics === 'unknown' ? <small>请确认内容语义后预览报文。</small>
-      : route ? <WirePreview controller={controller} edit={edit} draft={draft} route={route}/>
-      : <small>请选择可用的默认发送接口以预览报文。</small>}
+    {error && <div className="vtc-form-error" role="alert">{error}</div>}
     {payloadSemantics === 'full_datagram' && original.control && <div className="vtc-help">保存完整通信报文时将清除本条主控参数。</div>}
     {showControl && route?.wrapStandard !== false && <details className="vtc-command-control" open={!!values.control || !!(mainControl && !route.controlDefaults)}>
       <summary>主控封装参数{!values.control && mainControl && route.controlDefaults ? ' · 沿用封装默认值' : ''}</summary>
@@ -156,6 +153,9 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
         change={control => update({ control })}/>
       {route && !mainControl && values.control && <div className="vtc-help">当前封装不使用主控参数。</div>}
     </details>}
+    {!error && (payloadSemantics === 'unknown' ? <small>请确认内容语义后预览报文。</small>
+      : route ? <WirePreview controller={controller} edit={edit} draft={draft} route={route}/>
+      : <small>请选择可用的默认发送接口以预览报文。</small>)}
     <div className="vtc-edit-line vtc-edit-source">
       <span title={original.file?.path}>{original.file?.name ?? original.resourceId}</span>
       {suggestion && <button type="button" disabled={busy} onClick={() => update({ commandCode: suggestion.commandCode,
