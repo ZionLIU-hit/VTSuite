@@ -159,9 +159,27 @@
   .vt-test-inspector-body .vt-test-criterion-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.vt-test-command-route {
-  display:flex; align-items:center; gap:4px 14px; flex-wrap:wrap; min-width:0;
-  font-size:inherit; line-height:1.5;
+.vt-test-inspector-body .vt-test-action > header,
+.vt-test-inspector-body .vt-test-action > header > .vt-card-tools {
+  flex-wrap:nowrap; white-space:nowrap;
 }
-.vt-test-command-route > span { min-width:0; overflow-wrap:anywhere; }
+.vt-test-action > header > button[data-fold] { flex:none; }
+.vt-test-action > header > small { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.vt-test-action > header > .vt-card-tools > .vt-test-field { flex:none; min-width:0; }
+.vt-test-inspector-body .vt-test-action > header .vt-card-tools > .vt-test-field select {
+  field-sizing:content;
+}
+.vt-test-command-route {
+  display:flex; align-items:center; min-width:0; gap:12px; line-height:1.5;
+}
+.vt-test-command-route > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .vt-test-command-route small { margin-right:6px; color:var(--vt-test-muted); }
+@container step-editor (max-width: 540px) {
+  .vt-test-command-route { font-size:.9em; gap:6px; }
+  .vt-test-command-route small {
+    position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden;
+  }
+  .vt-test-command-route > span:first-child { flex-shrink:0; max-width:min(10em, 30cqi); }
+  .vt-test-command-route > span + span { border-left:1px solid var(--vt-test-line); padding-left:6px; }
+  .vt-test-action > header > small { display:none; }
+}

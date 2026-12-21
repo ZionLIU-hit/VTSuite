@@ -25,6 +25,7 @@ test('BIN routing presents independent endpoints and envelopes and does not infe
   assert.equal(routeChoices(routes, 'envelope').length, 3);
   assert.equal(envelopeLabel(routes[0]), '主控封装（不补前后缀）');
   assert.equal(envelopeLabel({ ...routes[0], envelopeName: '主控封装（不补前后缀）' }), '主控封装（不补前后缀）');
+  assert.equal(envelopeLabel({ ...routes[0], envelopeName: '主控 EB90（不补前后缀）' }), '主控 EB90（不补前后缀）');
   assert.equal(envelopeLabel({ ...routes[0], controlSuffixHex: 'ABCD' }), '主控封装（不补前缀 · 后缀 AB CD）');
   assert.equal(envelopeLabel({ ...base, wrapStandard: false, standardEnvelope: undefined, envelopeName: '直发' }), '直发（无封装）');
   assert.equal(envelopeLabel(routes[1]), 'B 令裸码（补 00 11 01）');

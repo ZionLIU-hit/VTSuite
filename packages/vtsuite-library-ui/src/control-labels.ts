@@ -47,5 +47,6 @@ export function profileLabel(name: string, route: Layout) {
       (!name || name === '指令自带地址（不补前缀）' || name === plainControlName)) {
     return action === '不补前缀' ? plainControlName : '主控封装（' + action + '）';
   }
+  if (action === '不补前缀' && name.includes('不补前后缀')) return name;
   return action && !name.includes(action) ? name + '（' + action + '）' : name;
 }

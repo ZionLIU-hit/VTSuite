@@ -193,3 +193,9 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-route-confirm button:last-child{width:auto;margin:12px 0 0 auto}
 .vtc-send-page .vtc-route[data-temporary] select{border-color:var(--tc-accent);color:var(--tc-accent)}
 .vtc-catalog-edit .vtc-edit-destination button{margin-left:8px;min-height:24px;padding:0 6px;color:var(--tc-accent)}
+
+.vtc-save-bin .vtc-form-grid > label { min-width:0; }
+.vtc-save-bin .vtc-form-grid select { text-overflow:ellipsis; }
+.vtc-save-bin .vtc-control-defaults { margin:0 0 12px; gap:4px 12px; }
+.vtc-save-bin .vtc-form-error { margin-bottom:10px; }
+.vtc-save-bin .vtc-path-input input { min-width:0; }

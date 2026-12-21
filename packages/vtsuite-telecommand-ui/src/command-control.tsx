@@ -19,8 +19,8 @@ export function commandControl(draft?: ControlDraft) {
     unit_id: Number(draft.unit_id) } };
 }
 
-export function CommandControl({ draft, inherited, defaults, disabled, change }: {
-  draft?: ControlDraft; inherited?: ControlDraft; defaults?: ControlDraft; disabled?: boolean;
+export function CommandControl({ draft, inherited, defaults, defaultsLabel, disabled, change }: {
+  draft?: ControlDraft; inherited?: ControlDraft; defaults?: ControlDraft; defaultsLabel?: string; disabled?: boolean;
   change(value?: ControlDraft): void;
 }) {
   const usingOriginal = inherited && fields.every(([key]) => inherited[key] === draft?.[key]);
@@ -32,7 +32,7 @@ export function CommandControl({ draft, inherited, defaults, disabled, change }:
     </div> : <label className="vtc-checkbox"><input type="checkbox" checked={!!draft} disabled={disabled}
       onChange={e => change(e.target.checked ? defaults ?? controlDraft({}) : undefined)}/>指定本条主控封装参数</label>}
     {!draft && defaults && <div className="vtc-control-defaults">
-      <span>沿用封装默认值</span>
+      <span>{defaultsLabel ?? '沿用封装默认值'}</span>
       {fields.map(([key, name]) => <span key={key}>{name} <b>{defaults[key]}</b></span>)}
     </div>}
     {draft && <div className="vtc-form-grid" style={{ gridTemplateColumns: 'repeat(3,minmax(0,1fr))' }}>

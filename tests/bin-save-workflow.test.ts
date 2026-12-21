@@ -37,11 +37,14 @@ test('the named single BIN dialog separates finished command fields from filenam
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { SaveBinModal } from './packages/vtsuite-telecommand-ui/src/save-bin-modal';
-      export function view(method = 'tc.command.generate') {
+      import { ProtocolRoutes } from './packages/vtsuite-telecommand-ui/src/protocol-interface';
+      export function view(method = 'tc.command.generate', route, source) {
         const state = { modelId: 'm', modal: { method, filename: 'artifact.bin' },
-          definition: { name: '示例名称', category: '示例分类' } };
-        return renderToStaticMarkup(<SaveBinModal controller={{ getSnapshot: () => state, subscribe: () => () => {} }}
-          library={{ getSnapshot: () => ({ sources: [] }) }} pickDirectory={async () => null}/>);
+          definition: { name: '示例名称', category: '示例分类', metadata: {
+            default_interface_id: route?.interfaceId, sunwise_control: source } } };
+        return renderToStaticMarkup(<ProtocolRoutes.Provider value={{routes:route ? [route] : [], loadError:''}}>
+          <SaveBinModal controller={{ getSnapshot: () => state, subscribe: () => () => {} }}
+          library={{ getSnapshot: () => ({ sources: [] }) }} pickDirectory={async () => null}/></ProtocolRoutes.Provider>);
       }`, resolveDir:process.cwd(), loader:'tsx' },
     platform:'node', format:'esm', bundle:true, write:false, loader:{'.css':'text'},
     define: { 'process.env.NODE_ENV':'"production"' },
@@ -49,10 +52,22 @@ test('the named single BIN dialog separates finished command fields from filenam
   });
   const { view } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
   const dialog = view();
-  for (const label of ['成品指令编号', '成品指令名称', '成品指令分类', '默认发送接口', 'BIN 文件名'])
+  for (const label of ['成品指令编号', '成品指令名称', '发送接口', '封装', 'BIN 保存目录', 'BIN 文件名'])
     assert.ok(dialog.includes('aria-label="' + label + '"'), label);
-  for (const value of ['示例名称', '示例分类', 'artifact.bin']) assert.ok(dialog.includes('value="' + value + '"'));
+  for (const value of ['示例名称', 'artifact.bin']) assert.ok(dialog.includes('value="' + value + '"'));
+  assert.doesNotMatch(dialog, /成品指令分类|示例分类|指定本条主控封装参数/);
   assert.doesNotMatch(view('tc.memory.write.generate'), /成品指令编号/);
+  const route = { interfaceId:'main', interfaceName:'前置站', enabled:true, revision:'r1', controlNode:'VXWORK',
+    standardEnvelope:'sunwise_control', wrapStandard:true, controlSplit994:true };
+  const numbers = { function_id:221, interface_id:91, unit_id:4 };
+  const configured = { ...route, controlDefaults:numbers };
+  const inherited = view(undefined, configured);
+  assert.match(inherited, /沿用封装默认值.*功能号.*221.*接口号.*91.*部件号.*4/s);
+  assert.doesNotMatch(inherited, /<input aria-label="(?:功能号|接口号|部件号)"/);
+  assert.match(view(undefined, configured, { ...numbers, node:'VXWORK', unit_id:9 }), /沿用指令原值.*部件号.*<b>9</s);
+  assert.match(view(undefined, route), /该主控封装没有默认参数/);
+  assert.doesNotMatch(view(undefined, { ...route, wrapStandard:false, standardEnvelope:undefined }),
+    /主控封装参数|功能号|接口号|部件号/);
 });
 
 test('Save BIN prefers the model command root and creates only the confirmed dated directory', async t => {
@@ -302,5 +317,53 @@ test('about 1,000 physical memory dump BINs return compact, paged receipts and r
       assert.equal((await library.catalog.load(signal())).sources.filter(item=>item.resourceKind==='command_library' && item.type==='file').length, artifacts.length);
       assert.equal(result.sent, false);
     } finally { await service.dispose(); }
+  } finally { await f.dispose(); }
+});
+
+test('generated BIN follows current EB90 defaults without copying them into command overrides', async () => {
+  const f = await tcFixture();
+  try {
+    const interfaceId = 'a47d479f-2a30-4b46-bf5b-267680117080';
+    const settings = (revision: string, numbers: number[]) => ({ revision, routes: [{
+      interfaceId, interfaceName: '模拟前置站', enabled: true, mode: 'simulation',
+      host: '127.0.0.1', port: 50102, targetType: 'standard', wrapStandard: true,
+      standardEnvelope: 'sunwise_control', controlNode: 'VXWORK', controlSplit994: true,
+      controlDefaults: { function_id: numbers[0], interface_id: numbers[1], unit_id: numbers[2] },
+    }] });
+    const original = [221, 91, 4], changed = [222, 92, 5];
+    const bind = (revision: string, numbers: number[]) =>
+      Object.assign(f.scope, { actor: { kind: 'ui' }, interfaceConfigurations: settings(revision, numbers) });
+    bind('r1', original);
+    const protocolResourceId = f.protocolResourceId;
+    const opened = await f.call('tc.protocol.open', { protocolResourceId });
+    const args = { protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 7 } };
+    const save = async (relativePath: string, override?: number[]) => {
+      await f.call('tc.command.generate', { ...args, saveTo: {
+        sourceId: 'source-dir', relativePath, protocolVersion: opened.version,
+        catalog: { commandName: '测试指令', commandCode: '', defaultInterfaceId: interfaceId, interfaceRevision: 'r1',
+          ...(override && { vtcControl: { function_id: override[0], interface_id: override[1], unit_id: override[2] } }) },
+      } });
+      return resourceId('source-dir', relativePath);
+    };
+    const id = await save('沿用.bin');
+    const fixed = await save('指定.bin', [333, 12, 0]);
+    await f.call('tc.bin.workset.openBatch', { rows: [id, fixed].map(resourceId => ({ resourceId, payloadSemantics: 'command_payload', sourceCommandId: args.commandId })) });
+    const meta = (await f.call('tc.bin.metadata.get', { resourceId: id })).metadata as Record<string, unknown>;
+    assert.equal(meta.defaultInterfaceId, interfaceId);
+    assert.equal(meta.category, '验证');
+    assert.equal(meta.vtcControl, undefined);
+    assert.equal(meta.vtcControlOverride, undefined);
+    const preview = async (resourceId: string, interfaceRevision: string) => {
+      const { revision, name, hex } = await f.call('tc.bin.edit.open', { resourceId });
+      const result = await f.call('tc.bin.edit.preview', { resourceId, revision, name, hex,
+        defaultInterfaceId: interfaceId, interfaceRevision });
+      const frame = Buffer.from(String(result.hex).replaceAll(' ', ''), 'hex');
+      assert.deepEqual(frame.subarray(25,-4), Buffer.from(String(hex), 'hex'));
+      return [frame.readUInt16LE(20), frame.readUInt16LE(22), frame[24]];
+    };
+    assert.deepEqual(await preview(id, 'r1'), original);
+    bind('r2', changed);
+    assert.deepEqual(await preview(id, 'r2'), changed);
+    assert.deepEqual(await preview(fixed, 'r2'), [333, 12, 0]);
   } finally { await f.dispose(); }
 });

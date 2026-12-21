@@ -329,7 +329,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     key ? (boundName || boundId || '原接口') + '（不可用）' : '未配置';
   const endpoint = activeBinding ? endpointLabel(activeBinding) : status;
   const envelope = activeBinding ? envelopeLabel(activeBinding, semantics) : '—';
-  const routeHint = activeBinding ? endpoint + ' · ' + activeBinding.host + ':' + activeBinding.port + ' · ' + envelope
+  const routeHint = activeBinding ? '发送接口 ' + endpoint + ' · ' + activeBinding.host + ':' + activeBinding.port + ' · 封装 ' + envelope
     : '请在遥控指令库中配置接口和封装';
   return <>
     {next && <Dialog title="切换本步指令" close={() => setNext(undefined)} actions={<>
@@ -341,7 +341,7 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
   <EditorCard title={branch !== undefined ? '分支指令' : '指令'} className="vt-test-action" resourceKey="command"
     note={name || payload.command_id} tools={<>
     <SelectField label="指令来源" value={specialKind ?? source} options={ [['protocol_command', '协议指令'],
-      ['parameter_injection', '参数注入'], ['telemetry_replacement', '遥测替换'], ['bin', 'BIN 指令文件'], ['memory_write', '固件内存写']] }
+      ['parameter_injection', '参数注入'], ['telemetry_replacement', '遥测替换'], ['bin', 'BIN'], ['memory_write', '固件内存写']] }
       onChange={command_source => replace(command_source === 'parameter_injection' || command_source === 'telemetry_replacement'
         ? { command_source: 'protocol_command', special_command: emptySpecial(command_source), dispatch_mode: 'FIXED' }
         : { command_source, dispatch_mode: 'FIXED' }, '')}/>

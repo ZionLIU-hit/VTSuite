@@ -59,7 +59,7 @@
 }
 .vt-test-command-tabs button:not([aria-pressed]) { margin-left: auto; }
 .vt-test-step-tools > .vt-batch-commands { display: inline-grid; place-items: center; color: var(--vt-test-accent); }
-@container step-editor (max-width: 430px) {
+@container step-editor (max-width: 310px) {
   .vt-test-payload > .vt-command-picker { grid-template-columns: minmax(0, 1fr) auto; }
   .vt-test-payload > .vt-command-picker > span { grid-column: 1 / -1; }
 }
