@@ -145,9 +145,9 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
   return <section className="vt-record-explorer" aria-label="历史记录" aria-busy={loading}>
     <div className="vt-run-explorer-search">
       <input type="search" aria-label="搜索历史记录" placeholder="名称、日期或结果" title="多个关键词用空格分隔" value={query} onChange={e => setQuery(e.target.value)}/>
-      <button type="button" disabled={loading} aria-label="刷新历史记录" onClick={() => {
+      <button type="button" className="vt-run-search-icon" disabled={loading} title="刷新历史记录" aria-label="刷新历史记录" onClick={() => {
         setOffset(0); refresh(n => n + 1);
-      }}><span aria-hidden="true">↻</span><span className="vt-run-refresh-text">刷新</span></button>
+      }}><span aria-hidden="true">↻</span></button>
     </div>
     {error && <p role="alert" className="vt-run-explorer-hint">{error}</p>}
     <div className="vt-run-explorer-list" data-list="history">

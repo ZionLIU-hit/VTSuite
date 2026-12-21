@@ -6,9 +6,10 @@ import { sourceResourceKind } from './resource-kinds.js';
 import { integer, fail, errorResult } from './types.js';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller';
 import type {} from '@deepseek-ai/dsh-system-prompt';
+import { resolveSharedCatalogPath } from './catalog/catalog.js';
 import type {} from '@deepseek-ai/dsh-workspace';
 export { createServices, createTools } from './tools/index.js';
-export { CatalogService } from './catalog/catalog.js';
+export { CatalogService, resolveSharedCatalogPath } from './catalog/catalog.js';
 export { ModelCommunicationSettingsService } from './catalog/communication-settings.js';
 export type { CommunicationEndpoint, CommunicationTarget, ModelCommunicationSettings, CommunicationNativeAdapter } from './catalog/communication-settings.js';
 export { ProjectService, projectFolders } from './catalog/project.js';
@@ -21,7 +22,7 @@ export const inject = ['tools'];
 export function apply(ctx: Context, config: LibraryOptions = {}) {
   if (config.catalogPath !== undefined && (!path.isAbsolute(config.catalogPath) || config.catalogPath.includes('\0'))) fail('INVALID_ARGUMENT', 'catalogPath 必须是绝对路径。');
   const options: LibraryOptions = {
-    catalogPath: config.catalogPath,
+    catalogPath: config.catalogPath ?? resolveSharedCatalogPath(),
     maxEntries: integer(config.maxEntries, 10000, 1, 100000, 'maxEntries'),
     maxDepth: integer(config.maxDepth, 12, 0, 32, 'maxDepth'),
     timeoutMs: integer(config.timeoutMs, 5000, 1, 30000, 'timeoutMs'),

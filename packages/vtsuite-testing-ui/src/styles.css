@@ -514,10 +514,10 @@
   color: var(--vt-test-text); font-size: 14px; font-weight: 600;
 }
 .vt-run-explorer-search {
-  display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; min-width: 0; padding: 2px 0 5px;
+  display: flex; align-items: center; gap: 4px; min-width: 0; padding: 2px 0 5px;
 }
 .vt-run-explorer-search input {
-  width: 100%; min-width: 0; min-height: 28px; padding: 4px 7px; font: inherit; font-size: 12.5px;
+  flex: 1 1 auto; width: 0; min-width: 0; min-height: 28px; height: 28px; padding: 4px 7px; font: inherit; font-size: 12.5px;
   border: 1px solid var(--vt-test-line); border-radius: 5px; background: var(--vt-test-bg); color: var(--vt-test-text);
 }
 .vt-run-explorer-search button, .vt-run-open-review {
@@ -525,6 +525,13 @@
   background: var(--vt-test-bg); color: var(--vt-test-text); font: inherit; cursor: pointer;
 }
 .vt-run-explorer-search button { display: inline-flex; align-items: center; justify-content: center; gap: 3px; padding-inline: 5px; white-space: nowrap; }
+.vt-run-explorer-search .vt-run-search-icon {
+  flex: none; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0;
+  font-size: 14px; line-height: 1; color: var(--vt-test-muted);
+}
+.vt-run-explorer-search .vt-run-search-icon:hover:not(:disabled) {
+  color: var(--vt-test-text); background: var(--vt-test-panel);
+}
 .vt-run-explorer-search button:hover, .vt-run-open-review:hover { background: var(--vt-test-panel); }
 .vt-run-open-review { justify-self: start; max-width: 100%; margin-top: 6px; padding-inline: 8px; overflow-wrap: anywhere; }
 .vt-run-explorer-list { min-height: 0; min-width: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
@@ -558,9 +565,6 @@
 @container (max-width: 250px) {
   .vt-run-tree-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 5px; padding-inline: 4px; }
   .vt-run-tree-item .vt-run-item-meta { grid-column: 2; }
-}
-@container (max-width: 172px) {
-  .vt-run-refresh-text { display: none; }
 }
 .vt-run-explorer-menu {
   position: fixed; z-index: 2500; width: min(172px, calc(100vw - 16px)); max-height: calc(100vh - 16px);

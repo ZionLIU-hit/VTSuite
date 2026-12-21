@@ -1,3 +1,67 @@
+function Resolve-VTSuiteCatalogPathFromPatch {
+  param([string]$Patch, [string]$LocalAppData = $env:LOCALAPPDATA)
+  if (-not $Patch -or -not (Test-Path -LiteralPath $Patch -PathType Leaf)) { return $null }
+  $content = [IO.File]::ReadAllText($Patch)
+  $id = '(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')'
+  $entry = [regex]::Match($content, "(?ms)^- id:[ \t]*$id[ \t]*(?:\r?\n|\z)(?<body>.*?)(?=^- |\z)")
+  if (-not $entry.Success) { return $null }
+  $key = [regex]::Match($entry.Groups['body'].Value, '(?m)^    catalogPath:[ \t]*([^\r\n]*(?:\r?\n {6,}[^\r\n]*)*)(?=\r?$)')
+  if (-not $key.Success) { return $null }
+  $raw = [regex]::Replace($key.Groups[1].Value, '\r?\n[ \t]+', ' ').Trim()
+  if (-not $raw) { return $null }
+  $resolved = $null
+  if ($raw.StartsWith('!!js')) {
+    $expr = $raw.Substring(4).Trim()
+    if (($expr.Length -ge 2) -and $expr.StartsWith('"') -and $expr.EndsWith('"')) {
+      try { $expr = ConvertFrom-Json -InputObject $expr } catch { return $null }
+    } elseif (($expr.Length -ge 2) -and $expr.StartsWith("'") -and $expr.EndsWith("'")) {
+      $expr = $expr.Substring(1, $expr.Length - 2).Replace("''", "'")
+    }
+    $concat = [regex]::Match($expr.Trim(), "^process\.env\.LOCALAPPDATA\s*\+\s*(['""])(.+)\1$")
+    if ($concat.Success -and $LocalAppData) {
+      $resolved = $LocalAppData + $concat.Groups[2].Value
+    }
+  } elseif (($raw.Length -ge 2) -and $raw.StartsWith('"') -and $raw.EndsWith('"')) {
+    try { $resolved = ConvertFrom-Json -InputObject $raw } catch { return $null }
+  } elseif (($raw.Length -ge 2) -and $raw.StartsWith("'") -and $raw.EndsWith("'")) {
+    $resolved = $raw.Substring(1, $raw.Length - 2).Replace("''", "'")
+  } else {
+    $resolved = $raw
+  }
+  if (-not $resolved -or $resolved.Contains("`0") -or -not [IO.Path]::IsPathRooted($resolved)) { return $null }
+  try { return [IO.Path]::GetFullPath($resolved) } catch { return $null }
+}
+
+function Find-VTSuiteSharedCatalogPath {
+  param(
+    [Parameter(Mandatory)][string]$DshDataRoot,
+    [string]$CurrentProfileDir,
+    [string]$LocalAppData = $env:LOCALAPPDATA
+  )
+  if (-not $LocalAppData) { $LocalAppData = Join-Path $env:USERPROFILE 'AppData\Local' }
+  $desktopPatch = Join-Path $DshDataRoot 'profiles\desktop\cordis.patch.yml'
+  $desktopCatalog = Resolve-VTSuiteCatalogPathFromPatch -Patch $desktopPatch -LocalAppData $LocalAppData
+  if ($desktopCatalog -and (Test-Path -LiteralPath $desktopCatalog -PathType Leaf)) { return $desktopCatalog }
+
+  $canonical = Join-Path $LocalAppData 'VTSuite\library\catalog.json'
+  if (Test-Path -LiteralPath $canonical -PathType Leaf) { return $canonical }
+
+  if ($CurrentProfileDir) {
+    $currentCatalog = Resolve-VTSuiteCatalogPathFromPatch -Patch (Join-Path $CurrentProfileDir 'cordis.patch.yml') -LocalAppData $LocalAppData
+    if ($currentCatalog -and (Test-Path -LiteralPath $currentCatalog -PathType Leaf)) { return $currentCatalog }
+  }
+
+  $profilesRoot = Join-Path $LocalAppData 'VTSuite\profiles'
+  if (Test-Path -LiteralPath $profilesRoot -PathType Container) {
+    $found = Get-ChildItem -LiteralPath $profilesRoot -Directory | ForEach-Object {
+      $candidate = Join-Path $_.FullName 'catalog.json'
+      if (Test-Path -LiteralPath $candidate -PathType Leaf) { Get-Item -LiteralPath $candidate }
+    } | Sort-Object -Property @{ Expression = 'LastWriteTimeUtc'; Descending = $true }, @{ Expression = 'FullName'; Ascending = $true }
+    if ($found -and @($found).Count -gt 0) { return @($found)[0].FullName }
+  }
+  return $canonical
+}
+
 function Get-VTSuiteCatalogPatch {
   param([string]$Patch, [string]$CatalogPath)
 

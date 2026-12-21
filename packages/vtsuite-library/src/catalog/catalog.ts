@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile, mkdir, open, rename, rm, lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
@@ -9,6 +10,96 @@ import { RESOURCE_KINDS, parseResourceKind, sourceResourceKind } from '../resour
 
 export function defaultCatalogPath() {
   return path.join(process.env.LOCALAPPDATA || path.join(homedir(), 'AppData', 'Local'), 'VTSuite', 'library', 'catalog.json');
+}
+
+function unquoteYamlString(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return typeof parsed === 'string' ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'");
+  }
+  return trimmed;
+}
+
+function parseCatalogPathFromPatch(content: string, localAppData: string): string | undefined {
+  const entry = content.match(/(?:^|\r?\n)- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|'vtsuite-library')[ \t]*(?:\r?\n|$)([\s\S]*?)(?=\r?\n- |$)/);
+  if (!entry) return undefined;
+  const key = entry[1].match(/(?:^|\r?\n)    catalogPath:[ \t]*([^\r\n]*(?:\r?\n {6,}[^\r\n]*)*)/);
+  if (!key) return undefined;
+  const collapsed = key[1].replace(/\r?\n[ \t]+/g, ' ').trim();
+  if (!collapsed) return undefined;
+  let resolved: string | undefined;
+  if (collapsed.startsWith('!!js')) {
+    const expr = unquoteYamlString(collapsed.slice(4));
+    if (!expr) return undefined;
+    const concat = expr.trim().match(/^process\.env\.LOCALAPPDATA\s*\+\s*(['"])(.+)\1$/);
+    if (concat) {
+      resolved = localAppData + concat[2];
+    } else {
+      const joinCall = expr.trim().match(/^path\.join\(\s*process\.env\.LOCALAPPDATA\s*,\s*(.+)\)$/);
+      if (joinCall) {
+        const parts: string[] = [];
+        const tokenRe = /(['"])([^'"]+)\1/g;
+        let rest = joinCall[1];
+        while (rest.trim()) {
+          tokenRe.lastIndex = 0;
+          const m = tokenRe.exec(rest.trimStart());
+          if (!m || m.index !== 0) { parts.length = 0; break; }
+          parts.push(m[2]);
+          rest = rest.trimStart().slice(m[0].length).trimStart();
+          if (rest.startsWith(',')) rest = rest.slice(1);
+          else if (rest.length) { parts.length = 0; break; }
+        }
+        if (parts.length) resolved = path.join(localAppData, ...parts);
+      } else {
+        const literal = unquoteYamlString(expr);
+        if (literal && literal !== expr.trim()) resolved = literal;
+      }
+    }
+  } else {
+    resolved = unquoteYamlString(collapsed);
+  }
+  if (!resolved || resolved.includes('\0') || !path.isAbsolute(resolved)) return undefined;
+  return path.normalize(resolved);
+}
+
+export function resolveSharedCatalogPath(options?: { localAppData?: string; dshHome?: string }): string {
+  const localAppData = options?.localAppData ?? process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local');
+  const dshHome = options?.dshHome ?? process.env.DSH_HOME ?? path.join(homedir(), '.dsh');
+  const canonical = path.join(localAppData, 'VTSuite', 'library', 'catalog.json');
+  if (existsSync(canonical)) return canonical;
+  try {
+    const desktopPatch = path.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml');
+    if (existsSync(desktopPatch)) {
+      const candidate = parseCatalogPathFromPatch(readFileSync(desktopPatch, 'utf8'), localAppData);
+      if (candidate && existsSync(candidate)) return candidate;
+    }
+  } catch { /* ignore unreadable desktop patch */ }
+  try {
+    const profilesRoot = path.join(localAppData, 'VTSuite', 'profiles');
+    if (existsSync(profilesRoot)) {
+      const candidates: { file: string; mtimeMs: number }[] = [];
+      for (const entry of readdirSync(profilesRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const file = path.join(profilesRoot, entry.name, 'catalog.json');
+        try {
+          const info = statSync(file);
+          if (info.isFile()) candidates.push({ file, mtimeMs: info.mtimeMs });
+        } catch { /* skip missing/unreadable */ }
+      }
+      candidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.file.localeCompare(b.file));
+      if (candidates.length > 0) return candidates[0].file;
+    }
+  } catch { /* ignore unreadable profiles dir */ }
+  return canonical;
 }
 function validatePurpose(source: Pick<Source, 'type' | 'absolutePath'>, kind: Source['resourceKind']) {
   if (source.type !== 'file') return;

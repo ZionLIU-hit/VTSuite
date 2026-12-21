@@ -50,6 +50,22 @@ if ($CatalogPath) {
     Set-VTSuiteCatalogPatch -Plan $plan
     [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
   }
+} else {
+  $sharedCatalog = Find-VTSuiteSharedCatalogPath -DshDataRoot $dshDataRoot -CurrentProfileDir $profileDir
+  $patchPath = Join-Path $profileDir 'cordis.patch.yml'
+  $currentCatalog = Resolve-VTSuiteCatalogPathFromPatch -Patch $patchPath
+  $currentExists = $currentCatalog -and (Test-Path -LiteralPath $currentCatalog -PathType Leaf)
+  $sharedExists = $sharedCatalog -and (Test-Path -LiteralPath $sharedCatalog -PathType Leaf)
+  if ((-not $currentCatalog) -or ((-not $currentExists) -and ($sharedExists -or ($currentCatalog -ne $sharedCatalog)))) {
+    $plan = Get-VTSuiteCatalogPatch -Patch $patchPath -CatalogPath $sharedCatalog
+    if ($plan.Original -cne $plan.Updated) {
+      $statePath = Join-Path $profileDir 'vtsuite-managed-catalog.json'
+      $state = Get-VTSuiteManagedCatalogState -Plan $plan -StatePath $statePath
+      Set-VTSuiteCatalogPatch -Plan $plan
+      [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+      Write-Host "Shared catalog aligned: $sharedCatalog"
+    }
+  }
 }
 Write-Host "Installed VTSuite in Profile '$Profile'."
 Write-Host 'Close and restart this Profile after updates.'
