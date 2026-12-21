@@ -212,6 +212,8 @@ private:
         QVector<int> recordOrdinals;
         int minPhysicalByte = 0, maxPhysicalByte = -1;
         bool hasFieldConditions = false;
+        bool uniqueIndices = true;
+        QHash<int, TelemetryApplicability> applicable;
     };
     QHash<const Route*, PreparedLayout> preparedLayouts_;
     PreparedLayout directPreparedLayout_;

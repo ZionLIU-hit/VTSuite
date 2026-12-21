@@ -167,6 +167,30 @@ class RouteSafetyTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void byteValuesPreserveRawEvidence_data() { bothPaths_data(); }
+    void byteValuesPreserveRawEvidence()
+    {
+        QFETCH(bool, canonical);
+        const Fixture f = fixture();
+        LegacyFrameDecoder decoder;
+        QString error;
+        QVERIFY2(decoder.configure(f.definitions, f.indices, modelFor(f, canonical), &error), qPrintable(error));
+        for (int value = 0; value < 256; ++value) {
+            QByteArray packet = frame();
+            packet[9] = char(value);
+            TelemetryBatch batch;
+            QVERIFY2(decoder.decodePacket(packet, value + 1, &batch, &error, canonical), qPrintable(error));
+            const auto* update = updateFor(batch, f.index(QStringLiteral("VALUE3")));
+            QVERIFY(update);
+            QCOMPARE(update->rawValue, double(value));
+            QCOMPARE(update->rawInteger, QString::number(value));
+            QCOMPARE(update->logicalRawHex, QString::number(value, 16).toUpper());
+            QCOMPARE(update->rawBytes, QByteArray(1, char(value)));
+            QCOMPARE(update->sourceRawBytes, update->rawBytes);
+            QCOMPARE(batch.conditionApplicability.value(f.index(QStringLiteral("VALUE3"))),
+                     TelemetryApplicability::Applicable);
+        }
+    }
     void allCandidatesBeforeChoosingMostSpecific_data()
     {
         QTest::addColumn<bool>("canonical");

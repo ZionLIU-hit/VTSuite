@@ -21,8 +21,22 @@ raw = Path(sys.argv[1])
 observations = raw.parent / ".observations-v2" / raw.name
 with sqlite3.connect(raw.as_uri() + "?mode=ro", uri=True) as packets:
     payloads = [row[0].hex() for row in packets.execute("SELECT raw FROM packet ORDER BY seq")]
+    assert packets.execute("SELECT state,rejected FROM session").fetchone() == ("CLOSED", 0)
+parts = observations.with_name(observations.name + ".parts")
+archive = parts / "archive.sqlite"
+count = 0
+archived = set()
+if archive.exists():
+    with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as db:
+        archived = {row[0] for row in db.execute("SELECT id FROM archived_shard")}
+        count, = db.execute("SELECT COALESCE(sum(samples),0) FROM compact_block").fetchone()
 with sqlite3.connect(observations.as_uri() + "?mode=ro", uri=True) as typed:
-    count, = typed.execute("SELECT COALESCE(sum(samples),0) FROM compact_block").fetchone()
+    for shard, in typed.execute("SELECT id FROM hot_shard"):
+        if shard in archived:
+            continue
+        hot = parts / f"hot-{shard:08d}.sqlite"
+        with sqlite3.connect(hot.as_uri() + "?mode=ro", uri=True) as db:
+            count += db.execute("SELECT COALESCE(sum(samples),0) FROM compact_block").fetchone()[0]
 print(json.dumps({"packets": payloads, "samples": count}))`;
   const { stdout } = await execute(python, ['-c', inspect, filename], { windowsHide: true });
   return JSON.parse(stdout);

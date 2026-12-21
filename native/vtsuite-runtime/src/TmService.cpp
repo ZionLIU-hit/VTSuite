@@ -48,6 +48,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <deque>
 
 namespace vtsuite {
 namespace {
@@ -122,10 +123,10 @@ bool matches(const TelemetryDefinition& d, const QJsonObject& ref,const QJsonObj
   return pid.isEmpty()&&(sid.isEmpty()||d.sourceIds.contains(sid));
 }
 QJsonValue number(double n) { return std::isfinite(n)?QJsonValue(n):QJsonValue(QJsonValue::Null); }
-QJsonObject valueJson(const TelemetryStore& store,int i,const QString& version,const QJsonObject& ref={},const QJsonObject& metadata={}) {
-  const auto& d=store.definition(i); const auto& v=store.runtimeValue(i); const bool has=v.hasValidSample||v.updateSequence>0;const bool engineeringConfigured=d.scale.has_value()||d.formula.has_value();
-  const auto ident=identity(d,ref.value("sourceId").toString(),ref.value("packetId").toString(),metadata);
-  QJsonValue raw=QJsonValue(QJsonValue::Null), eng=raw; QString display;
+// Both live-value and sample APIs use the same lossless number encoding.
+template<class Value>
+std::pair<QJsonValue, QJsonValue> sampleNumbers(const TelemetryDefinition& d, const Value& v, bool has) {
+  QJsonValue raw=QJsonValue(QJsonValue::Null), eng=raw;
   if(has) {
     if(!v.rawIntegerArray.isEmpty()) raw=QJsonArray::fromStringList(v.rawIntegerArray);
     else if(!v.rawArray.isEmpty()) { QJsonArray a;for(double n:v.rawArray)a.append(number(n));raw=a; }
@@ -133,6 +134,15 @@ QJsonObject valueJson(const TelemetryStore& store,int i,const QString& version,c
     else raw=number(v.rawValue);
     if(!v.engineeringArray.isEmpty()){QJsonArray a;for(double n:v.engineeringArray)a.append(number(n));eng=a;}else eng=number(v.engineeringValue);
     if(!v.rawInteger.isEmpty()&&!d.formula.has_value()&&d.scale.value_or(1.0)==1.0&&d.bias==0.0&&(!d.engineeringType.has_value()||(*d.engineeringType!=TelemetryDataType::Float32&&*d.engineeringType!=TelemetryDataType::Float64)))eng=v.rawInteger;
+  }
+  return {raw, eng};
+}
+QJsonObject valueJson(const TelemetryStore& store,int i,const QString& version,const QJsonObject& ref={},const QJsonObject& metadata={}) {
+  const auto& d=store.definition(i); const auto& v=store.runtimeValue(i); const bool has=v.hasValidSample||v.updateSequence>0;const bool engineeringConfigured=d.scale.has_value()||d.formula.has_value();
+  const auto ident=identity(d,ref.value("sourceId").toString(),ref.value("packetId").toString(),metadata);
+  auto [raw, eng] = sampleNumbers(d, v, has);
+  QString display;
+  if (has) {
     bool integerOk=false; const qint64 enumKey=v.rawInteger.isEmpty()?qint64(v.rawValue):v.rawInteger.toLongLong(&integerOk);
     if(v.rawInteger.isEmpty()) integerOk=std::isfinite(v.rawValue);
     display=integerOk&&d.enumMapping.contains(enumKey)?d.enumMapping.value(enumKey):eng.isString()?eng.toString():QString::number(v.engineeringValue,'g',16);if(!engineeringConfigured){eng=QJsonValue(QJsonValue::Null);if(!(integerOk&&d.enumMapping.contains(enumKey)))display.clear();}
@@ -176,7 +186,51 @@ void closeRecording(std::unique_ptr<HistoryStore>& raw,
     }
   }
 }
-struct RealtimeSampleBatch { QString cursor; QJsonObject value; };
+// Keep frame-local values, not display JSON, on the receiver thread. The
+// underlying Qt strings and arrays are shared until the store changes them.
+struct RealtimeValue {
+  int index;
+  DataQuality quality;
+  bool hasData;
+  quint64 updateSequence;
+  qint64 sourceTimestampNs, receiveTimestampNs;
+  double rawValue, engineeringValue;
+  QString rawInteger, streamEpoch;
+  QStringList rawIntegerArray;
+  QVector<double> rawArray, engineeringArray;
+
+  RealtimeValue(int i, const TelemetryRuntimeValue& v)
+    : index(i), quality(v.quality), hasData(v.hasValidSample || v.updateSequence > 0),
+      updateSequence(v.updateSequence), sourceTimestampNs(v.sourceTimestampNs), receiveTimestampNs(v.receiveTimestampNs),
+      rawValue(v.rawValue), engineeringValue(v.engineeringValue), rawInteger(v.rawInteger), streamEpoch(v.observation.streamEpoch),
+      rawIntegerArray(v.rawIntegerArray), rawArray(v.rawArray), engineeringArray(v.engineeringArray) {}
+
+  qsizetype bytes() const {
+    qsizetype n = sizeof(*this) + (rawInteger.size() + streamEpoch.size()) * sizeof(QChar)
+      + (rawArray.size() + engineeringArray.size()) * sizeof(double);
+    for (const auto& item : rawIntegerArray) n += sizeof(item) + item.size() * sizeof(QChar);
+    return n;
+  }
+
+  QJsonObject json(const TelemetryDefinition& definition, const QJsonObject& id) const {
+    auto [raw, eng] = sampleNumbers(definition, *this, hasData);
+    if (!definition.scale && !definition.formula) eng = QJsonValue::Null;
+    return {{"identity",id},{"rawValue",raw},{"engineeringValue",eng},
+            {"quality",hasData ? qualityName(quality) : "NO_DATA"},
+            {"receiveTimeNs",hasData ? QJsonValue(QString::number(receiveTimestampNs)) : QJsonValue(QJsonValue::Null)},
+            {"sampleTimeNs",hasData ? QJsonValue(QString::number(sourceTimestampNs)) : QJsonValue(QJsonValue::Null)},
+            {"updateSequence",QString::number(updateSequence)},{"hasData",hasData},{"streamEpoch",streamEpoch}};
+  }
+};
+
+struct RealtimeSampleBatch {
+  quint64 sequence;
+  qint64 timestampNs;
+  QString channel;
+  int ordinal;
+  QVector<RealtimeValue> values;
+  qsizetype bytes;
+};
 struct ImportProtocolSet {
   QString resourceId;
   QString version;
@@ -193,7 +247,7 @@ struct Model {
   std::map<QString,Document> documents;QString active;TelemetryStore store;FormulaEngine formulas;
   std::unique_ptr<UdpTelemetrySource> source;QString lastError;QByteArray lastRaw;QString lastChannel,lastSender; qint64 lastReceive=0;
   std::map<QString,std::unique_ptr<UdpTelemetrySource>> receivers;
-  QVector<RealtimeSampleBatch> realtimeSamples;qsizetype realtimeSampleBytes=0;QString sampleEpoch=QUuid::createUuid().toString(QUuid::WithoutBraces);quint64 sampleSequence=0;
+  std::deque<RealtimeSampleBatch> realtimeSamples;qsizetype realtimeSampleBytes=0;QString sampleEpoch=QUuid::createUuid().toString(QUuid::WithoutBraces);quint64 sampleSequence=0;
   QHash<QString,QJsonObject> captureRequests;
   QJsonObject activeImportDraft;QString importDraftId,importResourceId,importVersion;
   std::shared_ptr<const PreparedImport> preparedImport;
@@ -922,19 +976,28 @@ void TmWorker::recordRaw(Model& m,const QByteArray& bytes,const QString& sender,
 }void TmWorker::apply(Model& m,TelemetryBatch batch){
   batch.batchSequence=++m.liveSequence;QSet<int> changed;for(const auto& u:batch.updates)changed.insert(u.telemetryIndex);m.store.applyBatch(batch);QStringList errors;const auto calculated=m.formulas.evaluateChanged(&m.store,changed,&errors);for(int i:calculated)changed.insert(i);if(!errors.isEmpty())m.lastError=errors.join('\n');
   if(!m.active.isEmpty()&&!changed.isEmpty()){
-    const auto& document=m.documents.at(m.active);QJsonArray values;auto indices=changed.values();std::sort(indices.begin(),indices.end());
-    for(int index:indices)if(index>=0&&index<m.store.size()){
-      const auto value=valueJson(m.store,index,document.version,{},document.metadata);
-      values.append(QJsonObject{{"identity",value.value("identity")},{"rawValue",value.value("rawValue")},{"engineeringValue",value.value("engineeringValue")},{"quality",value.value("quality")},{"receiveTimeNs",value.value("receiveTimeNs")},{"sampleTimeNs",value.value("sampleTimeNs")},{"updateSequence",value.value("updateSequence")},{"hasData",value.value("hasData")},{"streamEpoch",value.value("streamEpoch")}});
+    constexpr qsizetype MaxRealtimeBatches = 4096, MaxRealtimeBytes = 16 * 1024 * 1024;
+    constexpr qsizetype overhead = sizeof(RealtimeSampleBatch);
+    RealtimeSampleBatch sample{++m.sampleSequence, batch.timestampNs, batch.sourceChannel,
+      batch.logicalFrameOrdinal, {}, overhead + qsizetype(batch.sourceChannel.size() * sizeof(QChar))};
+    auto indices = changed.values();
+    std::sort(indices.begin(), indices.end());
+    sample.values.reserve(qMin<qsizetype>(indices.size(), MaxRealtimeBytes / sizeof(RealtimeValue)));
+    for (int index : indices) {
+      if (index < 0 || index >= m.store.size()) continue;
+      const auto& value = sample.values.emplaceBack(index, m.store.runtimeValue(index));
+      sample.bytes += value.bytes();
+      if (sample.bytes > MaxRealtimeBytes) {
+        sample.values = QVector<RealtimeValue>{};
+        sample.bytes = overhead + qsizetype(sample.channel.size() * sizeof(QChar));
+        break;
+      }
     }
-    const auto seq=++m.sampleSequence;const auto cursor=m.sampleEpoch+":"+QString::number(seq);
-    QJsonObject sample{{"batchSequence",QString::number(seq)},{"timestampNs",QString::number(batch.timestampNs)},{"sourceChannel",batch.sourceChannel},{"logicalFrameOrdinal",batch.logicalFrameOrdinal},{"protocolVersion",document.version},{"streamEpoch",m.sampleEpoch},{"samples",values}};
-    constexpr qsizetype MaxRealtimeBatches=4096,MaxRealtimeBytes=16*1024*1024,MaxSingleBatchBytes=16*1024*1024;
-    auto bytes=QJsonDocument(sample).toJson(QJsonDocument::Compact).size();
-    if(bytes>MaxSingleBatchBytes){sample["samples"]=QJsonArray{};sample["gap"]=true;bytes=QJsonDocument(sample).toJson(QJsonDocument::Compact).size();}
-    m.realtimeSamples.append({cursor,sample});m.realtimeSampleBytes+=bytes;
-    while(!m.realtimeSamples.isEmpty()&&(m.realtimeSamples.size()>MaxRealtimeBatches||m.realtimeSampleBytes>MaxRealtimeBytes)){
-      m.realtimeSampleBytes-=QJsonDocument(m.realtimeSamples.first().value).toJson(QJsonDocument::Compact).size();m.realtimeSamples.removeFirst();
+    m.realtimeSampleBytes += sample.bytes;
+    m.realtimeSamples.push_back(std::move(sample));
+    while (m.realtimeSamples.size() > MaxRealtimeBatches || m.realtimeSampleBytes > MaxRealtimeBytes) {
+      m.realtimeSampleBytes -= m.realtimeSamples.front().bytes;
+      m.realtimeSamples.pop_front();
     }
   }
   if(m.monitoring){
@@ -1268,6 +1331,8 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       m.source.reset();
       m.receivers.clear();
       m.store=TelemetryStore{};
+      m.realtimeSamples.clear();
+      m.realtimeSampleBytes=0;
       m.formulas=FormulaEngine{};
       m.lastRaw.clear();m.lastChannel.clear();m.lastSender.clear();m.lastReceive=0;
       m.receiver={};m.rawToken={};m.lastError.clear();m.historyProtocol->setCurrent({},{});m.generation=m.historyProtocol->generation();
@@ -1678,26 +1743,51 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       if(separator>0){if(cursor.left(separator)==m.sampleEpoch){after=cursor.mid(separator+1).toULongLong(&ok);cursorValid=ok;}else{cursorEpochMismatch=true;cursorValid=true;}}
     }
     require(cursor.isEmpty()||cursorValid,"INVALID_CURSOR","实时样本游标格式无效，请重新读取。");
-    const QString oldest=m.realtimeSamples.isEmpty()?m.sampleEpoch+":"+QString::number(m.sampleSequence):m.realtimeSamples.first().cursor;
-    const QString newest=m.sampleEpoch+":"+QString::number(m.sampleSequence);
-    quint64 oldestSequence=0;const int oldestSep=oldest.lastIndexOf(':');if(oldestSep>=0)oldestSequence=oldest.mid(oldestSep+1).toULongLong();
+    const auto cursorFor = [&](quint64 sequence) { return m.sampleEpoch + ":" + QString::number(sequence); };
+    const quint64 oldestSequence = m.realtimeSamples.empty() ? m.sampleSequence : m.realtimeSamples.front().sequence;
+    const QString oldest = cursorFor(oldestSequence), newest = cursorFor(m.sampleSequence);
     const bool gap=cursorEpochMismatch||(!epoch.isEmpty()&&epoch!=m.sampleEpoch)||(cursorValid&&after+1<oldestSequence);
     if(gap)after=oldestSequence?oldestSequence-1:0;
     const int limit=qBound(1,p.value("limit").toInt(64),128);
-    QJsonObject result{{"status","OK"},{"snapshotId",m.sampleEpoch},{"protocolVersion",document.version},{"streamEpoch",m.sampleEpoch},{"items",QJsonArray{}},{"cursor",cursor},{"oldestCursor",oldest},{"newestCursor",newest},{"gap",gap},{"bufferedBytes",double(m.realtimeSampleBytes)},{"bufferedBatches",m.realtimeSamples.size()},{"limit",limit}};
+    QJsonObject result{{"status","OK"},{"snapshotId",m.sampleEpoch},{"protocolVersion",document.version},{"streamEpoch",m.sampleEpoch},{"items",QJsonArray{}},{"cursor",cursor},{"oldestCursor",oldest},{"newestCursor",newest},{"gap",gap},{"bufferedBytes",double(m.realtimeSampleBytes)},{"bufferedBatches",int(m.realtimeSamples.size())},{"limit",limit}};
     RpcPageBudget budget(result);QJsonArray items;QString next=cursor;
-    quint64 scanned=after;for(const auto& sample:m.realtimeSamples){const auto value=sample.value;const auto seq=value.value("batchSequence").toString().toULongLong();if(seq<=after)continue;
-      QJsonObject item=value;QJsonArray selected;
-      for(const auto& sv:value.value("samples").toArray()){
-        const auto sampleValue=sv.toObject();bool included=refs.isEmpty();
-        if(!included)for(const auto& rv:refs){const auto ref=rv.toObject();const auto identity=sampleValue.value("identity").toObject();included=true;for(const auto key:{"sourceId","packetId","telemetryId"})if(ref.contains(key)&&!ref.value(key).toString().isEmpty()&&ref.value(key)!=identity.value(key)){included=false;break;}if(included)break;}
-        if(included)selected.append(sampleValue);
+    // Resolve a reference at most once per distinct field on this page.
+    QHash<int, QJsonObject> identities;
+    quint64 scanned = after;
+    for (const auto& sample : m.realtimeSamples) {
+      if (sample.sequence <= after) continue;
+      QJsonArray selected;
+      for (const auto& value : sample.values) {
+        const auto& definition = m.store.definition(value.index);
+        auto found = identities.constFind(value.index);
+        if (found == identities.cend()) {
+          const auto id = identity(definition, {}, {}, document.metadata);
+          bool include = refs.isEmpty();
+          for (const auto& rv : refs) {
+            const auto ref = rv.toObject();
+            include = true;
+            for (const auto key : {"sourceId","packetId","telemetryId"})
+              if (!ref.value(key).toString().isEmpty() && ref.value(key) != id.value(key)) { include = false; break; }
+            if (include) break;
+          }
+          found = identities.insert(value.index, include ? id : QJsonObject{});
+        }
+        if (!found->isEmpty()) selected.append(value.json(definition, found.value()));
       }
-      if(selected.isEmpty()&&!value.value("gap").toBool()){scanned=seq;next=sample.cursor;continue;}item["samples"]=selected;
-      const auto nextCursor=sample.cursor;if(!budget.append(items,item)){if(items.isEmpty())throw RuntimeError("SAMPLE_BATCH_TOO_LARGE","单帧样本超过 IPC 页面上限，请缩小订阅变量范围。");break;}next=nextCursor;scanned=seq;
-      if(items.size()>=limit)break;
+      if (!selected.isEmpty() || sample.values.isEmpty()) {
+        QJsonObject item{{"batchSequence",QString::number(sample.sequence)},{"timestampNs",QString::number(sample.timestampNs)},
+          {"sourceChannel",sample.channel},{"logicalFrameOrdinal",sample.ordinal},{"protocolVersion",document.version},
+          {"streamEpoch",m.sampleEpoch},{"samples",selected}};
+        if (sample.values.isEmpty()) item["gap"] = true;
+        if (!budget.append(items,item)) {
+          if (items.isEmpty()) throw RuntimeError("SAMPLE_BATCH_TOO_LARGE","单帧样本超过 IPC 页面上限，请缩小订阅变量范围。");
+          break;
+        }
+      }
+      scanned = sample.sequence;
+      if (items.size() >= limit) break;
     }
-    if(items.isEmpty()&&scanned>after)next=m.sampleEpoch+":"+QString::number(scanned);
+    if (scanned > after) next = cursorFor(scanned);
     result["items"]=items;result["nextCursor"]=scanned>after?QJsonValue(next):QJsonValue(QJsonValue::Null);return result;
   }
   if(method=="tm.decode"){

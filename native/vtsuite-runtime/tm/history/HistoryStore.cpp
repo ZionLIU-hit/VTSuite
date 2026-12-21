@@ -15,6 +15,10 @@
 #endif
 using namespace HistorySql;
 namespace {
+// Commit raw packets together. FULL synchronous mode makes each transaction
+// incur a durable flush, so waking for every packet defeats batching.
+constexpr qsizetype rawBatchPackets = 2048;
+constexpr qint64 rawBatchWaitMs = 20;
 void passiveCheckpoint(QSqlDatabase& database,qint64* busyCount)
 {
     QSqlQuery query(database);
@@ -150,7 +154,7 @@ TelemetryRecordToken HistoryStore::appendWithToken(const QByteArray& bytes,const
             queue_.push_back({bytes, source, channel, epoch, sequence, receiveNs, clock_.nsecsElapsed()});
             ++accepted_; ++pendingCount_; pendingBytes_ += bytes.size(); peakBytes_ = qMax(peakBytes_, pendingBytes_);
             acceptedToken={session_,sequence};
-            ready_.wakeOne();
+            if(queue_.size()==1 || queue_.size()==rawBatchPackets) ready_.wakeOne();
         }
     }
     if (!faultText.isEmpty()) emit fault(faultText);
@@ -250,8 +254,19 @@ void HistoryStore::run(QString root, bool separateObservations, Origin origin) {
             {
                 QMutexLocker lock(&mutex_);
                 if (queue_.empty() && !stopping_) ready_.wait(&mutex_, 100);
-                if (!stopping_ && queue_.size() < 256) ready_.wait(&mutex_, 20);
-                while (!queue_.empty() && batch.size() < 256) { batch.push_back(std::move(queue_.front())); queue_.pop_front(); }
+                if (!stopping_ && !queue_.empty() && queue_.size() < rawBatchPackets) {
+                    QElapsedTimer gather;
+                    gather.start();
+                    while (!stopping_ && queue_.size() < rawBatchPackets) {
+                        const auto remaining = rawBatchWaitMs - gather.elapsed();
+                        if (remaining <= 0) break;
+                        ready_.wait(&mutex_, static_cast<unsigned long>(remaining));
+                    }
+                }
+                while (!queue_.empty() && batch.size() < rawBatchPackets) {
+                    batch.push_back(std::move(queue_.front()));
+                    queue_.pop_front();
+                }
                 if (batch.empty() && stopping_) break;
             }
             if (batch.empty()) continue;

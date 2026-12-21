@@ -1,3 +1,4 @@
+#include <array>
 #include "core/TelemetryProtocolAccess.h"
 #include "LegacyFrameDecoder.h"
 #include "Float32Padding.h"
@@ -182,7 +183,8 @@ void LegacyFrameDecoder::rebuildHistoryRoutingTables()
             }
             if (!emitted.contains(record.telemetryIndex)) {
                 emitted.insert(record.telemetryIndex); result.observationIndices.append(record.telemetryIndex);
-            }
+                result.applicable.insert(record.telemetryIndex, TelemetryApplicability::Applicable);
+            } else result.uniqueIndices = false;
         }
         return result;
     };
@@ -1273,6 +1275,22 @@ quint64 LegacyFrameDecoder::extractBits(const QByteArray& payload, const Record&
 QByteArray LegacyFrameDecoder::sourceBytes(
     const QByteArray& payload, const Record& record, bool* ok)
 {
+    if (record.positions.size() == 1 && record.positions.first().bit < 0) {
+        const auto offset = record.positions.first().byte;
+        if (offset < 0 || offset >= payload.size()) {
+            if (ok) *ok = false;
+            return {};
+        }
+        // QByteArray values are implicitly shared. Cache the 256 possible
+        // single-byte values to avoid allocating one buffer per field per frame.
+        static const auto bytes = [] {
+            std::array<QByteArray, 256> result;
+            for (int i = 0; i < 256; ++i) result[i] = QByteArray(1, char(i));
+            return result;
+        }();
+        if (ok) *ok = true;
+        return bytes[static_cast<quint8>(payload.at(offset))];
+    }
     QVector<int> offsets;
     for (const Position& position : record.positions) {
         if (position.byte < 0 || position.byte >= payload.size()) {
@@ -1783,8 +1801,12 @@ bool LegacyFrameDecoder::prepareHistoryPacket(const QByteArray& packet, qint64 t
         view->records=layout.records; view->shared=layout.shared;
         view->recordOrdinals=layout.recordOrdinals;
         prepared->observationIndices=layout.observationIndices;
-        if (retainFrameApplicability) for (int index:layout.observationIndices)
-            view->batch.conditionApplicability.insert(index,TelemetryApplicability::Applicable);
+        if (retainFrameApplicability) {
+            // Keep Unknown / NotApplicable entries from other candidate routes.
+            auto& states = view->batch.conditionApplicability;
+            if (states.isEmpty()) states = layout.applicable;
+            else states.insert(layout.applicable);
+        }
         ++workProfile_.sharedPreparedLayouts;
         prepared->retainedBytes=packet.size();
         if(error)error->clear();return true;
@@ -1908,7 +1930,13 @@ bool LegacyFrameDecoder::decodePrepared(const HistoryPreparedPacket& prepared,co
     const auto& records=view.records;
     const QVector<const Record*> sharedRecords;
     const QByteArray payload=direct?packet:queryPayload(packet,selectedRoute->decodeByteStarted);
+    // Most configured routes have unique outputs, verified when the layout
+    // is compiled. Conditional and shared duplicate outputs retain the set.
+    const auto layout = direct ? &directPreparedLayout_
+        : selectedRoute ? &preparedLayouts_.constFind(selectedRoute).value() : nullptr;
+    const bool uniqueIndices = layout && layout->uniqueIndices && !layout->hasFieldConditions;
     QSet<int> updatedIndices;
+    decoded.updates.reserve(records.size());
     int selectedUpdateCount = 0;
     int sharedUpdateCount = 0;
     const auto reportUpdates = [&] {
@@ -1921,8 +1949,10 @@ bool LegacyFrameDecoder::decodePrepared(const HistoryPreparedPacket& prepared,co
             .arg(sharedUpdateCount);
     };
     const auto appendUpdate = [&](TelemetryUpdate update, bool shared) {
-        if (updatedIndices.contains(update.telemetryIndex)) return;
-        updatedIndices.insert(update.telemetryIndex);
+        if (!uniqueIndices) {
+            if (updatedIndices.contains(update.telemetryIndex)) return;
+            updatedIndices.insert(update.telemetryIndex);
+        }
         decoded.updates.append(std::move(update));
         if (shared) ++sharedUpdateCount;
         else ++selectedUpdateCount;
@@ -1945,7 +1975,7 @@ bool LegacyFrameDecoder::decodePrepared(const HistoryPreparedPacket& prepared,co
     for (qsizetype i = 0; i < records.size() + sharedRecords.size(); ++i) {
         const bool shared = view.shared.at(i);
         const Record& record = *records.at(i);
-        if (updatedIndices.contains(record.telemetryIndex)) continue;
+        if (!uniqueIndices && updatedIndices.contains(record.telemetryIndex)) continue;
         if (indices && !indices->contains(record.telemetryIndex)) continue;
         ++workProfile_.fieldExtractions;
         bool ok = false;
@@ -2026,13 +2056,26 @@ bool LegacyFrameDecoder::decodePrepared(const HistoryPreparedPacket& prepared,co
             : inputValue(decodedRaw, record);
         if (!std::isfinite(value)) continue;
         TelemetryUpdate update{record.telemetryIndex, value, decoded.timestampNs};
-        if (record.logicalBitField && record.signedBitField)
+        // Most live packets carry unsigned byte fields. Reuse the immutable
+        // representations while keeping the full raw evidence in each update.
+        static const auto byteText = [] {
+            struct Text { std::array<QString, 256> decimal, hex; } result;
+            for (int i = 0; i < 256; ++i) {
+                result.decimal[i] = QString::number(i);
+                result.hex[i] = QString::number(i, 16).toUpper();
+            }
+            return result;
+        }();
+        const bool plainByte = !record.logicalBitField && record.bitCount == 8
+            && record.inputKind == InputKind::UnsignedInteger && decodedRaw < 256;
+        if (plainByte) update.rawInteger = byteText.decimal[decodedRaw];
+        else if (record.logicalBitField && record.signedBitField)
             update.rawInteger = QString::number(BitFieldCodec::signExtend(decodedRaw, logicalWidth));
         else if (record.inputKind == InputKind::UnsignedInteger)
             update.rawInteger = QString::number(decodedRaw);
         else if (record.inputKind == InputKind::SignedInteger)
             update.rawInteger = QString::number(BitFieldCodec::signExtend(decodedRaw, record.bitCount));
-        update.logicalRawHex = QString::number(decodedRaw, 16).toUpper();
+        update.logicalRawHex = plainByte ? byteText.hex[decodedRaw] : QString::number(decodedRaw, 16).toUpper();
         update.logicalRawBitWidth = record.logicalBitField
             ? logicalWidth : record.bitCount;
         update.logicalRawSigned = (record.logicalBitField && record.signedBitField)

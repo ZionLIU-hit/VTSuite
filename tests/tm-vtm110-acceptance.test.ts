@@ -280,6 +280,18 @@ test('realtime samples preserve exact values and independent batches and report 
     assert.equal(empty.items.length, 0);
     assert.equal(empty.nextCursor, initial.nextCursor);
 
+    // Serialization happens on read. A later update must not overwrite an
+    // earlier frame's exact UInt64 value, timestamps, or update sequence.
+    await call('decode', { hex: packet(0x0610, 42n).toString('hex'), timestampNs: timestampTwo, apply: true });
+    const xOnly = await call('samples.read', { references: [{ telemetryId: 'X' }] });
+    assert.deepEqual(xOnly.items.map((item: any) => item.samples[0].rawValue), ['18446744073709551614', '42']);
+    assert.deepEqual(xOnly.items[0], initial.items[0]);
+    const following = await call('samples.read', { cursor: initial.nextCursor });
+    assert.deepEqual(following.items, [xOnly.items[1]]);
+    assert.equal(following.items[0].samples[0].receiveTimeNs, timestampTwo);
+    assert.equal(following.items[0].samples[0].updateSequence, '2');
+    assert.equal(following.items[0].samples[0].engineeringValue, '42');
+
     const temporary = createSocket('udp4');
     await new Promise<void>(resolve => temporary.bind(0, '127.0.0.1', resolve));
     const port = temporary.address().port;

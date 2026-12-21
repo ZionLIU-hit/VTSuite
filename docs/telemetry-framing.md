@@ -6,6 +6,14 @@
 - UDP framing 的增量行为来自 VTM commit `d091c5dbeeeb4d38c52c6b0c284d07afc966cb34`，固定文件为 `Software/VTMonitor_pure_1.1/docs/PROTOCOL_FRAMING.md` 与 `Software/VTMonitor_pure_1.1/tests/test_datagram_framing.cpp`。
 - 本说明记录 VTM framing 增量的语义和当前 VTSuite 证据范围；VTSuite 端到端演示与最终整包验收单独列出，不以定向测试替代。
 
+## 高频接收与录制核对
+
+接收线程逐包交给原包录制器，逐逻辑帧解码并更新实时值、公式、监视规则和派生观测。绘图缓冲区保存当帧的值、精确整数、数组、质量、来源时间与序号。界面调用 `tm.samples.read` 时，按本次订阅条件选择字段并生成 JSON。缓冲区最多 4096 批、约 16 MiB，`bufferedBytes` 按内存中的字段及可变数据计量。游标落后时仍返回 `gap`，实时窗口不承担完整历史存储。
+
+原包库保持 WAL 和 FULL 同步。写入线程按最多 20 ms 或 2048 包聚合事务，停止时立即唤醒并排空队列。接收、解码与写入是不同阶段。录制停止后先核对原库 `session` 正常关闭且拒绝数为 0，再数 `packet` 行。派生观测在同名索引库旁的 `.parts` 目录下，统计归档库及未归档热分片中 `compact_block.samples` 的总和。不得将归档清单和归档块重复相加。
+
+单包单帧、每帧 32 个有效标量的回环夹具应满足发送成功数、实际接收数、解码数和原包行数一致，派生样本数为原包行数的 32 倍。含聚合帧、条件字段或无效帧的实际协议应分别按协议定义核对。
+
 ## 协议内的帧长度
 
 内部帧长度由 `telemetryModel.templates[].fields[]` 中 `role: packet_length` 的字段定义。长度字段以自己的 `byteOrder` 读取，和遥测值的字节序分别处理。
