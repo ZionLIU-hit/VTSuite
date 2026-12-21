@@ -4,18 +4,28 @@ const columns = ['步骤', '耗时', '相对开始', '状态'];
 const minimum = [210, 70, 88, 122];
 const storage = 'vtsuite.testing.runColumns.v1';
 
-// The timeline contains expandable sections, not table cells. Set a single
-// explicit track list on their parent so moving an edge never shrinks a neighbour.
+// A divider transfers space between its two neighbours. Keep both outer edges fixed.
+export function resizeRunColumns(widths: number[], index: number, delta: number) {
+  const next = widths.slice();
+  const shift = Math.max(minimum[index] - widths[index],
+    Math.min(widths[index + 1] - minimum[index + 1], Math.round(delta)));
+  next[index] += shift;
+  next[index + 1] -= shift;
+  return next;
+}
+
 export function RunColumns() {
   const header = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const head = header.current!;
     const area = head.parentElement!;
     const cells = Array.from(head.children) as HTMLElement[];
-    const read = () => cells.map(cell => Math.round(cell.getBoundingClientRect().width));
+    const read = () => cells.map(cell => cell.getBoundingClientRect().width);
+    // The first track fills the remaining width. The other tracks can shrink
+    // down to their minima when a drawer opens or a wider layout is restored.
     const draw = (widths: number[]) => {
-      area.style.setProperty('--run-columns', widths.map(w => w + 'px').join(' '));
-      area.style.setProperty('--run-content', widths.reduce((a, b) => a + b, 0) + 'px');
+      const tracks = widths.map((width, i) => 'minmax(' + minimum[i] + 'px, ' + (i ? width + 'px' : '1fr') + ')');
+      area.style.setProperty('--run-columns', tracks.join(' '));
     };
     const save = (widths: number[]) => {
       draw(widths);
@@ -23,7 +33,6 @@ export function RunColumns() {
     };
     const clear = () => {
       area.style.removeProperty('--run-columns');
-      area.style.removeProperty('--run-content');
     };
     try {
       const widths = JSON.parse(localStorage.getItem(storage) || 'null');
@@ -32,17 +41,20 @@ export function RunColumns() {
     } catch { /* use responsive defaults */ }
     const events = new AbortController();
     const options = { signal: events.signal };
-    const observer = new ResizeObserver(() => cells.forEach(cell => {
-      cell.lastElementChild?.setAttribute('aria-valuenow', String(cell.offsetWidth));
-    }));
-    cells.forEach((cell, index) => {
-      observer.observe(cell);
+    const observer = new ResizeObserver(() => {
+      const widths = read();
+      cells.slice(0, -1).forEach((cell, i) => {
+        const grip = cell.lastElementChild!;
+        grip.setAttribute('aria-valuenow', String(Math.round(widths[i])));
+        grip.setAttribute('aria-valuemax', String(Math.round(widths[i] + widths[i + 1] - minimum[i + 1])));
+      });
+    });
+    cells.forEach(cell => observer.observe(cell));
+    cells.slice(0, -1).forEach((cell, index) => {
       const grip = cell.lastElementChild as HTMLElement;
-      const resize = (base: number[], delta: number) =>
-        base.map((w, i) => i === index ? Math.max(minimum[i], Math.min(8192, w + Math.round(delta))) : w);
-      let drag: { pointer: number; x: number; widths: number[] } | undefined;
+      let drag: { pointer: number; x: number; widths: number[]; previous: string } | undefined;
       const cancel = () => {
-        if (drag) draw(drag.widths);
+        if (drag) area.style.setProperty('--run-columns', drag.previous);
         drag = undefined;
       };
       const reset = () => {
@@ -54,15 +66,16 @@ export function RunColumns() {
         e.preventDefault();
         grip.focus({ preventScroll: true });
         grip.setPointerCapture(e.pointerId);
-        drag = { pointer: e.pointerId, x: e.clientX, widths: read() };
+        drag = { pointer: e.pointerId, x: e.clientX, widths: read(), previous: area.style.getPropertyValue('--run-columns') };
       }, options);
       grip.addEventListener('pointermove', e => {
-        if (drag?.pointer === e.pointerId) draw(resize(drag.widths, e.clientX - drag.x));
+        if (drag?.pointer === e.pointerId) draw(resizeRunColumns(drag.widths, index, e.clientX - drag.x));
       }, options);
       grip.addEventListener('pointerup', e => {
         if (drag?.pointer !== e.pointerId) return;
-        if (e.clientX !== drag.x) save(resize(drag.widths, e.clientX - drag.x));
-        else if (read()[index] !== drag.widths[index]) draw(drag.widths);
+        const next = resizeRunColumns(drag.widths, index, e.clientX - drag.x);
+        if (next[index] === drag.widths[index]) return cancel();
+        save(next);
         drag = undefined;
       }, options);
       grip.addEventListener('lostpointercapture', cancel, options);
@@ -72,15 +85,20 @@ export function RunColumns() {
         if (drag || !['Home', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
         e.preventDefault();
         if (e.key === 'Home') reset();
-        else save(resize(read(), (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 20 : 4)));
+        else {
+          const widths = read();
+          const next = resizeRunColumns(widths, index, (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 20 : 4));
+          if (next[index] !== widths[index]) save(next);
+        }
       }, options);
     });
     return () => { events.abort(); observer.disconnect(); clear(); };
   }, []);
   return <div ref={header} className="vt-run-columns">
     {columns.map((label, i) => <span key={label} title={i === 2 ? '从用例启动到本步开始的时间' : undefined}>
-      {label}<i role="separator" tabIndex={0} aria-label={label + '列宽'} aria-orientation="vertical"
-        aria-valuemin={minimum[i]} aria-valuemax={8192} title="拖动调整列宽，双击恢复默认布局"/>
+      {label}{i < columns.length - 1 && <i role="separator" tabIndex={0}
+        aria-label={'调整' + label + '与' + columns[i + 1] + '列宽'} aria-orientation="vertical"
+        aria-valuemin={minimum[i]} title="拖动调整相邻两列，双击恢复默认布局"/>}
     </span>)}
   </div>;
 }

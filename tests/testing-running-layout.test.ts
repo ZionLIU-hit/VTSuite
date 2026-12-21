@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { resizeRunColumns } from '../packages/vtsuite-testing-ui/src/run-columns.js';
 import { Running } from '../packages/vtsuite-testing-ui/src/running.js';
 import type { Json, Run } from '../packages/vtsuite-testing-ui/src/model.js';
 import { failedStepIdsOf } from '../packages/vtsuite-testing-ui/src/run-meta.js';
@@ -219,7 +220,7 @@ test('a live countdown stays next to the name and only new metadata is shown bel
   assert.match(visibleText(body), /触发 1 步骤起止 .*进行中/);
   assert.doesNotMatch(body, /等待延时|本机发令|判读起止|暂无执行明细/);
   assert.doesNotMatch(visibleText(head + body), /—/);
-  assert.equal(html.match(/role="separator"/g)?.length, 4);
+  assert.equal(html.match(/role="separator"/g)?.length, 3);
 });
 
 test('an unstarted step has empty timings and received identities use the catalog display code', () => {
@@ -235,4 +236,26 @@ test('elapsed delay and total step duration are different measurements', () => {
   const html = timeline({ stepId: 's', status: 'PASS', kind: 'COMMAND', delayWaitMs: 3002,
     startedAtUtc: '2026-12-13T10:54:00.000Z', finishedAtUtc: '2026-12-13T10:54:03.100Z' });
   assert.match(visibleText(html), /3\.1 s.*延时实测 3\.002 s/);
+});
+
+test('the monitor exposes three internal dividers and keeps the status edge fixed', () => {
+  const html = render('RUNNING', 'WAITING');
+  assert.match(html, /调整步骤与耗时列宽/);
+  assert.match(html, /调整耗时与相对开始列宽/);
+  assert.match(html, /调整相对开始与状态列宽/);
+  const initial = [555, 94, 108, 142];
+  const moved = resizeRunColumns(initial, 0, -80);
+  assert.deepEqual(moved, [475, 174, 108, 142]);
+  assert.deepEqual(resizeRunColumns(moved, 0, 80), initial);
+  assert.deepEqual(resizeRunColumns(initial, 1, -16), [555, 78, 124, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 2, 12), [555, 94, 120, 130]);
+});
+
+test('a drag stops at the adjacent minimum without borrowing from another column', () => {
+  const initial = [555, 94, 108, 142];
+  assert.deepEqual(resizeRunColumns(initial, 0, -500), [210, 439, 108, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 0, 200), [579, 70, 108, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 1, 200), [555, 114, 88, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 2, 200), [555, 94, 128, 122]);
+  assert.deepEqual(resizeRunColumns([210, 82.25, 100.5, 134.25], 1, 24), [210, 94.75, 88, 134.25]);
 });

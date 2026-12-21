@@ -11,7 +11,7 @@
   gap: var(--run-gap); align-items: center; padding: 0 var(--step-inset);
 }
 .vt-run-columns, .vt-run-row {
-  flex: none; min-width: calc(var(--run-content, 504px) + 3 * var(--run-gap) + 2 * var(--step-inset));
+  flex: none; min-width: calc(504px + 3 * var(--run-gap) + 2 * var(--step-inset));
   border-bottom: 1px solid var(--vt-test-line);
 }
 .vt-run-columns {
