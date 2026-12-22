@@ -11,6 +11,7 @@ import {
   type Abnormal, type Atom, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
 import { formatDuration } from './duration.js';
+import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { useRunClock, seconds, relativeSeconds } from './run-clock.js';
 import type { LaunchMode } from './review.js';
 import {
@@ -123,7 +124,8 @@ export function Running({
     !!displayed && displayed === initialRun && isLive(displayed.status);
   const waiting = evidenceRows(focused?.diagnostics).find(row => row.reason === 'WAITING_DELAY');
   const deadline = typeof waiting?.deadlineElapsedMs === 'number' ? waiting.deadlineElapsedMs : undefined;
-  const clock = useRunClock(displayed, section === 'live' && !syncing && !!displayed && isLive(displayed.status), deadline);
+  const visible = usePanelVisible();
+  const clock = useRunClock(displayed, visible && section === 'live' && !syncing && !!displayed && isLive(displayed.status), deadline);
   const controlEpoch = useRef(0);
   const refreshRun = useRef<() => void>();
   const confirmationKey = section === 'live' && active?.status === 'WAITING_CONFIRMATION' ? active.confirmation?.bindingMessage : undefined;
@@ -153,6 +155,7 @@ export function Running({
     if (!monitorTarget) setSelected(initialRun.runId);
   }, [initialRun?.runId]);
   useEffect(() => {
+    if (!visible) return;
     let disposed = false;
     let polling = false;
     const poll = async () => {
@@ -191,14 +194,14 @@ export function Running({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [call, refreshTick]);
+  }, [call, refreshTick, visible]);
   useEffect(() => {
-    if (syncing || section !== 'live' || displayed?.status !== 'RUNNING' || displayed.elapsedMs == null) return;
+    if (!visible || syncing || section !== 'live' || displayed?.status !== 'RUNNING' || displayed.elapsedMs == null) return;
     const remaining = deadline != null ? deadline - displayed.elapsedMs : displayed.postMonitorRemainingMs;
     if (remaining == null || remaining > 800) return;
     const timer = setTimeout(() => refreshRun.current?.(), Math.max(25, remaining));
     return () => clearTimeout(timer);
-  }, [syncing, section, displayed, deadline]);
+  }, [visible, syncing, section, displayed, deadline]);
   const act = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setError(''); setNotice(''); errorSource.current = '';

@@ -72,7 +72,7 @@ export interface TcState {
   reedit?: { hash: string; name: string };
 
   pending: PendingItem[]; currentPending: string; catalogRevision: number;
-  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'scenes' | 'catalog'; protocolTab: 'generate' | 'edit'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
+  modelId: string; mode: 'protocol' | 'bin'; page: 'edit' | 'generate' | 'split' | 'scenes' | 'catalog'; protocolTab: 'generate' | 'edit'; packetSection?: 'header' | 'checksum' | 'fill'; binTab: 'info' | 'decode'; selectedCommandIds: string[];
   protocol?: TcResult; protocolDraft?: ProtocolDraft; commands: Record<string, any>[]; commandTotal: number; commandOffset?: number; commandQuery: string; collapsedCategories: string[]; revealCategory?: string;
   commandId: string; definition?: Record<string, any>; fields: FieldRow[]; fieldIdsByCommand: Record<string, string[]>; originalFields: Record<number, Record<string, any>>; fieldCount: number; fieldMatchedCount: number; nextFieldOffset?: number; fieldQuery: string;
   values: Record<string, any>; valuesByCommand: Record<string, Record<string, any>>; valueBindingsByCommand: Record<string, Record<string, Record<string, string>>>; valuesRevision: number; edits: Record<number, Record<string, any>>; removed: number[]; added: Record<string, any>[]; addedFieldIds: string[]; commandPatch: Record<string, any>; dirty: boolean;
@@ -214,6 +214,7 @@ export class TelecommandController {
     const receivedNotice = Object.prototype.hasOwnProperty.call(patch, 'notice') && typeof patch.notice === 'string' && !!patch.notice;
     const nextPatch = pageChanged || modeChanged ? { ...patch, notice: '' } : patch;
     const next = { ...prior, ...nextPatch }, oldTimer = this.noticeTimers.get(modelId);
+    if (next.commandId !== prior.commandId || next.protocol?.resourceId !== prior.protocol?.resourceId) next.packetSection = undefined;
     if (next.commandId !== prior.commandId || next.protocol?.resourceId !== prior.protocol?.resourceId || next.protocol?.version !== prior.protocol?.version) {
       next.reedit = undefined;
       next.specialSnapshot = undefined;
@@ -786,8 +787,10 @@ export class TelecommandController {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol) return;
     if (reset && state.commandId === commandId && state.definition) {
       if (navigate === 'generate') {
-        this.patch({ page: navigate, protocolTab: navigate, fieldQuery: '' });
-        if (state.fieldQuery) await this.searchFields();
+        const go = () => this.patch({ page: navigate, protocolTab: navigate }, id);
+        if (state.page === 'edit' && state.dirty && this.library.navigateFrom)
+          this.library.navigateFrom('vtsuite-telecommand', go);
+        else go();
       } else if (navigate) this.patch({ page: navigate, protocolTab: navigate });
       return;
     }
@@ -1222,6 +1225,7 @@ export class TelecommandController {
     if (saved && next) await this.afterUnsaved(next); return saved;
   }
   async afterUnsaved(next: Record<string, any>) {
+    if (next.type === 'navigate') { next.go(); return; }
     let state = this.getSnapshot();
     const changesFile = next.type === 'open' || next.type === 'close';
     if (changesFile && state.protocolDraft) { await this.discardDefinitionChanges(true); state = this.getSnapshot(); }

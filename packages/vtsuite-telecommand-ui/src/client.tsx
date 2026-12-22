@@ -1,3 +1,4 @@
+import { retainedPanel, ProtocolLeavePrompt, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { commandDragProps } from '../../vtsuite-library-ui/src/command-drag.js';
@@ -128,6 +129,7 @@ function mount(root: Context) {
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
+    const visible = usePanelVisible();
     const sendRoutes = useSendRoutes(controller, state);
     useEffect(() => {
       if (!state.modelId) return;
@@ -155,7 +157,12 @@ function mount(root: Context) {
     useEffect(() => { void controller.refreshStatus(); }, []);
     useEffect(() => () => controller.dismissNotice(state.modelId), [controller, state.modelId]);
     const active = controller.runtime.status === 'OK';
-    return <ProtocolRoutes.Provider value={sendRoutes}><div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><WorkbenchHeader kind="telecommand"
+    return <ProtocolRoutes.Provider value={sendRoutes}>
+      <ProtocolLeavePrompt library={library} panel={PANEL} title="遥控协议"
+        dirty={state.page === 'edit' && !!(state.dirty || state.protocolDraft?.dirty)
+          || ['command-new','command-clone','field-editor','protocol-file'].includes(state.modal?.kind ?? '')}
+        busy={!!state.busy || !!state.modal} save={go => void controller.saveProtocol(false, { type:'navigate', go })}/>
+      <div className="vt-workbench vtc-workbench" data-agent-expanded={state.agentExpanded} data-testid="telecommand-workbench"><main className="vtc-main vt-message-anchor" aria-label="遥控工作区"><WorkbenchHeader kind="telecommand"
         model={model ? model.name + (model.code ? ' · ' + model.code : '') : undefined}
         actionsClassName="vtc-page-actions" context={<>
           <span className="vtc-library-indicator" title={state.protocol?.file?.path}
@@ -172,7 +179,11 @@ function mount(root: Context) {
       <div className="vtc-work-tabs" role="tablist" aria-label="遥控工作页面">
         {([['catalog', '发送管理'], ['generate', '指令生成'], ['edit', '协议编辑'], ['split', '文件切包']] as const).map(([page, label]) =>
           <button key={page} role="tab" aria-selected={state.page === page || (page === 'generate' && state.page === 'scenes')} disabled={!!state.modal}
-            onClick={() => controller.patch(page === 'edit' || page === 'generate' ? { page, mode: 'protocol', protocolTab: page } : { page, mode: 'bin' })}>
+            onClick={() => {
+              if (page === state.page) return;
+              library.navigateFrom(PANEL, () => controller.patch(page === 'edit' || page === 'generate'
+                ? { page, mode: 'protocol', protocolTab: page } : { page, mode: 'bin' }, state.modelId));
+            }}>
             {label}{page === 'edit' && state.dirty ? ' *' : page === 'catalog' && state.pending.length ? ' (' + state.pending.length + ')' : ''}
           </button>)}
       </div>
@@ -206,7 +217,7 @@ function mount(root: Context) {
         <div className="vtc-cut-workspace" hidden={state.page !== 'split'}><ZlqSplitPage controller={controller} state={state}/></div>
         {(state.page === 'edit' || state.page === 'generate') && <CommandView controller={controller} state={state}/>}
       </React.Fragment>}</div>
-      {state.page === 'catalog' && <EventLog modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>}
+      {state.page === 'catalog' && <EventLog active={visible} modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>}
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>
     {state.modal?.kind === 'inspection' ? <InspectionDialog controller={controller} state={state}/> : <Modals controller={controller} library={library} pickDirectory={pickDirectory}/>}
       {model && catalog && <VtcCatalog key={state.modelId} controller={controller} model={state.modelId}
@@ -227,6 +238,7 @@ function mount(root: Context) {
   }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -90, label: '遥控' }, ({ size }) => <FeatureMark kind="telecommand" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, (props: PropsRuntime<'vtsuite.explorer'> & { active: boolean }) => <Explorer controller={controller} library={library} active={props.active}/>));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
+  const MainWorkspace = retainedPanel(ctx, library, PANEL, Workspace);
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tc-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, MainWorkspace)));
   ctx.slots.inject('vtsuite.tc-agent', () => ctx.slots.register({ name: 'vtsuite.tc-agent' }, Agent));
 }

@@ -145,3 +145,25 @@ test('blocked web popups leave ownership and all business state in the main page
   assert.match(ctl.getSnapshot().error, /拦截/);
   ctl.dispose();
 });
+
+test('temporary navigation waits for an editor choice and is independent from ownership checks', () => {
+  const ctl = controller(async () => base);
+  const tc = 'vtsuite-telecommand';
+  let pending: (() => void) | undefined;
+  let visits = 0;
+  const go = () => { ++visits; };
+  const stop = ctl.beforePanelLeave(tc, action => { pending = action; });
+  ctl.navigateFrom(tc, go);
+  assert.equal(visits, 0);
+  pending = undefined; // Cancel.
+  ctl.navigateFrom(tm, go);
+  assert.equal(visits, 1);
+  ctl.navigateFrom(tc, go);
+  assert.equal(visits, 1);
+  (pending as (() => void) | undefined)?.();
+  assert.equal(visits, 2);
+  stop();
+  ctl.navigateFrom(tc, go);
+  assert.equal(visits, 3);
+  ctl.dispose();
+});

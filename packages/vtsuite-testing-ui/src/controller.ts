@@ -107,8 +107,8 @@ export class TestingController {
   private emit() { for (const listener of this.listeners) listener(); }
   patch(change: Partial<TestingState>, modelId = this.snapshot.modelId) {
     const state = { ...(this.models.get(modelId) ?? initial(modelId)), ...change };
-    // An explicit navigation into authoring opens a new editor session. Returning
-    // to the panel alone keeps the draft and its selected step in preview.
+    // Temporary panel switches retain the editor and its selected step.
+    // An explicit open starts a new editor session.
     if (!state.draft || state.phase !== 'author') state.authorEntry = undefined;
     else if (change.phase === 'author' && !('authorEntry' in change)) state.authorEntry = ++this.authorEntry;
     // Undo is scoped to the unchanged draft and must never roll back a later edit or save.

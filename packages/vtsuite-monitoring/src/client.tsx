@@ -1,3 +1,4 @@
+import { retainedPanel } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
@@ -553,7 +554,8 @@ function mount(ctx: Context) {
 
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -88, label: '判读' }, ({ size }) => <FeatureMark kind="monitoring" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL }, ownedPanel(library, PANEL, Workspace)));
+  const MainWorkspace = retainedPanel(ctx, library, PANEL, Workspace);
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL }, ownedPanel(library, PANEL, MainWorkspace)));
 }
 
 function Composer({ controller: c, state: s }: { controller: MonitorController; state: MonitorState }) {

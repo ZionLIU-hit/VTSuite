@@ -187,3 +187,27 @@ test('missing protocol reports once, without falling back to a different registe
   assert.equal(ctl.getSnapshot().protocol, undefined);
   assert.match(ctl.getSnapshot().error, /恢复遥控协议库失败/);
 });
+
+test('switching away and returning to a dirty protocol keeps its command, inputs and packet section', async t => {
+  const { client, A, shared } = await fixture(t);
+  const ctl = client();
+  await ctl.setProtocolPanel('A');
+  await ctl.openProtocol(A);
+  await ctl.selectCommand('TEST0', true, 'edit');
+  ctl.patch({ dirty: true, commandPatch: { name:'草稿', description:'input' }, packetSection:'checksum',
+    commandQuery:'TEST', fieldQuery:'filter' });
+  const previous = ctl.getSnapshot(), pages = shared.pages;
+  await ctl.setProtocolPanel('');
+  await ctl.setProtocolPanel('A');
+  const current = ctl.getSnapshot();
+  assert.equal(current.page, 'edit');
+  assert.equal(current.commandId, 'TEST0');
+  assert.equal(current.packetSection, 'checksum');
+  assert.equal(current.commandQuery, 'TEST');
+  assert.equal(current.fieldQuery, 'filter');
+  assert.deepEqual(current.commandPatch, previous.commandPatch);
+  assert.equal(shared.pages, pages);
+  await ctl.selectCommand('TEST1', true, 'edit');
+  assert.equal(ctl.getSnapshot().modal?.kind, 'unsaved');
+  assert.equal(ctl.getSnapshot().commandId, 'TEST0');
+});

@@ -1,3 +1,4 @@
+import { retainedPanel, ProtocolLeavePrompt, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { TableOwner, SizingTable, useColumnSizing } from './column-sizing.js';
@@ -142,13 +143,14 @@ function mount(root: Context) {
     }, 400);
     if (controller.isPanelOwner()) void controller.refresh();
     const before = (e: BeforeUnloadEvent) => { if (controller.isPanelOwner() && controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
-    const keys = (e: KeyboardEvent) => { if (controller.isPanelOwner() && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void controller.save(); } };
+    const keys = (e: KeyboardEvent) => { if (!controller.getSnapshot().editor && controller.isPanelOwner() && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void controller.save(); } };
     window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys);
     return () => { stopGuard(); stopTransfer(); stopRecovery(); clearInterval(timer); style.remove(); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); controller.dispose(); };
   });
   function Agent(props: PropsRuntime<'vtsuite.tm-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tm-agent'> & PropsRenderFactories) {
     const state = useTm(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
+    const visible = usePanelVisible();
     const picking = state.selectionRequest;
     useEffect(() => {
       if (!picking) return;
@@ -160,19 +162,31 @@ function mount(root: Context) {
       return () => window.removeEventListener('keydown', escape);
     }, [!!picking]);
     useEffect(() => {
-      if (!state.editor || state.modal) return;
+      if (!visible || !state.editor || state.modal) return;
       const key = (event: KeyboardEvent) => {
         if (event.key === 'Escape') { event.preventDefault(); controller.closeEditor(); }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
           if (state.editor?.importDraft) void controller.confirmImport();
+          else if (state.editor?.isNew) controller.patch({ modal: { kind: 'save-as' } });
           else void controller.save();
         }
       };
       window.addEventListener('keydown', key);
       return () => window.removeEventListener('keydown', key);
-    }, [state.editor, state.modal]);
-    return <TableOwner.Provider value={{controller,state}}><div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"
+    }, [state.editor, state.modal, visible]);
+    return <TableOwner.Provider value={{controller,state}}>
+      <ProtocolLeavePrompt library={library} panel={PANEL} title="遥测协议"
+        dirty={!!(state.editor?.dirty || state.dirty || state.editor && state.modal && ['field','metadata'].includes(state.modal.kind))}
+        busy={!!state.busy || !!state.modal}
+        save={async go => {
+          if (state.editor?.isNew) { controller.patch({ modal: { kind:'save-as', afterSave:go } }); return; }
+          if (state.editor?.importDraft) await controller.confirmImport();
+          else await controller.save();
+          const current = controller.getSnapshot();
+          if (current.modelId === state.modelId && !current.dirty && !current.editor?.dirty && !current.error && !current.modal) go();
+        }}/>
+      <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"
       data-testid="telemetry-live-workspace" data-history-replay={state.historyReplay ? 'true' : 'false'}
       style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><WorkbenchHeader kind="telemetry" model={model?.name} actionsClassName="vtm-menubar"
         context={<span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span>}><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
@@ -197,7 +211,7 @@ function mount(root: Context) {
         onRemove={keys => controller.removeSelection(keys)} onClear={() => controller.removeSelection()}
         onCancel={() => controller.cancelSelection()} onComplete={() => controller.finishSelection()}/>}
       <TelemetryDock controller={controller} state={state} renderPage={(pageState,closeView) => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={closeView}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
-      <EventLog modelId={state.modelId} modelCode={model?.code}/>
+      <EventLog active={visible} modelId={state.modelId} modelCode={model?.code}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span>{state.status?.pendingApply && <span className="vtm-pending-badge" title="下次启动接收时生效">协议待应用</span>}<span>{state.status ? `接收 ${state.status.receivedDatagrams ?? 0} · 解码 ${state.status.decodedPackets ?? 0} · 拒绝 ${state.status.rejectedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
     </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className={'vtm-modal vtm-editor-dialog' + (state.editor.importDraft ? ' vtm-import-dialog' : '')} style={state.editor.importDraft ? { height: 'min(90vh, ' + Math.max(478, Math.min(780, 256 + 30 * state.editor.definitions.length)) + 'px)' } : undefined} role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.packetImport ? '导入分包 XLSX' : state.editor.importDraft ? '导入遥测协议' : '编辑遥测协议' + (state.editor.protocol?.file?.name ? ' · ' + state.editor.protocol.file.name : '')}</strong><button aria-label="关闭协议编辑器" onClick={() => controller.closeEditor()}>×</button></header>{state.error && <div role="alert" className="vtm-error">{state.error}</div>}<Editor key={String(state.editor.importDraft?.draftId ?? '') + '/' + String(state.editor.importDraft?.protocolSetSourceId ?? '')} controller={controller} state={{ ...state, ...state.editor }}/><footer>{state.editor.importDraft ? <>
         <span className="vtm-import-source" title={state.editor.importDraft.sourceNames?.join('、') ?? state.editor.sourceName}>
@@ -311,7 +325,8 @@ function mount(root: Context) {
     <ProtocolImportButton fromLibrary/>));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, ({ size }) => <FeatureMark kind="telemetry" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, () => <Explorer controller={controller}/>));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
+  const MainWorkspace = retainedPanel(ctx, library, PANEL, Workspace);
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, MainWorkspace)));
   ctx.slots.inject('vtsuite.tm-agent', () => ctx.slots.register({ name: 'vtsuite.tm-agent' }, Agent));
 }
 function usePacketGroups(state: TmState) {
@@ -1445,7 +1460,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const saveTo = { sourceId, relativePath: group === 'record' ? [recordDir, 'recording.sqlite'].filter(Boolean).join('/')
     : relativePath };
   const remember = async () => { if(group) await controller.rememberSaveLocation(group,saveTo.sourceId,saveTo.relativePath,state.modelId); };
-  const saveProtocol = async () => { await controller.save(saveTo, overwrite); if (!controller.getSnapshot().editor?.dirty && !controller.getSnapshot().error) await remember(); };
+  const saveProtocol = async () => { await controller.save(saveTo, overwrite); if (!controller.getSnapshot().editor?.dirty && !controller.getSnapshot().error) { await remember(); modal.afterSave?.(); } };
   const copyProtocol = () => controller.run('复制遥测协议文件', async () => {
     const result = await controller.library.call('telemetry_resource_copy', {
       modelId: state.modelId, resourceId: state.protocol?.resourceId, destinationId: sourceId, filename: relativePath,
@@ -1505,7 +1520,7 @@ function ModalForm({ controller, state, modal }: { controller: TelemetryControll
   const packetSources = modal.protocol?.sources ?? activeSet?.sources ?? state.metadata?.sources ?? [];
   const ordinaryProtocols = state.resources.filter((resource: Definition) => resource.telemetryKind === 'protocol');
   const choosingImport = modal.kind === 'open' && modal.importResource;
-  return <div className="vtm-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><section className={'vtm-modal ' + (['field', 'metadata', 'paste', 'replace-set-source', 'page-refs'].includes(modal.kind) ? 'wide' : choosingImport ? 'vtm-import-picker' : modal.kind === 'open' ? 'vtm-compact-dialog' : '') + (modal.kind === 'field' ? ' vtm-field-dialog' : '')} role="dialog" aria-modal="true" aria-label={title[modal.kind] ?? modal.kind}><header><strong>{title[modal.kind] ?? modal.kind}</strong><button aria-label="关闭对话框" onClick={close}>×</button></header><div className="vtm-modal-body">{state.error && <div role="alert" className="vtm-error">{state.error}</div>}
+  return <div className="vtm-modal-backdrop" data-draft={['field','metadata','save-as'].includes(modal.kind) || undefined} onMouseDown={e => { if (e.target === e.currentTarget) close(); }}><section className={'vtm-modal ' + (['field', 'metadata', 'paste', 'replace-set-source', 'page-refs'].includes(modal.kind) ? 'wide' : choosingImport ? 'vtm-import-picker' : modal.kind === 'open' ? 'vtm-compact-dialog' : '') + (modal.kind === 'field' ? ' vtm-field-dialog' : '')} role="dialog" aria-modal="true" aria-label={title[modal.kind] ?? modal.kind}><header><strong>{title[modal.kind] ?? modal.kind}</strong><button aria-label="关闭对话框" onClick={close}>×</button></header><div className="vtm-modal-body">{state.error && <div role="alert" className="vtm-error">{state.error}</div>}
     {modal.kind === 'add-set-source' && <>
       <p>目标协议集　<strong>{modal.name || modal.resourceId}</strong></p>
       <label>遥测协议<select value={path} onChange={event => { setPath(event.target.value); setSourceFileToken(''); setSelectedSourceName(''); }}>

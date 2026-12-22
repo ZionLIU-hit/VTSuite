@@ -21,29 +21,20 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const [metaHeight, setMetaHeight] = useState<number | undefined>(() => controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`));
   const meta = useRef<HTMLElement>(null);
   const [confirmGenerator, setConfirmGenerator] = useState('');
-  const [section, setSection] = useState<'header' | 'checksum' | 'fill'>('header');
+  const section = state.packetSection ?? 'header';
+  const setSection = (packetSection: 'header' | 'checksum' | 'fill') => controller.patch({ packetSection });
   const [copySource, setCopySource] = useState('');
   const [metaOpen, setMetaOpen] = useState(true);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [rowMenu, setRowMenu] = useState<{ index: number; x: number; y: number } | null>(null);
-  const table = useRef<HTMLDivElement>(null), drag = useRef<{ y: number; height: number } | null>(null), resetStaleFieldQuery = useRef(false), staleFieldQuery = useRef('');
+  const table = useRef<HTMLDivElement>(null), drag = useRef<{ y: number; height: number } | null>(null);
   useEffect(() => { const style = document.createElement('style'); style.dataset.vtsuiteProfessionalEditor = 'true'; style.textContent = editorCss; document.head.append(style); return () => style.remove(); }, []);
   useEffect(() => {
-    setSection('header'); setCopySource(''); setConfirmGenerator(''); setRowMenu(null); setMetaOpen(true);
+    setCopySource(''); setConfirmGenerator(''); setRowMenu(null); setMetaOpen(true);
     setMetaHeight(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`));
   }, [state.modelId, state.commandId]);
   useEffect(() => {
-    if (resetStaleFieldQuery.current) return;
-    resetStaleFieldQuery.current = true;
-    const query = controller.getSnapshot().fieldQuery;
-    if (!query) return;
-    staleFieldQuery.current = query;
-    controller.patch({ fieldQuery: '' });
-    void controller.searchFields();
-  }, [controller]);
-  useEffect(() => {
-    if (!state.fieldQuery) { staleFieldQuery.current = ''; return; }
-    if (state.fieldQuery === staleFieldQuery.current) return;
+    if (!state.fieldQuery) return;
     const timer = setTimeout(() => void controller.searchFields(), 220);
     return () => clearTimeout(timer);
   }, [state.fieldQuery, state.commandId]);

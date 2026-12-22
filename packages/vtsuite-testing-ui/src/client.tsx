@@ -1,3 +1,4 @@
+import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
@@ -190,8 +191,7 @@ function mount(ctx: Context) {
       const visible = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
       if (visible === wasVisible) return;
       wasVisible = visible;
-      if (!visible) c.leaveAuthoring();
-      else if (!c.getSnapshot().authorEntry && library.isPanelOwner(PANEL)) {
+      if (visible && !c.getSnapshot().authorEntry && library.isPanelOwner(PANEL)) {
         setListHidden(false);
         if (library.getSnapshot().sidebarCollapsed) expandList();
       }
@@ -375,6 +375,7 @@ function mount(ctx: Context) {
   }
 
   function Workspace(props: PanelProps) {
+    const visible = usePanelVisible();
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const [agentOpen, setAgentOpen] = useState(false);
@@ -586,7 +587,7 @@ function mount(ctx: Context) {
             onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onExportDelivery={exportDelivery}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
-        {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
+        {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
       {agentOpen && <NativeAgentPane attachContext={attachContext} controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
         Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-agent', {})}
@@ -674,6 +675,7 @@ function mount(ctx: Context) {
     />;
   }
   function MonitorWorkspace(props: MonitorPanelProps) {
+    const visible = usePanelVisible();
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
@@ -719,7 +721,7 @@ function mount(ctx: Context) {
               links.history?.fromEvent({ ...event, modelId });
               ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
             } : undefined}/>}
-        {modelId && <EventLog modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
+        {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
       {report.runs && <ReportPreview key={report.serial} definitions={definitions} runs={report.runs} locations={report.locations}
         renderPlot={reports.renderPlot} onExport={reports.save} onClose={reports.close}
@@ -751,8 +753,10 @@ function mount(ctx: Context) {
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, ({ size }) => <FeatureMark kind="running" size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: MONITOR_PANEL }, RunExplorerPane));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, Workspace)));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MONITOR_PANEL, children: { 'vtsuite.testing-run-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, MONITOR_PANEL, MonitorWorkspace)));
+  const RunWorkspace = retainedPanel(ctx, library, MONITOR_PANEL, MonitorWorkspace);
+  const MainWorkspace = retainedPanel(ctx, library, PANEL, Workspace);
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.testing-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, MainWorkspace)));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MONITOR_PANEL, children: { 'vtsuite.testing-run-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, MONITOR_PANEL, RunWorkspace)));
   ctx.slots.inject('vtsuite.testing-agent', () => ctx.slots.register({ name: 'vtsuite.testing-agent' }, Agent));
   ctx.slots.inject('vtsuite.testing-run-agent', () => ctx.slots.register({ name: 'vtsuite.testing-run-agent' }, RunAgent));
 }

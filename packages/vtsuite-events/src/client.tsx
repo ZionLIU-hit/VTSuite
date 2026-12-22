@@ -7,13 +7,15 @@ import { EventExportDialog } from './export-dialog.js';
 import { groupRunSends, useRunBoundaries, type EventGroup, type RunSends } from './run-sends.js';
 import { EventTable } from './event-table.js';
 import { SendPackets } from './send-packets.js';
-export interface EventPanelProps { modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
+export interface EventPanelProps { active?: boolean; modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
 /** Reusable public Event Store view. It owns no telecommand history database. */
 export function EventPanel(props: EventPanelProps) {
   return <ModelEvents key={props.modelId} {...props}/>;
 }
 function ModelEvents(props: EventPanelProps) {
   const { modelId, request, onReviewRequest } = props;
+  const panelActive = useRef(props.active);
+  panelActive.current = props.active;
   const [localCollapsed, setLocalCollapsed] = useState(false), [localHeight, setLocalHeight] = useState(220), [category, setCategory] = useState('business');
   const collapsed = props.collapsed ?? localCollapsed, height = props.height ?? localHeight;
   const setCollapsed = (value: boolean) => props.onCollapsedChange ? props.onCollapsedChange(value) : setLocalCollapsed(value);
@@ -32,6 +34,10 @@ function ModelEvents(props: EventPanelProps) {
     setHasOlder(false); setLoadingOlder(false); retained.current = 1200;
     setEvents([]); setSelected(null); setError(''); setExported('');
     const receive = async (initial: boolean) => {
+      if (panelActive.current === false) {
+        timer = setTimeout(() => void receive(initial), 750);
+        return;
+      }
       try {
         const result = await request(initial ? 'query' : 'subscribe', { modelId, category, limit: 100, ...(initial ? { latest: true } : { after: cursor }) }, stop.signal);
         if (stop.signal.aborted) return;

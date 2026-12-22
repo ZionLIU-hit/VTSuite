@@ -1,3 +1,4 @@
+import { retainedPanel } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
@@ -1667,8 +1668,9 @@ function mount(root: Context) {
     }
     function register() {
     ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:PANEL,order:-87,label:'历史查询'},({ size }) => <FeatureMark kind="history" size={size}/>));
-    ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL,
-      children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}}, ownedPanel(library, PANEL, Workspace)));
+    const MainWorkspace = retainedPanel(ctx, library, PANEL, Workspace);
+  ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:PANEL,
+      children:{'vtsuite.history-agent':{kind:'single',scope:'session'}}}, ownedPanel(library, PANEL, MainWorkspace)));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-pending'},ownerOverlay(PendingSelectionOverlay)));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-replay'},ownerOverlay(ReplayOverlay)));
     ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'vtsuite-history-agent-figures'},ownerOverlay(AgentFigureOverlay)));

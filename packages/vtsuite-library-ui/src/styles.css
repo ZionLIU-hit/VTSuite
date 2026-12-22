@@ -1,4 +1,4 @@
-.vt-sidebar,.vt-workbench{
+.vt-sidebar,.vt-workbench,.vt-protocol-leave{
   --vt-text:var(--dsw-alias-label-primary);
   --vt-muted:var(--dsw-alias-label-tertiary);
   --vt-bg:var(--dsw-alias-bg-base);
@@ -1368,3 +1368,20 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 .vt-envelope-scope legend { padding:0 8px 0 0; }
 .vt-envelope-scope .vt-checkbox { margin:0; min-width:0; overflow-wrap:anywhere; }
 .vt-envelope-scope small { color:var(--dsw-alias-label-secondary); }
+
+.vt-dialog.vt-protocol-leave{padding:0;width:min(460px,92vw);color:var(--dsw-alias-label-primary);box-sizing:border-box}
+.vt-protocol-leave::backdrop{background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.32))}
+.vt-protocol-leave p{margin:0;padding:16px 22px;font:14px/1.7 "Microsoft YaHei UI",sans-serif}
+.vt-protocol-leave footer{display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 22px 18px}
+.vt-protocol-leave footer button{white-space:nowrap;min-height:32px}
+
+/* Leave the workbench rail usable while a form is being edited. Blocking
+   confirmations, send reviews and destructive actions still cover it. */
+body:has(.vt-sidebar > .vt-rail) :is(
+  .vtm-modal-backdrop.vtm-editor-backdrop,
+  .vtm-modal-backdrop[data-draft],
+  .vtc-modal-mask[data-draft],
+  .vt-modal-backdrop:has(> .vt-communication-dialog)
+) { left:56px; }
+.vt-dialog.vt-protocol-leave button { font-weight:500; }
+.vt-dialog.vt-protocol-leave footer .vt-primary { background:var(--vt-accent); color:var(--vt-accent-text); }

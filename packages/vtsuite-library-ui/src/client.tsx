@@ -1,3 +1,4 @@
+import { retainedPanel } from './retained-panel.js';
 import { notifyCommandChange } from './command-notifications.js';
 import { useSearchHighlight, ClearSearch } from './search-highlight.js';
 import { createWindowBridge } from './window-bridge-client.js';
@@ -104,6 +105,15 @@ export class LibraryController {
   showOwnedPanel: (id: string) => void = () => {};
   isPanelOwner(panelId: string) { return this.windows.owner(panelId); }
   detachedWindow(panelId: string) { return this.windows.find(panelId); }
+  private readonly panelLeaves = new Map<string, (go: () => void) => void>();
+  beforePanelLeave(id: string, ask: (go: () => void) => void) {
+    this.panelLeaves.set(id, ask);
+    return () => { if (this.panelLeaves.get(id) === ask) this.panelLeaves.delete(id); };
+  }
+  navigateFrom(id: string | null, go: () => void) {
+    const ask = id && this.panelLeaves.get(id);
+    if (ask) ask(go); else go();
+  }
   registerPanelGuard(panelId: string, check: () => string | undefined) { return this.windows.register(panelId, check); }
   beforePanelTransfer(panelId: string, save: () => Promise<void>) { return this.windows.before(panelId, save); }
   windowContext() { return { ...this.windows.context(), modelRevision: this.modelRevision }; }
@@ -857,12 +867,13 @@ function mountUi(root: Context) {
   }
 
   function DshRoute() { useEffect(() => ctx.layout.selectPanel(null), []); return null; }
+  const MainWorkspace = retainedPanel(ctx, controller, PANEL, Workspace);
   ctx.slots.inject('main', function* () {
     yield ctx.slots.register({ name: 'main', key: PANEL, children: {
       'vtsuite.model-file-create': { kind: 'list', scope: 'root' },
       'vtsuite.model-file-import': { kind: 'list', scope: 'root' },
       'vtsuite.agent': { kind: 'single', scope: 'session' },
-    } }, Workspace);
+    } }, MainWorkspace);
     yield ctx.slots.register({ name: 'main', key: 'vtsuite-dsh' }, DshRoute);
   });
   ctx.slots.inject('vtsuite.agent', () => ctx.slots.register({ name: 'vtsuite.agent' }, EmbeddedAgent));

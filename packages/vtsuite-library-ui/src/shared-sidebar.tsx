@@ -303,7 +303,13 @@ export function registerSharedSidebar(ctx: SidebarContext, library: LibraryContr
     },
     inject: (): Actions => ({
       library, modelPanel,
-      selectPanel: id => ctx.layout.selectPanel(id),
+      selectPanel: id => {
+        const from = ctx.layout.panelInfo.getSnapshot().activePanelId;
+        if (id === from) return;
+        library.navigateFrom(from, () => {
+          if (ctx.layout.panelInfo.getSnapshot().activePanelId === from) ctx.layout.selectPanel(id);
+        });
+      },
       toggleSidebar: () => ctx.layout.toggleSidebar(),
       startSession: () => ctx.uiWorkspace.startSession(),
       subscribePanels: listener => ctx.slots.subscribe('sidebar.panellist', listener),

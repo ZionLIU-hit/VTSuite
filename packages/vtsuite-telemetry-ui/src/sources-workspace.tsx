@@ -1,4 +1,5 @@
 import { SizingTable } from './column-sizing.js';
+import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Definition, TmState, TelemetryController } from './controller.js';
@@ -21,6 +22,7 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
   const [expandedRows, setExpandedRows] = useState<string[]>([]);
   const [busy, setBusy] = useState('');
   const status = state.status;
+  const visible = usePanelVisible();
   const activeProtocol = state.protocol?.setMetadata ?? state.protocol?.protocol ?? state.metadata;
   const activeResourceId = String(status?.activeResourceId ?? state.protocol?.resourceId ?? '');
   const activeIsSet = activeProtocol?.documentType === 'vtm.protocol-set';
@@ -128,7 +130,7 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
     } finally { setBusy(''); }
   };
   useEffect(() => {
-    if (!capture?.captureId) return;
+    if (!visible || !capture?.captureId) return;
     let cancelled = false;
     const timer = window.setInterval(async () => {
       try {
@@ -143,7 +145,7 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
       }
     }, 700);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [capture?.captureId, state.modelId]);
+  }, [visible, capture?.captureId, state.modelId]);
 
   const totalRunning = (state.status?.receivers ?? []).filter((receiver: Definition) => receiver.running).length;
   return <section className="vtm-sources">
@@ -288,7 +290,7 @@ function ReceiveConfigurationDialog({ controller, state, items, sets, interfaces
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   };
-  return <div className="vtm-modal-backdrop"
+  return <div className="vtm-modal-backdrop" data-draft
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}
     onKeyDown={event => {
       if (event.key !== 'Escape' || busy) return;
