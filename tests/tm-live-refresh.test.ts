@@ -126,3 +126,29 @@ test('old-model current values cannot populate the selected model after a contex
   assert.deepEqual(controller.getSnapshot().values, {}, 'the previous model was cleared on switch');
   controller.dispose();
 });
+
+test('hidden table polling keeps reception status current and refreshes values on return', async () => {
+  const calls: string[] = [];
+  let sequence = '7';
+  const controller = activeController(new MutableLibrary(), async (_operation, args) => {
+    calls.push(String(args.method));
+    if (args.method === 'tm.telemetry.values')
+      return { status: 'OK', items: (args.references as ReturnType<typeof identity>[]).map(r => item(r, sequence)) };
+    if (args.method === 'tm.runtime.status')
+      return { status: 'OK', state: 'RECEIVING', receivedDatagrams: 4000 };
+    return { status:'OK', items:[] };
+  }, false);
+  try {
+    const ref = identity(field('A'));
+    controller.visible([ref], 'left', {}, 'model-a');
+    await controller.refreshVisibleValues();
+    calls.length = 0;
+    sequence = '8';
+    await controller.poll(true, false);
+    assert.equal(controller.getSnapshot().status?.receivedDatagrams, 4000);
+    assert.ok(!calls.includes('tm.telemetry.values'));
+    assert.equal(controller.getSnapshot().values[refKey(ref)].updateSequence, '7');
+    await controller.refreshVisibleValues();
+    assert.equal(controller.getSnapshot().values[refKey(ref)].updateSequence, '8');
+  } finally { controller.dispose(); }
+});

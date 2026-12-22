@@ -118,13 +118,15 @@ export function Running({
   const readPlan = useMemo(() => section === 'live' && displayed?.runId
     ? planReader(call, displayed.runId) : undefined, [call, section, displayed?.runId]);
   const focused = displayed?.steps?.find(step => step.stepId === displayed.stepId) ?? displayed?.steps?.[displayed?.currentStepIndex ?? 0] ?? displayed?.steps?.[0];
-  // The launch result can be minutes old when this panel is reopened.
-  // Establish the display origin only from a fresh runtime snapshot.
+  const visible = usePanelVisible();
+  // A retained detail belongs to the previous visit. Its elapsedMs can be
+  // seconds behind even when runId and status have not changed. Only start
+  // a new display clock after a fresh snapshot from this visit.
+  const [waitingForDetail, setWaitingForDetail] = useState(false);
   const syncing = typeof window !== 'undefined' && section === 'live' &&
-    !!displayed && displayed === initialRun && isLive(displayed.status);
+    !!displayed && (displayed === initialRun || waitingForDetail) && isLive(displayed.status);
   const waiting = evidenceRows(focused?.diagnostics).find(row => row.reason === 'WAITING_DELAY');
   const deadline = typeof waiting?.deadlineElapsedMs === 'number' ? waiting.deadlineElapsedMs : undefined;
-  const visible = usePanelVisible();
   const clock = useRunClock(displayed, visible && section === 'live' && !syncing && !!displayed && isLive(displayed.status), deadline);
   const controlEpoch = useRef(0);
   const refreshRun = useRef<() => void>();
@@ -155,7 +157,10 @@ export function Running({
     if (!monitorTarget) setSelected(initialRun.runId);
   }, [initialRun?.runId]);
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      setWaitingForDetail(true);
+      return;
+    }
     let disposed = false;
     let polling = false;
     const poll = async () => {
@@ -176,6 +181,7 @@ export function Running({
           const detail = await call<{ run: Run }>('test.run.snapshot', { runId: selectedRun.runId });
           if (disposed || epoch !== controlEpoch.current || clock.hold.current || selectedRef.current !== requestedRunId) return;
           setDetails(detail.run);
+          setWaitingForDetail(false);
         }
         setRuns(items => [...fetched, ...items.filter(item => !fetched.some(current => current.runId === item.runId) && terminalResponses.has(item.status))]);
         onSyncRuntime?.(fetched, nextQueue);

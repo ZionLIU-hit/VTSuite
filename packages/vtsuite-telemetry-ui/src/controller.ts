@@ -457,14 +457,16 @@ export class TelemetryController {
     return flight;
   }
 
-  async poll(waitForRuntime = true) {
+  async poll(waitForRuntime = true, refreshTable = true) {
     if (!this.selectedId || !this.isPanelOwner()) return;
     const modelId = this.selectedId;
     const runtime = this.runLane(modelId, 'runtime', waitForRuntime ? 0 : 750, () => this.refreshRuntimeAndPages(modelId));
     void this.runLane(modelId, 'plot-samples', 500, () => this.refreshPlotSamples(modelId));
     void this.runLane(modelId, 'resources', 5000, () => this.refreshResourceState(modelId));
     if (waitForRuntime) await runtime;
-    await this.refreshCurrentValues(modelId);
+    // Status, recording and live plot streams stay active in the background.
+    // A retained table only needs a new batch of display values when visible.
+    if (refreshTable) await this.refreshCurrentValues(modelId);
   }
 
   private async refreshRuntimeAndPages(modelId: string) {

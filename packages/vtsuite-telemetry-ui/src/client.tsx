@@ -139,7 +139,7 @@ function mount(root: Context) {
         hiddenTicks = (hiddenTicks + 1) % 5;
         if (hiddenTicks !== 0) return;
       } else hiddenTicks = 0;
-      void controller.poll(false);
+      void controller.poll(false, ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL);
     }, 400);
     if (controller.isPanelOwner()) void controller.refresh();
     const before = (e: BeforeUnloadEvent) => { if (controller.isPanelOwner() && controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
@@ -236,6 +236,7 @@ function mount(root: Context) {
     const off = ctx.layout.panelInfo.subscribe(() => {
       const active = ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL;
       const left = wasActive && !active;
+      if (active && !wasActive && controller.isPanelOwner()) void controller.refreshVisibleValues();
       wasActive = active;
       if (left) controller.cancelSelection(false);
     });
