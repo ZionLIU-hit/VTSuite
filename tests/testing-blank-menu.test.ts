@@ -15,12 +15,12 @@ function blankMenu(index: number, count: number) {
 
 test('blank area has insertion actions but no destructive row actions', () => {
   for (const html of [blankMenu(-1, 0), blankMenu(0, 2)]) {
-    assert.match(html, /插入步骤.*添加发令步骤.*添加判读步骤.*添加条件分支.*引用细则.*添加跳转步骤/s);
+    assert.match(html, /插入.*添加发令步骤.*添加顺序判读.*添加条件分支.*引用细则.*添加跳转步骤/s);
     assert.doesNotMatch(html, /复制步骤|上移步骤|下移步骤|删除步骤/);
   }
-  assert.match(blankMenu(0, 2), /在末尾插入步骤.*在选中步骤后插入/s);
-  assert.doesNotMatch(blankMenu(1, 2), /在选中步骤后插入/);
-  assert.doesNotMatch(blankMenu(-1, 0), /在选中步骤后插入/);
+  assert.match(blankMenu(0, 2), /在选中步骤后插入/);
+  assert.match(blankMenu(1, 2), /在末尾插入步骤/);
+  assert.match(blankMenu(-1, 0), /在末尾插入步骤/);
 });
 
 test('populated and empty lists expose the same keyboard-accessible menu surface', () => {
@@ -45,7 +45,7 @@ test('authoring starts with both drawers closed and step controls outside the do
       onUpdate() {}, onSave() {}, onNew() {}, onImport() {}, onReview() {}, onRemove() {},
     }));
     const [bar, workspace] = html.split('class="vt-test-author-workspace"');
-    assert.match(bar, /vt-test-list-toggle" aria-expanded="false".*细则名称.*vt-command-toggle" aria-expanded="false".*监视规则.*文件.*保存草稿.*送审/s);
+    assert.match(bar, /vt-test-list-toggle" aria-expanded="false".*细则名称.*vt-command-toggle" aria-expanded="false".*过程判读.*文件.*保存草稿.*送审/s);
     assert.doesNotMatch(bar, /编辑步骤|插入步骤/);
     assert.doesNotMatch(workspace, /class="vt-command-drawer"/);
     const tools = workspace.split('class="vt-test-step-tools"')[1].split('</div>')[0];

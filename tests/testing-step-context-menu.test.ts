@@ -22,6 +22,8 @@ test('authoring exposes step menus on the row buttons without rendering a menu p
     onUpdate() {}, onSave() {}, onNew() {}, onImport() {}, onReview() {}, onRemove() {},
   }));
   assert.equal((html.match(/class="vt-test-step-select"[^>]*aria-haspopup="menu"/g) ?? []).length, 2);
+  assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, 1);
+  assert.equal((html.match(/aria-pressed="false"/g) ?? []).length, 1);
   assert.match(html, /aria-current="step"[^>]*>[^]*?vt-test-step-index">2</);
   assert.doesNotMatch(html, /vt-test-step-menu/);
 });
@@ -34,4 +36,14 @@ test('step menu exposes insert, clone, move and delete with correct sequence bou
   assert.match(last, /disabled="">下移步骤/);
   assert.doesNotMatch(last, /disabled="">上移步骤/);
   assert.equal((only.match(/disabled=""/g) ?? []).length, 2);
+});
+
+test('multi-row menu reports the affected count and uses group boundaries even on the first row', () => {
+  const html = renderToStaticMarkup(React.createElement(StepContextMenu, {
+    target: { stepId: 'first', trigger: {} as HTMLButtonElement, x: 0, y: 0 },
+    index: 0, count: 3, selectedCount: 2, canMoveUp: true, canMoveDown: true,
+    insertAt() {}, duplicate() {}, remove() {}, reorder() {}, close() {},
+  }));
+  assert.match(html, /复制 2 个步骤.*上移 2 个步骤.*下移 2 个步骤.*删除 2 个步骤/s);
+  assert.doesNotMatch(html, /disabled=""/);
 });

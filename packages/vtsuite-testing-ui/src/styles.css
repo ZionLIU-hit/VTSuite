@@ -311,6 +311,8 @@
 .vt-test-step-tools > button:nth-last-child(-n+2) { font-size: 16px; line-height: 1; }
 .vt-test-step-list { margin: 0; padding: 0; min-width: 0; list-style: none; overflow: auto; }
 .vt-test-step-list .vt-test-step-select { display: flex; gap: 7px; width: 100%; min-height: 41px; border: 0; border-bottom: 1px solid var(--vt-test-line); border-radius: 0; text-align: left; white-space: normal; }
+.vt-test-step-list .vt-test-step-select[aria-pressed] { user-select: none; }
+.vt-test-step-list .vt-test-step-select[aria-pressed="true"]:not([aria-current]) { box-shadow: none; }
 .vt-test-step-list .vt-test-step-select[data-selected="true"] { background: var(--vt-test-selection); box-shadow: inset 2px 0 var(--vt-test-accent); }
 .vt-test-step-list small { display: block; }
 .vt-test-footer {

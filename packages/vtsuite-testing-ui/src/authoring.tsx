@@ -10,9 +10,10 @@ import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, MonitorRulePickerDialog, REQ_LABELS, type PickedMonitorRule } from './companion-monitoring.js';
+import { clickStep, dropSteps, duplicateSteps, moveSteps, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
-import { asJson, makeStep, move, newId, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
+import { asJson, makeStep, move, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
 
 const pinKey = 'vtsuite.testing.command-drawer.pinned';
 function readDrawerPin() {
@@ -60,7 +61,20 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); match.classList.remove('vt-review-located'); };
   }, [target, selection]);
   const [fallbackId, setFallbackId] = useState('');
-  const setSelectedId = select ?? setFallbackId;
+  // Keep the host's single editor target separate from the set of rows acted upon.
+  const [picked, setPicked] = useState<{ specId: string; value: StepSelection }>();
+  const steps = specification?.steps ?? [];
+  const requested = selection ?? fallbackId;
+  const current = steps.find(step => step.step_id === requested);
+  const matchesEditor = picked && picked.specId === specification?.specification_id &&
+    picked.value.active === requested && (!requested || current) && !target;
+  const group = matchesEditor ? picked.value : singleStep((current ?? steps[0])?.step_id ?? '');
+  const chooseSteps = (value: StepSelection) => {
+    setPicked({ specId: specification?.specification_id ?? '', value });
+    (select ?? setFallbackId)(value.active);
+  };
+  const [copyNote, setCopyNote] = useState('');
+  const setSelectedId = (id: string) => { setCopyNote(''); chooseSteps(singleStep(id)); };
   const [stepMenu, setStepMenu] = useState<StepMenuTarget>();
   const closeStepMenu = React.useCallback(() => setStepMenu(undefined), []);
   const [draggedStepId, setDraggedStepId] = useState('');
@@ -95,7 +109,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     setDrawer('list');
     if (listCollapsed) expandList?.();
   }, [listCollapsed, hideList, expandList, pinned, drawer]);
-  const stepId = (selection ?? fallbackId) || specification?.steps?.[0]?.step_id || '';
+  const stepId = group.active;
   useEffect(() => {
     if (stepId && !target && !stepMenu) editor.current?.querySelector('.vt-test-step-select[aria-current="step"]')?.scrollIntoView({ block: 'nearest' });
   }, [stepId, target]);
@@ -146,6 +160,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   latest.current = specification;
   useEffect(() => {
     setStepMenu(undefined);
+    setPicked(undefined); setDraggedStepId(''); setCopyNote('');
     setAdding(false); chooseProtocol(''); setProblem(''); setDropAt(undefined);
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
@@ -164,7 +179,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [monitorLoading, setMonitorLoading] = useState(false);
   const [selectedRuleId, setSelectedRuleId] = useState('');
   const [draggedRuleId, setDraggedRuleId] = useState('');
-  const [stepDropPos, setStepDropPos] = useState<{ index: number; pos: 'before' | 'after' }>();
   const [ruleDropPos, setRuleDropPos] = useState<{ index: number; pos: 'before' | 'after' }>();
   const [rulePickerOpen, setRulePickerOpen] = useState(false);
   const snapshot = asJson(specification?.monitoring_snapshot);
@@ -192,9 +206,9 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入细则…</button>
   </>}>从资源管理器打开已有细则，或编制一份新细则。</Empty>;
   const spec = specification;
-  const steps = spec.steps ?? [];
-  const requestedIndex = steps.findIndex(step => step.step_id === (selection ?? fallbackId));
-  const selectedIndex = steps.length ? Math.max(requestedIndex, 0) : -1;
+  const selectedIndex = steps.findIndex(step => step.step_id === stepId);
+  const canMoveUp = steps.some((step, i) => i > 0 && group.ids.has(step.step_id) && !group.ids.has(steps[i - 1].step_id));
+  const canMoveDown = steps.some((step, i) => i + 1 < steps.length && group.ids.has(step.step_id) && !group.ids.has(steps[i + 1].step_id));
   const selected = steps[selectedIndex];
   const edit = (step: Step) => {
     onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
@@ -222,7 +236,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const showStepMenu = (step: Step, trigger: HTMLButtonElement, x: number, y: number) => {
     if (busy || adding || draggedStepId) return;
     if (selected?.step_id !== step.step_id) {
-      setSelectedId(step.step_id);
+      chooseSteps(group.ids.has(step.step_id) ? { ...group, active: step.step_id } : singleStep(step.step_id));
     }
     setStepMenu({ stepId: step.step_id, x, y, trigger });
   };
@@ -241,7 +255,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     setSelectedId(batch[0].step_id);
     retainProtocol(batch.find(step => step.payload?.protocol_resource_id)?.payload?.protocol_resource_id);
   };
-  const insertCommands = (items: PickerItem[], at = selectedIndex + 1) => {
+  const insertCommands = (items: PickerItem[], at = selectedIndex < 0 ? steps.length : selectedIndex + 1) => {
     if (!items.length || busy || adding || latest.current !== spec) return;
     let batch: Step[];
     try { batch = stepsFromChoices(items, protocols, resources.interfaces, resources.routeRules); }
@@ -316,25 +330,20 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     if (target.closest('.vt-test-step-rows')) return { at: dropIndex(event) };
     return {};
   };
-  const duplicate = () => {
-    if (!selected) return;
-    const step = { ...structuredClone(selected), step_id: newId('step') };
-    onUpdate(withSteps(spec, [...steps.slice(0, selectedIndex + 1), step, ...steps.slice(selectedIndex + 1)]));
-    setSelectedId(step.step_id);
+  const applySteps = (next: { steps: Step[]; selection: StepSelection }, note = '') => {
+    if (busy || adding || latest.current !== spec || next.steps === steps) return;
+    onUpdate(withSteps(spec, next.steps));
+    chooseSteps(next.selection);
+    setCopyNote(note);
   };
-  const remove = () => {
-    if (!selected) return;
-    const updated = steps.filter(step => step.step_id !== selected.step_id);
-    onUpdate(withSteps(spec, updated));
-    const next = updated[Math.min(selectedIndex, updated.length - 1)];
-    setSelectedId(next?.step_id ?? '');
-  };
-  const reorder = (from: number, to: number) => {
-    const reordered = move(steps, from, to);
-    if (reordered !== steps) onUpdate(withSteps(spec, reordered));
-  };
+  const duplicate = () => applySteps(duplicateSteps(steps, group),
+    steps.some(step => group.ids.has(step.step_id) && step.establishes_anchor === 'T0')
+      ? 'T0 仍由原步骤建立，副本未重复设置。' : '');
+  const remove = () => applySteps(removeSteps(steps, group));
+  const reorder = (direction: -1 | 1) => applySteps(moveSteps(steps, group, direction));
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
   const monitoring = companionMonitoring(spec, monitorProfiles);
+  const referenceWarning = stepReferenceWarning(steps, monitoring.guardRecords);
   const activeRuleIndex = Math.max(0, monitoring.rules.findIndex(rule => rule.id === selectedRuleId));
   const activeRule = monitoring.rules[activeRuleIndex];
   const activeRuleId = activeRule?.id ?? '';
@@ -476,7 +485,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       指令接口与封装读取失败，{resources.routeError}
       <button type="button" disabled={busy} onClick={() => resources.refreshFiles?.()}>重新加载</button>
     </p>}
-    {problem && <p role="alert" className="vt-test-inline-alert">{problem}</p>}
+    {(problem || referenceWarning) && <p role="alert" className="vt-test-inline-alert">{problem || referenceWarning}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
     <div className="vt-test-edit-layout"
       data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
@@ -514,7 +523,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div className="vt-test-step-column">
         <div className="vt-author-left-tabs" role="tablist" aria-label="编制视图">
           <button type="button" role="tab" aria-selected={!showMonitor} onClick={() => setShowMonitor(false)}>
-            执行步骤 <small>{steps.length}</small>
+            执行步骤 <small>{group.ids.size > 1 ? '已选 ' + group.ids.size + ' / ' : ''}{steps.length}</small>
           </button>
           <button type="button" role="tab" aria-selected={showMonitor} onClick={() => setShowMonitor(true)}>
             过程判读 <small>{monitoring.rules.length}</small>
@@ -522,41 +531,41 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         </div>
         {!showMonitor ? <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
-            <button disabled={busy} onClick={() => insert()}>插入步骤</button>
+            <button disabled={busy || adding} onClick={() => insert()}>插入步骤</button>
             <button className="vt-batch-commands" aria-label="批量插入指令" title="批量插入指令" aria-haspopup="dialog"
               disabled={busy || adding} onClick={() => setBatchOpen(true)}>
               <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
                 <path d="M3 4h14M3 9h8M3 14h5M15 10v8m-4-4h8"/>
               </svg>
             </button>
-            <button disabled={busy || !selected} onClick={duplicate}>复制</button>
-            <button disabled={busy || !selected} onClick={remove}>删除</button>
-            <button disabled={busy || selectedIndex < 1} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(selectedIndex, selectedIndex - 1)}>↑</button>
-            <button disabled={busy || !selected || selectedIndex === steps.length - 1} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(selectedIndex, selectedIndex + 1)}>↓</button>
+            <button disabled={busy || adding || !selected} onClick={duplicate}>复制</button>
+            <button disabled={busy || adding || !selected} onClick={remove}>删除</button>
+            <button disabled={busy || adding || !canMoveUp} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(-1)}>↑</button>
+            <button disabled={busy || adding || !canMoveDown} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(1)}>↓</button>
           </div>
-          <fieldset className="vt-test-step-rows" disabled={busy || adding}>
+          <fieldset className="vt-test-step-rows" disabled={busy || adding}
+            onDragOver={event => {
+              if (!draggedStepId || busy || adding) return;
+              event.preventDefault();
+              event.stopPropagation();
+              event.dataTransfer.dropEffect = 'move';
+              markDrop(undefined, dropIndex(event));
+            }}
+            onDragLeave={event => {
+              if (draggedStepId && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))) markDrop();
+            }}
+            onDrop={event => {
+              if (!draggedStepId) return;
+              event.preventDefault();
+              event.stopPropagation();
+              markDrop();
+              setDraggedStepId('');
+              if (group.ids.has(draggedStepId)) applySteps(dropSteps(steps, group, dropIndex(event)));
+            }}>
             {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => (
-              <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index}
-                data-drop-pos={stepDropPos?.index === index ? stepDropPos.pos : undefined}
-                onDragOver={event => {
-                  if (!draggedStepId) return;
-                  event.preventDefault();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const pos = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                  if (stepDropPos?.index !== index || stepDropPos.pos !== pos) setStepDropPos({ index, pos });
-                }}
-                onDrop={event => {
-                  if (!draggedStepId) return;
-                  event.preventDefault();
-                  const from = steps.findIndex(item => item.step_id === draggedStepId);
-                  const pos = stepDropPos?.index === index ? stepDropPos.pos : 'after';
-                  let targetIdx = pos === 'after' ? index + 1 : index;
-                  if (from < targetIdx) targetIdx -= 1;
-                  setDraggedStepId('');
-                  setStepDropPos(undefined);
-                  reorder(from, Math.max(0, Math.min(targetIdx, steps.length - 1)));
-                }}>
-                <button className="vt-test-step-select" data-selected={index === selectedIndex} aria-current={index === selectedIndex ? 'step' : undefined}
+              <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index}>
+                <button className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
+                aria-pressed={group.ids.has(step.step_id)} aria-current={index === selectedIndex ? 'step' : undefined}
                 aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
                 onContextMenu={event => {
                   event.preventDefault();
@@ -572,8 +581,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                 draggable={!busy && !adding} onDragStart={event => {
                   event.dataTransfer.setData('text/plain', step.step_id);
                   event.dataTransfer.effectAllowed = 'move';
+                  if (!group.ids.has(step.step_id)) setSelectedId(step.step_id);
                   setDraggedStepId(step.step_id);
-                }} onDragEnd={() => { setDraggedStepId(''); setStepDropPos(undefined); }} onClick={() => { setShowMonitor(false); setSelectedId(step.step_id); }}>
+                }} onDragEnd={() => { setDraggedStepId(''); markDrop(); }} onClick={event => {
+                  setShowMonitor(false);
+                  setCopyNote('');
+                  chooseSteps(clickStep(steps, group, step.step_id, event));
+                }}>
                 <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
                   {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
                     <span key={n} className="vt-bin-issue" data-tone={issue.kind === 'changed' ? 'warn' : 'bad'}
@@ -653,8 +667,9 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             onClose={() => setShowMonitor(false)}/>
           </ResourceFocus.Provider>
         </fieldset>
-      ) : selected && <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
-        browse={browse}/></ResourceFocus.Provider></fieldset>}
+      ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+        browse={browse}/></ResourceFocus.Provider></fieldset>
+        : steps.length > 0 && <Empty title="未选中步骤">单击编辑，按住 Ctrl 逐项选择，按住 Shift 选择连续步骤。</Empty>}
     </div>
     {rulePickerOpen && !busy && !adding && (
       <MonitorRulePickerDialog profiles={monitorProfiles} existingIds={allRuleIds}
@@ -665,12 +680,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
     {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
+        selectedCount={group.ids.size} canMoveUp={canMoveUp} canMoveDown={canMoveDown}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}
     {inserting && <CommandDrawer modelId={spec.model_id} resources={{ ...resources, protocols, catalog }} busy={busy || adding}
       protocol={protocol} selectProtocol={chooseProtocol} close={closeLibrary}
       insertStep={item => insertCommands([item])} fill={assign}
       pinned={pinned} togglePin={() => { setDrawer('library'); setLibraryPin(!pinned); }}/>}
     </div>
-    <footer className="vt-test-footer">{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
+    <footer className="vt-test-footer">{copyNote && <span role="status">{copyNote}</span>}{adding && <span role="status">正在读取指令… </span>}{steps.length} 个步骤 <span>{steps.filter(step => step.require_manual_confirm).length} 个需人工确认</span></footer>
   </section>;
 }
