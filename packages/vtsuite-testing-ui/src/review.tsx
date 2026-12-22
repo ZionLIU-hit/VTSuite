@@ -1,3 +1,4 @@
+import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
@@ -5,9 +6,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Status, frozenInterfaceName } from './components.js';
 import { formatDuration } from './duration.js';
 import {
-  asJson, describeExpectation, localTime, preflightIssue, publicationCommands, stepKinds, summarizeDispatch,
+  asJson, describeExpectation, preflightIssue, publicationCommands, stepKinds, summarizeDispatch,
   summarizeExpectation, textOf, type Branch, type Expectation, type FrozenCommand, type Json, type Payload,
-  type Preflight, type Publication, type Specification, type Step,
+  type Preflight, type Publication, type Specification, type Step, type VersionNote,
 } from './model.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
 import { ACTION_LABELS, REQ_LABELS, summarizeMonitoringRules } from './companion-monitoring.js';
@@ -22,6 +23,8 @@ export type ReviewTarget = {
 };
 type ReviewProps = {
   browsing?: boolean;
+  noteError?: string;
+  onSaveNote?(row: Publication, note: VersionNote): Promise<void>;
   onViewingRelease?(value: boolean): void;
   onLocate?(target: ReviewTarget): void;
   specification?: Specification; dirty: boolean; preflight?: Preflight; diff?: Diff; publications: Publication[];
@@ -93,7 +96,8 @@ function protocolName(resources: EditorResources | undefined, payload: Payload) 
 
 function commandName(payload: Payload, resources?: EditorResources) {
   switch (payload.command_source) {
-    case 'bin': case 'bin_artifact': return resourceName(resources?.bins, payload.bin_resource_id) || 'BIN 指令文件';
+    case 'bin': case 'bin_artifact': return resourceName(resources?.bins, payload.bin_resource_id) ||
+      resources?.binDiagnostics?.byId.get(payload.bin_resource_id ?? '')?.row?.label || 'BIN 指令文件';
     case 'memory_write': case 'firmware_memory': return '内存修改' + (payload.command_id ? ' · ' + payload.command_id : '');
     default: {
       const label = protocolName(resources, payload);
@@ -334,7 +338,7 @@ export function Review(props: ReviewProps) {
 
 function VersionReview({
   specification, dirty, preflight, publications, publication, resources, busy, browsing,
-  onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication, onExportDelivery,
+  noteError, onSaveNote, onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication, onExportDelivery,
 }: ReviewProps) {
   // The controller also loads the latest release while reviewing an unpublished draft.
   // Keep the displayed document, validation results, bytes and executable version together.
@@ -357,9 +361,13 @@ function VersionReview({
   useEffect(() => () => loader?.dispose(), [loader]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const allExpanded = steps.length > 0 && steps.every(step => expanded.has(step.step_id));
-  useEffect(() => { setExpanded(new Set()); }, [release?.publication_revision]);
+  const [onlyProblems, setOnlyProblems] = useState(false);
+  useEffect(() => {
+    setExpanded(previous => previous.size ? new Set() : previous);
+    setOnlyProblems(false);
+  }, [release?.publication_revision]);
   const frozen = release?.frozen_steps ?? check?.frozen_steps ?? [];
-  const byStep = new Map(frozen.map(entry => [entry.step_id, entry]));
+  const frozenByStep = new Map(frozen.map(entry => [entry.step_id, entry]));
   const commands = publicationCommands(frozen);
   const stepsById = new Map(steps.map(step => [step.step_id, step]));
   const issues = new Map<number, Issue[]>();
@@ -374,46 +382,64 @@ function VersionReview({
     }
   }
 
+  const diagnostics = resources?.binDiagnostics;
+  const byStep = release ? diagnostics?.releaseByStep : diagnostics?.byStep;
+  let invalidFiles = 0, changedFiles = 0;
+  if (byStep?.size) steps.forEach((step, index) => {
+    for (const issue of byStep.get(step.step_id) ?? []) {
+      const branch = issue.branchId ? branchesOf(step).findIndex(b => b.branch_id === issue.branchId) : -1;
+      const rows = issues.get(index) ?? [];
+      const changed = issue.kind === 'changed';
+      if (changed) changedFiles++; else invalidFiles++;
+      const subject = (branch >= 0 ? '分支 ' + (branch + 1) + ' · ' : '') + issue.label;
+      rows.push({ tone: changed ? 'warn' : 'bad', subject, problem: issue.message, nested: !!step.call_step_id,
+        target: reviewTarget(step, stepsById, 'payload', branch, -1, '') });
+      issues.set(index, rows);
+    }
+  });
+  const affected = [...issues.keys()].filter(index => index >= 0).length;
+  const blocked = !!release?.read_only_snapshot || !!invalidFiles;
+  const hasStatus = !!check || !!byStep?.size;
+  const visibleStep = (index: number) => !affected || !onlyProblems || issues.has(index);
   return <section className="vt-test-stage vt-test-review" aria-label={browsing ? '细则预览' : '审核固化'} aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
         <h2 title={document.name}>{document.name || '未命名细则'}</h2>
         <Status value={release || alreadyPublished ? 'APPROVED' : dirty ? 'DRAFT' : document.review_status}/>
         {browsing && <span className="vt-test-muted">{dirty && !release ? '只读 · 有未保存修改' : '只读'}</span>}
-        {publications.length > 0 && <select aria-label="查看版本" disabled={busy}
-          title={release?.published_at_utc ? '发布于 ' + localTime(release.published_at_utc) : undefined}
-          value={release?.publication_revision ?? 'draft'} onChange={event => {
-            const value = event.target.value;
-            if (value === 'draft') { setView('draft'); return; }
+        {publications.length > 0 && <VersionPicker rows={publications} selected={release?.publication_revision}
+          busy={busy} draft={!!specification} published={alreadyPublished} save={onSaveNote} error={noteError} choose={value => {
+            if (value === undefined) { setView('draft'); return; }
             setView('release');
-            if (Number(value) !== publication?.publication_revision) onSelectPublication(Number(value));
-          }}>
-          {specification && <option value="draft">{alreadyPublished ? '当前预检' : '当前草稿'}</option>}
-          {publications.map(item => <option key={item.publication_revision} value={item.publication_revision}>第 {item.publication_revision} 版</option>)}
-        </select>}
+            if (value !== publication?.publication_revision) onSelectPublication(value);
+          }}/>}
       </div>
       <div className="vt-test-actions">
         {specification && <button onClick={onAuthor} disabled={busy}>{browsing ? '继续编辑' : '返回编制'}</button>}
         {release ? <>
-          <button disabled={busy} onClick={() => onLaunch('queue')}>加入测试序列…</button>
-          <button className="vt-test-primary" disabled={busy} onClick={() => onLaunch('direct')}>直接执行…</button>
-          {onExportDelivery && <button disabled={busy}
+          <button disabled={busy || blocked} onClick={() => onLaunch('queue')}>加入测试序列…</button>
+          <button className="vt-test-primary" disabled={busy || blocked} onClick={() => onLaunch('direct')}>直接执行…</button>
+          {onExportDelivery && <button disabled={busy || blocked}
             title="导出测试细则、Word、关联 BIN 和接口封装清单" onClick={() => onExportDelivery(release)}>导出交付包…</button>}
           <MoreActions>
-            <button disabled={busy} onClick={() => onLaunch('judge')}>伴随判读…</button>
+            <button disabled={busy || blocked} onClick={() => onLaunch('judge')}>伴随判读…</button>
             {onRestorePublication && <button disabled={busy || dirty} title={dirty ? '请先保存当前草稿' : undefined}
               onClick={() => onRestorePublication(release)}>恢复为草稿</button>}
           </MoreActions>
         </> : !browsing && <>
           <button onClick={onCheck} disabled={busy || dirty || !document.revision}>重新预检</button>
           {!alreadyPublished && <button className="vt-test-primary" onClick={onApprove}
-            disabled={busy || dirty || document.review_status !== 'PENDING_REVIEW' || !check || errors.length > 0}>
+            disabled={busy || dirty || document.review_status !== 'PENDING_REVIEW' || !check || errors.length > 0 || blocked || !!changedFiles}>
             批准并固化发布
           </button>}
         </>}
       </div>
     </div>
 
+    {release?.read_only_snapshot && <div role="alert" className="vt-test-inline-alert">
+      正在查看原发布快照。{release.source_error} 修复后将重新检查，当前不可执行或导出。
+      <button type="button" disabled={busy} onClick={() => { diagnostics?.refresh(); onSelectPublication(release.publication_revision); }}>重新检查</button>
+    </div>}
     {!!release?.linked_bin_updates?.length && <div className="vt-test-positive-note" role="status">
       已按当前登记文件更新 {release.linked_bin_updates.length} 条指令，导出和下次启动会重新读取。
     </div>}
@@ -426,6 +452,11 @@ function VersionReview({
               <span data-tone={errors.length ? 'bad' : 'good'}><b>{errors.length}</b> 阻断</span>
               <span data-tone={warnings.length ? 'warn' : 'neutral'}><b>{warnings.length}</b> 警告</span>
             </>}
+            {!!invalidFiles && <span data-tone="bad">{invalidFiles} 处引用异常</span>}
+            {!!changedFiles && <span data-tone="warn">{changedFiles} 处变化</span>}
+            {!!affected && <button type="button" aria-pressed={onlyProblems} onClick={() => setOnlyProblems(value => !value)}>
+              {onlyProblems ? '显示全部步骤' : '仅看问题步骤（' + affected + '）'}
+            </button>}
             <span><b>{steps.length}</b> 步</span>
             {!!commands.length && <span><b>{commands.length}</b> 条指令</span>}
             {steps.length > 0 && <button type="button" className="vt-review-toggle-all"
@@ -435,20 +466,20 @@ function VersionReview({
           </div>
         </div>
         {!browsing && !release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
-        {issues.has(-1) && <IssueList items={issues.get(-1)!} onLocate={onLocate} busy={busy}/>}
+        {issues.has(-1) && <IssueList items={issues.get(-1)!} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>}
         {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
           : <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">
-            <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{check && <th>预检</th>}</tr></thead>
+            <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{hasStatus && <th>{release ? '引用检查' : '预检'}</th>}</tr></thead>
             <ReviewLayouts.Provider value={(release ?? check)?.review_layouts}>
             <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
-              <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
+              visibleStep(index) && <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
                 expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
                   const next = new Set(previous);
                   if (next.has(step.step_id)) next.delete(step.step_id); else next.add(step.step_id);
                   return next;
                 })}
-                resources={resources} loader={loader} frozen={byStep.get(step.step_id)} issues={issues.get(index) ?? []}
-                checked={!!check} showTargets={true} onLocate={onLocate} busy={busy}/>
+                resources={resources} loader={loader} frozen={frozenByStep.get(step.step_id)} issues={issues.get(index) ?? []}
+                checked={hasStatus} showTargets={true} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>
             )}</tbody>
             </ReviewLayouts.Provider>
           </table></div>}

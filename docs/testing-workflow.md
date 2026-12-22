@@ -63,3 +63,15 @@
 2. 使用 `node --import tsx --test tests/testing-publication-flow.test.ts tests/testing-review-locate.test.ts tests/testing-step-layout.test.ts tests/testing-running-layout.test.ts tests/report-preview-layout.test.ts` 及 `node node_modules/typescript/bin/tsc --noEmit`。原生运行 `test_tm_identity_formula.exe testingCriterionBindingAndAbsoluteTolerance`，并回归测试运行器。
 3. 复核普通和分支判据的定位、约等于 0.001 的保存重开、发布时防连点、左栏刷新及修订后草稿状态。编制过程中不能请求 HEX。变更审批依据后必须重新核对。
 4. 用隔离试验分别模拟未触发即停止、有失败项及正常完成。核对两个菜单可见性、单选归因和复测清单。报告核对未完成原因、触发和判读时段、对比曲线、Word 新建及追加。默认界面不得暴露内部编号和校验值。
+
+## 关联文件和版本管理
+
+- 选取遥控目录只加载该层级及下级目录，保留工作集中其他已选内容。普通刷新不会自动打开全部登记目录。需要全量加载时使用工作集右键菜单。
+- 已有步骤按型号登记查找 BIN，取消加载只影响新增指令的候选列表。编辑页步骤和条件分支会标出异常。审核页的“仅看问题步骤”保留原步骤序号。
+- 已发布细则关联文件缺失时，可以查阅原发布快照，不能使用快照代发。恢复文件后可重新检查。正常解析的替换文件会标出步骤，并在原始快照可读取时显示长度及首处 HEX 差异。
+- 点击标题旁版本下拉框中的“版本管理”，按版本号、日期、备注名或 Git 标识搜索历史。最新、常用和当前查看的版本保留在快捷列表，其余自动收起。取消常用不会删除历史数据或改变队列引用。
+- 备注按发布快照指纹保存在型号目录 .vtsuite/testing/publications/细则ID/version-notes.json，发布快照保持不变。Git 标签或提交号为手工记录，不会自动提交、推送或检出。
+
+## 事件记录
+
+细则发令分组与普通记录使用相同的七列。分组时间列为开始时间，内容列显示结束时间，点击名称展开明细。分页未覆盖运行边界时，以已加载首末条标识范围，不推断运行成功。

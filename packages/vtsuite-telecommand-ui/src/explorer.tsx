@@ -105,11 +105,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     return catalogTree(index?.folders ?? [], roots);
   }, [sources, state.modelId, index?.folders]);
   useEffect(() => {
-    if (!catalog || !filter?.folder || !index) return;
+    if (!catalog || !filter?.folder || !index || index.revision !== state.catalogRevision ||
+        controller.getSnapshot().catalogFilter !== filter) return;
     const selected = filter.folder.toLowerCase();
     if (!index.folders.some(({ path }) => path.toLowerCase() === selected || path.toLowerCase().startsWith(selected + '/')))
       controller.patch({ catalogFilter: undefined });
-  }, [controller, catalog, filter, index]);
+  }, [controller, catalog, filter, index, state.catalogRevision]);
   useEffect(() => {
     const folder = state.presetFolder;
     if (folder !== undefined && (!presets.length || folder && !presets.some(row =>
@@ -225,7 +226,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (id === 'bin-open-file') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-file', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-open-directory') { controller.patch({ modal: { kind: 'resource', resourceType: 'bin', action: 'open-directory', path: '', candidates: [], registration: false } }); return; }
     if (id === 'bin-clear') { controller.patch({ modal: { kind: 'clear-bins' } }); return; }
-    if (id === 'bin-refresh' && menu.context === 'bin-empty') { await controller.scanBinLibraries(); return; }
+    if (id === 'bin-refresh' && menu.context === 'bin-empty') { await controller.refreshWorkset(); return; }
+    if (id === 'bin-load-all' && menu.context === 'bin-empty') { await controller.scanBinLibraries(); return; }
     if (menu.context === 'bin-directory' && menu.folder) {
       const folder = menu.folder;
       if (id === 'bin-batch-interface') {
@@ -236,15 +238,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         controller.patch({ modal: { kind: 'remove-bin', folder, count: menu.count } });
         return;
       }
-      await controller.work(id === 'bin-locate' ? '定位指令目录' : '加载指令目录', async modelId => {
-        const target = await controller.request('resolve_path', { path: folder }, modelId);
+      if (id === 'bin-refresh') { await controller.openBinDirectory(folder); return; }
+      await controller.work('定位指令目录', async modelId => {
+        const target = await controller.request('resolve_path', { path: folder, binDirectory: true }, modelId);
         if (!target.resourceId || target.type !== 'directory') throw Error('请选择已登记的指令目录。');
         const resourceId = target.resourceId;
         if (id === 'bin-locate') await controller.request('locate', { resourceId }, modelId);
-        else if (id === 'bin-refresh') {
-          await controller.api('tc.bin.workset.openDirectory', { resourceId }, modelId);
-          controller.catalogChanged(modelId);
-        }
       });
       return;
     }

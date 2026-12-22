@@ -1,4 +1,4 @@
-import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type QueueItem, type Run, type Specification, type Step } from './model.js';
+import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
 import type { Diff, ReviewTarget } from './review.js';
 
@@ -142,13 +142,15 @@ export class TestingController {
     return async <T extends object = Json>(method: string, args: Json = {}) => this.request(modelId, method, args) as Promise<T>;
   }
   message(error: unknown) { return error instanceof Error ? error.message : String(error); }
-  async act(action: (modelId: string, call: Call) => Promise<void>) {
+  async act(action: (modelId: string, call: Call) => Promise<void | Partial<TestingState>>) {
     const { modelId, busy } = this.snapshot;
     if (!modelId || busy) return;
     this.patch({ busy: true, error: '', notice: '' }, modelId);
-    try { await action(modelId, this.call(modelId)); }
-    catch (error) { this.patch({ error: this.message(error) }, modelId); }
-    finally { this.patch({ busy: false }, modelId); }
+    // Commit the destination and its enabled controls in the same notification.
+    let result: void | Partial<TestingState>;
+    try { result = await action(modelId, this.call(modelId)); }
+    catch (error) { result = { error: this.message(error) }; }
+    this.patch({ ...result, busy: false }, modelId);
   }
   async list(modelId: string) {
     const version = (this.listing.get(modelId) ?? 0) + 1;
@@ -161,7 +163,11 @@ export class TestingController {
       const folderList = folders ?? [];
       const catalogPublications = publications ?? [];
       const current = this.models.get(modelId) ?? this.snapshot;
-      const removedOpenDraft = !!current.draft && !current.dirty && !!current.draft.revision
+      // A scan can finish during submission, or omit a draft while it is being
+      // replaced. Only dismiss stale browsing previews, never an active editor
+      // or review. Explicit deletion clears its own selection in removeDraft.
+      const removedOpenDraft = !current.busy && !current.authorEntry && current.phase === 'author'
+        && !!current.draft && !current.dirty && !!current.draft.revision
         && !listed.some(item => item.specification_id === current.draft!.specification_id);
       this.patch({
         listed, folders: folderList, catalogPublications,
@@ -196,7 +202,7 @@ export class TestingController {
       const revisions = await call<{ publications: Publication[] }>('test.publish.list', { specificationId });
       const publications = revisions.publications.slice().sort((a, b) => b.publication_revision - a.publication_revision);
       if (!publications.length) throw new Error('未找到当前细则的发布版本。');
-      const { publication } = await call<{ publication: Publication }>('test.publish.get', publicRef(publications[0]));
+      const { publication } = await call<{ publication: Publication }>('test.publish.get', { ...publicRef(publications[0]), viewOnly: true });
       this.patch({ draft: undefined, dirty: false, phase: 'review', preflight: undefined, diff: undefined, publication, publications }, id);
     }));
   }
@@ -339,7 +345,7 @@ export class TestingController {
       try {
         const reviewDraft = saved.review_status === 'PENDING_REVIEW' ? saved :
           (await call<{ specification: Specification }>('test.spec.submitReview', this.idArgs(saved))).specification;
-        await this.checkFor(id, call, reviewDraft, true);
+        return await this.checkFor(call, reviewDraft, true);
       } finally {
         void this.list(id).catch(error => {
           if (this.models.get(id)?.draft?.specification_id === saved.specification_id && !this.models.get(id)?.error)
@@ -364,24 +370,22 @@ export class TestingController {
     }).catch(() => { this.requestedDiff.delete(preflight); });
   }
 
-  private async checkFor(id: string, call: Call, specification: Specification, enterReview = false) {
+  private async checkFor(call: Call, specification: Specification, enterReview = false): Promise<Partial<TestingState>> {
     // Keep the current layout while busy. A failed preflight still needs to
     // open the submitted revision for retry without retaining the old check.
-    let preflight: Preflight | undefined;
+    const next = enterReview ? { draft: specification, phase: 'review' as const } : {};
     try {
       checkSpecialCommands(specification.steps);
-      ({ preflight } = await call<{ preflight: Preflight }>('test.spec.preflight', this.idArgs(specification)));
-    } finally {
-      this.patch({
-        ...(enterReview ? { draft: specification, phase: 'review' as const, notice: preflight ? '细则已送审。' : '' } : {}),
-        preflight, diff: undefined,
-      }, id);
+      const { preflight } = await call<{ preflight: Preflight }>('test.spec.preflight', this.idArgs(specification));
+      return { ...next, preflight, diff: undefined, notice: enterReview && preflight ? '细则已送审。' : '' };
+    } catch (error) {
+      return { ...next, preflight: undefined, diff: undefined, error: this.message(error) };
     }
   }
   check() {
     const draft = this.snapshot.draft;
     if (!draft?.revision || this.snapshot.dirty) return;
-    return this.act((id, call) => this.checkFor(id, call, draft));
+    return this.act((_, call) => this.checkFor(call, draft));
   }
   async loadPublications(id: string, specificationId: string, selectedRevision?: number) {
     const call = this.call(id);
@@ -392,7 +396,7 @@ export class TestingController {
     this.patch({ publications }, id);
     const revision = selectedRevision ?? publications[0]?.publication_revision;
     if (revision) {
-      const { publication } = await call<{ publication: Publication }>('test.publish.get', { specificationId, publicationRevision: revision });
+      const { publication } = await call<{ publication: Publication }>('test.publish.get', { viewOnly: true, specificationId, publicationRevision: revision });
       if (stillOpen()) this.patch({ publication }, id);
     } else this.patch({ publication: undefined }, id);
   }
@@ -407,11 +411,24 @@ export class TestingController {
         ' 个 BIN）至 ' + result.directory }, id);
     });
   }
+  saveVersionNote(row: Publication, note: VersionNote) {
+    return this.act(async (id, call) => {
+      const result = await call<{ note: VersionNote }>('test.publish.note', {
+        ...publicRef(row), ...note, previous: row.versionNote ?? null,
+      });
+      const state = this.models.get(id);
+      if (!state || !result.note) return;
+      const apply = (item: Publication) => item.specification_id === row.specification_id &&
+        item.publication_revision === row.publication_revision ? { ...item, versionNote: result.note } : item;
+      this.patch({ publications: state.publications.map(apply), catalogPublications: state.catalogPublications.map(apply),
+        notice: '版本备注已保存。' }, id);
+    });
+  }
   selectPublication(rev: number) {
     const specificationId = (this.snapshot.draft ?? this.snapshot.publication)?.specification_id;
     if (!specificationId || !rev) return;
     return this.act(async (id, call) => {
-      const { publication } = await call<{ publication: Publication }>('test.publish.get', { specificationId, publicationRevision: rev });
+      const { publication } = await call<{ publication: Publication }>('test.publish.get', { viewOnly: true, specificationId, publicationRevision: rev });
       this.patch({ publication }, id);
     });
   }
@@ -495,7 +512,7 @@ export class TestingController {
     const { modelId } = this.snapshot;
     let loaded: Publication | undefined;
     await this.act(async (_, request) => {
-      const { publication } = await request<{ publication: Publication }>('test.publish.get', { specificationId, publicationRevision });
+      const { publication } = await request<{ publication: Publication }>('test.publish.get', { viewOnly: true, specificationId, publicationRevision });
       if (!publication?.specification || publication.specification_id !== specificationId || publication.publication_revision !== publicationRevision)
         throw new Error('未能读取本次运行的细则版本。');
       loaded = publication;

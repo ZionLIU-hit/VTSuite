@@ -24,6 +24,7 @@ import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
+import { useBinDiagnostics } from './bin-diagnostics.js';
 import { Authoring } from './authoring.js';
 import { useSpecMenu } from './spec-menu.js';
 import { Dialog, Empty, Mark, Status } from './components.js';
@@ -427,41 +428,6 @@ function mount(ctx: Context) {
         if (!owner || kind === 'routes' || (kind === 'protocol' && !activeId)) setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
       });
     }, [modelId, owner, activeId]);
-    // Monitor just the files used by the displayed release. Internal BIN edits
-    // change the workset revision even if the underlying file was not touched.
-    useEffect(() => {
-      const shown = state.publication;
-      if (editing || !shown || modal) return;
-      const ids = [...new Set(publicationCommands(shown.frozen_steps ?? [])
-        .map(cmd => asJson(cmd.dependency).bin_resource_id).filter((id): id is string => typeof id === 'string' && !!id))];
-      if (!ids.length) return;
-      let stopped = false, loading = false, stamp = '', warning = '';
-      const check = async (force = false) => {
-        if (loading || document.hidden || c.getSnapshot().busy || ctx.layout.panelInfo.getSnapshot().activePanelId !== PANEL) return;
-        loading = true;
-        try {
-          const current = JSON.stringify((await call('test.publish.binState', { ids })).files);
-          if (stopped || (!force && !warning && current === stamp)) return;
-          const result = await call<{ publication: Publication }>('test.publish.get', publicRef(shown));
-          if (stopped || c.getSnapshot().publication !== shown) return;
-          stamp = current;
-          if (warning && c.getSnapshot().error === warning) c.patch({ error: '' });
-          warning = '';
-          if (result.publication.snapshot_sha256 !== shown.snapshot_sha256) c.patch({ publication: result.publication });
-        } catch (e) {
-          if (stopped || c.getSnapshot().publication !== shown) return;
-          const message = '关联 BIN 同步失败，请核对来源。' + c.message(e);
-          if (warning !== message) c.patch({ error: message });
-          warning = message;
-        } finally { loading = false; }
-      };
-      const refresh = () => void check(true);
-      refresh();
-      const timer = setInterval(() => void check(), 2000);
-      window.addEventListener('focus', refresh);
-      const unsubscribe = ctx.layout.panelInfo.subscribe(refresh);
-      return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', refresh); unsubscribe(); };
-    }, [state.publication, editing, modal, call, workset, remote.bins, shared.directoryRevision]);
     const options = useCommandFiles(readCommand, active, shared.directoryRevision,
       JSON.stringify([owner, workset, remote.bins, shared.directoryRevision]));
     // A detached panel or a fresh session may not have mounted the TC UI.
@@ -502,19 +468,31 @@ function mount(ctx: Context) {
       return () => request.abort();
     }, [active, modelId, readCommand, routeKey]);
     const currentRoutes = assignments?.key === routeKey ? assignments : undefined;
+    const binDiagnostics = useBinDiagnostics({
+      draft: state.draft, publication: state.publication, preflight: state.preflight, readCommand,
+      latestRevision: state.publications[0]?.publication_revision,
+      revision: JSON.stringify([modelId, workset, remote.bins, shared.directoryRevision, options.version]),
+      active: visible && !!modelId && !modal, bins: options.bins, loadingBins: options.loadingBins, call,
+    });
+    const shown = state.publication;
+    useEffect(() => {
+      if (!visible || editing || modal || !shown || !binDiagnostics.fileStamp || state.busy ||
+          !publicationCommands(shown.frozen_steps ?? []).some(cmd => asJson(cmd.dependency).bin_resource_id)) return;
+      let stopped = false;
+      void call<{ publication: Publication }>('test.publish.get', { ...publicRef(shown), viewOnly: true }).then(({ publication }) => {
+        if (!stopped && c.getSnapshot().publication === shown && (publication.snapshot_sha256 !== shown.snapshot_sha256 ||
+            publication.source_error !== shown.source_error)) c.patch({ publication });
+      }).catch(e => {
+        if (!stopped && c.getSnapshot().publication === shown) c.patch({ error: '关联 BIN 同步失败。' + c.message(e) });
+      });
+      return () => { stopped = true; };
+    }, [shown, visible, editing, modal, call, workset, remote.bins, binDiagnostics.fileStamp, state.busy]);
     const resources = {
       interfaces: currentRoutes?.rows, routeRules: currentRoutes?.rules,
       routeError: currentRoutes?.error, loadingRoutes: active && !currentRoutes,
       readCommand, validateCriterion, fileRevision,
-      refreshFiles: async (scanBins = false) => {
-        if (scanBins) {
-          try {
-            const result = await library.scanBinLibraries(modelId);
-            if (result.errors.length) c.patch({ error: result.errors.join('\n') });
-          } catch (error) { c.patch({ error: error instanceof Error ? error.message : String(error) }); }
-        }
-        options.refreshFiles();
-      },
+      binDiagnostics,
+      refreshFiles: () => { options.refreshFiles(); binDiagnostics.refresh(); },
       protocolRevision: JSON.stringify([source, remote.protocol, options.version]),
       fileError: loadedProtocols.length ? undefined : options.protocolError, loadingFiles: options.loadingProtocols,
       loadingBins: options.loadingBins, binError: options.binError, loadedProtocols,
@@ -584,7 +562,7 @@ function mount(ctx: Context) {
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onLocate={browsing ? undefined : target => c.locate(target)} onApprove={() => void c.publish()}
-            onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
+            noteError={state.error} onSaveNote={(row, note) => c.saveVersionNote(row, note)} onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onExportDelivery={exportDelivery}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
         {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}

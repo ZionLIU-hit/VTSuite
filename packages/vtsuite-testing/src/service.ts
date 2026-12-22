@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { decodeResourceId, resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { binState, capturedView, describeLiveChanges, saveNote, withNotes } from './publication-view.js';
+import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { exportDelivery, type FrozenPublication } from './delivery.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
@@ -19,7 +20,7 @@ const uiMethods = new Set([
   'test.spec.list', 'test.spec.get', 'test.spec.saveDraft', 'test.spec.delete',
   'test.spec.folder.create', 'test.spec.folder.rename', 'test.spec.folder.remove', 'test.spec.move', 'test.spec.duplicate',
   'test.spec.submitReview', 'test.spec.preflight', 'test.spec.diff', 'test.spec.validateCriterion', 'test.publish.review',
-  'test.publish.list', 'test.publish.get', 'test.publish.exportDelivery', 'test.publish.binState',
+  'test.publish.list', 'test.publish.get', 'test.publish.exportDelivery', 'test.publish.binState', 'test.publish.note',
   'test.queue.list', 'test.queue.add', 'test.queue.updateSelection', 'test.queue.reorder', 'test.queue.remove', 'test.queue.clear',
   'test.execute.reviewGrant', 'test.execute.pause', 'test.execute.resume', 'test.execute.stop',
   'test.judge.start', 'test.judge.stop', 'test.judge.list', 'test.judge.state',
@@ -119,21 +120,36 @@ export class TestingService {
     }
     if (!uiMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作没有常规调用入口。');
     const scope = await this.access.forModel(modelId, signal);
-    if (method === 'test.publish.binState') {
-      const sources = new Map(scope.sources.map(s => [s.id, s]));
-      const files = [];
-      for (const id of new Set(Array.isArray(args.ids) ? args.ids : [])) {
-        signal.throwIfAborted();
-        const [sourceId, relative] = decodeResourceId(id);
-        const source = sources.get(sourceId);
-        if (source?.resourceKind !== 'command_library' || (source.type === 'file' && relative))
-          throw new RuntimeFailure('RESOURCE_CHANGED', '关联指令库已变化，请核对登记来源。');
-        const file = path.join(source.absolutePath, relative);
-        if (path.extname(file).toLowerCase() !== '.bin') throw new RuntimeFailure('INVALID_ARGUMENT', '请选择 BIN 文件。');
-        const info = await stat(file);
-        files.push([info.size, info.mtimeMs, info.ctimeMs]);
+    if (method === 'test.publish.binState') return binState(scope, args.ids, signal);
+    if (method === 'test.publish.list' && args.specificationId) {
+      const result = await this.request(scope, method, args, signal);
+      if (!Array.isArray(result.publications)) return result;
+      try { return { ...result, publications: await withNotes(scope, String(args.specificationId), result.publications) }; }
+      catch { return { ...result, noteWarning: '版本备注不可用，已保留全部发布记录。' }; }
+    }
+    if (method === 'test.publish.note' || (method === 'test.publish.get' && args.viewOnly === true)) {
+      const { specificationId, publicationRevision } = args;
+      if (typeof specificationId !== 'string' || !specificationId || !Number.isSafeInteger(publicationRevision))
+        throw new RuntimeFailure('INVALID_ARGUMENT', '请选择有效发布版本。');
+      let failure: unknown;
+      if (method === 'test.publish.get') {
+        try {
+          const live = await this.request(scope, method, { specificationId, publicationRevision }, signal);
+          if (live.status === 'OK') {
+            const publication = live.publication as Args;
+            return { ...live, publication: await describeLiveChanges(scope, publication).catch(() => publication) };
+          }
+          failure = new Error(String(live.message || '无法读取关联文件。'));
+        } catch (e) { failure = e; }
       }
-      return { status: 'OK', files };
+      signal.throwIfAborted();
+      const result = await this.request(scope, 'test.publish.list', { specificationId }, signal);
+      const summary = (result.publications as Args[] | undefined)?.find(row =>
+        row.specification_id === specificationId && row.publication_revision === publicationRevision);
+      if (!summary) throw failure ?? new Error('发布版本不存在。');
+      if (method === 'test.publish.note') return saveNote(scope, summary, args);
+      return { status: 'OK', publication: await capturedView(scope, summary,
+        failure instanceof Error ? failure.message : '请检查关联资源。') };
     }
     if (method === 'test.publish.exportDelivery') {
       const { specificationId, publicationRevision, directory } = args;

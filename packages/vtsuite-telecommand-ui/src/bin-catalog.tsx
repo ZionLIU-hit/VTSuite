@@ -158,8 +158,8 @@ export function BinCatalog({ controller, state, interfaces }: {
         onClick={() => controller.patch({ error: '', modal: { kind: 'bin-batch-interface',
           ...(picks.length ? { resourceIds: picks } : { folder }) } }, id)}>
         批量设置接口与封装{picks.length ? ' (' + picks.length + ')' : '…'}</button>}
-      <button disabled={!id || pending || !!state.busy} title="重新扫描当前型号已登记的指令库目录及子目录，将 BIN 加入工作集"
-        onClick={() => { interfaces?.refresh(); resetPage(); void controller.scanBinLibraries(); }}>刷新</button>
+      <button disabled={!id || pending || !!state.busy} title="仅刷新已加载的指令，不添加其他文件"
+        onClick={() => { interfaces?.refresh(); resetPage(); void controller.refreshWorkset(); }}>刷新</button>
     </>}
     notices={<>
       {interfaces?.loadError && <p className="vtc-form-error" role="alert">读取接口失败 · {interfaces.loadError}</p>}

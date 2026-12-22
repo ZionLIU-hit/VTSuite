@@ -46,6 +46,9 @@ test('sending a dirty sequence for review runs one preflight and never blocks on
   } finally { release?.(); }
   await submitted;
   await tick();
+  // An empty response from the delayed catalog scan cannot close the review.
+  assert.equal(ctl.getSnapshot().draft?.revision, 'submitted');
+  assert.equal(ctl.getSnapshot().preflight, check);
   assert.deepEqual(methods, ['test.spec.saveDraft', 'test.spec.submitReview', 'test.spec.preflight', 'test.spec.list', 'test.publish.list']);
 });
 
@@ -62,23 +65,32 @@ test('review first renders with the submitted preflight and retries never flash 
   ctl.selectModel('A');
   ctl.patch({ phase: 'author', draft: { ...draft, revision: 'saved' } });
   const seen: (string | undefined)[] = [];
+  const locks: boolean[] = [];
   ctl.subscribe(() => {
     const state = ctl.getSnapshot();
-    if (state.phase === 'review') seen.push(state.preflight?.hash);
+    if (state.phase === 'review') {
+      seen.push(state.preflight?.hash);
+      locks.push(state.busy);
+    }
   });
   const review = ctl.sendReview();
   await tick();
   assert.equal(ctl.getSnapshot().phase, 'author');
+  assert.equal(ctl.getSnapshot().draft?.revision, 'saved');
+  assert.ok(ctl.getSnapshot().authorEntry);
   assert.equal(ctl.getSnapshot().busy, true);
   finish({ preflight: check });
   await review;
+  assert.equal(locks[0], false, 'review must first appear with its controls enabled');
   assert.equal(ctl.getSnapshot().draft, submitted);
   const retry = ctl.check();
   await tick();
+  assert.equal(ctl.getSnapshot().busy, true);
   assert.equal(ctl.getSnapshot().preflight, check);
   finish({ preflight: { ...check, hash: 'updated' } });
   await retry;
   assert.deepEqual([...new Set(seen)], [check.hash, 'updated']);
+  assert.equal(locks[seen.indexOf('updated')], false);
 });
 
 test('failed preflight keeps the submitted revision for retry and invalidates old checks', async () => {

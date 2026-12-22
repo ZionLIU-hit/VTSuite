@@ -1544,7 +1544,7 @@ export class TelecommandController {
       slot = extra.folderNextOffset;
     }
     if (this.folderLoad === load)
-      this.patch({ catalogIndex: { folders, total: page.openedTotal ?? page.total, opened: load.opened } }, load.modelId);
+      this.patch({ catalogIndex: { folders, total: page.openedTotal ?? page.total, opened: load.opened, revision: load.revision } }, load.modelId);
   }
   invalidateCatalog(modelId = this.activeId) {
     if (this.folderLoad?.modelId === modelId) this.folderLoad = undefined;
@@ -1556,6 +1556,31 @@ export class TelecommandController {
   catalogChanged(modelId = this.activeId) {
     this.invalidateCatalog(modelId);
     notifyCommandChange(modelId, 'bins');
+  }
+  async openBinDirectory(path: string, bind = false) {
+    await this.work('加载 BIN 目录', async modelId => {
+      const target = await this.request('resolve_path', { path, binDirectory: true }, modelId);
+      if (!target.resourceId || target.type !== 'directory' || !target.path)
+        throw Error('请选择当前型号登记的指令库目录或其中的子目录。');
+      if (this.activeId !== modelId) return;
+      const result = await this.api('tc.bin.workset.openDirectory', { resourceId: target.resourceId }, modelId);
+      const folder = String(target.path).replaceAll('\\', '/').replace(/\/+$/, '');
+      const count = Number(result.openedCount);
+      // Invalidate the old index before focusing the new branch. Other explicit
+      // workset members remain accessible from “全部已加载”.
+      this.catalogChanged(modelId);
+      this.patch({
+        modal: bind && count && this.activeId === modelId ? { kind: 'bin-batch-interface', folder } : null,
+        ...(count ? { catalogFilter: { folder, openedOnly: true }, presetFolder: undefined } : {}),
+        notice: count ? `已加载 ${folder} 及其子目录中的 ${count} 条指令。` : '该目录中没有可加载的 BIN。',
+      }, modelId);
+    });
+  }
+  async refreshWorkset() {
+    await this.work('刷新已加载的指令', async modelId => {
+      this.catalogChanged(modelId);
+      await this.refreshBins(0, true);
+    });
   }
   async scanBinLibraries() {
     await this.work('扫描已登记指令库', async modelId => {

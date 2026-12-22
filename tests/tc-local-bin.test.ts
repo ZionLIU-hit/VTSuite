@@ -7,7 +7,7 @@ import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
 import { LibraryScopeResolver } from '../packages/vtsuite-runtime-host/src/access.js';
 import { scanBinLibraries } from '../packages/vtsuite-telecommand/src/scan-bin-libraries.js';
 import { TelecommandService } from '../packages/vtsuite-telecommand/src/service.js';
-import { listBinFolders } from '../packages/vtsuite-telecommand-ui/src/bin-directory.js';
+import { listBinFolders, resolveBinDirectory } from '../packages/vtsuite-telecommand-ui/src/bin-directory.js';
 import { importLocalBin, inspectLocalBin } from '../packages/vtsuite-telecommand-ui/src/local-bin.js';
 import { tcFixture } from './tc-fixtures.js';
 
@@ -63,6 +63,13 @@ test('import one local BIN to a nested folder in a 501-file library, register by
     await writeFile(path.join(target, '手工复制.bin'), 'manual');
     await writeFile(path.join(root, '忽略.txt'), 'ignored');
     assert.equal((await list()).total, 2);
+    // Reopening just the leaf adds the new BIN but preserves the single external
+    // reference. None of the 501 files in the registered ancestor may be opened.
+    const selected = await resolveBinDirectory(registeredScope, target, signal);
+    const picked = await service.forModel('tc.bin.workset.openDirectory',
+      { modelId: model.id, resourceId: selected.resourceId }, signal);
+    assert.equal(picked.openedCount, 2);
+    assert.equal((await list()).total, 3);
     const scan = await scanBinLibraries(registeredScope, service, signal);
     assert.deepEqual(scan.errors, []);
     assert.equal((await list()).total, 504);

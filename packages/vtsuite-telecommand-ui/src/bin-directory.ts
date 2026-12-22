@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { mkdir, readdir } from 'node:fs/promises';
-import { sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
+import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 
@@ -31,9 +32,7 @@ export async function prepareBinDirectory(scope: NativeModelScope, selected: unk
   return { status: 'OK', sourceId: source.id, relativePath: parts.join('/'), type: 'directory', path: directory };
 }
 
-// List only the next level. Never enumerate BIN payloads or change the workset
-// until the operator confirms the selected folder.
-export async function listBinFolders(scope: NativeModelScope, id: string, relative: string, signal: AbortSignal) {
+async function checkedBinDirectory(scope: NativeModelScope, id: string, relative: string, signal: AbortSignal) {
   const source = scope.sources.find(row => row.id === id && row.modelId === scope.modelId &&
     row.type === 'directory' && row.resourceKind === 'command_library');
   if (!source) throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请选择当前型号登记的指令库。');
@@ -50,6 +49,32 @@ export async function listBinFolders(scope: NativeModelScope, id: string, relati
     directory = await sourceRoot({ type: 'directory', absolutePath: next }, signal);
     if (path.relative(next, directory)) throw new RuntimeFailure('OUTSIDE_REGISTERED_SCOPE', '指令目录不能重定向。');
   }
+  return { directory, valid, allowed };
+}
+
+// Keep the selected subtree in the resource ID sent to openDirectory. A model
+// can have overlapping registrations. Match the most specific one, like Native.
+export async function resolveBinDirectory(scope: NativeModelScope, input: unknown, signal: AbortSignal) {
+  const selected = await inspectSourcePath(input, signal);
+  if (selected.type !== 'directory') throw new RuntimeFailure('DIRECTORY_REQUIRED', '请选择指令库目录。');
+  const owners = scope.sources.filter(source => {
+    if (source.modelId !== scope.modelId || source.type !== 'directory') return false;
+    const relative = path.relative(source.absolutePath, selected.absolutePath);
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+  }).sort((a, b) => path.resolve(b.absolutePath).length - path.resolve(a.absolutePath).length);
+  const owner = owners[0];
+  if (!owner || owner.resourceKind !== 'command_library')
+    throw new RuntimeFailure('RESOURCE_NOT_REGISTERED', '请选择当前型号登记的指令库目录或其中的子目录。');
+  const relativePath = path.relative(owner.absolutePath, selected.absolutePath).split(path.sep).join('/');
+  const { directory } = await checkedBinDirectory(scope, owner.id, relativePath, signal);
+  return { status: 'OK', type: 'directory', sourceId: owner.id, relativePath,
+    resourceId: resourceId(owner.id, relativePath), path: directory };
+}
+
+// List only the next level. Never enumerate BIN payloads or change the workset
+// until the operator confirms the selected folder.
+export async function listBinFolders(scope: NativeModelScope, id: string, relative: string, signal: AbortSignal) {
+  const { directory, valid, allowed } = await checkedBinDirectory(scope, id, relative, signal);
   const entries = await readdir(directory, { withFileTypes: true });
   signal.throwIfAborted();
   const children = entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && valid(entry.name)

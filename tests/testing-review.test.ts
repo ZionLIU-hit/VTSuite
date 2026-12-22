@@ -33,7 +33,7 @@ test('overview keeps destination details per step and omits duplicate review act
   assert.equal(html.match(/<table /g)?.length, 1);
   assert.equal(html.match(/aria-expanded="false"/g)?.length, 2);
   assert.doesNotMatch(html, /发送目标|辅助审阅|打开运行监视|127\.0\.0\.1:50006/);
-  assert.match(html, /电压检查.*1.25 s.*test1 在 0 至 16 之间.*请填写有效的数字目标值/);
+  assert.match(html, /电压检查.*1\.25 s.*test1 ∈ \[0, 16\].*请填写有效的数字目标值/);
   assert.match(html, /监视未启动/);
   assert.match(html, /disabled="">批准并固化发布/);
   assert.doesNotMatch(html, /step-[a-z0-9]+|equal|between|DELAY|ABCDEF00|HEX/);

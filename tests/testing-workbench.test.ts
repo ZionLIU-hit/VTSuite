@@ -180,7 +180,7 @@ test('sequence explorer puts live work above the pending queue and leaves public
   assert.ok(html.indexOf('当前任务') < html.indexOf('伴随任务'));
   assert.match(html, /title="当前任务[^"]*" aria-current="true"/);
   assert.match(html, /aria-label="刷新测试序列"/);
-  assert.match(html, /title="排队任务 · Rev #2 · 1 步"/);
+  assert.match(html, /title="排队任务 · 第 2 版 · 1 步 · 本机发令"/);
   assert.match(html, /aria-label="启动 排队任务" disabled/);
   assert.match(html, /aria-label="更多操作 排队任务" aria-haspopup="menu" aria-expanded="false"/);
   assert.match(html, /打开审核固化/);
@@ -190,7 +190,7 @@ test('sequence explorer puts live work above the pending queue and leaves public
 test('structured authoring separates global and phase rules, trigger and verdict timing', async () => {
   const { Authoring } = await import('../packages/vtsuite-testing-ui/src/authoring.js');
   const { companionMonitoring } = await import('../packages/vtsuite-testing-ui/src/companion-monitoring.js');
-  const step = { ...makeStep('COMMAND'), sequence: 1, dispatch: { mode: 'CONDITION' } };
+  const step = { ...makeStep('COMMAND'), sequence: 1, payload: { command_source: 'bin' }, dispatch: { mode: 'CONDITION' }, expectation: { atoms: [{kind:'STRUCTURED' as const, telemetry_ref:'test1'}] } };
   const profile = { profile_id: 'pack', name: '工况', groups: [{ name: '温度', rules: [
     { rule_id: 'a', name: '全程' }, { rule_id: 'b', name: '启动' }, { rule_id: 'c', name: '停用', enabled: false },
   ] }] };
@@ -201,13 +201,18 @@ test('structured authoring separates global and phase rules, trigger and verdict
   const monitoring = companionMonitoring(spec, [profile]);
   assert.deepEqual(monitoring.globalRules.map(rule => rule.id), ['a']);
   assert.deepEqual(monitoring.stages.map(stage => stage.start), [step.step_id]);
-  const html = renderToStaticMarkup(React.createElement(Authoring, {
-    specification: { ...spec, monitoring_snapshot: { ...snapshot, profile } }, dirty: false, busy: false,
+  const renderAuthor = (showMonitor: boolean) => renderToStaticMarkup(React.createElement(Authoring, {
+    showMonitor, specification: { ...spec, monitoring_snapshot: { ...snapshot, profile } }, dirty: false, busy: false,
     definitions: [], resources: { protocols: [], bins: [], firmware: [] }, async loadMonitoringProfiles() { return [profile]; },
     onNew() {}, onSave() {}, onImport() {}, onRemove() {}, onReview() {}, onUpdate() {},
   }));
+  const html = renderAuthor(false);
+  const rules = renderAuthor(true);
+  assert.match(rules, /过程判读规则列表/);
+  assert.match(rules, /全程/);
+  assert.match(rules, /启动/);
   assert.doesNotMatch(html, /表格速编|结构化精编|BIN 制品|等待触发超时/);
-  for (const label of ['全局监视', '阶段监视', '状态监视规则包', '高级设置', 'BIN 指令文件'])
+  for (const label of ['执行步骤', '过程判读', '高级设置', 'BIN 指令文件'])
     assert.ok(html.includes(label), label);
   for (const label of ['触发条件等待上限（s）', '结果判读时限（s）'])
     assert.equal(html.split(label).length, 2, label);

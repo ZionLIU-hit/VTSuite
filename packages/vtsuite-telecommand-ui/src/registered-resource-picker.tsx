@@ -98,18 +98,7 @@ function BinFolderPicker({ controller, library, pickDirectory }: ModalProps) {
     return () => request.abort();
   }, [controller, sourceId, folder, state.modelId]);
   const parts = folder ? folder.split('/') : [];
-  const load = () => void controller.work('加载 BIN 目录', async modelId => {
-    const target = await controller.request('resolve_path', { path }, modelId);
-    if (!target.resourceId || target.type !== 'directory') throw Error('请选择当前型号登记的指令库目录或其中的子目录。');
-    const result = await controller.api('tc.bin.workset.openDirectory', { resourceId: target.resourceId }, modelId);
-    const folder = String(target.path).replaceAll('\\', '/');
-    const count = Number(result.openedCount);
-    controller.patch({ modal: null, catalogFilter: undefined, presetFolder: undefined,
-      notice: count ? '已加载目录中的 ' + count + ' 条指令。' : '该目录中没有可加载的 BIN。' }, modelId);
-    controller.catalogChanged(modelId);
-    if (bind && count && controller.getSnapshot().modelId === modelId)
-      controller.patch({ modal: { kind: 'bin-batch-interface', folder } }, modelId);
-  });
+  const load = () => void controller.openBinDirectory(path, bind);
   const browse = async () => {
     try {
       const picked = await pickDirectory();

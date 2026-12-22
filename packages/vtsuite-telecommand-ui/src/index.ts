@@ -16,7 +16,7 @@ import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
 import { protocolSelection } from './protocol-selection.js';
 import { checkSendOwner, checkTestingReader } from './send-owner.js';
 import { storeSplitRange } from './zlq-split-store.js';
-import { listBinFolders, prepareBinDirectory } from './bin-directory.js';
+import { listBinFolders, prepareBinDirectory, resolveBinDirectory } from './bin-directory.js';
 import { importLocalBin, inspectLocalBin } from './local-bin.js';
 import { injectionFormats } from './injection-format-store.js';
 import { SceneStore } from './scene-store.js';
@@ -99,6 +99,7 @@ export class TelecommandGateway extends TypertRemoteService {
         });
       }
       if (operation === 'resolve_path') {
+        if (args.binDirectory === true) return await resolveBinDirectory(scope, args.path, signal);
         if (args.prepareBinDirectory === true) return await prepareBinDirectory(scope, args.path, signal);
         const selected = await inspectSourcePath(args.path, signal), actual = await realpath(selected.absolutePath);
         for (const source of scope.sources) {

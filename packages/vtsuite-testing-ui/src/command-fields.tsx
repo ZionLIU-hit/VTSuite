@@ -11,7 +11,7 @@ import { Dialog, SelectField, TextField } from './components.js';
 import type { CommandRead } from './command-options.js';
 import { asJson, textOf, type Json } from './model.js';
 
-export type TcRead = (method: 'parameter_table' | 'tc.interface.list' | 'tc.command.describe' | 'tc.bin.describe' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
+export type TcRead = (method: 'parameter_table' | 'tc.interface.list' | 'tc.command.describe' | 'tc.bin.describe' | 'tc.bin.read' | Parameters<CommandRead>[0], args: Json, signal?: AbortSignal) => Promise<Json>;
 type Definition = { control: boolean; kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string };
 function failure(error: unknown) { return error instanceof Error ? error.message : String(error); }
 

@@ -80,8 +80,10 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [batchOpen, setBatchOpen] = useState(false);
   React.useLayoutEffect(() => { setDrawer(null); setBatchOpen(false); }, [specification?.specification_id]);
   const hideList = !!specification && drawer !== 'list';
-  useEffect(() => { setListHidden?.(hideList); }, [hideList, setListHidden]);
-  useEffect(() => () => setListHidden?.(false), [setListHidden]);
+  // The explorer changes the width of the whole workbench. Restore it before
+  // the first review paint, including when the table crosses a layout breakpoint.
+  React.useLayoutEffect(() => { setListHidden?.(hideList); }, [hideList, setListHidden]);
+  React.useLayoutEffect(() => () => setListHidden?.(false), [setListHidden]);
   // Mod+B still operates on the host sidebar. If only the rail was visible, its
   // next toggle should reveal the list, even when the host considered it open.
   const lastCollapsed = useRef(listCollapsed);
@@ -572,7 +574,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                   event.dataTransfer.effectAllowed = 'move';
                   setDraggedStepId(step.step_id);
                 }} onDragEnd={() => { setDraggedStepId(''); setStepDropPos(undefined); }} onClick={() => { setShowMonitor(false); setSelectedId(step.step_id); }}>
-                <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}</small></span>
+                <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
+                  {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
+                    <span key={n} className="vt-bin-issue" data-tone={issue.kind === 'changed' ? 'warn' : 'bad'}
+                      title={issue.label + ' · ' + issue.message}> · {issue.kind === 'changed' ? '内容变化' : issue.kind === 'missing' ? '文件缺失' : '引用异常'}</span>)}
+                </small></span>
               </button></li>
             ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
           </fieldset>

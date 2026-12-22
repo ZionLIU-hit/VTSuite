@@ -1,3 +1,4 @@
+import type { BinDiagnostics, BinIssue } from './bin-diagnostics.js';
 import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
 import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
 import { availableBindings, endpointLabel, envelopeLabel, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
@@ -20,7 +21,7 @@ import { asJson, bindPickedTelemetry, rebindTelemetry, changeStepKind, newId, st
 export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; error?: string; references?: string[] }>;
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
-export type EditorResources = { commandActions?: CommandActions; routeRules?: RouteRule[]; routeError?: string; loadingRoutes?: boolean; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(scanBins?: boolean): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
+export type EditorResources = { binDiagnostics?: BinDiagnostics; commandActions?: CommandActions; routeRules?: RouteRule[]; routeError?: string; loadingRoutes?: boolean; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(scanBins?: boolean): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
@@ -97,6 +98,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
   const patchBranch = (index: number, value: Branch) => patch({ payload: { ...step.payload, dispatch_mode: 'CONDITIONAL_SINGLE',
     conditional_branches: branches.map((branch, branchIndex) => branchIndex === index ? value : branch) } });
   const showCommand = step.step_kind === 'COMMAND';
+  const binIssues = resources.binDiagnostics?.byStep.get(step.step_id) ?? [];
   const dispatch = step.dispatch ?? {};
   const triggerMode = dispatch.mode ?? 'IMMEDIATE';
   const { editing, edit, leaveRow } = useCriterionRowEditor();
@@ -110,7 +112,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         <SelectField label="步型" value={step.step_kind} options={Object.entries(stepKinds)} onChange={value => update(changeStepKind(step, value as StepKind))}/>
         {step.step_kind === 'TEXT' && <div className="vt-test-full"><TextField label="步骤说明" multiline value={step.description ?? ''} onChange={description => patch({ description })}/></div>}
       </div>
-      {showCommand && <PayloadEditor payload={step.payload ?? {}} update={(payload, label, previous) => {
+      {showCommand && <PayloadEditor binIssue={binIssues.find(issue => issue.id === step.payload?.bin_resource_id)} payload={step.payload ?? {}} update={(payload, label, previous) => {
         const autoName = !step.step_name.trim() || previous?.includes(step.step_name);
         patch({ payload, ...(autoName && label !== undefined ? { step_name: label } : {}) });
       }} resources={resources}/>}
@@ -124,12 +126,17 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         options={resources.stepTargets ?? []} onChange={target_step_id => patch({ target_step_id })}/></fieldset>}
       {step.step_kind === 'CONDITIONAL_SINGLE' && <fieldset><legend>单选分支</legend>
         {branches.map((branch, index) => <details className="vt-test-atom" data-branch-index={index} key={branch.branch_id}>
-          <summary>{branch.name || '分支 ' + (index + 1)}</summary>
+          <summary>{branch.name || '分支 ' + (index + 1)}
+            {binIssues.filter(item => item.branchId === branch.branch_id).map(item =>
+              <span className="vt-test-inline-alert" key={item.id}> · {item.label} · {item.kind === 'missing' ? '文件缺失' : item.kind === 'changed' ? '有变动' : '引用异常'}</span>)}
+          </summary>
           <div className="vt-test-step-identity">
             <TextField label="分支名称" value={branch.name ?? ''} onChange={name => patchBranch(index, { ...branch, name })}/>
             <button onClick={() => patch({ payload: { ...step.payload, conditional_branches: branches.filter((_, n) => n !== index) } })}>删除分支</button>
           </div>
-          <PayloadEditor branch={index} payload={branch.payload ?? {}} update={payload => patchBranch(index, { ...branch, payload })} resources={resources}/>
+          <PayloadEditor branch={index}
+            binIssue={binIssues.find(issue => issue.branchId === branch.branch_id && issue.id === branch.payload?.bin_resource_id)}
+            payload={branch.payload ?? {}} update={payload => patchBranch(index, { ...branch, payload })} resources={resources}/>
           <RuleCard group="branch-trigger" title="分支触发判据" value={branch.criteria_group ?? branch.dispatch?.criteria_group ?? blankExpectation()}
             update={criteria_group => patchBranch(index, { ...branch, criteria_group })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>
           <RuleCard group="branch-expectation" title="分支结果判读" value={branch.expectation ?? blankExpectation()}
@@ -202,7 +209,7 @@ function ResourceField({ label, value, options, onChange }: { label: string; val
     options={ [['', options.length ? '请选择' : '暂无可用资源'], ...(value && !options.some(item => item.id === value) ? [[value, '已引用的资源不在列表中'] as [string, string]] : []), ...options.map(item => [item.id, item.label] as [string, string])] } onChange={onChange}/>;
   return <TextField label={label + '标识'} value={value} onChange={onChange}/>;
 }
-function PayloadEditor({ payload, update, resources, branch }: { branch?: number; payload: Payload; update(value: Payload, label?: string, previous?: string[]): void; resources: EditorResources }) {
+function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIssue?: BinIssue; branch?: number; payload: Payload; update(value: Payload, label?: string, previous?: string[]): void; resources: EditorResources }) {
   const patch = (change: Partial<Payload>) => update({ ...payload, ...change });
   const source = payload.command_source === 'bin_artifact' ? 'bin' : payload.command_source === 'firmware_memory' ? 'memory_write' : payload.command_source ?? 'protocol_command';
   const memory = source === 'memory_write';
@@ -226,8 +233,10 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     setBrowsing(false);
     if (toolbar) resources.commandActions?.closeToolbar();
   };
+  const reference = payload.bin_resource_id ? resources.binDiagnostics?.byId.get(payload.bin_resource_id) : undefined;
   const selectedBin = useMemo(() => payload.bin_resource_id
-    ? resources.bins.find(row => row.id === payload.bin_resource_id) : undefined, [payload.bin_resource_id, resources.bins]);
+    ? resources.bins.find(row => row.id === payload.bin_resource_id) ?? reference?.row : undefined,
+    [payload.bin_resource_id, resources.bins, reference?.row]);
   // Switching the displayed protocol can remove the old row from the catalog
   // before the next assignment. Keep its label only for this exact reference.
   const lastCommand = useRef<{ key: string; row: ResourceChoice }>();
@@ -375,10 +384,14 @@ function PayloadEditor({ payload, update, resources, branch }: { branch?: number
     </div>}
     {source === 'bin' && <>
       <CommandPicker label="BIN 指令文件" bin resources={resources} value={payload.bin_resource_id ?? ''}
-        onChange={chooseCommand} onBrowse={openBrowser}/>
-      {!resources.loadingBins && (resources.binError || (payload.bin_resource_id && !selectedBin)) &&
-        <p className="vt-test-full vt-test-inline-alert">{resources.binError || '此步骤引用的 BIN 未在遥控工作集中加载，原引用已保留。'}
-          {resources.refreshFiles && <button type="button" onClick={() => resources.refreshFiles?.(true)}>刷新</button>}</p>}
+        fallback={selectedBin?.label} onChange={chooseCommand} onBrowse={openBrowser}/>
+      {binIssue && <p className="vt-test-full vt-test-inline-alert" role="status">
+        {binIssue.label} · {binIssue.message}
+        <button type="button" onClick={resources.binDiagnostics?.refresh}>重新检查</button>
+      </p>}
+      {!payload.bin_resource_id && !resources.loadingBins && resources.binError &&
+        <p className="vt-test-full vt-test-inline-alert">{resources.binError}
+          {resources.refreshFiles && <button type="button" onClick={() => resources.refreshFiles?.()}>刷新</button>}</p>}
       {payload.scene_frame && <span title={payload.scene_frame.sha256}>场景帧 {payload.scene_frame.number}/{payload.scene_frame.total} · 完整报文 · <code>{payload.scene_frame.sha256.slice(0, 8)}</code></span>}
     </>}
     {['firmware_memory', 'memory_write'].includes(source) && <>

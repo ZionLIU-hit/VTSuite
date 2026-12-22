@@ -1,0 +1,101 @@
+import React, { useState } from 'react';
+import { eventKind, eventStatus, isSend, rowTimestamp, sendEventRow } from './presentation.js';
+import type { EventGroup, RunSends } from './run-sends.js';
+import type { VTSuiteEvent } from './types.js';
+
+const badges = {
+  send: ['发令', 'M2 8 18 2l-6 16-3-7-7-3Zm7 3 9-9'],
+  verdict: ['判读', 'M1 10h4l3-7 4 14 3-7h4'],
+  alert: ['告警', 'M10 2 1.5 17h17L10 2Zm0 5v4m0 3v.2'],
+  test: ['细则', 'M4 2h12v16H4zM7 7h6m-6 5 2 2 4-4'],
+  report: ['报告', 'M3 2v15h15M7 13V9m4 4V4m4 9V7'],
+  diagnostic: ['诊断', 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM10 9v5m0-8v.2'],
+};
+function EventBadge({ kind }: { kind: ReturnType<typeof eventKind> }) {
+  const [label, path] = badges[kind];
+  return <span className="vte-kind" data-kind={kind}>
+    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path}/></svg>
+    {label}
+  </span>;
+}
+
+type Stamp = ReturnType<typeof rowTimestamp>;
+function Identity({ date, kind, code, origin }: {
+  date: Stamp; kind: ReturnType<typeof eventKind>; code: string; origin?: string;
+}) {
+  return <>
+    <td><time dateTime={date.utc} title={[origin, date.utc].filter(Boolean).join(' · ')} className="vte-event-time">
+      <span>{date.date}</span><span>{date.time}</span>
+    </time></td>
+    <td><EventBadge kind={kind}/></td>
+    <td title={code}>{code}</td>
+  </>;
+}
+
+const outcomes: Record<string, string> = {
+  PASS: '测试通过', FAIL: '测试失败', ERROR: '运行异常', ABORTED: '运行中止', STOPPED: '已停止', TIMEOUT: '运行超时',
+};
+
+type RunProps = {
+  batch: RunSends; start?: VTSuiteEvent; end?: VTSuiteEvent; active?: EventGroup | null;
+  onSelect(event: VTSuiteEvent | null): void;
+};
+
+export function RunSendRows({ batch, start, end, active, onSelect }: RunProps) {
+  const [expanded, setExpanded] = useState(false);
+  const { groups, flagged, runId } = batch;
+  const first = rowTimestamp(start ?? groups.at(-1)!.latest);
+  const last = rowTimestamp(end ?? groups[0].latest);
+  // A page may contain just the middle of a run. Never turn the first or
+  // last loaded command into a fabricated run boundary or a success.
+  const origin = start ? '开始' : '已加载首条';
+  const finish = end ? '结束' : start ? '尚无结束记录' : '已加载末条';
+  const until = (first.date === last.date ? '' : last.date + ' ') + last.time;
+  const content = [end || !start ? finish + ' ' + until : finish, flagged ? flagged + ' 条异常' : ''].filter(Boolean).join(' · ');
+  const status = end ? outcomes[end.status] ?? eventStatus(end.status) : start ? '待结束' : '部分记录';
+  const severity = end && ['FAIL', 'ERROR', 'ABORTED', 'TIMEOUT'].includes(end.status) ? 'error'
+    : flagged || end?.status === 'STOPPED' ? 'warning' : end?.severity ?? 'info';
+  const name = String(start?.details?.specificationName || end?.details?.specificationName || '细则发令');
+  const description = [name, origin + ' ' + first.date + ' ' + first.time, content, '已加载 ' + groups.length + ' 条', status, runId].join(' · ');
+  const toggle = () => {
+    if (expanded && active && groups.includes(active)) onSelect(null);
+    setExpanded(!expanded);
+  };
+  return <>
+    <tr className="vte-run-row" onClick={toggle} title={description}>
+      <Identity date={first} kind="test" code="—" origin={origin}/>
+      <td><button type="button" aria-expanded={expanded} aria-label={description}>
+        <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{name} · 已加载 {groups.length} 条
+      </button></td>
+      <td>测试细则</td>
+      <td>{end || !start ? <>{finish} <time dateTime={last.utc}>{until}</time></> : finish}
+        {!!flagged && <span className="vte-run-warning"> · {flagged} 条异常</span>}</td>
+      <td title={end?.summary ?? status} data-severity={severity}>{status}</td>
+    </tr>
+    {expanded && groups.map(({ latest, phases }) =>
+      <EventRow key={latest.eventId} event={latest} selected={active?.latest === latest} nested
+        flagged={phases.some(item => item.severity !== 'info')} onSelect={onSelect}/>)}
+  </>;
+}
+
+export const EventRow = React.memo(function EventRow({ event, selected, flagged, onSelect, nested }: {
+  event: VTSuiteEvent; nested?: boolean; selected: boolean; flagged: boolean; onSelect(event: VTSuiteEvent): void;
+}) {
+  const command = isSend(event) ? sendEventRow(event) : null;
+  const date = command ?? rowTimestamp(event);
+  const code = command?.code ?? String(event.details?.rule_id || event.stepId || '—');
+  const name = command?.name ?? String(event.details?.rule_name || event.summary);
+  const endpoint = command?.endpoint ?? (event.source === 'monitoring' ? '监视' : event.source === 'testing' ? '测试细则' : event.source);
+  const content = command?.hex ?? (name === event.summary ? '—' : event.summary);
+  const result = command?.status ?? eventStatus(event.status);
+  const severity = event.severity === 'error' || ['FAIL', 'ERROR', 'RULE_FAILED', 'LOCAL_SEND_FAILED'].includes(event.status)
+    ? 'error' : flagged || event.status === 'STATE_UNCERTAIN' ? 'warning' : event.severity;
+  return <tr data-run-command={nested || undefined} aria-selected={selected} onClick={() => onSelect(event)}>
+    <Identity date={date} kind={eventKind(event)} code={code}/>
+    <td><button title={name}>{name}</button></td>
+    <td title={[endpoint, command?.address].filter(Boolean).join(' · ')}>{endpoint}</td>
+    <td title={content + (event.detailsDeferred ? '　点击查看报文详情' : '')}>{command ? <>{content !== '—' && <small className="vte-layer">{command.layer}</small>}<code>{content}</code></> : content}</td>
+    <td title={command?.reason ?? event.summary} data-severity={severity}>{result}</td>
+  </tr>;
+});

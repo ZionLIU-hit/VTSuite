@@ -1,5 +1,5 @@
 export type FolderCount = { path: string; count: number };
-export type CatalogIndex = { folders: FolderCount[]; opened: number; total: number };
+export type CatalogIndex = { folders: FolderCount[]; opened: number; total: number; revision: number };
 export type CatalogBranch = FolderCount & { name: string; children: Map<string, CatalogBranch> };
 export type CatalogFilter = { folder?: string; openedOnly?: boolean };
 

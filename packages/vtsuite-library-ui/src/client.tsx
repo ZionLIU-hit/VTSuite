@@ -258,23 +258,19 @@ export class LibraryController {
   }
   async refreshResources(modelId: string) {
     await this.refresh();
-    if (this.state.selectedId !== modelId || !this.state.sources.some(s =>
-      s.modelId === modelId && s.type === 'directory' && s.resourceKind === 'command_library')) return;
-    try {
-      const result = await this.scanBinLibraries(modelId);
-      if (this.state.selectedId === modelId && result.errors.length) this.patch({ error: result.errors.join('\n') });
-    } catch (error) { if (this.state.selectedId === modelId) this.patch({ error: message(error) }); }
+    // A general refresh must not reopen commands the user deliberately unloaded.
+    if (this.state.selectedId === modelId) notifyCommandChange(modelId, 'bins');
   }
-  async refreshDirectory(source: UiSource, relativePath = '') {
-    if (source.resourceKind === 'command_library') {
-      try {
-        const result = await this.call('bin_workset_open', {
-          modelId: source.modelId, resourceId: resourceId(source.id, relativePath),
-        });
-        notifyCommandChange(source.modelId, 'bins');
-        this.patch({ notice: `已加载 ${Number(result.openedCount)} 个 BIN。` });
-      } catch (error) { this.patch({ error: message(error) }); }
-    }
+  async loadBinDirectory(source: UiSource, relativePath: string) {
+    if (source.resourceKind !== 'command_library' || source.type !== 'directory' ||
+        source.modelId !== this.state.selectedId) return;
+    try {
+      const result = await this.call('bin_workset_open', {
+        modelId: source.modelId, resourceId: resourceId(source.id, relativePath),
+      });
+      notifyCommandChange(source.modelId, 'bins');
+      if (source.modelId === this.state.selectedId) this.patch({ notice: `已加载 ${Number(result.openedCount)} 个 BIN。` });
+    } catch (error) { if (source.modelId === this.state.selectedId) this.patch({ error: message(error) }); }
     await this.refresh();
   }
   refresh(refreshDirectories = true) {
@@ -837,8 +833,12 @@ function mountUi(root: Context) {
           }}>复制遥测资源…</button>
         </>}
         {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
-          setResourceMenu(undefined); void controller.refreshDirectory(resourceMenu.source);
+          setResourceMenu(undefined); void controller.refreshResources(resourceMenu.source.modelId);
         }}>刷新目录</button>}
+        {resourceMenu.source.type === 'directory' && resourceMenu.source.resourceKind === 'command_library' &&
+          <button role="menuitem" onClick={() => {
+            setResourceMenu(undefined); void controller.loadBinDirectory(resourceMenu.source, '');
+          }}>加载此目录及子目录到指令工作集</button>}
         {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
           const category = resourceCategory(resourceMenu.source);
           setResourceMenu(undefined); setCategoryDialog({ action: 'create', category, name: '' });
@@ -1284,11 +1284,18 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
     {fileMenu && <div className="vt-resource-context vt-browse-file-context" role="menu" aria-label={`${fileMenu.child.name} 文件操作`} style={{ left: fileMenu.x, top: fileMenu.y }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}>
       {fileMenu.loading ? <span role="status">正在检查文件类型…</span> : <>
         {fileMenu.detail && <span className="vt-browse-file-context-detail" title={fileMenu.detail}>{fileMenu.detail}</span>}
-        {fileMenu.child.directory ? <button role="menuitem" onClick={() => {
-          setExpandedPaths(paths => new Set([...paths, fileMenu.child.browseId]));
-          setFileMenu(undefined);
-          void controller.refreshDirectory(rootSource, fileMenu.child.relativePath);
-        }}>刷新目录</button> : <>
+        {fileMenu.child.directory ? <>
+          <button role="menuitem" onClick={() => {
+            setExpandedPaths(paths => new Set([...paths, fileMenu.child.browseId]));
+            setFileMenu(undefined);
+            void controller.refreshResources(rootSource.modelId);
+          }}>刷新目录</button>
+          {rootSource.resourceKind === 'command_library' && fileMenu.child.relativePath &&
+            <button role="menuitem" onClick={() => {
+              setFileMenu(undefined);
+              void controller.loadBinDirectory(rootSource, fileMenu.child.relativePath);
+            }}>加载此目录及子目录到指令工作集</button>}
+        </> : <>
         {directoryFileActions(fileMenu.kind).map(action => <button key={action.label} role="menuitem" onClick={() => useFileMenu(action.intent)}>{action.label}</button>)}
         <button role="menuitem" onClick={() => locateFile(fileMenu.child)}>定位文件</button>
         <button role="menuitem" onClick={() => void registerFile(fileMenu.child)}>登记此文件…</button>

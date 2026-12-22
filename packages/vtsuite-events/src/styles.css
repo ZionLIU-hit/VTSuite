@@ -73,15 +73,16 @@
 
 .vte-send-table .vte-layer { margin-right: 8px; opacity: .72; font-size: .9em; }
 
-.vte-panel .vte-send-table .vte-run-row td { padding: 0; height: auto; }
-.vte-panel .vte-send-table .vte-run-row button {
-  display: flex; align-items: center; gap: 4px 9px; flex-wrap: wrap; padding: 7px 10px;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3777dd) 5%, transparent);
-  color: var(--dsw-alias-label-secondary); border-radius: 0;
+/* Folded and individual events share the seven resizable columns. A guide
+   marks children without shifting the timestamps or command identifiers. */
+.vte-panel .vte-send-table tbody tr[data-run-command] td:first-child {
+  box-shadow: inset 2px 0 color-mix(in srgb, #8b56d4 55%, transparent);
 }
-.vte-panel .vte-send-table .vte-run-row button:hover { background: var(--dsw-alias-bg-layer-2); }
-.vte-panel .vte-run-row button:focus-visible { outline-offset: -2px; }
-.vte-run-row strong, .vte-run-row time { color: var(--dsw-alias-label-primary); }
-.vte-run-row time { font: 1em ui-monospace, Consolas, monospace; }
-.vte-run-row .vte-run-count { margin-left: auto; }
-.vte-run-row .vte-run-warning { color: var(--dsw-alias-state-warn-label, #b23b14); }
+.vte-panel .vte-send-table td button:focus-visible { outline-offset: -2px; }
+.vte-panel .vte-run-row td:nth-child(6) time { font: 12px ui-monospace, Consolas, monospace; }
+.vte-panel .vte-send-table td[data-severity=warning], .vte-run-row .vte-run-warning {
+  color: var(--dsw-alias-state-warn-label, #a65b08);
+}
+.vte-panel .vte-send-table td[data-severity=error] {
+  color: var(--dsw-alias-state-danger-label, #be3535); font-weight: 600;
+}

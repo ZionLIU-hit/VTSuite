@@ -41,6 +41,7 @@ const menus: Record<ResourceContext, readonly ResourceMenuItem[]> = {
   'bin-empty': [
     { id: 'bin-open-file', label: '加载 BIN 文件' },
     { id: 'bin-open-directory', label: '加载 BIN 文件夹' },
+    { id: 'bin-load-all', label: '加载全部已登记的指令目录' },
     { id: 'bin-refresh', label: '刷新工作集', separatorBefore: true },
     { id: 'bin-clear', label: '清空工作集', separatorBefore: true },
   ],

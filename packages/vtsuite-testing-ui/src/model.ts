@@ -75,7 +75,11 @@ export type FrozenCommand = Json & {
   payload_sha256?: string;
   interface_snapshot?: Json;
 };
+export type VersionNote = { label: string; pinned: boolean; gitRef: string };
 export type Publication = Json & {
+  versionNote?: VersionNote | null;
+  read_only_snapshot?: boolean;
+  source_error?: string;
   specification_id: string;
   publication_revision: number;
   published_at_utc?: string;
