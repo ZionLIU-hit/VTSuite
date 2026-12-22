@@ -93,15 +93,23 @@ test('model browser never opens BINs on refresh and transmits only the selected 
   });
   const { LibraryController } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
   const calls: [string, string][] = [];
+  const unavailable = { ...source, id: 'legacy', absolutePath: path.join(source.absolutePath, '旧细则'), exists: false };
   const controller = Object.assign(Object.create(LibraryController.prototype), {
-    state: { selectedId: 'm' }, refresh: async () => {}, patch() {},
+    state: { selectedId: 'm', directoryRevision: 0, error: '' }, listeners: new Set(), windows: {}, syncWindows() {},
     call: async (op: string, args: Record<string, string>) => {
       calls.push([op, args.resourceId]);
+      if (op === 'snapshot') return { status: 'OK', activeModelId: 'm', models: [{ id: 'm' }],
+        sources: [{ ...source, exists: true }, unavailable] };
       return { status: 'OK', openedCount: 2 };
     },
   });
+  t.after(() => controller.dispose());
   await controller.refreshResources('m');
-  assert.deepEqual(calls, []);
+  await controller.refreshResources('m');
+  assert.deepEqual(calls.map(([op]) => op), ['snapshot', 'snapshot']);
+  assert.equal(controller.state.sources[1], unavailable);
+  assert.equal(controller.state.error, '');
+  calls.length = 0;
   await controller.loadBinDirectory(source, 'B/C');
-  assert.deepEqual(calls, [['bin_workset_open', uiResourceId('A', 'B/C')]]);
+  assert.deepEqual(calls, [['bin_workset_open', uiResourceId('A', 'B/C')], ['snapshot', undefined]]);
 });

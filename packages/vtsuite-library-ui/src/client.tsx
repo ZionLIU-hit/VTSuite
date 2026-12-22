@@ -6,6 +6,7 @@ import { PanelOwnership, panelGroup } from './panel-ownership.js';
 import { commandDragProps, libraryCommandDrag } from './command-drag.js';
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
 import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
+import { UnavailableSources } from './unavailable-sources.js';
 import { directoryFileActions } from './directory-file-actions.js';
 import { categoryPaths, COMMAND_CATEGORY, isProtocolDirectory, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -712,7 +713,7 @@ function mountUi(root: Context) {
       if (!model) return null;
       const roots = resourceTree.topLevel.filter(source => resourceCategory(source) === category);
       const primary = defaultCategoryDirectory(roots, model.rootPath, category);
-      const entries = roots.filter(source => source.id !== primary?.id);
+      const entries = roots.filter(source => source.exists && source.id !== primary?.id);
       const collapsed = collapsedGroups.includes(category);
       const children = childrenByCategory.get(category) ?? [];
       const primaryCount = primary?.exists ? directoryCounts.get(directoryBrowseKey(primary, '')) : 0;
@@ -739,8 +740,8 @@ function mountUi(root: Context) {
           hidden={collapsed} suppressEmpty={entries.length > 0 || children.length > 0} onCount={updateDirectoryCount}
           renderRegistered={(file, index) => renderSource(file, true, index % 2 === 1)} openResource={bridge.links.telemetryResource}/>}
         {!collapsed && <>
-          {primary && !primary.exists && <p className="vt-group-empty">默认目录不可访问。</p>}
-          {entries.length ? entries.map((source, index) => renderSource(source, false, index % 2 === 1)) : !primary && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
+          {primary && !primary.exists && <p className="vt-group-empty">默认目录不可访问，请在上方“不可访问的登记”中处理。</p>}
+          {entries.length ? entries.map((source, index) => renderSource(source, false, index % 2 === 1)) : !roots.length && !children.length && <p className="vt-group-empty">尚未登记{category}，可添加文件或目录。</p>}
           {!!children.length && <div className="vt-resource-children">{children.map(renderResourceGroup)}</div>}
         </>}
       </section>;
@@ -786,6 +787,9 @@ function mountUi(root: Context) {
                 <button onClick={() => void controller.refreshResources(model.id)}>↻ 刷新资料</button>
               </div>}
             </header>
+            <UnavailableSources sources={resourceTree.topLevel} busy={state.busy} menu={openResourceMenu}
+              edit={source => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}
+              unregister={source => controller.patch({ dialog: { kind: 'remove-source', source } })}/>
             {(childrenByCategory.get('') ?? []).map(renderResourceGroup)}
             {(() => { const entries = sources.filter(isFirmware), active = firmwareStatus?.status === 'OK' && typeof firmwareStatus.resourceId === 'string'; return <section className="vt-resource-group vt-firmware-group"><header><button className="vt-group-toggle" aria-expanded={!collapsedGroups.includes(FIRMWARE_CATEGORY)} onClick={() => toggleGroup(FIRMWARE_CATEGORY)}><span aria-hidden="true">{collapsedGroups.includes(FIRMWARE_CATEGORY) ? '▸' : '▾'}</span><h3>{FIRMWARE_CATEGORY}<span>{entries.length}</span></h3></button><button onClick={() => add('file', FIRMWARE_CATEGORY)}>＋ 登记固件</button></header>{!collapsedGroups.includes(FIRMWARE_CATEGORY) && <>{entries.length ? entries.map(source => { const resourceId = 'vts1.' + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify([source.sourceId, ''])))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, ''); const selected = active === true && (firmwareStatus?.sourceId === source.id || firmwareStatus.resourceId === resourceId); const parseState = selected && typeof firmwareStatus?.parseState === 'string' ? firmwareStatus.parseState : selected ? 'UNSELECTED' : 'NOT_LOADED'; return <article className="vt-source vt-firmware-source" key={source.id}><span className="vt-source-icon"><Glyph kind="file"/></span><div className="vt-source-detail"><div><strong>{source.displayName || source.absolutePath.split(/[\\/]/).at(-1)}</strong><span className={'vt-status ' + (!source.exists ? 'warning' : '')}>{source.exists ? '已登记' : '不可访问'}</span><small>{selected ? parseState === 'PARSED' ? '已解析' : parseState === 'STALE' ? '文件已变化，需重新解析' : '当前固件' : '未解析'}</small></div>{selected && Boolean(firmwareStatus?.version) && <small>固件指纹：{String(firmwareStatus.version).slice(0, 16)}… · {Number(firmwareStatus.symbolCount ?? 0)} 个符号</small>}</div><div className="vt-source-actions"><button aria-label={`资源操作 ${source.displayName || source.absolutePath}`} title="资源操作" aria-haspopup="menu" onClick={event=>openResourceMenu(event,source)}>⋯</button>{source.resourceKind === 'tc_protocol' && (source.type === 'directory' || /\.(json|xml)$/i.test(source.absolutePath)) && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}<button disabled={!source.exists || state.busy} onClick={() => void controller.perform('firmware_select', { modelId: model.id, sourceId: source.id }, '当前固件已解析并写入 Runtime 状态。').then(() => controller.call('firmware_status', { modelId: model.id }).then(setFirmwareStatus).catch(() => {}))}>设为当前固件</button><button disabled={!source.exists || state.busy || !selected} onClick={() => void controller.perform('firmware_select', { modelId: model.id, sourceId: source.id, forceReparse: true }, '固件已重新解析。').then(() => controller.call('firmware_status', { modelId: model.id }).then(setFirmwareStatus).catch(() => {}))}>重新解析</button><button onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '')}>定位</button><button className="vt-danger" onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button></div></article>; }) : <p className="vt-group-empty">登记当前型号的 ELF、OUT 或 AXF 文件后，可从内存操作中按需选择符号。</p>}<div className="vt-firmware-status"><span>Runtime 固件状态：{firmwareStatus?.status === 'TC_UNAVAILABLE' ? '遥控服务未启用' : firmwareStatus?.status === 'OK' ? typeof firmwareStatus.parseState === 'string' ? firmwareStatus.parseState === 'PARSED' ? '已解析' : firmwareStatus.parseState === 'STALE' ? '需重新解析' : firmwareStatus.parseState : '未选择' : String(firmwareStatus?.message ?? '读取中')}</span>{firmwareStatus?.status === 'OK' && Boolean(firmwareStatus.firmware) && <small>{String((firmwareStatus.firmware as Record<string, unknown>).file_name ?? (firmwareStatus.firmware as Record<string, unknown>).firmware_name ?? '')}</small>}</div></>}</section>; })()}
           </section>
@@ -835,7 +839,7 @@ function mountUi(root: Context) {
         {resourceMenu.source.type === 'directory' && <button role="menuitem" onClick={() => {
           setResourceMenu(undefined); void controller.refreshResources(resourceMenu.source.modelId);
         }}>刷新目录</button>}
-        {resourceMenu.source.type === 'directory' && resourceMenu.source.resourceKind === 'command_library' &&
+        {resourceMenu.source.exists && resourceMenu.source.type === 'directory' && resourceMenu.source.resourceKind === 'command_library' &&
           <button role="menuitem" onClick={() => {
             setResourceMenu(undefined); void controller.loadBinDirectory(resourceMenu.source, '');
           }}>加载此目录及子目录到指令工作集</button>}
@@ -847,7 +851,7 @@ function mountUi(root: Context) {
           setResourceMenu(undefined);
           openRegisteredResource(resourceMenu.source);
         }}>{resourceMenu.source.type === 'directory' ? '打开文件夹' : '打开文件'}</button>
-        <button role="menuitem" onClick={()=>{setResourceMenu(undefined);void controller.perform('source_locate',{sourceId:resourceMenu.source.id},'系统已接收定位请求。');}}>{resourceMenu.source.type === 'directory' ? '定位文件夹' : '定位文件'}</button>
+        <button role="menuitem" disabled={!resourceMenu.source.exists} onClick={()=>{setResourceMenu(undefined);void controller.perform('source_locate',{sourceId:resourceMenu.source.id},'系统已接收定位请求。');}}>{resourceMenu.source.type === 'directory' ? '定位文件夹' : '定位文件'}</button>
         <button role="menuitem" onClick={()=>{setResourceMenu(undefined);controller.patch({dialog:{kind:'source',modelId:model.id,type:resourceMenu.source.type,source:resourceMenu.source}});}}>修改登记 / 移动分类…</button>
         <button role="menuitem" onClick={()=>{setResourceMenu(undefined);controller.patch({dialog:{kind:'remove-source',source:resourceMenu.source}});}}>取消登记…</button>
       </div>}
@@ -1147,7 +1151,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
   }, [fileMenu]);
 
   const matchingRegistered = (child: BrowseChild) => child.registeredSourceId
-    ? registered.find(source => source.id === child.registeredSourceId && source.modelId === rootSource.modelId)
+    ? registered.find(source => source.exists && source.id === child.registeredSourceId && source.modelId === rootSource.modelId)
     : undefined;
   const childTitle = (child: BrowseChild) => rootSource.absolutePath.replace(/[\\/]$/, '') + '/' + child.relativePath;
   const inspectFile = (child: BrowseChild) => controller.call('source_child_inspect', { modelId: rootSource.modelId, resourceId: child.resourceId });

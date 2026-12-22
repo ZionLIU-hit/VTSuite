@@ -23,6 +23,8 @@ export function groupRegisteredFiles(sources: readonly UiSource[]) {
   const topLevel: UiSource[] = [];
   const children = new Map<string, UiSource[]>();
   for (const entry of sources) {
+    // Children come from live directory listings, which cannot show deleted paths.
+    if (!entry.exists) { topLevel.push(entry); continue; }
     const itemPath = pathKey(entry.absolutePath);
     const category = resourceCategory(entry);
     const parent = directories

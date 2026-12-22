@@ -510,6 +510,10 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
   padding:10px 15px;
   border-bottom:1px solid var(--vt-border);
   min-height:33px}
+.vt-unavailable>header small{color:var(--vt-muted)}
+.vt-unavailable-list{max-height:clamp(150px,32vh,360px);overflow:auto}
+.vt-unavailable-list .vt-source{padding:9px 15px;align-items:center}
+.vt-unavailable-list .vt-source-detail code{user-select:text}
 .vt-resource-group h3{
   font-size:var(--vtsuite-font-ui,14px);
   font-weight:600;
