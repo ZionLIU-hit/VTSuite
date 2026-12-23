@@ -15,10 +15,11 @@ import { Empty, Status } from './components.js';
 import { insertProcessRule, ProcessRuleEditor } from './process-rule-editor.js';
 import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, REQ_LABELS } from './companion-monitoring.js';
 import { MonitorRulePickerDialog, type PickedMonitorRule } from './monitor-rule-picker.js';
-import { dropSteps, duplicateSteps, isStepGesture, moveSteps, pickAuthorStep, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
+import { changeProcessRules, type RuleAction } from './rule-selection.js';
+import { dropSteps, duplicateSteps, isStepGesture, moveSteps, pickAuthorRow, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
-import { asJson, makeStep, move, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
+import { asJson, makeStep, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
 
 const pinKey = 'vtsuite.testing.command-drawer.pinned';
 function readDrawerPin() {
@@ -88,7 +89,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const setSelectedId = (id: string) => { setCopyNote(''); chooseSteps(singleStep(id)); };
   const [stepMenu, setStepMenu] = useState<StepMenuTarget>();
   const closeStepMenu = React.useCallback(() => setStepMenu(undefined), []);
-  const [draggedStepId, setDraggedStepId] = useState('');
+  const [draggedRowId, setDraggedRowId] = useState('');
   const [drawer, setDrawer] = useState<'list' | 'library' | null>(null);
   const [pinned, setPinned] = useState(readDrawerPin);
   const listOpen = drawer === 'list' && !listCollapsed;
@@ -160,10 +161,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const hoverCard = useRef<HTMLElement>();
   const [dropAt, setDropAt] = useState<number>();
   const [adding, setAdding] = useState(false);
-  useEffect(() => {
-    if (busy || adding) setBatchOpen(false);
-    if (stepMenu && (busy || adding || stepId !== stepMenu.stepId || !stepMenu.trigger.isConnected)) setStepMenu(undefined);
-  }, [stepMenu, busy, adding, stepId, specification]);
   const [problem, setProblem] = useState('');
   useEffect(() => { setProblem(''); }, [stepId]);
   const pending = useRef<AbortController>();
@@ -171,7 +168,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   latest.current = specification;
   useEffect(() => {
     setStepMenu(undefined);
-    setEditingEnd(false); setPicked(undefined); setDraggedStepId(''); setCopyNote('');
+    setEditingEnd(false); setPicked(undefined); setDraggedRowId(''); setCopyNote('');
     setAdding(false); chooseProtocol(''); setProblem(''); setDropAt(undefined);
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
@@ -188,9 +185,16 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [monitorProfiles, setMonitorProfiles] = useState<Json[]>([]);
   const [monitorFeedback, setMonitorFeedback] = useState('');
   const [monitorLoading, setMonitorLoading] = useState(false);
-  const [selectedRuleId, setSelectedRuleId] = useState('');
-  const [draggedRuleId, setDraggedRuleId] = useState('');
-  const [ruleDropPos, setRuleDropPos] = useState<{ index: number; pos: 'before' | 'after' }>();
+  const [pickedRules, setPickedRules] = useState<{ value: StepSelection; selecting: boolean }>();
+  const chooseRules = (value: StepSelection, selecting = value.ids.size > 1) => setPickedRules({ value, selecting });
+  const selectedRuleId = pickedRules?.value.active ?? '';
+  const menuId = showMonitor ? selectedRuleId : stepId;
+  useEffect(() => {
+    if (busy || adding) setBatchOpen(false);
+    if (stepMenu && (busy || adding || (!stepMenu.blank && menuId !== stepMenu.stepId) || !stepMenu.trigger.isConnected))
+      setStepMenu(undefined);
+  }, [stepMenu, busy, adding, menuId, specification, showMonitor]);
+  React.useLayoutEffect(() => { setDraggedRowId(''); setDropAt(undefined); }, [showMonitor]);
   const newRuleId = useRef('');
   const ruleName = useRef<HTMLInputElement>(null);
   const selectedRuleRow = useRef<HTMLButtonElement>(null);
@@ -207,7 +211,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const snapshot = asJson(specification?.monitoring_snapshot);
   const loadMonitor = showMonitor || rulePickerOpen || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
-  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); setRulePickerOpen(false); newRuleId.current = ''; }, [specification?.specification_id]);
+  useEffect(() => { setFallbackId(''); setPickedRules(undefined); setRulePickerOpen(false); newRuleId.current = ''; }, [specification?.specification_id]);
   useEffect(() => {
     if (!loadMonitor) return;
     let active = true;
@@ -237,8 +241,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
   };
   const showBlankMenu = (trigger: HTMLElement, x: number, y: number) => {
-    if (busy || adding || draggedStepId) return;
-    setStepMenu({ stepId, blank: true, x, y, trigger });
+    if (busy || adding || draggedRowId) return;
+    setStepMenu({ stepId: menuId, blank: true, x, y, trigger });
   };
   const blankMenuProps: React.HTMLAttributes<HTMLElement> = {
     tabIndex: busy || adding ? -1 : 0,
@@ -255,13 +259,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       const rect = event.currentTarget.getBoundingClientRect();
       showBlankMenu(event.currentTarget, rect.left + 20, rect.top + 20);
     },
-  };
-  const showStepMenu = (step: Step, trigger: HTMLButtonElement, x: number, y: number) => {
-    if (busy || adding || draggedStepId) return;
-    if (selected?.step_id !== step.step_id) {
-      chooseSteps(group.ids.has(step.step_id) ? { ...group, active: step.step_id } : singleStep(step.step_id));
-    }
-    setStepMenu({ stepId: step.step_id, x, y, trigger });
   };
   const insert = (kind: StepKind = 'TEXT', at = selectedIndex < 0 ? steps.length : selectedIndex + 1) => {
     const step = makeStep(kind);
@@ -335,7 +332,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   };
   const dropIndex = (event: React.DragEvent) => {
     const row = (event.target as Element).closest<HTMLElement>('[data-insert-index]');
-    if (!row) return steps.length;
+    if (!row) return showMonitor ? monitoring.rules.length : steps.length;
     const rect = row.getBoundingClientRect();
     return Number(row.dataset.insertIndex) + Number(event.clientY >= rect.top + rect.height / 2);
   };
@@ -368,9 +365,15 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const patch = (change: Partial<Specification>) => onUpdate({ ...spec, ...change });
   const monitoring = companionMonitoring(spec, monitorProfiles);
   const referenceWarning = stepReferenceWarning(steps, monitoring.guardRecords);
-  const activeRuleIndex = Math.max(0, monitoring.rules.findIndex(rule => rule.id === selectedRuleId));
+  const allRuleIds = new Set(monitoring.rules.map(r => r.id));
+  const currentRules = pickedRules && [...pickedRules.value.ids].every(id => allRuleIds.has(id)) ? pickedRules : undefined;
+  const ruleGroup = currentRules?.value ?? singleStep(monitoring.rules[0]?.id ?? '');
+  const selectingRules = !!currentRules?.selecting;
+  const activeRuleId = ruleGroup.active;
+  const activeRuleIndex = monitoring.rules.findIndex(rule => rule.id === activeRuleId);
   const activeRule = monitoring.rules[activeRuleIndex];
-  const activeRuleId = activeRule?.id ?? '';
+  const ruleUp = monitoring.rules.some((r, i, rows) => i > 0 && ruleGroup.ids.has(r.id) && !ruleGroup.ids.has(rows[i - 1].id));
+  const ruleDown = monitoring.rules.some((r, i, rows) => i + 1 < rows.length && ruleGroup.ids.has(r.id) && !ruleGroup.ids.has(rows[i + 1].id));
   const missingProfile = !!(snapshot.profile_id ?? snapshot.profileId) && !snapshot.profile &&
     !monitorProfiles.some(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId));
   const end = specificationEnd(spec, snapshot.profile ? snapshot : {
@@ -378,8 +381,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   });
   const pure = !steps.length && monitoring.rules.some(rule => rule.enabled);
   const missingEnd = end.mode === 'UNTIL_CONDITION' && !end.criteriaGroup?.atoms?.length;
-  const allRuleIds = new Set(monitoring.rules.map(r => r.id));
-
   const materializeRules = () => {
     const existingProfile = asJson(snapshot.profile);
     if (Array.isArray(existingProfile.groups) && existingProfile.groups.length) {
@@ -399,7 +400,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     };
   };
 
-  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json) => {
+  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json, nextReports = asJson(snapshot.reportByRule)) => {
     const existing = asJson(snapshot.profile);
     const ids = new Set(nextGroups.flatMap(g => Array.isArray(g.rules) ? g.rules.map((r: Json) => r.rule_id) : []));
     if (!snapshot.profile && (snapshot.profile_id || snapshot.profileId)) {
@@ -409,7 +410,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         nextSources[rule.id] = {profileId:snapshot.profile_id ?? snapshot.profileId, profileName:rule.sourceName, groupName:rule.groupName};
       }
     }
-    const reports = Object.fromEntries(Object.entries(asJson(snapshot.reportByRule)).filter(([id]) => ids.has(id)));
+    const reports = Object.fromEntries(Object.entries(nextReports).filter(([id]) => ids.has(id)));
     if (updatedRule) reports[String(updatedRule.rule_id)] = updatedRule.report ?? {};
     const remaining = nextGroups.some(g => Array.isArray(g.rules) && g.rules.length > 0);
     patch({
@@ -435,17 +436,17 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     });
   };
 
-  const createRule = () => {
+  const createRule = (before = false) => {
     if (busy || adding || latest.current !== spec) return;
     if (missingProfile) {
       setMonitorFeedback(monitorLoading ? '正在读取原判读准则，请稍后重试。' : '未找到原判读准则，请先恢复引用。');
       return;
     }
-    const { groups, rule } = insertProcessRule(materializeRules().groups, activeRuleId);
+    const { groups, rule } = insertProcessRule(materializeRules().groups, activeRuleId || monitoring.rules.at(-1)?.id || '', before);
     const sources = { ...asJson(snapshot.sourceByRule), [rule.rule_id]: {profileName:'本细则', groupName:'过程判读'} };
     newRuleId.current = rule.rule_id;
     writeReferencedGroups(groups, monitoring.guardRecords, sources, rule);
-    setSelectedRuleId(rule.rule_id);
+    chooseRules(singleStep(rule.rule_id));
   };
 
   const commitRule = (rule: Json) => {
@@ -475,41 +476,95 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     }
     const nextGroups = [{ ...first, rules: nextRules }, ...groups.slice(1)];
     writeReferencedGroups(nextGroups, monitoring.guardRecords, nextSources);
-    setSelectedRuleId(String(picked[0].rule.rule_id));
+    chooseRules(singleStep(String(picked[0].rule.rule_id)));
     setShowMonitor(true);
   };
 
-  const removeReferencedRule = (ruleId: string) => {
-    const { groups } = materializeRules();
-    const idx = monitoring.rules.findIndex(r => r.id === ruleId);
-    const nextGroups = groups.map(group => ({
-      ...group,
-      rules: Array.isArray(group.rules) ? group.rules.filter(r => asJson(r).rule_id !== ruleId) : [],
-    }));
-    const nextSources: Json = { ...asJson(snapshot.sourceByRule) };
-    delete nextSources[ruleId];
-    const nextRules = monitoring.rules.filter(r => r.id !== ruleId);
-    writeReferencedGroups(nextGroups, monitoring.guardRecords.filter(g => g.rule_id !== ruleId), nextSources);
-    setSelectedRuleId(nextRules[Math.min(Math.max(idx, 0), nextRules.length - 1)]?.id ?? '');
+  const applyRules = (action: RuleAction) => {
+    if (busy || adding || missingProfile || latest.current !== spec) return;
+    const next = changeProcessRules(materializeRules().groups, monitoring.rules, ruleGroup, action, snapshot, monitoring.guardRecords);
+    if (!next) return;
+    writeReferencedGroups(next.groups, next.guards, next.sources, undefined, next.reports);
+    chooseRules(next.selection, action === 'delete' ? false : selectingRules || next.selection.ids.size > 1);
+    requestAnimationFrame(() => selectedRuleRow.current?.scrollIntoView({ block: 'nearest' }));
   };
+  const deleteRules = () => applyRules('delete');
+  const copyRules = () => applyRules('copy');
+  const moveRules = (direction: -1 | 1) => applyRules({ direction });
 
-  const reorderReferencedRule = (fromId: string, toIndex: number) => {
-    if (!fromId) return;
-    const { groups } = materializeRules();
-    const flat = groups.flatMap(g => Array.isArray(g.rules) ? g.rules.map(asJson) : []);
-    const fromIdx = flat.findIndex(r => r.rule_id === fromId);
-    if (fromIdx < 0) return;
-    const clamped = Math.max(0, Math.min(toIndex, flat.length - 1));
-    if (fromIdx === clamped) return;
-    const nextFlat = move(flat, fromIdx, clamped);
-    writeReferencedGroups([{ group_id: groups[0]?.group_id ?? 'referenced-rules', name: groups[0]?.name ?? '过程判读', rules: nextFlat }]);
+  // Both tabs use the same click, menu and drag gestures, but keep independent selections.
+  const rowGroup = showMonitor ? ruleGroup : group;
+  const chooseRows = showMonitor ? chooseRules : chooseSteps;
+  const showRowMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number) => {
+    if (busy || adding || draggedRowId) return;
+    if (!rowGroup.ids.has(id)) chooseRows(singleStep(id));
+    else chooseRows({ ...rowGroup, active: id }, showMonitor ? selectingRules : !!selecting);
+    setStepMenu({ stepId: id, x, y, trigger });
   };
-
-  const moveReferencedRule = (ruleId: string, delta: number) => {
-    const idx = monitoring.rules.findIndex(r => r.id === ruleId);
-    const nextIdx = idx + delta;
-    if (idx < 0 || nextIdx < 0 || nextIdx >= monitoring.rules.length) return;
-    reorderReferencedRule(ruleId, nextIdx);
+  const rowProps = (id: string): React.ButtonHTMLAttributes<HTMLButtonElement> => ({
+    title: '单击编辑，Ctrl 逐项多选，Shift 连续选择',
+    'aria-pressed': rowGroup.ids.has(id),
+    'aria-current': rowGroup.active === id ? (showMonitor ? 'true' : 'step') : undefined,
+    'aria-haspopup': 'menu',
+    'aria-expanded': !stepMenu?.blank && stepMenu?.stepId === id,
+    onContextMenu(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      showRowMenu(id, event.currentTarget, event.clientX, event.clientY);
+    },
+    onKeyDown(event) {
+      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      showRowMenu(id, event.currentTarget, rect.left + 20, rect.bottom);
+    },
+    onMouseDown(event) {
+      if (event.button !== 0 || !isStepGesture(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.focus({ preventScroll: true });
+    },
+    draggable: !busy && !adding,
+    onDragStart(event) {
+      if (isStepGesture(event)) { event.preventDefault(); return; }
+      event.dataTransfer.setData('text/plain', id);
+      event.dataTransfer.effectAllowed = 'move';
+      if (!rowGroup.ids.has(id)) chooseRows(singleStep(id));
+      setDraggedRowId(id);
+    },
+    onDragEnd() { setDraggedRowId(''); markDrop(); },
+    onClick(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!showMonitor) setCopyNote('');
+      const rows = showMonitor ? [...allRuleIds] : steps.map(step => step.step_id);
+      const previous = showMonitor ? currentRules?.value : !atEnd && (matchesEditor || current) ? group : undefined;
+      const next = pickAuthorRow(rows, previous, id, event);
+      chooseRows(next.value, next.selecting);
+    },
+  });
+  const listProps: React.FieldsetHTMLAttributes<HTMLFieldSetElement> = {
+    className: 'vt-test-step-rows', disabled: busy || adding,
+    onDragOver(event) {
+      if (!draggedRowId || busy || adding) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'move';
+      markDrop(undefined, dropIndex(event));
+    },
+    onDragLeave(event) {
+      if (draggedRowId && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))) markDrop();
+    },
+    onDrop(event) {
+      if (!draggedRowId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      markDrop();
+      setDraggedRowId('');
+      if (!rowGroup.ids.has(draggedRowId)) return;
+      if (showMonitor) applyRules({ at: dropIndex(event) });
+      else applySteps(dropSteps(steps, group, dropIndex(event)));
+    },
   };
   const updateReport = (ruleId: string, report: ReportOptions) => patch({ monitoring_snapshot: {
     ...snapshot, reportByRule: { ...asJson(snapshot.reportByRule), [ruleId]: report },
@@ -558,7 +613,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     {(problem || referenceWarning) && <p role="alert" className="vt-test-inline-alert">{problem || referenceWarning}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
     <div className="vt-test-edit-layout" data-has-detail={showMonitor || atEnd || steps.length > 0}
-      data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
+      data-dropping={dropAt !== undefined} data-append={dropAt === (showMonitor ? monitoring.rules.length : steps.length)}
       onDragOver={event => {
         if (!hasCommandDrag(event.dataTransfer)) return;
         event.preventDefault();
@@ -596,7 +651,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             执行步骤 <small>{selecting ? '已选 ' + group.ids.size + ' / ' : ''}{steps.length}</small>
           </button>
           <button type="button" role="tab" aria-selected={showMonitor} onClick={() => setShowMonitor(true)}>
-            过程判读 <small>{monitoring.rules.length}</small>
+            过程判读 <small>{selectingRules ? '已选 ' + ruleGroup.ids.size + ' / ' : ''}{monitoring.rules.length}</small>
           </button>
         </div>
         {!showMonitor ? <>
@@ -613,63 +668,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             <button disabled={busy || adding || !canMoveUp} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(-1)}>↑</button>
             <button disabled={busy || adding || !canMoveDown} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(1)}>↓</button>
           </div>
-          <fieldset className="vt-test-step-rows" disabled={busy || adding}
-            onDragOver={event => {
-              if (!draggedStepId || busy || adding) return;
-              event.preventDefault();
-              event.stopPropagation();
-              event.dataTransfer.dropEffect = 'move';
-              markDrop(undefined, dropIndex(event));
-            }}
-            onDragLeave={event => {
-              if (draggedStepId && (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))) markDrop();
-            }}
-            onDrop={event => {
-              if (!draggedStepId) return;
-              event.preventDefault();
-              event.stopPropagation();
-              markDrop();
-              setDraggedStepId('');
-              if (group.ids.has(draggedStepId)) applySteps(dropSteps(steps, group, dropIndex(event)));
-            }}>
+          <fieldset {...listProps}>
             {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => (
               <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index}>
                 <button type="button" className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
-                title="单击编辑，Ctrl 逐项多选，Shift 连续选择"
-                aria-pressed={group.ids.has(step.step_id)} aria-current={index === selectedIndex ? 'step' : undefined}
-                aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
-                onContextMenu={event => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  showStepMenu(step, event.currentTarget, event.clientX, event.clientY);
-                }}
-                onKeyDown={event => {
-                  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-                  event.preventDefault();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  showStepMenu(step, event.currentTarget, rect.left + 20, rect.bottom);
-                }}
-                onMouseDown={event => {
-                  if (event.button !== 0 || !isStepGesture(event)) return;
-                  // Keep a modifier-click on any part of the draggable row
-                  // from starting a native drag or selecting text.
-                  event.preventDefault();
-                  event.stopPropagation();
-                  event.currentTarget.focus({ preventScroll: true });
-                }}
-                draggable={!busy && !adding} onDragStart={event => {
-                  if (isStepGesture(event)) { event.preventDefault(); return; }
-                  event.dataTransfer.setData('text/plain', step.step_id);
-                  event.dataTransfer.effectAllowed = 'move';
-                  if (!group.ids.has(step.step_id)) setSelectedId(step.step_id);
-                  setDraggedStepId(step.step_id);
-                }} onDragEnd={() => { setDraggedStepId(''); markDrop(); }} onClick={event => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setCopyNote('');
-                  const next = pickAuthorStep(steps, !atEnd && (matchesEditor || current) ? group : undefined, step.step_id, event);
-                  chooseSteps(next.value, next.selecting);
-                }}>
+                  {...rowProps(step.step_id)}>
                 <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
                   {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
                     <span key={n} className="vt-bin-issue" data-tone={issue.kind === 'changed' ? 'warn' : 'bad'}
@@ -691,48 +694,21 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
           </button>
         </> : <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
-            <button type="button" disabled={busy || adding} onClick={createRule}>+ 新建</button>
-            <button disabled={busy || missingProfile} onClick={() => setRulePickerOpen(true)}>引用…</button>
-            <button disabled={busy || !activeRule} onClick={() => activeRule && removeReferencedRule(activeRule.id)}>移除</button>
-            <button disabled={busy || activeRuleIndex < 1} aria-label="上移规则" title="上移规则" onClick={() => activeRule && moveReferencedRule(activeRule.id, -1)}>↑</button>
-            <button disabled={busy || !activeRule || activeRuleIndex >= monitoring.rules.length - 1} aria-label="下移规则" title="下移规则" onClick={() => activeRule && moveReferencedRule(activeRule.id, 1)}>↓</button>
+            <button type="button" disabled={busy || adding} onClick={() => createRule()}>+ 新建</button>
+            <button disabled={busy || adding || missingProfile} onClick={() => setRulePickerOpen(true)}>引用…</button>
+            <button disabled={busy || adding || !activeRule} onClick={copyRules}>复制</button>
+            <button disabled={busy || adding || !activeRule} onClick={deleteRules}>删除</button>
+            <button disabled={busy || adding || !ruleUp} aria-label="上移规则" title="上移规则" onClick={() => moveRules(-1)}>↑</button>
+            <button disabled={busy || adding || !ruleDown} aria-label="下移规则" title="下移规则" onClick={() => moveRules(1)}>↓</button>
           </div>
-          <fieldset className="vt-test-step-rows" disabled={busy || adding}>
+          <fieldset {...listProps}>
             {monitoring.rules.length ? (
-              <ol className="vt-test-step-list" aria-label="过程判读规则列表">
+              <ol className="vt-test-step-list" aria-label="过程判读规则列表" {...blankMenuProps}>
                 {monitoring.rules.map((rule, index) => {
-                  return <li key={rule.id}
-                    data-drop-pos={ruleDropPos?.index === index ? ruleDropPos.pos : undefined}
-                    onDragOver={event => {
-                      if (!draggedRuleId) return;
-                      event.preventDefault();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      const pos = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                      if (ruleDropPos?.index !== index || ruleDropPos.pos !== pos) setRuleDropPos({ index, pos });
-                    }}
-                    onDrop={event => {
-                      if (!draggedRuleId) return;
-                      event.preventDefault();
-                      const from = monitoring.rules.findIndex(r => r.id === draggedRuleId);
-                      const pos = ruleDropPos?.index === index ? ruleDropPos.pos : 'after';
-                      let targetIdx = pos === 'after' ? index + 1 : index;
-                      if (from < targetIdx) targetIdx -= 1;
-                      const id = draggedRuleId;
-                      setDraggedRuleId('');
-                      setRuleDropPos(undefined);
-                      reorderReferencedRule(id, targetIdx);
-                    }}>
+                  return <li key={rule.id} data-insert-index={index} data-insert={dropAt === index}>
                     <button type="button" className="vt-test-step-select"
                       ref={rule.id === activeRuleId ? selectedRuleRow : undefined} data-rule-id={rule.id}
-                      data-selected={rule.id === activeRuleId}
-                      draggable={!busy && !adding}
-                      onDragStart={event => {
-                        event.dataTransfer.setData('text/plain', rule.id);
-                        event.dataTransfer.effectAllowed = 'move';
-                        setDraggedRuleId(rule.id);
-                      }}
-                      onDragEnd={() => { setDraggedRuleId(''); setRuleDropPos(undefined); }}
-                      onClick={() => setSelectedRuleId(rule.id)}>
+                      data-selected={ruleGroup.ids.has(rule.id)} {...rowProps(rule.id)}>
                       <span className="vt-test-step-index">{index + 1}</span>
                       <span>
                         <strong>{rule.name || '未命名规则'}</strong>
@@ -743,7 +719,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                 })}
               </ol>
             ) : (
-              <div className="vt-test-empty-list" style={{ alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+              <div className="vt-test-empty-list" role="group" aria-label="过程判读规则列表" {...blankMenuProps} style={{ alignItems: 'center', justifyContent: 'center', padding: 16 }}>
                 <span>暂无过程判读规则</span>
               </div>
             )}
@@ -752,14 +728,29 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       </div>
       <AuthoringDivider/>
       <div className="vt-test-editor-pane">
-        {showMonitor ? (
+        {showMonitor && selectingRules ? (
+          <div className="vt-test-step-config">
+            <section className="vt-test-inspector" aria-label="已选规则">
+              <header><strong role="status">已选 {ruleGroup.ids.size} 条规则</strong></header>
+              <div className="vt-test-inspector-body">
+                <div className="vt-test-hint">使用左侧工具栏或右键菜单批量操作。单击一条规则可返回编辑。</div>
+                {!!ruleGroup.ids.size && <table className="vt-test-table">
+                  <thead><tr><th>序号</th><th>规则名称</th><th>判读内容</th><th>判读模式</th></tr></thead>
+                  <tbody>{monitoring.rules.map((rule, i) => ruleGroup.ids.has(rule.id) &&
+                    <tr key={rule.id}><td>{i + 1}</td><td>{rule.name}</td><td>{rule.summary}</td>
+                      <td>{REQ_LABELS[rule.requirement] ?? rule.requirement}</td></tr>)}</tbody>
+                </table>}
+              </div>
+            </section>
+          </div>
+        ) : showMonitor ? (
           <fieldset className="vt-test-step-config" disabled={busy || adding}>
             <ResourceFocus.Provider value={spec.model_id}>
             <GlobalMonitoring unplaced={0} busy={busy} monitoring={monitoring}
               warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
               open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
-              onOpenPicker={() => setRulePickerOpen(true)} onCreateRule={createRule} canReference={!missingProfile}
-              onRemoveRule={removeReferencedRule}
+              onOpenPicker={() => setRulePickerOpen(true)} onCreateRule={() => createRule()} canReference={!missingProfile}
+              onRemoveRule={deleteRules}
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
               onClose={() => setShowMonitor(false)}>
               {activeRule && <ProcessRuleEditor
@@ -804,7 +795,12 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     )}
     {batchOpen && !busy && !adding && (selecting || selected?.step_kind !== 'COMMAND') &&
       <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
-    {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
+    {stepMenu && showMonitor && !busy && !adding && (stepMenu.blank || activeRuleId === stepMenu.stepId) &&
+      <StepContextMenu target={stepMenu} index={activeRuleIndex} count={monitoring.rules.length} close={closeStepMenu}
+        rules={{ reference: () => setRulePickerOpen(true), disabled: missingProfile }}
+        selectedCount={ruleGroup.ids.size} canMoveUp={ruleUp} canMoveDown={ruleDown}
+        insertAt={at => createRule(at === activeRuleIndex)} duplicate={copyRules} remove={deleteRules} reorder={moveRules}/>}
+    {stepMenu && !showMonitor && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}
         selectedCount={group.ids.size} canMoveUp={canMoveUp} canMoveDown={canMoveDown}
         insertAt={(at, kind = 'TEXT') => insert(kind, at)} duplicate={duplicate} remove={remove} reorder={reorder}/>}

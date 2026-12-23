@@ -1,7 +1,7 @@
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { DialogErrorContext, ProfileEditor, type Picker } from '../../vtsuite-monitoring/src/editor.js';
-import { newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
+import { independent, newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
@@ -51,7 +51,14 @@ export function inlineRuleCopy(profile: Json) {
   return rule;
 }
 
-export function insertProcessRule(groups:Json[], afterId:string) {
+export function cloneProcessRule(existing: MonitorRule) {
+  // Normalize older snapshots before assigning independent rule and criterion IDs.
+  const profile = processDraft(existing);
+  profile.groups[0].rules[0] = independent(profile.groups[0].rules[0]);
+  return inlineRuleCopy(profile);
+}
+
+export function insertProcessRule(groups:Json[], anchorId:string, before = false) {
   const rule = inlineRuleCopy(processDraft());
   const names = new Set<string>();
   let groupIndex = 0, at = 0;
@@ -59,7 +66,7 @@ export function insertProcessRule(groups:Json[], afterId:string) {
     if (!Array.isArray(group.rules)) return;
     group.rules.forEach((row:Json, j:number) => {
       names.add(String(row.name ?? '').trim());
-      if (afterId && row.rule_id === afterId) { groupIndex = i; at = j + 1; }
+      if (anchorId && row.rule_id === anchorId) { groupIndex = i; at = before ? j : j + 1; }
     });
   });
   const base = rule.name;
