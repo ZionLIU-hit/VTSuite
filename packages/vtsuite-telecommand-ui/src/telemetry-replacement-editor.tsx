@@ -4,7 +4,7 @@ import type { TcState, TelecommandController } from './controller.js';
 import { MemoryGrid, MemorySplitter } from './memory-grid.js';
 import { ResourceButton, useCurrentFirmware } from './shared-controls.js';
 import { compileReplacement, replacementName, type ReplacementRow } from './telemetry-replacement.js';
-import { removeReplacementRow, replacementSymbol } from './telemetry-replacement-symbols.js';
+import { removeReplacementRow, replacementSymbol, retainManualReplacements } from './telemetry-replacement-symbols.js';
 import styles from './telemetry-replacement.css';
 
 interface Props { controller: TelecommandController; state: TcState }
@@ -127,10 +127,21 @@ function ReplacementRows({ controller, state }: Props) {
   const stored = state.values[replacementName];
   const disabled = !!state.busy || !!state.modal;
   const firmwareKey = JSON.stringify([state.firmwareId, state.firmwareInfo?.version, state.firmwareParseRevision]);
+  const previousFirmware = useRef({ id: state.firmwareId, version: state.firmwareInfo?.version });
 
   useLayoutEffect(() => {
     const current = controller.getSnapshot();
     if (current.modelId !== state.modelId || current.commandId !== state.commandId || current.protocol?.resourceId !== state.protocol?.resourceId) return;
+    const previous = previousFirmware.current;
+    previousFirmware.current = { id: state.firmwareId, version: state.firmwareInfo?.version };
+    if (previous.id && (previous.id !== state.firmwareId || previous.version !== state.firmwareInfo?.version)
+        && rows.some(row => row.variable)) {
+      focus.current = undefined;
+      setSelected(undefined);
+      setRows(retainManualReplacements(rows));
+      controller.patch({ preview: undefined, notice: '固件已更换，请重新添加遥测替换变量。' });
+      return;
+    }
     const cleared = hadInput.current && stored === undefined;
     hadInput.current = stored !== undefined;
     if (cleared && rows.length) { setRows([]); setSelected(undefined); return; }
@@ -138,7 +149,7 @@ function ReplacementRows({ controller, state }: Props) {
       controller.patch({ specialSnapshot: { revision: '', rows: rows.map(({ id, ...row }) => row) } });
     } else if (current.specialSnapshot) controller.patch({ specialSnapshot: undefined });
     if (stored !== encoded.hex && (rows.length || stored !== undefined)) controller.setValue(replacementName, encoded.hex);
-  }, [controller, stored, state.modelId, state.commandId, state.protocol?.resourceId, encoded.hex, rows]);
+  }, [controller, stored, state.modelId, state.commandId, state.protocol?.resourceId, firmwareKey, encoded.hex, rows]);
 
   useLayoutEffect(() => {
     if (focus.current == null) return;

@@ -63,11 +63,7 @@ test('renamed workbook imports reuse the installed path, retain unrelated files,
   const update = (await request('pick_b')).preview;
   await request('install', update.id);
   assert.deepEqual((await readdir(original)).sort(), ['0004.bin','memo.txt']);
-  const backups = path.join(root, '.vtc-b-history');
-  const snapshots = await Promise.all((await readdir(backups)).map(async dir =>
-    readdir(path.join(backups,dir,'B令'))));
-  assert.ok(snapshots.some(names => names.includes('0001.bin') && names.includes('0002.bin')));
-  assert.ok(snapshots.some(names => names.includes('0002.bin') && names.includes('0003.bin')));
+  assert.ok(!(await readdir(root)).some(dir => dir === '.vtc-b-history' || dir.startsWith('.vtc-rollback-')));
   const settings = path.join(dir,preview.id,'bin-settings.json');
   await writeFile(settings,(await readFile(settings,'utf8')) + ' ');
   await assert.rejects(request('browse',preview.id), /索引已改变/);

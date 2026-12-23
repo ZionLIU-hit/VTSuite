@@ -1,16 +1,32 @@
 #pragma once
 
+#include "TelemetryTypes.h"
+
 #include <QString>
 #include <QtGlobal>
 
 // Float32 short-field handling is a raw IEEE-754 bit pattern operation.
-// The extracted field stays right-aligned and the absent most-significant bits
-// are zero. The byte modes preserve older whole-byte protocol files.
+// High padding preserves legacy right-aligned fields. Low padding restores
+// transmitted high bytes to their original place before reinterpretation.
 namespace Float32Padding {
 
 inline constexpr auto Mode16 = "zero_extend_high_16";
 inline constexpr auto Mode24 = "zero_extend_high_8";
 inline constexpr auto ModeBits = "zero_extend_high_bits";
+inline constexpr auto ModeLow16 = "zero_extend_low_16";
+inline constexpr auto ModeLow24 = "zero_extend_low_8";
+
+inline bool isLowMode(const QString& mode)
+{
+    return mode == QString::fromLatin1(ModeLow16) || mode == QString::fromLatin1(ModeLow24);
+}
+
+inline QString lowModeForLayout(qint64 declaredBytes, int bitWidth, int streamBit)
+{
+    if (streamBit != 7 || (declaredBytes != 2 && declaredBytes != 3)
+        || (bitWidth != 0 && bitWidth != declaredBytes * 8)) return {};
+    return QString::fromLatin1(declaredBytes == 2 ? ModeLow16 : ModeLow24);
+}
 
 inline int physicalBytesForRange(int bitWidth, int streamBit)
 {
@@ -37,13 +53,24 @@ inline QString modeForLayout(qint64 declaredBytes, int bitWidth, int streamBit)
     return {};
 }
 
+// A short whole-byte Float32 in an imported telemetry table carries the
+// most significant bytes. Explicit modes on saved protocols take precedence.
+inline QString importModeForLayout(qint64 declaredBytes, int bitWidth, int streamBit)
+{
+    const auto low = lowModeForLayout(declaredBytes, bitWidth, streamBit);
+    return low.isEmpty() ? modeForLayout(declaredBytes, bitWidth, streamBit) : low;
+}
+
 inline bool isByteMode(const QString& mode)
 {
-    return mode == QString::fromLatin1(Mode16) || mode == QString::fromLatin1(Mode24);
+    return mode == QString::fromLatin1(Mode16) || mode == QString::fromLatin1(Mode24)
+        || isLowMode(mode);
 }
 
 inline bool matches(const QString& mode, qint64 declaredBytes, int bitWidth, int streamBit)
 {
+    if (isLowMode(mode))
+        return mode == lowModeForLayout(declaredBytes, bitWidth, streamBit);
     if (mode == QString::fromLatin1(Mode16))
         return streamBit == 7 && declaredBytes == 2
             && (bitWidth == 0 || bitWidth == 16);
@@ -58,11 +85,35 @@ inline bool matches(const QString& mode, qint64 declaredBytes, int bitWidth, int
         && declaredBytes >= physicalBytesForRange(effectiveWidth, streamBit);
 }
 
+inline bool matchesDefinition(const TelemetryDefinition& field)
+{
+    if (field.dataType != TelemetryDataType::Float32 || field.elementCount != 1
+        || field.isDerived || field.isDerivedBitField
+        || (field.elementLength > 0 && field.elementLength != field.declaredLength)
+        || !matches(field.rawFloatPaddingMode, field.declaredLength, field.bitWidth,
+                    field.streamBit)) return false;
+    if (!isLowMode(field.rawFloatPaddingMode) || field.positions.isEmpty()) return true;
+    // Exact positions may list whole bytes or individual bits. A high-byte
+    // prefix must cover all 16/24 bits exactly once, in either byte order.
+    if (field.streamPosition < 0) return false;
+    quint32 covered = 0;
+    for (const auto& pos : field.positions) {
+        if (pos.byteOffset < field.streamPosition || pos.bit < -1 || pos.bit > 7)
+            return false;
+        const auto offset = pos.byteOffset - field.streamPosition;
+        if (offset >= field.declaredLength) return false;
+        const quint32 mask = (pos.bit < 0 ? 0xffu : 1u << pos.bit) << (8 * offset);
+        if (covered & mask) return false;
+        covered |= mask;
+    }
+    return covered == (1u << (8 * field.declaredLength)) - 1;
+}
+
 inline int effectiveBitWidth(const QString& mode, qint64 declaredBytes, int bitWidth)
 {
     if (bitWidth > 0) return bitWidth;
-    if (mode == QString::fromLatin1(Mode16) && declaredBytes == 2) return 16;
-    if (mode == QString::fromLatin1(Mode24) && declaredBytes == 3) return 24;
+    if (isByteMode(mode) && matches(mode, declaredBytes, bitWidth, 7))
+        return static_cast<int>(declaredBytes * 8);
     if (mode == QString::fromLatin1(ModeBits) && declaredBytes > 0 && declaredBytes < 4)
         return static_cast<int>(declaredBytes * 8);
     return 0;

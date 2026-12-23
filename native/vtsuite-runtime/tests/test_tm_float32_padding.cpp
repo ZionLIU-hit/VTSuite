@@ -102,6 +102,73 @@ private slots:
         }
     }
 
+    void highBytesRestoreLowZerosForLiveAndHistory()
+    {
+        for (int bytes : {2, 3}) {
+            const auto prefix = bytes == 2 ? quint32{0xbc29} : quint32{0x3fc123};
+            const auto bits = bytes == 2 ? quint32{0xbc290000} : quint32{0x3fc12300};
+            const auto mode = bytes == 2 ? QStringLiteral("zero_extend_low_16")
+                                         : QStringLiteral("zero_extend_low_8");
+            for (auto order : {Endianness::BigEndian, Endianness::LittleEndian}) {
+                const auto packet = packetFor(prefix, bytes * 8, bytes, order);
+                for (int width : {0, bytes * 8}) {
+                    auto field = floatField(width, bytes, order);
+                    field.rawFloatPaddingMode = Float32Padding::lowModeForLayout(bytes, width, 7);
+                    QCOMPARE(field.rawFloatPaddingMode, mode);
+                    QString error;
+                    QVector<TelemetryDefinition> reopened;
+                    const auto json = ProtocolJsonCodec::toJsonObject({field}, {}, &error);
+                    QVERIFY2(ProtocolJsonCodec::loadFromObject(json, &reopened, &error), qPrintable(error));
+                    QCOMPARE(reopened.first().rawFloatPaddingMode, mode);
+                    LegacyFrameDecoder decoder;
+                    QVERIFY2(decoder.configure(reopened, &error), qPrintable(error));
+                    for (bool history : {false, true}) {
+                        TelemetryBatch batch;
+                        if (history) {
+                            decoder.prepareHistoryQueryExecution();
+                            LegacyFrameDecoder::HistoryPreparedPacket prepared;
+                            QVERIFY2(decoder.prepareHistoryPacket(packet, 123, &prepared, &error), qPrintable(error));
+                            QVERIFY2(decoder.decodeHistoryPrepared(prepared, {0}, &batch, &error), qPrintable(error));
+                        } else {
+                            QVERIFY2(decoder.decodePacket(packet, 123, &batch, &error), qPrintable(error));
+                        }
+                        QCOMPARE(batch.updates.size(), 1);
+                        const auto& update = batch.updates.first();
+                        QCOMPARE(update.rawValue, double(std::bit_cast<float>(bits)));
+                        QCOMPARE(update.logicalRawHex, QString::number(bits, 16).toUpper());
+                        QCOMPARE(update.logicalRawBitWidth, 32);
+                        QCOMPARE(update.sourceRawBytes, packet);
+                    }
+                }
+            }
+        }
+    }
+
+    void lowPaddingRequiresExactlyTwoOrThreeCompleteBytes()
+    {
+        const auto mode = QStringLiteral("zero_extend_low_16");
+        for (auto field : {jsonField("L", 15, 2), jsonField("L", 16, 2, 6),
+                           jsonField("L", 24, 3), jsonField("L", 32, 4),
+                           jsonField("L", 16, 2, 7, "UInt16")}) {
+            field.insert("rawFloatPaddingMode", mode);
+            QVector<TelemetryDefinition> parsed;
+            QString error;
+            QVERIFY(!ProtocolJsonCodec::loadFromObject(protocol({field}), &parsed, &error));
+        }
+        auto field = floatField(16, 2);
+        field.rawFloatPaddingMode = mode;
+        field.positions = {{0, -1}, {0, -1}};
+        LegacyFrameDecoder decoder;
+        QString error;
+        QVERIFY(!decoder.configure({field}, &error));
+        field.positions = {{0, -1}, {1, -1}};
+        QVERIFY2(decoder.configure({field}, &error), qPrintable(error));
+        TelemetryBatch batch;
+        QVERIFY2(decoder.decodePacket(QByteArray::fromHex("BC290102"), 1, &batch, &error), qPrintable(error));
+        QCOMPARE(batch.updates.first().rawValue, -0.01031494140625);
+        QCOMPARE(batch.updates.first().sourceRawBytes, QByteArray::fromHex("BC29"));
+    }
+
     void byteAlignedLegacyModesAndThreeBitIntegerRemainDistinct()
     {
         const auto old16 = floatField(16, 2);

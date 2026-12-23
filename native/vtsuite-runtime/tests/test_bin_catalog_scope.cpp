@@ -1,5 +1,6 @@
 #include "RuntimeError.h"
 #include "TcService.h"
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -42,6 +43,85 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void currentFirmwareReplacesAcrossSourcesAndSurvivesRestart() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto fixture = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../tests/fixtures/firmware_fixture.elf");
+    const auto a = temp.filePath("A.out"), b = temp.filePath("other/B.out"), bad = temp.filePath("bad.out");
+    QVERIFY(QDir().mkpath(temp.filePath("other")));
+    QVERIFY(QFile::copy(fixture, a));
+    QVERIFY(QFile::copy(fixture, b));
+    QFile updated(b);
+    QVERIFY(updated.open(QIODevice::Append));
+    QCOMPARE(updated.write("next"), qint64(4)); // Distinct digest with unchanged ELF symbols.
+    updated.close();
+    QVERIFY(writeBin(bad));
+    const auto first = ResourceScope::id("a", ""), second = ResourceScope::id("b", "");
+    const auto firstHash = fileVersion(a), secondHash = fileVersion(b);
+    QVERIFY(firstHash != secondHash);
+    const auto state = temp.filePath("state");
+    const QDir primary(state + "/models/one/symbol-cache"), other(state + "/models/two/symbol-cache");
+    const QStringList current{"current.sqlite"};
+    const auto noSend = [](const QByteArray&, const QString&, quint16, QString*) -> qint64 {
+      qFatal("Unexpected datagram during firmware selection");
+    };
+    const auto call = [&](TcService& tc, const QString& model, const QString& method, const QString& rid = QString()) {
+      const auto registration = [&](const QString& id, const QString& path) {
+        return QJsonObject{{"modelId", model}, {"id", id}, {"type", "file"}, {"absolutePath", path}};
+      };
+      const QJsonArray sources{registration("a", a), registration("b", b), registration("bad", bad)};
+      const QJsonObject scope{{"modelId", model}, {"sources", sources}, {"actor", QJsonObject{{"kind", "ui"}}}};
+      QJsonObject args{{"modelId", model}, {"scope", scope}};
+      if (!rid.isEmpty()) args["firmwareResourceId"] = rid;
+      if (method == "tc.symbol.search") args["query"] = "NavSensorCalib.theta0_sum";
+      return tc.call(method, args);
+    };
+    QString primaryDigest, otherDigest;
+    {
+      EventStore events(state);
+      TcService tc(state, events, "offline", noSend);
+      QCOMPARE(call(tc, "one", "tc.firmware.select", first).value("version").toString(), firstHash);
+      QCOMPARE(call(tc, "two", "tc.firmware.select", first).value("version").toString(), firstHash);
+      QCOMPARE(primary.entryList(QDir::Files | QDir::Hidden), current);
+      const auto prior = fileVersion(primary.filePath(current.first()));
+      otherDigest = fileVersion(other.filePath(current.first()));
+      QCOMPARE(call(tc, "one", "tc.firmware.select", second).value("version").toString(), secondHash);
+      QCOMPARE(primary.entryList(QDir::Files | QDir::Hidden), current);
+      primaryDigest = fileVersion(primary.filePath(current.first()));
+      QVERIFY(primaryDigest != prior);
+      try {
+        call(tc, "one", "tc.firmware.select", ResourceScope::id("bad", ""));
+        QFAIL("Invalid ELF replaced the current firmware");
+      } catch (const RuntimeError& e) { QCOMPARE(e.code, "FIRMWARE_PARSE_FAILED"); }
+      const auto status = call(tc, "one", "tc.firmware.status");
+      QCOMPARE(status.value("resourceId").toString(), second);
+      QCOMPARE(status.value("version").toString(), secondHash);
+      QCOMPARE(status.value("parseState").toString(), "PARSED");
+      QCOMPARE(fileVersion(primary.filePath(current.first())), primaryDigest);
+    }
+    {
+      EventStore events(state);
+      TcService tc(state, events, "offline", noSend);
+      QCOMPARE(call(tc, "one", "tc.firmware.status").value("resourceId").toString(), second);
+      QCOMPARE(call(tc, "two", "tc.firmware.status").value("resourceId").toString(), first);
+      try {
+        call(tc, "one", "tc.symbol.search", first);
+        QFAIL("An outdated UI query reactivated the prior firmware");
+      } catch (const RuntimeError& e) { QCOMPARE(e.code, "FIRMWARE_CHANGED"); }
+      const auto symbols = call(tc, "one", "tc.symbol.search");
+      QCOMPARE(symbols.value("firmwareResourceId").toString(), second);
+      QCOMPARE(symbols.value("firmwareVersion").toString(), secondHash);
+      QVERIFY(symbols.value("total").toInt() > 0);
+      QCOMPARE(call(tc, "two", "tc.symbol.search").value("firmwareVersion").toString(), firstHash);
+      QCOMPARE(primary.entryList(QDir::Files | QDir::Hidden), current);
+      QCOMPARE(other.entryList(QDir::Files | QDir::Hidden), current);
+      QCOMPARE(fileVersion(primary.filePath(current.first())), primaryDigest);
+      QCOMPARE(fileVersion(other.filePath(current.first())), otherDigest);
+      QCOMPARE(fileVersion(a), firstHash);
+      QCOMPARE(fileVersion(b), secondHash);
+    }
+  }
+
   void controlTemplatesStartFromAnEmptyLibrary() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());
@@ -670,6 +750,62 @@ private slots:
     QCOMPARE(query(service,sources,"list",{{"openedOnly",true}}).value("total").toInt(), 2);
   }
 
+  void bWorkbookDirectTargetOpensOnlyItsOwnFilesAndPreservesBindings() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("library"), dir = temp.filePath("state");
+    EventStore events(dir);
+    TcService service(dir, events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library", root)};
+    const QJsonObject scope{{"modelId", "demo"}, {"rootPath", temp.path()}, {"sources", sources},
+                            {"actor", QJsonObject{{"kind", "ui"}}}};
+    const auto call = [&](const QString& action, const QString& path, QJsonObject args = {}) {
+      args["scope"] = scope;
+      args["modelId"] = "demo";
+      args["resourceId"] = ResourceScope::id("library", path);
+      return service.call("tc.bin." + action, args);
+    };
+    const QString folder = "甲/乙/目标", file = folder + "/0007.bin";
+    QVERIFY(writeBin(root + "/" + folder + "/unrelated.bin"));
+    QVERIFY(writeBin(root + "/" + folder + "/nested/other.bin"));
+    QFile bin(root + "/" + file);
+    QVERIFY(bin.open(QIODevice::WriteOnly));
+    QCOMPARE(bin.write(QByteArray::fromHex("001101AB")), 4);
+    bin.close();
+    const QJsonObject control{{"function_id", 1}, {"interface_id", 2}, {"unit_id", 0}, {"node", "VXWORKBB"}};
+    const QJsonObject binding{{"name","BZ1234 校时"},{"sha256",fileVersion(bin.fileName())},{"sunwise_control",control}};
+    const QJsonObject item{{"resource_id","SW_XLSX_MENU_0007"},{"target_type","standard"},
+                           {"binary_payload_semantics","command_payload"},{"main_control_binding",binding}};
+    const auto saveIndex = [&](const QString& name) {
+      QFile index(root + "/" + folder + "/.vtc-b-workbook.json");
+      QVERIFY(index.open(QIODevice::WriteOnly));
+      index.write(QJsonDocument(QJsonObject{{"schema_version","1.0"},{"b_commands",true},
+        {"bins", QJsonObject{{name, item}}}}).toJson());
+    };
+    const QJsonObject options{{"workbookOnly",true},{"replaceWorkbook",true}};
+    saveIndex("0007.bin");
+    QCOMPARE(call("workset.openDirectory",folder,options).value("openedCount").toInt(), 1);
+    QCOMPARE(query(service,sources,"list",{{"openedOnly",true}}).value("total").toInt(), 1);
+    call("workset.openFile", file);
+    const auto meta = call("metadata.get",file).value("metadata").toObject();
+    QVERIFY(meta.value("bWorkbook").toBool());
+    QCOMPARE(meta.value("commandCode").toString(), QString("BZ1234"));
+    QCOMPARE(meta.value("vtcControl").toObject(), control);
+    const auto before = call("edit.open", file);
+    call("edit.save",file,{{"revision",before.value("revision")},{"name","changed"},{"hex","BB"},{"defaultInterfaceId",""}});
+    QCOMPARE(call("edit.changes",folder).value("items").toArray().first().toObject().value("relativePath").toString(),QString("0007.bin"));
+    call("workset.openFile",folder + "/unrelated.bin");
+    QCOMPARE(query(service,sources,"list",{{"openedOnly",true}}).value("total").toInt(), 2);
+    // Reloading a mixed folder should retain its active workbook alongside ordinary BINs.
+    QVERIFY(writeBin(root + "/VTC-SW-000000000001/前置站指令/test.bin"));
+    QVERIFY(writeIndex(root + "/VTC-SW-000000000001", "前置站指令/test.bin", 1));
+    QCOMPARE(call("workset.openDirectory", "").value("openedCount").toInt(), 4);
+    QCOMPARE(query(service,sources,"list",{{"openedOnly",true}}).value("total").toInt(), 4);
+    saveIndex("../0007.bin");
+    QVERIFY_EXCEPTION_THROWN(call("workset.openDirectory",folder,options),RuntimeError);
+  }
+
   void bWorkbookUsesRemarkCodesWithoutLosingSerialOrDuplicateRows() {
     QTemporaryDir temp;
     const auto root = temp.filePath("library"), dir = temp.filePath("state");
@@ -732,6 +868,92 @@ private slots:
     QCOMPARE(duplicates.size(), 2);
     QCOMPARE(duplicates.first().toObject().value("resourceId").toString(), ResourceScope::id("library", batch + "/B令/0832.bin"));
     QCOMPARE(duplicates.last().toObject().value("resourceId").toString(), ResourceScope::id("library", batch + "/B令/0836.bin"));
+  }
+
+  void masterBatchesShareBusinessFoldersWithoutMovingReferences() {
+    QTemporaryDir temp;
+    const auto root = temp.filePath("library"), state = temp.filePath("state");
+    const QStringList batches{"VTC-SW-0123456789AB", "VTC-SW-0123456789CD", "VTC-SW-0123456789EF"};
+    const QStringList files{"器上指令/总线令/A.bin", "器上指令/总线令/B.bin", "前置站指令/C.bin"};
+    QSet<QString> ids;
+    for (int i = 0; i < batches.size(); ++i) {
+      const auto dir = root + "/" + batches[i];
+      QVERIFY(writeBin(dir + "/" + files[i]));
+      QVERIFY(writeIndex(dir, files[i], i + 1));
+      ids.insert(ResourceScope::id("library", batches[i] + "/" + files[i]));
+    }
+    QVERIFY(writeBin(root + "/手动/D.bin"));
+    EventStore events(state);
+    TcService service(state, events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library", root)};
+    query(service, sources, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", "")}});
+    const auto group = root + "/主控导出";
+    const auto list = [&](const QString& folder) {
+      return query(service, sources, "list", {{"folder", folder}, {"openedOnly", true}});
+    };
+    const auto page = list(group);
+    QCOMPARE(page.value("total").toInt(), 3);
+    QCOMPARE(page.value("folders").toArray().size(), 3);
+    QCOMPARE(list(group + "/器上指令").value("total").toInt(), 2);
+    QCOMPARE(list(root + "/" + batches[0]).value("total").toInt(), 1);
+    bool merged = false;
+    for (const auto& entry : page.value("folders").toArray()) {
+      const auto folder = entry.toObject();
+      if (folder.value("path").toString() == group + "/器上指令/总线令") {
+        QCOMPARE(folder.value("sourceFolders").toArray().size(), 2);
+        merged = true;
+      }
+    }
+    QVERIFY(merged);
+    const auto summary = query(service, sources, "list", {{"openedOnly", true}, {"authoringSummary", true}});
+    for (const auto& entry : summary.value("items").toArray()) {
+      const auto item = entry.toObject();
+      if (!ids.remove(item.value("resourceId").toString())) continue;
+      QVERIFY(item.value("displayFolder").toString().startsWith(group + "/"));
+      QVERIFY(QFileInfo::exists(item.value("path").toString()));
+    }
+    QVERIFY(ids.isEmpty());
+    query(service, sources, "workset.remove", {{"folder", group + "/器上指令"}, {"expectedCount", 2}});
+    QCOMPARE(list(group).value("total").toInt(), 1);
+    QCOMPARE(list("").value("total").toInt(), 2);
+    QVERIFY(QFileInfo::exists(root + "/" + batches[0] + "/" + files[0]));
+    const auto selected = ResourceScope::id("library", batches[0] + "/器上指令");
+    query(service, sources, "workset.openDirectory", {{"resourceId", selected}});
+    QCOMPARE(list(group + "/器上指令").value("total").toInt(), 1);
+  }
+
+  void masterExportOfflineFixture() {
+    const auto root = qEnvironmentVariable("VTSUITE_MASTER_COMMAND_FIXTURE");
+    if (root.isEmpty()) QSKIP("Set VTSUITE_MASTER_COMMAND_FIXTURE to an unpacked command fixture.");
+    QTemporaryDir temp;
+    const auto state = temp.filePath("state");
+    EventStore events(state);
+    TcService service(state, events, "test",
+      [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
+    const QJsonArray sources{source("library", root)};
+    const auto opened = query(service, sources, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", "")}});
+    const auto group = root + "/主控导出";
+    const auto page = query(service, sources, "list", {{"folder", group}, {"openedOnly", true}});
+    QCOMPARE(page.value("total"), opened.value("openedCount"));
+    int total = 0, offset = 0;
+    for (;;) {
+      const auto part = query(service, sources, "list",
+        {{"openedOnly", true}, {"authoringSummary", true}, {"limit", 2000}, {"offset", offset}});
+      for (const auto& entry : part.value("items").toArray()) {
+        const auto item = entry.toObject();
+        QVERIFY(item.value("displayFolder").toString().startsWith(group + "/"));
+        QCOMPARE(item.value("resourceId").toString(),
+                 ResourceScope::id("library", QDir(root).relativeFilePath(item.value("path").toString())));
+        ++total;
+      }
+      if (part.value("nextOffset").isNull()) break;
+      QVERIFY(part.value("nextOffset").toInt() > offset);
+      offset = part.value("nextOffset").toInt();
+    }
+    QCOMPARE(total, page.value("total").toInt());
+    QVERIFY(total > 0);
+    qInfo() << "Master export commands" << total << "first page folders" << page.value("folders").toArray().size();
   }
 
   void originalCommandsUseLiveIndexWithoutChangingFiles() {

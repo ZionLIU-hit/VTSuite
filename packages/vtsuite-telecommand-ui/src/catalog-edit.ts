@@ -70,10 +70,10 @@ export function catalogEditRoute(draft: ReturnType<typeof catalogDraft>, routes:
   const { targetType, payloadSemantics, node, control } = draft;
   const { route, rule } = binRoute(routeOptions(routes), rules,
     { targetType, payloadSemantics, vtcNode: node, vtcControl: control });
-  return { route: route && draft.options.includes(route) ? route : undefined, assignment: rule ? '分组' : '自动' };
+  return { route: route && draft.options.includes(route) ? route : undefined, assignment: rule ? '分组' : '未分配' };
 }
 
-// A resolved group or automatic interface is used only to simulate the wire
+// A resolved group assignment is used only to simulate the wire
 // bytes. Saving must keep the implicit binding so future group changes apply.
 export function catalogEditArgs(edit: CatalogEdit, draft: ReturnType<typeof catalogDraft>, route = draft.selected) {
   const { resourceId, revision } = edit.original;

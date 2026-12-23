@@ -1,3 +1,4 @@
+import { bulkLabels, type LibraryAction } from './spec-selection.js';
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
 import type { Diff, ReviewTarget } from './review.js';
@@ -94,6 +95,19 @@ export function listedDeletionBlock(state: TestingState, target: Specification) 
   return '';
 }
 
+export function batchBlock(state: TestingState, targets: Specification[], action: LibraryAction) {
+  const listed = new Map(state.listed.map(row => [row.specification_id, row]));
+  for (const item of targets) {
+    const current = listed.get(item.specification_id);
+    if (!current || state.modelId !== item.model_id || !item.revision || current.revision !== item.revision ||
+        current.folder !== item.folder) return '细则已变更，请重新选择。';
+    if (state.dirty && item.specification_id === state.draft?.specification_id) return '请先保存当前修改。';
+    const why = action === 'delete' && listedDeletionBlock(state, item);
+    if (why) return '「' + item.name + '」' + why;
+  }
+  return '';
+}
+
 export class TestingController {
   private snapshot = initial('');
   private authorVisit = 0;
@@ -116,7 +130,7 @@ export class TestingController {
       state.commandUndo = undefined;
     }
     if (state.phase !== 'review') state.viewingRelease = undefined;
-    if (state.phase !== 'author' || change.draft || change.authorStepId !== undefined && !change.reviewTarget)
+    if (state.phase !== 'author' || ((change.draft || change.authorStepId !== undefined) && !change.reviewTarget))
       state.reviewTarget = undefined;
     this.models.set(modelId, state);
     if (modelId === this.snapshot.modelId) { this.snapshot = state; this.emit(); }
@@ -181,10 +195,49 @@ export class TestingController {
     else continueTo();
   }
   locate(target: ReviewTarget) {
-    const { draft, busy } = this.snapshot;
+    return this.returnToAuthor(target);
+  }
+  returnToAuthor(target?: ReviewTarget) {
+    const { draft, busy, dirty, catalogPublications, publications, publication } = this.snapshot;
     if (!draft || busy) return;
-    const stepId = draft.steps.find(step => step.step_id === target.stepId)?.step_id ?? '';
-    this.patch({ phase: 'author', authorStepId: stepId, reviewTarget: { ...target, stepId }, notice: '', error: '' });
+    const stepId = target && draft.steps.find(step => step.step_id === target.stepId)?.step_id || '';
+    const destination: Partial<TestingState> = {
+      phase: 'author', notice: '', error: '',
+      ...(target && { authorStepId: stepId, reviewTarget: { ...target, stepId }, showMonitor: false }),
+    };
+    // A published snapshot retains PENDING_REVIEW on its original source.
+    // Only an explicit return from an unpublished submission withdraws it.
+    if (dirty || !draft.revision || draft.review_status !== 'PENDING_REVIEW' ||
+        isPublished(draft, [...catalogPublications, ...publications, ...(publication ? [publication] : [])])) {
+      this.patch(destination);
+      return;
+    }
+    const visit = this.authorVisit;
+    return this.act(async (id, call) => {
+      const latest = await call<{ publications: Publication[] }>('test.publish.list', { specificationId: draft.specification_id });
+      if (this.models.get(id)?.draft !== draft || visit !== this.authorVisit) return;
+      if (isPublished(draft, latest.publications)) {
+        await this.list(id);
+        return { ...destination, publications: latest.publications };
+      }
+      const { specification } = await call<{ specification: Specification }>('test.spec.saveDraft', {
+        specification: { ...draft, review_status: 'DRAFT' }, ...this.idArgs(draft),
+      });
+      if (specification.review_status !== 'DRAFT' || !specification.revision ||
+          specification.specification_id !== draft.specification_id || specification.model_id !== id)
+        throw new Error('未能确认撤回结果，请刷新细则。');
+      // A failed directory scan must not bring back the old pending revision.
+      let error = '';
+      try { await this.list(id); }
+      catch (cause) { error = '已恢复草稿，细则目录刷新失败，' + this.message(cause); }
+      const state = this.models.get(id);
+      if (!state || state.draft !== draft) return;
+      const listed = state.listed.map(row => row.specification_id === draft.specification_id && row.revision === draft.revision
+        ? { ...row, review_status: 'DRAFT', revision: specification.revision, updated_at_utc: specification.updated_at_utc } : row);
+      if (!listed.some(row => row.specification_id === draft.specification_id)) listed.push(specification);
+      return { ...destination, ...(visit !== this.authorVisit ? { authorEntry: undefined } : {}),
+        draft: specification, listed, dirty: false, preflight: undefined, diff: undefined, error };
+    });
   }
   open(specificationId: string, phase: 'author' | 'review' = 'author') {
     if (this.snapshot.draft?.specification_id === specificationId) { this.patch({ phase }); return; }
@@ -213,6 +266,10 @@ export class TestingController {
     return this.act(async (id, call) => {
       const blocked = listed && listedDeletionBlock(before, listed);
       if (blocked) throw new Error(blocked);
+      if (!listed && (draft.review_status === 'APPROVED' ||
+          isPublished(draft, [...before.catalogPublications, ...before.publications, ...(before.publication ? [before.publication] : [])])))
+        throw new Error('已发布的细则不能删除。');
+      if (!listed && draft.review_status === 'PENDING_REVIEW') throw new Error('请先返回编制，撤回送审后再删除。');
       if (draft.revision) await call('test.spec.delete', this.idArgs(draft));
       close();
       const current = this.models.get(id);
@@ -253,6 +310,37 @@ export class TestingController {
     return this.act(async (id, call) => {
       const { folders } = await call<{ folders: string[] }>('test.spec.folder.remove', { folder });
       this.patch({ folders: folders ?? [], notice: `已删除空分类「${folder}」。` }, id);
+    });
+  }
+  batchSpecs(targets: Specification[], action: LibraryAction, folder: string) {
+    return this.act(async (id, call) => {
+      const blocked = batchBlock(this.snapshot, targets, action);
+      if (blocked) throw new Error(blocked);
+      let completed = 0;
+      const label = bulkLabels[action];
+      try {
+        for (const target of targets) {
+          if (this.snapshot.modelId !== id) throw new Error('已切换型号。');
+          const specificationId = target.specification_id;
+          const open = this.snapshot.draft?.specification_id === specificationId;
+          if (action === 'delete') {
+            await call('test.spec.delete', this.idArgs(target));
+            if (open) this.patch({ draft: undefined, authorStepId: '', dirty: false,
+              phase: this.snapshot.publication ? 'review' : 'author', preflight: undefined, diff: undefined }, id);
+          } else if (action === 'duplicate') {
+            await call('test.spec.duplicate', { specificationId, folder });
+          } else if ((target.folder ?? '') !== folder) {
+            const { specification } = await call<{ specification: Specification }>('test.spec.move', { specificationId, folder });
+            if (open) this.patch({ draft: specification }, id);
+          }
+          completed++;
+        }
+      } catch (error) {
+        return { error: label + '已停止，已完成 ' + completed + '/' + targets.length + ' 份。' + this.message(error) };
+      } finally {
+        await this.list(id);
+      }
+      return { notice: '已' + label + ' ' + completed + ' 份细则。' };
     });
   }
   moveSpec(specificationId: string, folder: string) {

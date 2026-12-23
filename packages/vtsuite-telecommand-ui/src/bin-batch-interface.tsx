@@ -20,9 +20,9 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
   const [pair, setPair] = useState<RoutePair>(pairOf());
   const [replaceExisting, setReplace] = useState(false);
   const [preview, setPreview] = useState<Preview>();
-  const options = pickerBindings(availableBindings(routes).filter(r => r.revision === interfaceRevision));
-  const envelopes = pair.endpoint ? options.filter(r => pairOf(r).endpoint === pair.endpoint) : options;
-  const assignment = batchAssignment(options, pair);
+  const bindings = availableBindings(routes).filter(r => r.revision === interfaceRevision);
+  const options = pickerBindings(bindings);
+  const assignment = batchAssignment(bindings, pair);
   const args = { ...(folder ? { folder } : { resourceIds }), injection: false, splitAssignment: true,
     replaceExisting, ...assignment, interfaceRevision };
   const key = JSON.stringify([args, state.catalogRevision, preferences?.revision]);
@@ -57,12 +57,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
       {folder ? '含已加载子目录 · ' + folder : '已勾选 ' + resourceIds?.length + ' 条指令'}
     </div>
     <label>发送接口<select disabled={busy || !options.length} value={pair.endpoint}
-      onChange={e => {
-        reset();
-        const endpoint = e.target.value;
-        const compatible = !endpoint || options.some(r => pairOf(r).endpoint === endpoint && pairOf(r).envelope === pair.envelope);
-        setPair({ endpoint, envelope: compatible ? pair.envelope : '' });
-      }}>
+      onChange={e => { reset(); setPair({ ...pair, endpoint: e.target.value }); }}>
       <option value="">保留各条指令的接口</option>
       {routeChoices(options, 'endpoint').map(([key, r]) => <option key={key} value={key}>
         {endpointLabel(r)} · {r.host}:{r.port} · {r.mode === 'real' ? '真实设备' : '仿真'}
@@ -71,7 +66,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
     <label>封装<select disabled={busy || !options.length} value={pair.envelope}
       onChange={e => { reset(); setPair({ ...pair, envelope: e.target.value }); }}>
       <option value="">保留各条指令的封装</option>
-      {routeChoices(envelopes, 'envelope').map(([key, r]) => <option key={key} value={key}>
+      {routeChoices(options, 'envelope').map(([key, r]) => <option key={key} value={key}>
         {envelopeLabel(r)}
       </option>)}
     </select></label>
@@ -84,7 +79,7 @@ export function BinBatchInterface({ controller, folder, resourceIds }: {
     {checked && <section aria-live="polite">
       <strong>共 {checked.matched} 条 · 可应用 {checked.count} 条 · 跳过 {checked.matched - checked.count} 条</strong>
       {Object.entries(checked.routeCounts ?? {}).map(([id, count]) => {
-        const route = options.find(r => endpointId(r) === id);
+        const route = bindings.find(r => endpointId(r) === id);
         return route && <div key={id}>{endpointLabel(route)} · {route.host}:{route.port} · {envelopeLabel(route)} · {count} 条</div>;
       })}
       {Object.entries(checked.skipped).map(([reason, count]) => <div key={reason}>{reason} · {count} 条</div>)}

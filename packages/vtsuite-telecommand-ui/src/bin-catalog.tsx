@@ -193,7 +193,7 @@ export function BinCatalog({ controller, state, interfaces }: {
           const choice = interfaces?.choice(row.resourceId);
           const { route, rule } = binRoute(options, interfaces?.preferences?.rules ?? [], meta, choice);
           const destination = invalid ? '主控索引绑定无效，请重新加载指令库' : route ? routeLabel(route, meta.payloadSemantics) + ' · ' + route.host + ':' + route.port :
-            choice || rule ? '接口已变化，请重选' : options.length ? '请选择发送接口' : '无可用接口';
+            choice || rule ? '接口已变化，请重选' : options.length ? '请选择发送接口和封装' : '无可用接口';
           const disabled = blocked || invalid || state.binSettingsDirty || !route?.enabled || !acceptsContent(route, meta.payloadSemantics, node, !!meta.vtcControl) || !route.revision ||
             meta.payloadSemantics === 'unknown' || (row === selected && changed);
           const sendOne = () => {
@@ -300,7 +300,7 @@ export function BinSettings({ controller }: { controller: TelecommandController 
     interfaces.preferences?.rules ?? [], meta);
   const routeName = interfaces.loadError ? '接口读取失败'
     : !interfaces.interfaceRevision && !interfaces.routes.length ? '读取接口中…'
-    : route ? routeLabel(route, meta.payloadSemantics) + (meta.defaultInterfaceId ? '' : rule ? '（分组）' : '（自动）')
+    : route ? routeLabel(route, meta.payloadSemantics) + (meta.defaultInterfaceId ? '' : '（分组）')
     : rule ? '默认接口不可用，需重选' : '按发送管理分配';
   return <Frame title={indexed ? '查看指令' : '编辑指令'} controller={controller} onClose={close} className="vtc-catalog-settings" footer={<>
     <button disabled={!!state.busy} onClick={close}>{indexed ? '关闭' : '取消'}</button>
@@ -322,10 +322,10 @@ export function BinSettings({ controller }: { controller: TelecommandController 
     <label>指令名称<input value={meta.commandName ?? ''} maxLength={160} placeholder={state.binInfo?.file?.name} onChange={e => update({ commandName: e.target.value })}/></label>
     <label>标签<input value={meta.category ?? ''} maxLength={64} list="vtc-bin-groups" placeholder="可选，用于搜索" onChange={e => update({ category: e.target.value })}/></label>
     <datalist id="vtc-bin-groups">{Array.from(new Set<string>(state.modal?.categories ?? [])).filter(Boolean).map(name => <option key={name} value={name}/>)}</datalist>
-    <label>内容语义<select aria-label="BIN 内容语义" value={meta.payloadSemantics ?? 'unknown'} onChange={e => update({ payloadSemantics: e.target.value })}><option value="command_payload">指令内容（按接口封装）</option><option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option></select></label>
+    <label>内容语义<select aria-label="BIN 内容语义" value={meta.payloadSemantics ?? 'unknown'} onChange={e => update({ payloadSemantics: e.target.value })}><option value="command_payload">指令内容（按所选封装处理）</option><option value="full_datagram">完整通信报文（不再封装）</option><option value="unknown">未确认</option></select></label>
     </fieldset>}
     <div className="vtc-bin-route">
-      默认发送接口<span title={route ? routeName + ' · ' + route.host + ':' + route.port : routeName}>{routeName}</span>
+      发送接口与封装<span title={route ? routeName + ' · ' + route.host + ':' + route.port : routeName}>{routeName}</span>
     </div>
     {changed && <p className="vtc-form-error">原文件内容已变化，保存后将绑定当前校验结果。</p>}
     {error && <p role="alert">{error}</p>}

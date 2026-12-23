@@ -1,0 +1,133 @@
+/* Import preview. Bound the plan independently of the editable telemetry table. */
+.vtm-packet-plan {
+  min-width:0;
+  container:packet-plan / inline-size;
+  font-size:13px;
+  font-variant-numeric:tabular-nums;
+}
+.vtm-packet-plan summary { line-height:20px; }
+.vtm-packet-plan summary :is(span,strong) { display:inline-block; margin-inline-start:12px; }
+.vtm-packet-plan .vtm-plan-error { color:var(--tm-error); overflow-wrap:anywhere; }
+.vtm-packet-plan summary strong.vtm-plan-error { color:var(--tm-error); }
+.vtm-plan-body { max-height:clamp(112px,23vh,206px); overflow:auto; padding-bottom:4px; }
+.vtm-plan-actions {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+  margin-bottom:6px;
+  color:var(--tm-muted);
+}
+.vtm-plan-actions span { margin-right:4px; }
+.vtm-packet-plan .vtm-plan-actions button { padding:3px 8px; background:var(--tm-bg); color:var(--tm-text); }
+.vtm-plan-head,.vtm-plan-entry {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 64px minmax(0,1.1fr) 140px;
+  gap:4px 14px;
+  align-items:center;
+  padding:4px 10px;
+  line-height:20px;
+}
+.vtm-plan-head {
+  position:sticky;
+  top:0;
+  z-index:1;
+  background:var(--tm-layer);
+  color:var(--tm-muted);
+}
+.vtm-plan-entry:hover { background:color-mix(in srgb,var(--tm-accent) 5%,var(--tm-bg)); }
+.vtm-plan-entry + .vtm-plan-entry { border-top:1px solid var(--tm-border); }
+.vtm-plan-count,.vtm-plan-head span:nth-child(2) { text-align:right; }
+.vtm-plan-name,.vtm-plan-target > span[title] {
+  display:block;
+  min-width:0;
+  overflow:hidden;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+}
+.vtm-plan-target,.vtm-plan-choice { min-width:0; }
+.vtm-plan-choice > span { color:var(--tm-muted); }
+.vtm-packet-plan .vtm-plan-choice select { width:100%; padding:3px 5px; }
+@container packet-plan (max-width:560px) {
+  .vtm-plan-head { display:none; }
+  .vtm-plan-entry { grid-template-columns:minmax(0,1fr) auto; gap:4px 6px; padding:6px 0; }
+  .vtm-plan-name,.vtm-plan-target > span[title] { white-space:normal; overflow-wrap:anywhere; }
+  .vtm-plan-count::after { content:" 项"; }
+  .vtm-plan-target > span[title]::before { content:"目标　"; color:var(--tm-muted); }
+}
+
+/* Column mapping. Keep the draft action next to its source, outside the scrollable sheet. */
+.vtm-review-mapping .vtm-import-mapping {
+  container:source-map / inline-size;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  height:100%;
+  border:0;
+  padding:0;
+  font-size:13px;
+}
+.vtm-map-controls,.vtm-map-preview {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  flex:none;
+  font-variant-numeric:tabular-nums;
+}
+.vtm-map-controls > span,.vtm-map-preview > span { color:var(--tm-muted); }
+.vtm-map-controls > label,.vtm-map-fields > label {
+  min-width:0;
+  display:grid;
+  grid-template-columns:60px minmax(0,1fr);
+  align-items:center;
+  gap:6px;
+}
+.vtm-map-controls > label { flex:1 1 245px; max-width:560px; }
+.vtm-map-controls > select,.vtm-import-mapping label > select {
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+  text-overflow:ellipsis;
+}
+.vtm-import-mapping .vtm-map-controls > button {
+  margin-left:auto;
+  color:var(--tm-accent);
+  border-color:color-mix(in srgb,var(--tm-accent) 55%,var(--tm-border));
+  background:var(--tm-bg);
+}
+.vtm-map-fields {
+  flex:none;
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:8px 18px;
+}
+.vtm-map-fields select[aria-invalid=true] { border-color:var(--tm-error); }
+.vtm-import-mapping .vtm-map-error { color:var(--tm-error); overflow-wrap:anywhere; }
+.vtm-map-preview { padding-top:10px; border-top:1px solid var(--tm-border); }
+.vtm-map-preview > b { margin-right:auto; font-weight:600; }
+.vtm-import-mapping .vtm-map-preview > button { padding:3px 8px; }
+.vtm-import-mapping .vtm-source-table {
+  flex:1 0 138px;
+  min-height:138px;
+  max-height:none;
+  border:1px solid var(--tm-border);
+}
+.vtm-import-mapping .vtm-source-table :is(td,th) { padding:5px 8px; }
+.vtm-import-mapping .vtm-source-table th { font-weight:500; }
+.vtm-import-mapping .vtm-source-table :is(td,th):first-child {
+  position:sticky;
+  left:0;
+  color:var(--tm-muted);
+  background:var(--tm-layer);
+  border-right:1px solid var(--tm-border);
+}
+.vtm-import-mapping .vtm-source-table th:first-child { z-index:2; }
+@container source-map (max-width:890px) {
+  .vtm-map-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container source-map (max-width:470px) {
+  .vtm-map-fields { grid-template-columns:minmax(0,1fr); }
+  .vtm-map-controls > label { flex-basis:100%; }
+}

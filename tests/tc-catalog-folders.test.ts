@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
-import { catalogTree } from '../packages/vtsuite-telecommand-ui/src/catalog-folders.js';
+import { catalogSelection, catalogSources, catalogTree } from '../packages/vtsuite-telecommand-ui/src/catalog-folders.js';
 
 test('catalog folds paths into unique navigation folders without BIN file leaves', () => {
   const tree = catalogTree([
@@ -172,4 +172,20 @@ test('number labels distinguish B workbook codes, shortened VTC IDs and stored m
   assert.match(binCodeSource({commandCode:'YKE01'}), /指令属性.*YKE01/);
   assert.match(binCodeSource({sourceCommandId:'TC01'}), /源指令 ID.*TC01/);
   assert.match(binCodeSource({}), /未设置/);
+});
+
+test('master batches retain a single selectable root and resolve physical folders without pulling siblings', () => {
+  const root = 'D:/指令', master = root + '/主控导出', a = root + '/VTC-SW-0123456789AB', b = root + '/VTC-SW-0123456789CD';
+  const leaf = '/器上指令/总线令', station = '/前置站指令';
+  const rows = [{ path: master + leaf, count: 2, sourceFolders: [a + leaf, b + leaf] },
+    { path: master + station, count: 1, sourceFolders: [b + station] }];
+  const tree = catalogTree(rows, [a, b]);
+  assert.equal(tree.size, 1);
+  assert.equal(tree.get(master.toLowerCase())?.count, 3);
+  assert.equal(tree.get(master.toLowerCase())?.children.size, 2);
+  assert.equal(catalogSelection(rows, a), master);
+  assert.equal(catalogSelection(rows, b + station), master + station);
+  assert.deepEqual(catalogSources(rows, master), [a,b]);
+  assert.deepEqual(catalogSources(rows, master + station), [b + station]);
+  assert.deepEqual(catalogSources(rows, root), [root]);
 });

@@ -9,13 +9,12 @@ export type EnvelopeProfile = Pick<CommunicationEndpoint, 'wrapStandard' | 'stan
   'standardPrefixEncoding' | 'completeDatagramOnly' | 'controlSplit994' | 'controlPrefixHex' | 'controlSuffixHex' |
   'controlDefaults'> & { id: string; name: string; endpointIds?: string[] };
 export type SplitCatalog = { endpoints: SplitEndpoint[]; envelopes: EnvelopeProfile[] };
-export type Pair = { endpointId: string; envelopeId: string; interfaceId: string };
+export type Pair = { endpointId: string; envelopeId: string; interfaceId: string; aliasIds?: string[]; legacyTarget?: "standard" | "dynamics" };
 const nodes: Record<ControlNode, string> = {
   VXWORK: '前置站 VX', VXWORKB: '综1模拟器', VXWORKBB: '系统管理单元', VXWORKC: '高通模拟器',
 };
 const fail = (message: string): never => { throw Object.assign(Error(message), { status: 'INVALID_INTERFACE' }); };
-const address = (r: Pick<SplitEndpoint, 'controlNode'|'host'|'port'|'enabled'|'mode'>) =>
-  JSON.stringify([r.controlNode, r.host, r.port, r.mode, r.enabled]);
+const address = (r: Pick<SplitEndpoint, 'host'|'port'|'enabled'|'mode'>) => JSON.stringify([r.host, r.port, r.mode, r.enabled]);
 const profileKey = (p: EnvelopeProfile) => {
   const d = p.controlDefaults;
   const layout = p.wrapStandard ? p.standardEnvelope ?? 'eb65' : 'raw';
@@ -65,7 +64,7 @@ export function legacyPairs(s: ModelCommunicationSettings) {
     let profile = envelopes.find(item => profileKey(item) === profileKey(p));
     if (!profile) { profile = p; envelopes.push(p); }
     const envelopeId = profile.id;
-    let endpoint = controlNode && endpoints.find(item => address(item) === address(row) &&
+    let endpoint = controlNode && endpoints.find(item => item.controlNode === controlNode && address(item) === address(row) &&
       !pairs.some(pair => pair.endpointId === item.id && pair.envelopeId === envelopeId));
     if (!endpoint) {
       const label = interfaceName || (host + ':' + port);
@@ -76,12 +75,36 @@ export function legacyPairs(s: ModelCommunicationSettings) {
     } else if (generic(row)) endpoint.defaultEnvelopeId = envelopeId;
     pairs.push({endpointId:endpoint.id, envelopeId, interfaceId:id});
   }
-  // Distinct named ZLQ and main-control routes retain their own IDs and
-  // labels. A shared UDP address and a numeric suffix do not imply an alias.
+  // Preserve the source identities for independentCatalog and old command IDs.
   return { catalog: { endpoints, envelopes }, pairs };
 }
+// Fold legacy copies by transport only. Never coalesce a disabled destination
+// with an enabled one, a simulator with a real device, or legacy built-ins.
+export function independentCatalog(source: SplitCatalog) {
+  const endpoints: SplitEndpoint[] = [];
+  const canonical = new Map<string,string>();
+  const addresses = new Map<string,SplitEndpoint>();
+  for (const {id,name,host,port,enabled,mode} of source.endpoints) {
+    const row = {id,name,host,port,enabled,mode};
+    const key = builtin(id) ? id : address(row);
+    const existing = addresses.get(key);
+    if (existing) {
+      canonical.set(id,existing.id);
+      // Prefer the original unsuffixed name even in a reordered legacy file.
+      if (/ [2-9]\d*$/.test(existing.name) && existing.name.replace(/ [2-9]\d*$/, '') === name)
+        existing.name = name;
+    } else {
+      endpoints.push(row);
+      addresses.set(key,row);
+      canonical.set(id,id);
+    }
+  }
+  const envelopes = source.envelopes.map(({endpointIds: _scope,...profile}) => structuredClone(profile));
+  return {catalog:{endpoints,envelopes}, canonical};
+}
+
 export function splitSettings(s: ModelCommunicationSettings): SplitCatalog {
-  return structuredClone(s.split ?? legacyPairs(s).catalog);
+  return independentCatalog(s.split ?? legacyPairs(s).catalog).catalog;
 }
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -168,53 +191,49 @@ function readLegacyFile(doc: Record<string, any>) {
 export function importSplitFile(text: string, catalog: SplitCatalog) {
   const doc = JSON.parse(text.replace(/^\uFEFF/,''));
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) fail('请选择接口与封装配置文件。');
-  const incoming = validateCatalog(doc.schemaVersion === 2 || doc.schemaVersion === 3 ? doc : readLegacyFile(doc));
+  const incoming = independentCatalog(validateCatalog(doc.schemaVersion === 2 || doc.schemaVersion === 3 ? doc : readLegacyFile(doc))).catalog;
   // Reserved endpoint IDs identify old local bindings only. A portable import
   // must not reactivate another model's implicit legacy destinations.
   for (const e of incoming.endpoints) {
-    delete e.targetType;
-    if (builtin(e.id)) {
-      const priorId = e.id;
-      e.id = newRouteId();
-      for (const profile of incoming.envelopes)
-        if (profile.endpointIds) profile.endpointIds = profile.endpointIds.map(id => id === priorId ? e.id : id);
-    }
+    if (builtin(e.id)) e.id = newRouteId();
   }
-  const next = structuredClone(catalog), messages:string[] = [];
-  const ids = new Map<string,string>();
+  const next = independentCatalog(catalog).catalog, messages:string[] = [];
   for (const p of incoming.envelopes) {
     const prior = next.envelopes.find(row => profileKey(row) === profileKey(p));
     if (prior) {
       messages.push('沿用已有封装 · ' + prior.name);
-      ids.set(p.id,prior.id);
     } else {
       if (next.envelopes.some(row => row.id === p.id || row.name.toLowerCase() === p.name.toLowerCase()))
         fail('同名或同标识封装规则不同，未覆盖 · ' + p.name);
-      ids.set(p.id,p.id);
       next.envelopes.push(p);
     }
   }
   for (const row of incoming.endpoints) {
-    const endpoint = { ...row, ...(row.defaultEnvelopeId && { defaultEnvelopeId: ids.get(row.defaultEnvelopeId)! }) };
     const prior = next.endpoints.find(item => item.id === row.id ||
-      item.name.toLowerCase() === row.name.toLowerCase() ||
-      (row.controlNode && row.controlNode === item.controlNode && item.host === row.host && item.port === row.port));
+      item.name.toLowerCase() === row.name.toLowerCase() || address(item) === address(row));
     if (prior) {
-      const same = address(prior) === address(row) && prior.defaultEnvelopeId === endpoint.defaultEnvelopeId;
+      const same = address(prior) === address(row);
       messages.push((same ? '已存在 · ' : '配置冲突，保留原接口 · ') + prior.name);
       continue;
     }
-    next.endpoints.push(endpoint);
+    next.endpoints.push(row);
   }
   return { catalog: validateCatalog(next), messages };
 }
 
 export function pairLabels(catalog: SplitCatalog, pairs: Pair[]) {
-  const ends = new Map(catalog.endpoints.map(e => [e.id,e]));
-  const profiles = new Map(catalog.envelopes.map(p => [p.id,p]));
-  return new Map(pairs.map(({endpointId,envelopeId,interfaceId}) => {
-    const e = ends.get(endpointId)!, p = profiles.get(envelopeId)!;
-    return [interfaceId, { endpointId, endpointName:e.name, envelopeId, envelopeName:p.name,
-      isEndpointDefault:e.defaultEnvelopeId === p.id }];
+  const {catalog:clean,canonical} = independentCatalog(catalog);
+  const ends = new Map(clean.endpoints.map(e => [e.id,e]));
+  const profiles = new Map(clean.envelopes.map(p => [p.id,p]));
+  const original = new Map(catalog.endpoints.map(e => [e.id,e]));
+  return new Map(pairs.flatMap(({endpointId,envelopeId,interfaceId,aliasIds,legacyTarget}) => {
+    const e = ends.get(canonical.get(endpointId)!)!, p = profiles.get(envelopeId)!;
+    const legacy = legacyTarget ?? (builtin(endpointId) && original.get(endpointId)?.defaultEnvelopeId === envelopeId
+      ? endpointId : undefined);
+    return [interfaceId,...aliasIds ?? []].map(id => [id, {
+      endpointId:e.id, endpointName:e.name, envelopeId, envelopeName:p.name,
+      ...(legacy && id === interfaceId && {legacyTarget:legacy}),
+      ...(id !== interfaceId || e.id !== endpointId ? {pickerEndpointId:e.id, pickerEndpointName:e.name} : {}),
+    }] as const);
   }));
 }

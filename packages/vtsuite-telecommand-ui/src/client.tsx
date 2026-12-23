@@ -135,6 +135,7 @@ function mount(root: Context) {
       if (!state.modelId) return;
       return watchCommandChanges(state.modelId, kind => {
         if (kind === 'bins') controller.invalidateCatalog(state.modelId);
+        if (kind === 'firmware') void controller.refreshFirmwareStatus(state.modelId);
       });
     }, [state.modelId]);
     const presets = React.useMemo(() => presetCommands(state.protocolDraft?.commands ?? []), [state.protocolDraft?.commands]);
@@ -220,7 +221,7 @@ function mount(root: Context) {
       {state.page === 'catalog' && <EventLog active={visible} modelId={state.modelId} modelCode={model?.code} onReviewRequest={requestId => void controller.reviewRequest(requestId)} collapsed={state.eventsCollapsed} height={state.eventHeight} onCollapsedChange={eventsCollapsed => controller.patch({ eventsCollapsed })} onHeightChange={eventHeight => controller.patch({ eventHeight })}/>}
     </main><NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tc-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>
     {state.modal?.kind === 'inspection' ? <InspectionDialog controller={controller} state={state}/> : <Modals controller={controller} library={library} pickDirectory={pickDirectory}/>}
-      {model && catalog && <VtcCatalog key={state.modelId} controller={controller} model={state.modelId}
+      {model && catalog && <VtcCatalog key={state.modelId} controller={controller} model={state.modelId} pickDirectory={pickDirectory}
         directory={catalog === 'history' ? undefined : catalog} close={() => setCatalog(undefined)}/>}
       {model && interfacesOpen && <CommunicationSettingsDialog model={model} call={library.call}
         onClose={() => setInterfacesOpen(false)} onChanged={settings => library.publishCommunicationRevision(model.id, settings)}/>}

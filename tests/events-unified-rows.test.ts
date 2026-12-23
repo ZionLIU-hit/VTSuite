@@ -4,6 +4,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EventRow, RunSendRows } from '../packages/vtsuite-events/src/event-rows.js';
 import { eventGroups, rowTimestamp } from '../packages/vtsuite-events/src/presentation.js';
+import { groupRunSends } from '../packages/vtsuite-events/src/run-sends.js';
+import { readRunNames } from '../packages/vtsuite-events/src/run-names.js';
 import type { VTSuiteEvent } from '../packages/vtsuite-events/src/types.js';
 
 const command: VTSuiteEvent = {
@@ -43,6 +45,53 @@ test('partial pages and stopped runs never imply a successful completion', () =>
   assert.match(run(start), /尚无结束记录/);
   assert.match(run(start, { ...end, status: 'STOPPED' }), /data-severity="warning">已停止/);
   assert.doesNotMatch(run(), /测试通过/);
+});
+
+test('run row shows the exact specification name without a loaded count or command fallback', () => {
+  const renderBatch = (specificationName: string, current = batch) => renderToStaticMarkup(
+    React.createElement(RunSendRows, { batch: current, start, end, specificationName, onSelect() {} }));
+  const header = renderBatch('分组 A 功能检查');
+  assert.match(header, /<\/span>分组 A 功能检查<\/button>/);
+  assert.doesNotMatch(header, /已加载|示例指令|细则发令/);
+  assert.match(header, /测试失败/);
+  assert.match(renderBatch(''), /细则发令 · test-a/);
+  assert.match(run({ ...start, details: { specification_name: '旧名' } }, end), /<\/span>旧名<\/button>/);
+  const groups = eventGroups([{ ...command, details: { specificationName: '已发布时的名称' } }]);
+  const captured = [...groupRunSends(groups, 'send').runs.values()][0];
+  assert.match(renderBatch('别名', captured), /<\/span>已发布时的名称<\/button>/);
+});
+
+test('live and archived names are strictly matched by model and run, with partial page recovery', async () => {
+  const calls: string[] = [];
+  const summary = (runId: string, name: string, modelId = 'M') => ({ modelId, runId, name });
+  const result = await readRunNames('M', ['a','b','b','c','d','e'], new AbortController().signal, async (method, args) => {
+    calls.push(method);
+    if (method === 'test.run.snapshot') return { status: 'OK', runs: [
+      summary('x', '不相关'), summary('a',' 同一批次 '), summary('b','另一型号','X')] };
+    if (method === 'test.record.list') return { status: 'OK', records: [summary('b','旧名称'), summary('a','重复')] };
+    assert.equal(args.limit, 1);
+    if (args.runId === 'c') throw new Error('已删除');
+    if (args.runId === 'd') return { status: 'OK', summary: summary('e','错误编号') };
+    return { status: 'OK', summary: summary('e','历史名称') };
+  });
+  assert.deepEqual(calls, ['test.run.snapshot', 'test.record.list', 'test.record.get', 'test.record.get', 'test.record.get']);
+  assert.deepEqual(result.names, [{runId:'a',name:'同一批次'},{runId:'b',name:'旧名称'},{runId:'e',name:'历史名称'}]);
+});
+
+test('live runs need one read and cancellation never continues to archives', async () => {
+  const stop = new AbortController();
+  let calls = 0;
+  const result = await readRunNames('M', ['a','b'], stop.signal, async () => {
+    calls++;
+    return { status: 'OK', runs: ['a','b'].map(runId => ({ modelId:'M',runId,name:'同名细则' })) };
+  });
+  assert.equal(result.names.length, 2);
+  assert.equal(calls, 1);
+  await assert.rejects(readRunNames('M', ['../invalid'], stop.signal, async () => { throw Error(); }), /编号无效/);
+  await assert.rejects(readRunNames('M', ['b'], stop.signal, async () => {
+    calls++; stop.abort(); return {};
+  }), {name: 'AbortError'});
+  assert.equal(calls, 2);
 });
 
 test('category and severity are independent for commands, verdicts and alarms', () => {

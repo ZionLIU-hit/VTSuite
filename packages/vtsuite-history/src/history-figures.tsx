@@ -1,4 +1,5 @@
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
+import { historyRawText } from './history-raw.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
 import { historyReading, historyEnum } from './history-readings.js';
 import { AxisBindings, type AxisBinding } from './history-axis-bindings.js';
@@ -10,7 +11,7 @@ import { decodeHistoryViewport } from './history-viewport.js';
 import { FigureMenu, FigureSplitTool, FigureTool, useDismissibleDetails } from './figure-tools.js';
 import { HistoryDialog } from './history-dialog.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
-import { historyTabKey, formatReceiveTime, type HistoryController, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
+import { historyTabKey, formatReceiveTime, type HistoryController, type HistoryColumn, type HistoryQueryTab, type HistoryRow, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell } from './history-copy.js';
 import {
   defaultPlotSettings, exportVtmPlotTemplate, importVtmPlotTemplate, plotReferenceKey, restorePlotSettings,
@@ -477,23 +478,16 @@ export async function captureHistoryFigures() {
   }));
 }
 
-export function formatChangeCellValue(cell?: Json, mode: string = 'engineering'): string {
+export function formatChangeCellValue(cell?: Json, mode: string = 'engineering', column?: HistoryColumn): string {
   if (!cell) return '';
-  const raw = cell.rawHex ?? cell.raw_hex ?? cell.raw ?? cell.raw_value;
+  const raw = historyRawText(cell, column);
   const decoded = cell.display ?? cell.display_value ?? cell.engineering ?? cell.engineering_value
     ?? cell.new_value ?? cell.old_value ?? cell.value;
-  if (mode === 'raw') {
-    const picked = raw ?? cell.value;
-    return picked == null ? '' : String(picked);
-  }
+  if (mode === 'raw') return raw;
   if (mode === 'both') {
     return [raw, decoded].filter(value => value != null && value !== '').map(String).join(' / ');
   }
   return decoded == null ? '' : String(decoded);
-}
-
-function Value({ cell, mode }: { cell?: Json; mode: string }) {
-  return formatChangeCellValue(cell, mode);
 }
 
 export function HistoryFigures({ tab, controller, onSample, onExport, onReport, onReplay }: {
@@ -904,7 +898,8 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
                 {formatReceiveTime(String(located.after.time_ns), 3)}
               </button>
               <div className="vh-locator-transition">
-                <Value cell={located.before} mode={tab.valueMode}/> <span className="vh-locator-arrow">→ <Value cell={located.after} mode={tab.valueMode}/></span>
+                {formatChangeCellValue(located.before, tab.valueMode, tab.columns.find(col => col.id === located.id))}
+                <span className="vh-locator-arrow"> → {formatChangeCellValue(located.after, tab.valueMode, tab.columns.find(col => col.id === located.id))}</span>
               </div>
             </> : <>
               <span className="vh-locator-time">尚未定位变化</span>
@@ -1160,7 +1155,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
               <td><input aria-label={`${label} 标签`} value={series.label ?? ''} onChange={event => updateSeries(key, { label: event.target.value })}/></td>
               <td><input type="color" aria-label={`${label} 颜色`} value={series.color} onChange={event => updateSeries(key, { color: event.target.value })}/></td>
               {panel.type !== 'xy' && <td><select aria-label={`${label} 值模式`} value={series.valueMode} onChange={event => updateSeries(key, { valueMode: event.target.value as 'decoded' | 'raw' })}>
-                <option value="decoded">解码值</option><option value="raw">源码</option>
+                <option value="decoded">解码值</option><option value="raw">原码</option>
               </select></td>}
               <td><select aria-label={`${label} Y 轴`} value={series.axis} onChange={event => updateSeries(key, { axis: event.target.value as 'left' | 'right' })}>
                 <option value="left">左轴</option><option value="right">右轴</option>
@@ -1517,12 +1512,12 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
       } }).catch(error => { if (!request.signal.aborted) {setStatus(error.message);setBusy(false);} });
     return () => request.abort();
   }, [controller, tab.queryId, windowRange.fromNs, windowRange.toNs, index, limit, page]);
-  type ViewportValueColumn = { key: string; variableId: string; field: 'raw' | 'decoded'; group: string; subheader: string };
+  type ViewportValueColumn = { key: string; variableId: string; source: HistoryColumn; field: 'raw' | 'decoded'; group: string; subheader: string };
   const valueColumns: ViewportValueColumn[] = columns.flatMap(column => {
     const group = column.name || column.telemetryId || column.id;
     const fields: ViewportValueColumn['field'][] = mode === 'both' ? ['raw','decoded'] : [mode === 'raw' ? 'raw' : 'decoded'];
-    return fields.map(field => ({ key: `${column.id}:${field}`, variableId: column.id, field, group,
-      subheader: field === 'raw' ? '原码' : '解码' }));
+    return fields.map(field => ({ key: `${column.id}:${field}`, variableId: column.id, source: column, field, group,
+      subheader: field === 'raw' ? '原码' : '解码值' }));
   });
   const tableRef = useRef<HTMLDivElement>(null);
   const { tableWidth, colgroup, resizer } = useHistoryTableWidths(tableRef, valueColumns,
@@ -1531,13 +1526,13 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
     ['接收时间', ...valueColumns.map(column => column.group)],
     ['', ...valueColumns.map(column => column.subheader)],
   ];
-  const valueText = (cell: Json | undefined, field: ViewportValueColumn['field']) => {
+  const valueText = (cell: Json | undefined, column: ViewportValueColumn) => {
     if (!cell) return '';
-    const value = field === 'raw' ? cell.rawHex ?? cell.raw_hex ?? cell.raw ?? cell.raw_value
-      : cell.display ?? cell.engineering ?? cell.display_value ?? cell.engineering_value;
+    if (column.field === 'raw') return historyRawText(cell, column.source);
+    const value = cell.display ?? cell.engineering ?? cell.display_value ?? cell.engineering_value;
     return value == null ? '' : String(value);
   };
-  const displayRows = rows.map(row => [formatReceiveTime(row.timeNs,3), ...valueColumns.map(column => valueText(row.values[column.variableId],column.field))]);
+  const displayRows = rows.map(row => [formatReceiveTime(row.timeNs,3), ...valueColumns.map(column => valueText(row.values[column.variableId],column))]);
   const copySelection = (includeHeaders = false, entireRows = false) => {
     const text = selectionToTsv({ rows: displayRows, headerRows, selection, includeHeaders, entireRows,
       rowSelection: 'selected', columnSelection: 'selected', fieldFormat: 'quote', lineEnding: '\r\n' });
@@ -1617,7 +1612,7 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
         <label>子图<select value={index} onChange={event => {setIndex(Number(event.target.value));resetPage();}}>
           {config.panels.map((value, i) => <option key={i} value={i} disabled={!value.ids.length || !['time','step'].includes(value.type)}>子图 {i+1}</option>)}
         </select></label>
-        <label>显示<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="engineering">解码值</option><option value="raw">源码</option><option value="both">两者</option></select></label>
+        <label>显示<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="engineering">解码值</option><option value="raw">原码</option><option value="both">原码 + 解码值</option></select></label>
         <button className="vh-btn" disabled={busy || writing} onClick={() => {setWindowRange(range);resetPage();}}>更新为当前视窗</button>
         <button className="vh-btn" disabled={!selection.length||busy} onClick={() => copySelection()}>复制选中</button>
         <button className="vh-btn" disabled={busy || writing} onClick={() => void exportRows('csv')}>导出 CSV</button>
@@ -1644,7 +1639,7 @@ function ViewportTable({ view, range, config, tab, controller, close }: {
               onMouseDown={event=>handleCellMouseDown(event,copyCell)} onMouseEnter={event=>handleCellMouseEnter(event,copyCell)}
               onClick={event=>handleCellClick(event,copyCell)} onContextMenu={event=>handleCellContextMenu(event,copyCell)}
               onDoubleClick={() => {if(cell?.session&&cell?.sequence)void controller.loadPacket(tab.queryId,{...row,session:cell.session,sequence:cell.sequence});}}>
-              {valueText(cell,column.field)}</td>;
+              {displayRows[rowIndex]![columnIndex+1]}</td>;
           })}
         </tr>)}</tbody></table>
       </div>

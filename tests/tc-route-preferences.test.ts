@@ -13,15 +13,20 @@ const rules = [groupRule(group,'b')];
 const row: PendingItem = {key:'1',model:'m',name:'示例',code:'C1',size:4,hash:'h',target:'standard',
   semantics:'command_payload',controlNode:node,source:{kind:'bin',resourceId:'r'} };
 
-test('an enabled offline choice remains available, and only a unique active match is recommended', () => {
+test('a unique endpoint or an old endpoint default does not assign an envelope to an unassigned command', () => {
   const inactive = {...route,enabled:false,interfaceId:'other'};
-  assert.equal(binRoute([...options,inactive],[],meta).route,route);
+  assert.equal(binRoute([...options,inactive],[],meta).route,undefined);
+  const legacy = {...route, isEndpointDefault:true};
+  assert.equal(binRoute([legacy], [], meta).route, undefined);
+  assert.equal(applyInitialRoute(row,[legacy],[]).needsInterface, true);
+  assert.equal(applyInitialRoute(row,[legacy],[]).interfaceId, undefined);
+  assert.equal(binRoute([legacy], [], {...meta,defaultInterfaceId:'a'}).route, legacy);
   assert.equal(binRoute([...options,{...inactive,enabled:true}],[],meta).route,undefined);
   assert.doesNotMatch(routeLabel(route,row.semantics),/停用/);
   assert.match(routeLabel(inactive,row.semantics),/停用/);
 });
 
-test('single choice wins over group and group wins over automatic, independent of unrelated setting revisions', () => {
+test('single choice wins over group, independent of unrelated setting revisions', () => {
   assert.equal(binRoute(options,rules,meta,routeKey(route)).route,route);
   assert.equal(binRoute(options,rules,meta).route,alternate);
   assert.equal(binRoute(options.map(r=>({...r,revision:'2'})),rules,meta).route?.interfaceId,'b');

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { appendSampleBatches, refKey } from '../packages/vtsuite-telemetry-ui/src/controller.js';
+import { createRequire } from 'node:module';
+import { buildSync } from 'esbuild';
+import { appendSampleBatches, refKey, type TelemetryController, type TmState } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import { LivePlotLabels, livePlotState, livePlotCopyText } from '../packages/vtsuite-telemetry-ui/src/live-plot-labels.js';
 import { formatCalloutValue } from '../packages/vtsuite-telemetry-ui/src/plot-callout.js';
 import { formatReceiveTime } from '../packages/vtsuite-history/src/controller.js';
@@ -86,5 +88,39 @@ test('live XY and XYZ labels and clipboard include each telemetry ID and its own
       assert.ok(html.includes(value));
       assert.ok(text.includes('XYZ'[index] + ' ' + pairedIds[index] + ': ' + value));
     });
+  }
+});
+
+test('temporary legends show only series labels and IDs, with readings reserved for saved pages', () => {
+  const entry = buildSync({ entryPoints:['packages/vtsuite-telemetry-ui/src/plot.tsx'], bundle:true,
+    format:'cjs', platform:'node', write:false, loader:{'.css':'text'}, external:['react','react-dom'] });
+  const mod = { exports:{} };
+  new Function('module','exports','require',entry.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url));
+  const { LivePlot } = mod.exports as typeof import('../packages/vtsuite-telemetry-ui/src/plot.js');
+  const refs = ['TM001', 'TM002'].map(telemetryId => ({ sourceId:'source', packetId:'packet', telemetryId }));
+  const [x, y] = refs.map(refKey);
+  const definitions = [{...refs[0], name:'时间'}, {...refs[1], name:'模式', enumMapping:{ 5:'点火中' }}];
+  const samples = [{...sample, values:{[x]:2,[y]:12345}, rawValues:{[x]:'2',[y]:'5'}}];
+  for (const type of ['time','step','xy'] as const) {
+    const plotSettings = defaultPlotSettings(type, refs);
+    plotSettings.series[1].label = '当前模式';
+    const state = { modelId:'m', definitions, values:{[y]:{rawInteger:'18446744073709551615'}},
+      plotStreams:{ p:{samples} }, plotType:type, plotReferences:refs, plotSamples:samples } as unknown as TmState;
+    const legend = (saved?: boolean) => {
+      const page = saved == null ? undefined : { id:'p', name:'图', revision:'1', saved, references:refs,
+        layout:{kind:'plot', plotSettings} };
+      const html = renderToStaticMarkup(React.createElement(LivePlot, { state, page, controller:{} as TelemetryController }));
+      const entries = html.match(/<button[^>]+class="vtm-legend-entry"[^>]*>.*?<\/button>/g);
+      assert.equal(entries?.length, type === 'xy' ? 1 : 2);
+      if (!saved) assert.doesNotMatch(html, /在图例中显示精确原始值/);
+      return entries!.join('');
+    };
+    for (const saved of [false, undefined]) {
+      const html = legend(saved);
+      assert.match(html, saved === false ? /当前模式 · TM002/ : /模式 · TM002/);
+      assert.match(html, /aria-pressed="true"/);
+      assert.doesNotMatch(html, /<small>|点火中|12345|18446744073709551615|—/);
+    }
+    assert.match(legend(true), /<small>5（点火中）<\/small>/);
   }
 });

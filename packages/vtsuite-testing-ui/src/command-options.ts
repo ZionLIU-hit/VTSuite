@@ -13,7 +13,7 @@ const lists = {
 } as const;
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
-export type CommandOption = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string;
+export type CommandOption = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string; displayFolder?: string;
   code?: string; originalLabel?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
 
 // Picker labels may include a code and a disambiguating path. Neither belongs
@@ -31,7 +31,7 @@ export function commandStepName(row: CommandOption, bin: boolean) {
 
 type RouteSource = Pick<CommandOption, 'defaultInterfaceId' | 'targetType' | 'vtcNode' | 'payloadSemantics' | 'hasControl'>;
 
-// Share the TC assignment order: command > content group > indexed node.
+// Share the TC assignment order: explicit command assignment, then content group.
 // A stale explicit ID must stay visible and block review instead of retargeting.
 export function initialCommandRoute(source: RouteSource, interfaces?: Json[], rules: RouteRule[] = [],
     kind: 'bin' | 'protocol' = 'bin'):
@@ -55,6 +55,7 @@ export function initialCommandRoute(source: RouteSource, interfaces?: Json[], ru
 export function inheritDraftRoutes(spec: Specification,
     resources: Pick<EditorResources, 'interfaces' | 'bins' | 'catalog' | 'routeRules'>): Specification {
   if (spec.review_status !== 'DRAFT' || !resources.interfaces) return spec;
+  const routes = resources.interfaces as unknown as PendingRoute[];
   let bins: Map<string, CommandOption> | undefined;
   let commands: Map<string, CommandOption> | undefined;
   function inherit(payload?: Payload) {
@@ -70,9 +71,18 @@ export function inheritDraftRoutes(spec: Specification,
     }
     if (!row) return payload;
     const binding = initialCommandRoute(row, resources.interfaces, resources.routeRules, bin ? 'bin' : 'protocol');
-    // Older drafts with only a legacy target still resolve through its alias
-    // when the catalog has no named assignment.
-    if (!binding.interface_id && payload.interface_id == null && payload.interfaceId == null) return payload;
+    // An unassigned catalog row must not erase an existing step binding.
+    if (!binding.interface_id) return payload;
+    // A missing ID historically selected the target's legacy alias. An empty
+    // string is an explicitly unassigned new step. Never let a catalog refresh
+    // replace a missing/disabled route or cross from simulation to real.
+    const oldId = payload.interface_id ?? payload.interfaceId ?? payload.target_type ?? payload.targetType ?? row.targetType;
+    if (oldId) {
+      const prior = typeof oldId === 'string' && resolveBinding(routes, oldId);
+      const next = resolveBinding(routes, binding.interface_id);
+      if (!prior || !prior.enabled || prior.deleted || !next?.enabled || next.deleted ||
+          prior.mode !== next.mode) return payload;
+    }
     if (payload.interface_id === binding.interface_id && payload.interface_name === binding.interface_name &&
         payload.interfaceId == null && payload.interfaceName == null &&
         (!binding.target_type || payload.target_type === binding.target_type)) return payload;
@@ -127,6 +137,8 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       const name = typeof row.name === 'string' ? row.name.trim() : '';
       const path = !commands && typeof row.path === 'string' ? row.path : undefined;
       const bin = method === 'tc.bin.list';
+      // This virtual folder is a list projection, never part of the resource ID or physical path.
+      const displayFolder = bin && typeof source.displayFolder === 'string' ? source.displayFolder.trim() : '';
       const code = bin && typeof row.commandCode === 'string' ? row.commandCode.trim() : '';
       const title = bin && typeof row.commandName === 'string' ? row.commandName.trim() : '';
       const category = typeof row.category === 'string' ? row.category.trim() : '';
@@ -136,6 +148,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       if (!label) continue;
       const target = row.target_type ?? row.targetType;
       result.set(id, { id, label, ...(bin && displayCode ? { code: displayCode } : {}), ...(path ? { path } : {}),
+        ...(displayFolder ? { displayFolder } : {}),
         ...(typeof row.defaultInterfaceId === 'string' && row.defaultInterfaceId.trim()
           ? { defaultInterfaceId: row.defaultInterfaceId.trim() } : {}),
         ...(category ? { category } : {}),

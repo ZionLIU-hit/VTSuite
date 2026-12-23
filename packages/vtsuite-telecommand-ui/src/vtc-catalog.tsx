@@ -6,7 +6,7 @@ import type { TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 
-type Info = { id: string; targetId?: string; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
+type Info = { id: string; targetId?: string; fileName?: string; root?: string; folder?: string; replacing?: boolean; bCount:number; bWorkbook:boolean; count: number; bins: number; fields: number; special: boolean };
 type Row = { code: string; serial?: string; resourceId?: string; originalName?: string; control?: boolean; name: string; group: string; node: string; count: number };
 type Parameter = { name: string; type: string; order?: string; value: string; unit: string; note: string };
 export type DirectoryPreview = { path: string; info: Info };
@@ -30,11 +30,12 @@ function summary(info: Info) {
     info.bins ? info.bins + ' 个 BIN' : ''].filter(Boolean).join(' · ');
 }
 
-export function VtcCatalog({controller, model, directory, close}: {
-  controller: TelecommandController; model: string; directory?: DirectoryPreview; close(): void;
+export function VtcCatalog({controller, model, directory, pickDirectory, close}: {
+  controller: TelecommandController; model: string; directory?: DirectoryPreview; pickDirectory(): Promise<string | null>; close(): void;
 }) {
   const [ids, setIds] = useState<string[]>([]);
   const [directories, setDirectories] = useState<string[]>([]);
+  const [locations, setLocations] = useState<Record<string, string>>({});
   const [workbooks,setWorkbooks]=useState<string[]>([]);
   const [exported,setExported]=useState('');
   const [imported,setImported]=useState<Record<string,number>>({});
@@ -43,7 +44,7 @@ export function VtcCatalog({controller, model, directory, close}: {
       : id.startsWith('VTC-SW-') ? '协议及指令库' : '遥控协议';
     const stamp = imported[id];
     const date = stamp ? new Date(stamp).toLocaleString('sv-SE', {dateStyle:'short', timeStyle:'short'}) : '';
-    return [type, date, id.slice(-8)].filter(Boolean).join(' · ');
+    return [type, date, locations[id] || id.slice(-8)].filter(Boolean).join(' · ');
   }
   const [info, setInfo] = useState<Info>();
   const [preview, setPreview] = useState<Info | undefined>(directory?.info);
@@ -95,6 +96,7 @@ export function VtcCatalog({controller, model, directory, close}: {
     if (directory) return;
     void run('读取目录…', async () => {
       const list = await request('list');
+      setLocations(list.locations ?? {});
       setIds(list.ids); setDirectories(list.directories ?? []); setWorkbooks(list.workbooks ?? []); setImported(list.imported ?? {});
       if (list.ids.length) await browse(list.ids[0]);
     });
@@ -102,11 +104,13 @@ export function VtcCatalog({controller, model, directory, close}: {
   }, [model, directory]);
   function load(b: Info, install: boolean, part: 'load_protocol' | 'load_bins' = 'load_bins') {
     void run(install ? '校验并导入…' : part === 'load_protocol' ? '加载协议库…' : '加载工作集…', async () => {
-      const result = await request(install ? 'install' : part, b.id);
+      const result = install && b.bWorkbook
+        ? await controller.request('vtc_catalog', {action:'install', id:b.id, targetId:b.targetId}, model)
+        : await request(install ? 'install' : part, b.id);
       if (controller.getSnapshot().modelId !== model) return;
       if (b.bins && (install || part === 'load_bins')) {
         controller.catalogChanged(model);
-        const folder = String(result.folder).replaceAll('\\', '/') + (b.bWorkbook ? '/B令' : '');
+        const folder = String(result.folder).replaceAll('\\', '/') + (b.bWorkbook && !result.workbookOnly ? '/B令' : '');
         controller.patch({page:'catalog', mode:'bin', presetFolder:undefined, catalogFilter:{folder, openedOnly:true}}, model);
       }
       if (result.protocolId) {
@@ -121,6 +125,7 @@ export function VtcCatalog({controller, model, directory, close}: {
         setIds(old => [installedId, ...old.filter(i => i !== installedId)]);
         setPreview(undefined);
         if (b.bWorkbook) {
+          if (b.folder) setLocations(old => ({...old, [installedId]: b.folder!}));
           setWorkbooks(old => old.includes(installedId) ? old : [...old,installedId]);
           setImported(old => ({...old, [installedId]: Date.now()}));
         }
@@ -140,18 +145,23 @@ export function VtcCatalog({controller, model, directory, close}: {
   const hasNotes = info?.bWorkbook && items.some(r => r.node && r.node.toUpperCase() !== r.code);
   const selected = preview ?? info;
   const pickWorkbook = () => void run('选择文件…', async () => {
-    const folders = controller.getSnapshot().catalogIndex?.folders ?? [];
-    const active = workbooks.find(id => folders.some(({path}) =>
-      path.replaceAll('\\', '/').toUpperCase().endsWith('/' + id + '/B令')));
-    const workbookId = active ?? (info?.bWorkbook ? info.id : undefined);
-    const result = await controller.request('vtc_catalog', {action:'pick_b', ...(workbookId && {workbookId})}, model);
+    const result = await controller.request('vtc_catalog', {action:'pick_b', chooseLocation:true}, model);
     if (!result.cancelled) { setPreview(result.preview); setExported(''); }
   });
-  return <Frame title={directory ? '导入指令库' : '导入记录与 B 令'} wide={!directory} controller={controller} className="vtc-vtc-dialog"
+  const chooseFolder = (path?: string) => void run('核对导入目录…', async () => {
+    if (!preview) return;
+    const selected = path || await pickDirectory();
+    if (!selected || controller.getSnapshot().modelId !== model) return;
+    setPreview({...preview, targetId:undefined, folder:undefined, replacing:false});
+    const result = await controller.request('vtc_catalog', {action:'b_destination', id:preview.id, path:selected}, model);
+    setPreview({...preview, targetId:result.targetId, folder:result.folder, replacing:result.replacing});
+  });
+  return <Frame title={directory ? '导入指令库' : preview ? '导入 B 令 XLSX' : '导入记录与 B 令'} wide={!directory} controller={controller} className="vtc-vtc-dialog"
     onClose={() => { if (!busy) close(); }} footer={<>
       <span role="status" style={{marginRight:'auto'}}>{busy || (selected && summary(selected))}</span>
       <button disabled={!!busy} onClick={() => preview && !directory ? setPreview(undefined) : close()}>{directory ? '取消' : preview ? '返回' : '关闭'}</button>
-      {preview ? <button className="vtc-primary" disabled={!!busy} onClick={() => load(preview, true)}>{directory ? '导入并加载' : '确认导入'}</button>
+      {preview ? <button className="vtc-primary" disabled={!!busy || (!directory && !preview.targetId)}
+        onClick={() => load(preview, true)}>{directory ? '导入并加载' : preview.replacing ? '替换并加载' : '确认导入'}</button>
         : info && <>
           {info.bins > 0 && <button className={info.count ? '' : 'vtc-primary'} disabled={!!busy}
             onClick={() => load(info, false, 'load_bins')}>加载 BIN 到工作集</button>}
@@ -172,7 +182,23 @@ export function VtcCatalog({controller, model, directory, close}: {
     {error && <p className="vtc-form-error" role="alert">{error}</p>}
     {exported&&<p role="status" style={{overflowWrap:'anywhere'}}>已导出至 {exported}</p>}
     {directory ? <strong style={{overflowWrap:'anywhere'}}>{directory.path}</strong>
-      : preview ? <p>整表替换当前 B 令及其本地编辑。{preview.targetId && <>更新原目录 {preview.targetId}/B令。 </>}需要保留修改时，请先导出。其他指令不变。</p>
+      : preview ? <section className="vtc-b-destination">
+          <div>工作簿<strong>{preview.fileName}</strong></div>
+          <div>导入目录<div className="vtc-path-input">
+            <select aria-label="B 令导入目录" disabled={!!busy} value={preview.folder ?? ''}
+              onChange={e => chooseFolder(e.target.value)}>
+              <option value="" disabled>选择当前型号的指令目录或浏览子目录</option>
+              {[...new Set([preview.root, ...Object.values(locations), preview.folder])].map(folder =>
+                folder && <option key={folder} value={folder}>{folder}</option>)}
+            </select>
+            <button type="button" disabled={!!busy} onClick={() => chooseFolder()}>浏览…</button>
+          </div></div>
+          {preview.folder && <div>写入位置<strong>{preview.folder}</strong></div>}
+          <p className="vtc-bundle-note">{preview.replacing
+            ? '将整表替换所选目录的 B 令及其本地编辑。需要保留修改时，请先导出。'
+            : '按序号将 BIN 直接写入所选目录，不新建子目录，不覆盖其他文件。'}</p>
+          <p className="vtc-bundle-note">加载后，工作集中的 B 令将切换到本次导入的工作簿。</p>
+        </section>
       : info && !info.count ? <>
         <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/>
           <ClearSearch value={query} onClear={() => search('')}/><span>{visible.length} 条</span></div>

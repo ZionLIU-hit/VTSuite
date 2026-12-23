@@ -17,7 +17,7 @@ test('closed-loop injection requires the ZLQ envelope, independent of endpoint n
   assert.deepEqual(batchRoutes(routes, false), [configured, dms, direct, z]);
 });
 
-test('main control profiles select by layout and keep indexed commands on the unprefixed endpoint', () => {
+test('command content limits framing without automatically choosing an interface or envelope', () => {
   const generic: PendingRoute = { targetType: 'standard', enabled: true, revision: 'r1', host: '127.0.0.1',
     interfaceId: 'indexed', port: 1, wrapStandard: true, controlNode: 'VXWORKBB', standardEnvelope: 'sunwise_control' };
   const raw = { ...generic, interfaceId: 'raw', controlSplit994: false, controlPrefixHex: '001104',
@@ -25,7 +25,7 @@ test('main control profiles select by layout and keep indexed commands on the un
   const other = { ...raw, controlPrefixHex: '001101' };
   const routes = [generic, raw, other, { ...raw, controlSplit994: true }, { ...raw, controlSuffixHex: '00' }];
   assert.deepEqual(batchRoutes(routes, true), [raw]);
-  assert.equal(catalogRoute(routes, undefined, 'VXWORKBB'), generic);
+  assert.equal(catalogRoute(routes), undefined);
   assert.equal(acceptsContent(raw, 'command_payload', 'VXWORKBB', true), false);
   assert.equal(acceptsContent(raw, 'command_payload'), true);
   assert.equal(acceptsContent(raw, 'full_datagram'), false);

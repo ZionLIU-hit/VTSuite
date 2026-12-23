@@ -10,7 +10,7 @@ import type { LibraryController } from '../../vtsuite-library-ui/src/client.js';
 import { TelecommandController } from './controller.js';
 import { useTc } from './components.js';
 import { newProtocolModal, resourceMenuItems, type ResourceContext } from './resource-menus.js';
-import { catalogTree } from './catalog-folders.js';
+import { catalogSelection, catalogSources, catalogTree } from './catalog-folders.js';
 import { CatalogFolders, FolderIcon } from './catalog-view.js';
 import { dispatchBinMenuAction, selectionFromTree } from './resource-tree.js';
 import { SceneProtocols } from './scene-protocol-entry.js';
@@ -107,9 +107,9 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   useEffect(() => {
     if (!catalog || !filter?.folder || !index || index.revision !== state.catalogRevision ||
         controller.getSnapshot().catalogFilter !== filter) return;
-    const selected = filter.folder.toLowerCase();
-    if (!index.folders.some(({ path }) => path.toLowerCase() === selected || path.toLowerCase().startsWith(selected + '/')))
-      controller.patch({ catalogFilter: undefined });
+    const selected = catalogSelection(index.folders, filter.folder);
+    if (selected !== filter.folder)
+      controller.patch({ catalogFilter: selected ? { ...filter, folder: selected } : undefined });
   }, [controller, catalog, filter, index, state.catalogRevision]);
   useEffect(() => {
     const folder = state.presetFolder;
@@ -238,9 +238,16 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         controller.patch({ modal: { kind: 'remove-bin', folder, count: menu.count } });
         return;
       }
-      if (id === 'bin-refresh') { await controller.openBinDirectory(folder); return; }
+      const paths = catalogSources(index?.folders ?? [], folder);
+      if (id === 'bin-refresh') {
+        if (paths.length === 1 && paths[0] === folder) await controller.openBinDirectory(folder);
+        else await controller.refreshWorkset();
+        return;
+      }
       await controller.work('定位指令目录', async modelId => {
-        const target = await controller.request('resolve_path', { path: folder, binDirectory: true }, modelId);
+        const path = paths[0];
+        const target = await controller.request('resolve_path', { path, binDirectory: true }, modelId);
+        if (paths.length > 1) controller.patch({ notice: '该目录合并了 ' + paths.length + ' 个来源，已定位到第一个来源 ' + path }, modelId);
         if (!target.resourceId || target.type !== 'directory') throw Error('请选择已登记的指令目录。');
         const resourceId = target.resourceId;
         if (id === 'bin-locate') await controller.request('locate', { resourceId }, modelId);

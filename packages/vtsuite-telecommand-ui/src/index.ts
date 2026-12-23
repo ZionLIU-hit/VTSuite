@@ -80,8 +80,8 @@ export class TelecommandGateway extends TypertRemoteService {
           const result = await picker?.request('pick_file', args.action==='pick_b'?{purpose:'b-workbook'}:{}, signal);
           if (result?.status !== 'OK') throw new RuntimeFailure('FILE_PICK_FAILED', '无法选择 VTC 协议文件。');
           return result.path || null;
-        }, (id, replaceWorkbook) => service.forModel('tc.bin.workset.openDirectory',
-          { modelId: scope.modelId, resourceId: id, ...(replaceWorkbook ? { replaceWorkbook: true } : {}) }, signal),
+        }, (id, replaceWorkbook, workbookOnly) => service.forModel('tc.bin.workset.openDirectory',
+          { modelId: scope.modelId, resourceId: id, ...(replaceWorkbook ? { replaceWorkbook: true } : {}), ...(workbookOnly ? { workbookOnly:true } : {}) }, signal),
         async file => {
           const source = await library.catalog.register({modelId: scope.modelId, path: file, displayName: 'VTC · ' + path.basename(path.dirname(file)),
             category: '协议与配置', resourceKind: 'tc_protocol'}, signal);

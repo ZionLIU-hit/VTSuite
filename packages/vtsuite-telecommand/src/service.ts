@@ -1,3 +1,4 @@
+import { applyBinRoutes, readBinRoutes } from './bin-resource-routes.js';
 import { boundRoutes, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import path from 'node:path';
 import { lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -224,24 +225,10 @@ export class TelecommandService {
         throw new RuntimeFailure('INVALID_INTERFACE', '未找到该目标下的指定接口。');
       const endpoint = { ...(route ?? nativeCommunicationSettings(settings)[target]), revision:settings.revision };
       if (method === 'tc.interface.list') {
-        // Earlier catalogs could name a separate copy of the same UDP destination
-        // for each framing family. Keep every saved pair ID; group only the picker.
-        const destinations = settings.split?.endpoints ?? [];
-        const profiles = settings.split?.envelopes ?? [];
-        const interfaces = routes.filter(r => !r.deleted).map(configuration => {
-          const label = labels.get(configuration.interfaceId);
-          const legacyTarget = label?.isEndpointDefault && (label.endpointId === 'standard' || label.endpointId === 'dynamics')
-            ? label.endpointId : undefined;
-          const endpoint = destinations.find(e => e.id === label?.endpointId);
-          const aliases = endpoint?.controlNode && endpoint.defaultEnvelopeId && !profiles.some(p => p.endpointIds)
-            ? destinations.filter(e => !e.controlNode && e.defaultEnvelopeId && e.enabled === endpoint.enabled &&
-              e.host === endpoint.host && e.port === endpoint.port && e.mode === endpoint.mode &&
-              e.id !== 'standard' && e.id !== 'dynamics') : [];
-          const shared = aliases.length === 1 ? aliases[0] : undefined;
-          return {targetType:configuration.targetType, configuration:{...configuration,...label,
-            ...(shared && { pickerEndpointId:shared.id, pickerEndpointName:shared.name }),
-            ...(legacyTarget && {legacyTarget}), revision:settings.revision}};
-        });
+        const interfaces = routes.filter(r => !r.deleted).map(configuration => ({
+          targetType:configuration.targetType,
+          configuration:{...configuration,...labels.get(configuration.interfaceId),revision:settings.revision},
+        }));
         return { status:'OK', interfaces, persisted:state.persisted, revision:settings.revision };
       }
       if (method === 'tc.interface.describe' && endpoint.deleted)
@@ -300,6 +287,13 @@ export class TelecommandService {
           value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value)).digest('hex')
         : randomUUID())) : undefined;
     const input = this.access.nativeArguments(scope, operationId ? { ...args, operationId } : args);
+    const binRoutes = await readBinRoutes(method, scope, signal);
+    // The native summary omits content identities, including edited BINs. Use
+    // the hashed index for mapped models only. Clients already follow nextOffset.
+    if (binRoutes && method === 'tc.bin.list' && input.authoringSummary === true && input.openedOnly === true) {
+      input.authoringSummary = false;
+      if (typeof input.limit === 'number' && input.limit > 500 && input.limit <= 2000) input.limit = 500;
+    }
     const timeout = method === 'tc.firmware.select' || method.startsWith('tc.memory.') || method === 'tc.symbol.search' || method === 'tc.protocol.import' || importCommit ? 120000 : 30000;
     const readReceipt = async () => {
       let offset = 0;
@@ -344,6 +338,7 @@ export class TelecommandService {
       }
     } finally { if (payloadFile) await rm(payloadFile, { force: true }); }
     if (result.receipt) result = await readReceipt();
+    if (binRoutes && result.status === 'OK') result = applyBinRoutes(binRoutes, result);
     if (result.status === 'OK') {
       if (method === 'tc.bin.decode' || method === 'tc.command.decode') {
         await this.decodeSnapshots.enrich(scope, result, signal, snapshot);
@@ -527,17 +522,19 @@ export class TelecommandService {
       if (settings && settings.revision !== args.interfaceRevision)
         throw new RuntimeFailure('INTERFACE_CHANGED','接口或封装已变化，请刷新重选。');
       const labels = settings ? [...boundRoutes(settings).labels] : [];
-      const defaults = labels.filter(([,v]) => v.isEndpointDefault);
-      const defaultRouteIds = defaults.map(([id]) => id);
+      const legacy = labels.filter(([,v]) => v.legacyTarget);
       const routeMap = Array.isArray(args.routeMap) ? [...args.routeMap] : undefined;
-      if (routeMap) for (const [id, label] of defaults) {
+      if (routeMap) for (const [id, label] of legacy) {
         if (label.endpointId !== 'standard' && label.endpointId !== 'dynamics') continue;
         const next = routeMap.find(r => r.from === id);
         if (next && !routeMap.some(r => r.from === label.endpointId)) routeMap.push({from:label.endpointId,to:next.to});
       }
-      args = { ...args, ...(routeMap && {routeMap}), groupRules, defaultRouteIds };
+      args = { ...args, ...(routeMap && {routeMap}), groupRules, defaultRouteIds: [] };
     }
-    const result = await this.runtime.call('tc.bin.edit.' + action, this.access.nativeArguments(bound, args), signal);
+    const method = 'tc.bin.edit.' + action;
+    const binRoutes = await readBinRoutes(method, scope, signal);
+    const result = await this.runtime.call(method, this.access.nativeArguments(bound, args), signal);
+    if (binRoutes && result.status === 'OK') return applyBinRoutes(binRoutes, result, true);
     if ((action === 'save' || action === 'routeApply') && result.status === 'OK') this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);
     return result;
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compileReplacement } from '../packages/vtsuite-telecommand-ui/src/telemetry-replacement.js';
-import { removeReplacementRow, replacementSymbol } from '../packages/vtsuite-telecommand-ui/src/telemetry-replacement-symbols.js';
+import { removeReplacementRow, replacementSymbol, retainManualReplacements } from '../packages/vtsuite-telecommand-ui/src/telemetry-replacement-symbols.js';
 
 const symbol = { name: 'value', qualified_name: 'Sensor.value', address: '0x000001af',
   fixed_address: true, readable: true, type_name: 'uint32_t', size: '4' };
@@ -32,4 +32,14 @@ test('首行移除保留首个自动偏移，中间移除按手动断点重新�
   assert.deepEqual(compileReplacement(removeReplacementRow(rules, 1)).parts.map(p => p.offset), [-10, -6, 60, 64]);
   assert.equal(row.offset, '');
   assert.deepEqual(removeReplacementRow([row], 0), []);
+});
+
+test('切换固件清理旧变量，同时保留手工条目的地址和原始有效偏移', () => {
+  const { row } = replacementSymbol(symbol);
+  const manual = {address:'00FF', length:'6', offset:''};
+  const mixed = [{...row, offset:'-10'}, manual, row, manual, manual];
+  const retained = retainManualReplacements(mixed);
+  assert.deepEqual(retained.map(r => r.address), ['00FF','00FF','00FF']);
+  assert.deepEqual(compileReplacement(retained).parts.map(p => p.offset), [-6, 4, 10]);
+  assert.deepEqual(retainManualReplacements([row]), []);
 });

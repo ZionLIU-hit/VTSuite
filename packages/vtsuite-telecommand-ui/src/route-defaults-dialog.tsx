@@ -2,7 +2,7 @@ import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifi
 import React, {useState} from 'react';
 import { Frame } from './modal-frame.js';
 import type { TelecommandController } from './controller.js';
-import { acceptsContent, catalogRoute, routeOptions, type PendingRoute } from './pending.js';
+import { acceptsContent, routeOptions, type PendingRoute } from './pending.js';
 import { endpointId, groupKey, groupSelection, updateGroupRules, listGroups, type RouteGroup, type RoutePreferences } from './route-defaults.js';
 
 import { resolveBinding } from './route-pairs.js';
@@ -48,10 +48,9 @@ export function RouteDefaultsDialog({controller, assignment}: {controller: Telec
         const name = g.node || (g.hasControl ? '指令指定主控参数' : g.payloadSemantics === 'full_datagram' ? '完整报文' : '源包');
         const options = routeOptions(routes).filter(r => r.enabled &&
           acceptsContent(r, g.payloadSemantics, g.node || undefined, g.hasControl));
-        const auto = g.hasControl ? undefined : catalogRoute(options, undefined, g.node);
         return <React.Fragment key={key}>
           <strong>{name}</strong><span>{g.count}</span>
-          <RouteSelectors options={options} active={id ? resolveBinding(options, id) : mixed ? undefined : auto}
+          <RouteSelectors options={options} active={resolveBinding(options, id)}
             label={name} disabled={busy} semantics={g.payloadSemantics} recommendedNode={g.node}
             placeholder={mixed ? '保留不同的旧分配' : id ? '原设置不可用' : undefined}
             onReset={id || mixed ? () => setChosen(new Map(chosen).set(key, '')) : undefined}

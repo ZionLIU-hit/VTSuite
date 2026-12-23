@@ -9,6 +9,7 @@ import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { LibraryScopeResolver, runtimeErrorResult, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import type { RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import { eventsRemote } from './remote.js';
+import { readRunNames } from './run-names.js';
 export * from './types.js';
 export const name = 'vtsuite-events';
 export const inject = ['vtsuiteRuntime', 'vtsuiteLibrary', 'typert'];
@@ -17,6 +18,13 @@ export class EventsService {
   constructor(readonly runtime: RuntimeManager, library: ReturnType<typeof createServices>) { this.access = new LibraryScopeResolver(library); }
   async request(operation: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal) {
     if (operation === 'export.resolve') return this.resolveDestination(args, scope, signal);
+    if (operation === 'run.names') {
+      const release = await this.runtime.acquire('events:' + randomUUID(), ['test'], signal);
+      try {
+        return await readRunNames(scope.modelId, args.runIds, signal, (method, params) =>
+          this.runtime.call(method, this.access.nativeArguments(scope, params), signal));
+      } finally { await release(); }
+    }
     if (!['query', 'describe', 'subscribe', 'clear', 'export', 'export.options'].includes(operation)) throw new Error('Unknown public event operation.');
     const release = await this.runtime.acquire('events:' + randomUUID(), [], signal);
     try { return await this.runtime.call('event.' + operation, this.access.nativeArguments(scope, args), signal, operation === 'export' ? 60000 : 15000); }

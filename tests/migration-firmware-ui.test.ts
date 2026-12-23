@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 import { currentFirmware, firmwareLabel } from '../packages/vtsuite-telecommand-ui/src/firmware-label.js';
 import { uiResourceId } from '../packages/vtsuite-library-ui/src/remote.js';
@@ -44,4 +45,83 @@ test('firmware label uses the current model registration even for identical a.ou
   assert.equal(firmwareLabel(source.absolutePath, 'a.out'), '03 / a.out');
   assert.equal(firmwareLabel('/联试版本/固件库/a.out'), '联试版本 / 固件库 / a.out');
   assert.equal(firmwareLabel('/fw/control.elf'), 'control.elf');
+});
+
+test('cross-source firmware replacement survives late polling, same-byte files, and failed replacements', async () => {
+  const originalWindow = (globalThis as any).window;
+  (globalThis as any).window = { innerWidth: 1280 };
+  let release: (result: any) => void = () => {};
+  let polls = 0;
+  const selected = (resourceId: string) => ({status:'OK', selected:true, resourceId, version:'same-sha', parseState:'PARSED'});
+  const library = { subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'model-a' }) };
+  const controller = new TelecommandController(library as any, async (operation, args) => {
+    if (operation === 'api' && args.method === 'tc.firmware.status') {
+      polls++;
+      if (polls === 1) return new Promise<any>(resolve => { release = resolve; });
+      if (polls === 2) throw Error('offline');
+      return selected('third.out');
+    }
+    if (args.firmwareResourceId === 'bad.out') return {status:'FIRMWARE_PARSE_FAILED', message:'解析失败'};
+    return selected(String(args.firmwareResourceId));
+  });
+  try {
+    controller.patch({firmwareId:'first.out', firmwareInfo:selected('first.out'), symbols:[{name:'first'}]});
+    const late = controller.refreshFirmwareStatus();
+    await controller.selectFirmware('second.out');
+    release(selected('first.out'));
+    await late;
+    assert.equal(controller.getSnapshot().firmwareId, 'second.out');
+    assert.deepEqual(controller.getSnapshot().symbols, []);
+    controller.patch({symbols:[{name:'second'}]});
+    await controller.selectFirmware('bad.out');
+    assert.match(controller.getSnapshot().error, /解析失败/);
+    await controller.refreshFirmwareStatus();
+    assert.equal(controller.getSnapshot().firmwareInfo?.resourceId, 'second.out');
+    assert.deepEqual(controller.getSnapshot().symbols, [{name:'second'}]);
+    await controller.refreshFirmwareStatus();
+    assert.equal(controller.getSnapshot().firmwareId, 'third.out');
+    assert.deepEqual(controller.getSnapshot().symbols, []);
+    assert.equal(controller.getSnapshot().firmwareParseRevision, 2);
+    await controller.refreshFirmwareStatus();
+    assert.equal(controller.getSnapshot().firmwareParseRevision, 2);
+  } finally {
+    await controller.dispose();
+    if (originalWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = originalWindow;
+  }
+});
+
+test('firmware picker shows one current image and other registered paths as replacement sources', async () => {
+  const result = await build({
+    stdin: { contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { RegisteredResourcePicker } from './packages/vtsuite-telecommand-ui/src/registered-resource-picker';
+      import { uiResourceId } from './packages/vtsuite-library-ui/src/remote';
+      const sources = ['first', 'second'].map(id => ({
+        id, modelId: 'm', type: 'file', absolutePath: 'D:/build/' + id + '/a.out',
+      }));
+      const library = { getSnapshot: () => ({ sources }) };
+      export function render(current) {
+        const candidates = sources.map(({id,absolutePath}) => ({
+          resourceId: uiResourceId(id), name: id + ' / a.out', path: absolutePath,
+        }));
+        const state = { modelId:'m', firmwareId: uiResourceId(current),
+          modal: { kind:'resource',resourceType:'firmware',action:'open',candidates } };
+        const controller = { getSnapshot: () => state, subscribe: () => () => {} };
+        return renderToStaticMarkup(<RegisteredResourcePicker controller={controller} library={library}/>);
+      }`, resolveDir: process.cwd(), loader: 'tsx' },
+    platform: 'node', format: 'esm', bundle: true, write: false, loader: { '.css':'text' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+    banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});` },
+  });
+  const { render } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  for (const current of ['first', 'second']) {
+    const other = current === 'first' ? 'second' : 'first';
+    const [active, candidates] = render(current).split('可替换来源');
+    assert.ok(active.includes(current + ' / a.out'));
+    assert.ok(!candidates.includes(current + ' / a.out'));
+    assert.ok(candidates.includes(other + ' / a.out'));
+    assert.ok(candidates.includes('替换当前固件'));
+  }
 });

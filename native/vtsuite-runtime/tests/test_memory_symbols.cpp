@@ -532,8 +532,7 @@ private slots:
         oldCache.close();
         const QByteArray damagedCurrentCacheContents("replace only after successful parse");
         const QString currentCachePath = QDir(cache.path()).filePath(
-            sha + QLatin1Char('-') + MemorySymbolService::parserVersion()
-                + QStringLiteral(".sqlite"));
+            MemorySymbolService::cacheFileName());
         QFile damagedCurrentCache(currentCachePath);
         QVERIFY(damagedCurrentCache.open(QIODevice::WriteOnly));
         QCOMPARE(damagedCurrentCache.write(damagedCurrentCacheContents),
@@ -636,6 +635,76 @@ private slots:
         QCOMPARE(oldCache.readAll(), oldCacheContents);
     }
 
+    void firmwareReplacementUsesOneModelCache() {
+        const auto fixture = QDir::cleanPath(QCoreApplication::applicationDirPath()
+            + QStringLiteral("/../tests/fixtures/firmware_fixture.elf"));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("current.elf");
+        QVERIFY(QFile::copy(fixture, path));
+        const auto other = dir.filePath("other.out");
+        QVERIFY(QFile::copy(fixture, other));
+        const auto cache = dir.filePath("cache");
+        MemorySymbolService service;
+        QString error;
+        QVERIFY2(service.importFirmware(path, cache, false, &error), qPrintable(error));
+        const auto oldSha = service.firmware().sha256;
+        const auto symbolCount = service.symbols().size();
+        const auto slot = QDir(cache).filePath(MemorySymbolService::cacheFileName());
+        QVERIFY(QFileInfo::exists(slot));
+        const auto readBytes = [](const QString &fileName) {
+            QFile file(fileName);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+        };
+        const auto oldData = readBytes(slot);
+        QVERIFY(!oldData.isEmpty());
+        // An ELF trailer changes its digest without changing symbol layout.
+        QFile firmware(path);
+        QVERIFY(firmware.open(QIODevice::Append));
+        QCOMPARE(firmware.write("next"), qint64(4));
+        firmware.close();
+        QVERIFY2(service.importFirmware(path, cache, false, &error), qPrintable(error));
+        QVERIFY(service.firmware().sha256 != oldSha);
+        QCOMPARE(service.symbols().size(), symbolCount);
+        QCOMPARE(service.parseCount(), 2);
+        QVERIFY(readBytes(slot) != oldData);
+        QCOMPARE(QDir(cache).entryList(QDir::Files | QDir::Hidden).size(), 1);
+
+        MemorySymbolService reopened;
+        QVERIFY2(reopened.importFirmware(path, cache, false, &error), qPrintable(error));
+        QCOMPARE(reopened.cacheHits(), 1);
+        QCOMPARE(reopened.firmware().sha256, service.firmware().sha256);
+        QVERIFY2(reopened.importFirmware(path, cache, true, &error), qPrintable(error));
+        QCOMPARE(QDir(cache).entryList(QDir::Files | QDir::Hidden).size(), 1);
+        const auto latest = readBytes(slot);
+        QVERIFY(!latest.isEmpty());
+
+        // Both historical schemes are retired only after a valid import.
+        const auto perSource = QDir(cache).filePath("source-" + oldSha + ".sqlite");
+        const auto perVersion = QDir(cache).filePath(oldSha + "-dwarf-symbols-v5-elf32-endian-2.3.3.sqlite");
+        QVERIFY(QFile::copy(slot, perSource));
+        QVERIFY(QFile::copy(slot, perVersion));
+        MemorySymbolService inspected;
+        QVERIFY2(inspected.importFirmware(other, {}, false, &error), qPrintable(error));
+        QCOMPARE(readBytes(slot), latest);
+        QCOMPARE(QDir(cache).entryList(QDir::Files).size(), 3);
+        QVERIFY2(reopened.importFirmware(other, cache, false, &error), qPrintable(error));
+        QCOMPARE(reopened.firmware().sha256, oldSha);
+        QCOMPARE(reopened.firmware().firmwareName, QStringLiteral("other"));
+        QCOMPARE(QDir(cache).entryList(QDir::Files | QDir::Hidden), QStringList{"current.sqlite"});
+        QVERIFY(readBytes(slot) != latest);
+        // Identical bytes at a new path must not retain the old file identity.
+        QVERIFY2(reopened.importFirmware(fixture, cache, false, &error), qPrintable(error));
+        QCOMPARE(reopened.firmware().firmwareName, QFileInfo(fixture).completeBaseName());
+        const auto replaced = readBytes(slot);
+        QVERIFY(firmware.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(firmware.write("bad"), qint64(3));
+        firmware.close();
+        QVERIFY(!reopened.importFirmware(path, cache, false, &error));
+        QCOMPARE(readBytes(slot), replaced);
+        QCOMPARE(QDir(cache).entryList(QDir::Files | QDir::Hidden).size(), 1);
+    }
+
     void parserFailurePreservesExistingCacheBytes() {
         const QString fixture = QDir::cleanPath(QCoreApplication::applicationDirPath()
             + QStringLiteral("/../tests/fixtures/firmware_fixture.elf"));
@@ -689,13 +758,10 @@ private slots:
         QCOMPARE(corruptFile.write(corruptElf), qint64(corruptElf.size()));
         corruptFile.close();
 
-        const QString sha = QString::fromLatin1(QCryptographicHash::hash(
-            corruptElf, QCryptographicHash::Sha256).toHex());
         const QString cacheRoot = temp.filePath(QStringLiteral("cache"));
         QVERIFY(QDir().mkpath(cacheRoot));
         const QString cachePath = QDir(cacheRoot).filePath(
-            sha + QLatin1Char('-') + MemorySymbolService::parserVersion()
-                + QStringLiteral(".sqlite"));
+            MemorySymbolService::cacheFileName());
         const QByteArray previousCache("preserve these original cache bytes");
         QFile cacheFile(cachePath);
         QVERIFY(cacheFile.open(QIODevice::WriteOnly));
@@ -719,14 +785,7 @@ private slots:
         QVERIFY(cache.isValid());
         const QFileInfo sourceInfo(path);
         QVERIFY(sourceInfo.isFile());
-        QFile sourceFirmware(path);
-        QVERIFY2(sourceFirmware.open(QIODevice::ReadOnly), qPrintable(path));
-        const QString sourceSha = QString::fromLatin1(
-            QCryptographicHash::hash(sourceFirmware.readAll(), QCryptographicHash::Sha256).toHex());
-        sourceFirmware.close();
-        const QString cacheFileName = QStringLiteral("%1-%2.sqlite")
-            .arg(sourceSha, MemorySymbolService::parserVersion());
-        QVERIFY2(cacheFileName.size() > 70, "expected the cache name to retain its SHA and parser version");
+        const QString cacheFileName = MemorySymbolService::cacheFileName();
         const QString initialCachePath = QDir(cache.path()).filePath(cacheFileName);
         QString cacheRoot = cache.path();
         if (initialCachePath.size() < 225) {

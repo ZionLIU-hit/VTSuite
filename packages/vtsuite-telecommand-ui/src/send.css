@@ -199,3 +199,10 @@ table[data-tc-columns].vtc-original-editor-table>tbody>tr>td>:is(input,select,bu
 .vtc-save-bin .vtc-control-defaults { margin:0 0 12px; gap:4px 12px; }
 .vtc-save-bin .vtc-form-error { margin-bottom:10px; }
 .vtc-save-bin .vtc-path-input input { min-width:0; }
+
+.vtc-b-destination { display:grid; gap:12px; padding-block:6px; }
+.vtc-b-destination > div { display:grid; grid-template-columns:68px minmax(0,1fr); align-items:center; gap:10px; }
+.vtc-b-destination strong { overflow-wrap:anywhere; font-weight:500; }
+.vtc-b-destination select { flex:1; min-width:0; text-overflow:ellipsis; }
+.vtc-b-destination .vtc-path-input button { flex:none; }
+.vtc-vtc-dialog .vtc-b-destination .vtc-bundle-note { margin:0; }

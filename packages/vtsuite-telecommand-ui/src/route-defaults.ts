@@ -24,7 +24,7 @@ export function binRoute(options: PendingRoute[], rules: RouteRule[], meta: Reco
   const rule = meta.defaultInterfaceId
     ? groupRule({ targetType, payloadSemantics, node, hasControl }, meta.defaultInterfaceId)
     : rules.find(r => r.targetType === targetType && r.payloadSemantics === payloadSemantics && r.node === node && !!r.hasControl === hasControl);
-  // Manual override > protocol preference > group > automatic. Never fall back
+  // Manual override > command preference > group. Never fall back
   // to another destination when the explicitly assigned route is unavailable.
   if (!choice && rule) {
     const assigned = resolveBinding(options, rule.interfaceId);
@@ -32,7 +32,7 @@ export function binRoute(options: PendingRoute[], rules: RouteRule[], meta: Reco
       ? assigned : undefined;
     return { route, rule };
   }
-  return { route: catalogRoute(options, choice, node), rule };
+  return { route: catalogRoute(options, choice), rule };
 }
 
 export function applyInitialRoute(row: PendingItem, routes: PendingRoute[], rules: RouteRule[], choice?: string): PendingItem {

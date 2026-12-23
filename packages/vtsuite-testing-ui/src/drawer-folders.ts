@@ -13,8 +13,13 @@ const collate = new Intl.Collator('zh-CN', { numeric: true });
 export function buildDrawerTree(items: PickerItem[]): DrawerFolder {
   const root: DrawerFolder = { name: '全部', path: '', children: [], items: [], count: items.length };
   const folders = new Map<string, DrawerFolder>();
+  const virtualRoots = new Set<string>();
   for (const item of items) {
     const path = (item.kind === 'bin' && item.folder ? item.folder : item.category).trim().replaceAll('\\', '/');
+    if (item.kind === 'bin' && item.row.displayFolder) {
+      const group = path.match(/^(?:.*\/)?主控导出(?=\/|$)/)?.[0];
+      if (group) virtualRoots.add(group.toLowerCase());
+    }
     const known = folders.get(path.toLowerCase());
     if (known) {
       known.items.push(item);
@@ -51,6 +56,9 @@ export function buildDrawerTree(items: PickerItem[]): DrawerFolder {
     const node = pending.pop()!;
     while (!node.items.length && node.children.length === 1) {
       const child = node.children[0];
+      // Keep the export group as a navigation level, even with a single
+      // subdirectory and no commands immediately inside the group.
+      if (virtualRoots.size && (virtualRoots.has(child.path.toLowerCase()) || virtualRoots.has(node.path.toLowerCase()))) break;
       if (node !== root) {
         node.name += ' / ' + child.name;
         node.path = child.path;

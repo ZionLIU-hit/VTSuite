@@ -346,3 +346,18 @@ test('historical time, step and XY plots preserve invalid gaps and sample pairin
   }));
   assert.match(nativeShape, /M[\d.]+,[\d.]+/, 'raw Native query.plot rows are normalized and rendered');
 });
+
+test('export uses the table logical code even when native rawHex is empty', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'history-code-'));
+  try {
+    const destination = path.join(dir, 'codes.csv');
+    const definitions = [{ id: 'i', name: 'integer', type: 2 }, { id: 'f', name: 'float', type: 8 }];
+    const page = { columns: definitions, rows: [{ timeNs: '1', values: {
+      i: { raw: '42', rawHex: '002A', engineering: '42' },
+      f: { raw: '1.5', rawHex: '', engineering: '15' },
+    } }] };
+    await exportHistory({ destination, format: 'csv', mode: 'both', columns: definitions,
+      pages: (async function* () { yield page; })() });
+    assert.match(await readFile(destination, 'utf8'), /002A.*42.*3FC00000.*15/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -35,6 +35,16 @@ function isOrderedFloatByteSpan(definition: TelemetryDefinition) {
     position.byteOffset === first + (littleEndian ? byteLength - index - 1 : index));
 }
 
+// The decoder consumes explicit positions most-significant byte first. Only
+// consecutive, whole-byte scalar Float32 fields have an unambiguous order.
+export function float32PositionOrder(d: TelemetryDefinition) {
+  const length = Number(d.declaredLength);
+  if (d.dataType !== 'Float32' || ![2, 3, 4].includes(length) || (d.streamBit ?? 7) !== 7
+      || (d.bitWidth && d.bitWidth !== length * 8) || d.positions?.length !== length) return;
+  if (isOrderedFloatByteSpan({ ...d, endianness: 'BigEndian' })) return 'BigEndian';
+  if (isOrderedFloatByteSpan({ ...d, endianness: 'LittleEndian' })) return 'LittleEndian';
+}
+
 /** Precise source bits remain authoritative until an explicit layout edit can safely replace them. */
 export function hasPrecisePositions(definition: TelemetryDefinition): boolean {
   return Array.isArray(definition.positions) && definition.positions.length > 0
@@ -75,7 +85,7 @@ export function explicitPositionLayout(positions: ExactPosition[]) {
 }
 
 function preservePrecisePositionLayout(original: TelemetryDefinition, edited: TelemetryDefinition): TelemetryDefinition {
-  const originalPositions = exactPositions(original);
+  let originalPositions = exactPositions(original);
   const hasOriginalPositions = Array.isArray(original.positions) && original.positions.length > 0;
   const positionsChanged = JSON.stringify(original.positions ?? []) !== JSON.stringify(edited.positions ?? []);
   if (!hasOriginalPositions) {
@@ -94,6 +104,14 @@ function preservePrecisePositionLayout(original: TelemetryDefinition, edited: Te
 
   const physicalFields = ['streamPosition', 'streamBit', 'declaredLength', 'bitWidth'];
   const physicalLayoutChanged = physicalFields.some(key => original[key] !== edited[key]);
+  if (!positionsChanged && edited.endianness && original.endianness !== edited.endianness
+      && float32PositionOrder({ ...edited, streamPosition: original.streamPosition })) {
+    const order = float32PositionOrder(original);
+    if (order && order !== edited.endianness) {
+      originalPositions = originalPositions.slice().reverse();
+      edited = { ...edited, positions: originalPositions };
+    }
+  }
   if (!physicalLayoutChanged && !positionsChanged) return edited;
 
   // The VTM editor treats a redundant full-byte Float32 positions list as its

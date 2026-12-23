@@ -577,7 +577,9 @@ bool saveCache(const QString &path, const FirmwareIdentity &firmware, const QLis
             if (ok) {
                 query.prepare("INSERT INTO firmware(id,sha256,payload) VALUES(1,?,?)");
                 query.addBindValue(firmware.sha256);
-                query.addBindValue(QString::fromUtf8(QJsonDocument(firmware.toJson()).toJson(QJsonDocument::Compact)));
+                auto identity = firmware.toJson();
+                identity.insert("cache_parser", QString::fromLatin1(ParserVersion));
+                query.addBindValue(QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact)));
                 ok = query.exec();
             }
             if (ok) {
@@ -601,6 +603,27 @@ bool saveCache(const QString &path, const FirmwareIdentity &firmware, const QLis
     }
     QSqlDatabase::removeDatabase(connection);
     return ok;
+}
+
+// Retire only previous VTSuite cache databases in this model. The file
+// name alone is insufficient to identify user data or damaged databases.
+void retireLegacyCaches(const QDir &directory) {
+    static const QRegularExpression legacy(QStringLiteral(
+        "^(?:source-[0-9a-f]{64}|[0-9a-f]{64}-dwarf-symbols-v[0-9][a-zA-Z0-9.-]*)[.]sqlite$"));
+    for (const auto &entry : directory.entryInfoList({"*.sqlite"}, QDir::Files | QDir::NoSymLinks)) {
+        if (!legacy.match(entry.fileName()).hasMatch()) continue;
+        // The previous digest-based names can exceed SQLite's Windows
+        // path limit. Check the two exact table definitions on page one
+        // without opening a connection or loading the symbol payloads.
+        QFile file(entry.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const auto header = file.read(65536);
+        file.close();
+        if (header.startsWith("SQLite format 3")
+            && header.contains("CREATE TABLE firmware (id INTEGER PRIMARY KEY, sha256 TEXT UNIQUE, payload TEXT)")
+            && header.contains("CREATE TABLE symbols (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"))
+            file.remove();
+    }
 }
 
 void removeCacheStageFiles(const QString &path) {
@@ -654,12 +677,14 @@ bool promoteCache(const QString &stagedPath, const QString &cachePath,
     return true;
 }
 
-bool loadCache(const QString &path, FirmwareIdentity *firmware, QList<SymbolDescriptor> *symbols, QString *error) {
+bool loadCache(const QString &path, const QString &sha, FirmwareIdentity *firmware,
+               QList<SymbolDescriptor> *symbols, QString *error) {
     const QString connection = cacheConnectionName();
     bool ok = false;
     {
         auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
         db.setDatabaseName(path);
+        db.setConnectOptions("QSQLITE_OPEN_READONLY");
         if (!db.open()) {
             if (error) *error = db.lastError().text();
         } else {
@@ -670,6 +695,9 @@ bool loadCache(const QString &path, FirmwareIdentity *firmware, QList<SymbolDesc
                 const auto document = QJsonDocument::fromJson(query.value(0).toString().toUtf8());
                 if (!document.isObject()) {
                     if (error) *error = QStringLiteral("符号缓存固件记录格式无效");
+                } else if (document.object().value("sha256").toString() != sha ||
+                           document.object().value("cache_parser").toString() != QString::fromLatin1(ParserVersion)) {
+                    if (error) *error = QStringLiteral("固件或符号解析器已更新");
                 } else if (!query.exec("SELECT payload FROM symbols ORDER BY id")) {
                     if (error) *error = query.lastError().text();
                 } else {
@@ -681,7 +709,8 @@ bool loadCache(const QString &path, FirmwareIdentity *firmware, QList<SymbolDesc
                         if (!symbolDocument.isObject()) { ok = false; if (error) *error = QStringLiteral("符号缓存记录格式无效"); break; }
                         symbols->append(SymbolDescriptor::fromJson(symbolDocument.object()));
                     }
-                    ok = ok && !symbols->isEmpty() && firmware->sha256.size() == 64;
+                    ok = ok && !query.lastError().isValid() && !symbols->isEmpty()
+                        && symbols->size() == firmware->symbolCount;
                     if (!ok && error && error->isEmpty()) *error = QStringLiteral("符号缓存为空或不完整");
                 }
             }
@@ -1125,11 +1154,16 @@ MemorySymbolService::MemorySymbolService(QObject *parent) : QObject(parent) {}
 
 QString MemorySymbolService::parserVersion() { return QString::fromLatin1(ParserVersion); }
 
-bool MemorySymbolService::importFirmware(const QString &path, const QString &cacheRoot, bool force, QString *error) {
+QString MemorySymbolService::cacheFileName() {
+    return QStringLiteral("current.sqlite");
+}
+
+bool MemorySymbolService::importFirmware(const QString &path, const QString &cacheRoot,
+                                         bool force, QString *error) {
     QFileInfo info(path);
     if (!info.exists() || !info.isFile()) { if (error) *error = "固件文件不存在"; return false; }
     QDir cacheDirectory(cacheRoot);
-    if (!cacheDirectory.mkpath(".")) { if (error) *error = "无法创建符号缓存目录：" + cacheRoot; return false; }
+    if (!cacheRoot.isEmpty() && !cacheDirectory.mkpath(".")) { if (error) *error = "无法创建符号缓存目录：" + cacheRoot; return false; }
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { if (error) *error = file.errorString(); return false; }
@@ -1145,23 +1179,22 @@ bool MemorySymbolService::importFirmware(const QString &path, const QString &cac
     }
     file.close();
     const QString sha = QString::fromLatin1(hasher.result().toHex());
-    const QString cachePath = cacheDirectory.filePath(sha + "-" + ParserVersion + ".sqlite");
+    // Neither the firmware digest nor the parser revision belongs in the
+    // filename. Both are validated inside the current slot before reuse.
+    const QString cachePath = cacheDirectory.filePath(cacheFileName());
 
     FirmwareIdentity loaded;
     QList<SymbolDescriptor> parsed;
     bool cached = false;
-    if (!force && QFileInfo::exists(cachePath)) {
+    if (!cacheRoot.isEmpty() && !force && QFileInfo::exists(cachePath)) {
         QString cacheError;
-        cached = loadCache(cachePath, &loaded, &parsed, &cacheError);
-        if (cached && loaded.sha256.compare(sha, Qt::CaseInsensitive) != 0) {
-            cached = false;
-            cacheError = QStringLiteral("符号缓存与固件 SHA256 不一致");
-        }
+        cached = loadCache(cachePath, sha, &loaded, &parsed, &cacheError)
+            && loaded.originalFilePath == info.absoluteFilePath();
         if (!cached) {
-            // The cache is derived data.  A damaged/incomplete cache must not
-            // prevent parsing the original firmware again.
-            // Keep the previous file intact until a replacement SymbolDB has
-            // been parsed and committed successfully.
+            // Never carry partial rows from a stale or damaged database into
+            // a fresh parse. Keep the last good file until atomic promotion.
+            loaded = {};
+            parsed.clear();
             if (error) error->clear();
         }
     }
@@ -1191,23 +1224,26 @@ bool MemorySymbolService::importFirmware(const QString &path, const QString &cac
         loaded.symbolCount = parsed.size();
         loaded.parseStatus = "已解析";
         checkOperation();
-        const QString stagedCachePath = cacheDirectory.filePath(
-            QStringLiteral(".stage-%1.sqlite")
-                .arg(QUuid::createUuid().toString(QUuid::Id128)));
-        if (!saveCache(stagedCachePath, loaded, parsed, error)) {
+        if (!cacheRoot.isEmpty()) {
+            const QString stagedCachePath = cacheDirectory.filePath(
+                QStringLiteral(".stage-%1.sqlite")
+                    .arg(QUuid::createUuid().toString(QUuid::Id128)));
+            if (!saveCache(stagedCachePath, loaded, parsed, error)) {
+                removeCacheStageFiles(stagedCachePath);
+                return false;
+            }
+            if (!promoteCache(stagedCachePath, cachePath, error)) {
+                removeCacheStageFiles(stagedCachePath);
+                return false;
+            }
             removeCacheStageFiles(stagedCachePath);
-            return false;
         }
-        if (!promoteCache(stagedCachePath, cachePath, error)) {
-            removeCacheStageFiles(stagedCachePath);
-            return false;
-        }
-        removeCacheStageFiles(stagedCachePath);
         ++parseCount_;
         firmware_ = loaded;
         symbols_ = parsed;
         emit statusMessage(QString("已解析 ELF/DWARF：%1 个变量").arg(symbols_.size()));
     }
+    if (!cacheRoot.isEmpty()) retireLegacyCaches(cacheDirectory);
     emit firmwareChanged();
     return rebind(error);
 }

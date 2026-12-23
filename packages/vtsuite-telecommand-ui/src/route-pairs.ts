@@ -80,7 +80,8 @@ export function resolvePair(routes: PendingRoute[], pair: RoutePair) {
 export function batchAssignment(routes: PendingRoute[], pair: RoutePair) {
   const { endpoint, envelope } = pair;
   if (!endpoint && !envelope) return;
-  const available = availableBindings(routes);
+  const bindings = availableBindings(routes);
+  const available = pickerBindings(bindings);
   if (endpoint && envelope) {
     const match = resolvePair(available, pair);
     if (!match) return;
@@ -89,10 +90,13 @@ export function batchAssignment(routes: PendingRoute[], pair: RoutePair) {
   const dimension = endpoint ? 'endpoint' : 'envelope';
   const candidates = available.filter(r => pairOf(r)[dimension] === pair[dimension]);
   const routeMap: { from: string; to: string }[] = [];
-  for (const before of available) {
+  // Include old IDs as sources, even when the picker hides a redundant alias.
+  for (const before of bindings) {
     const old = pairOf(before);
-    const next = resolvePair(candidates, { endpoint: endpoint || old.endpoint, envelope: envelope || old.envelope });
-    if (next) routeMap.push({ from: bindingId(before), to: bindingId(next) });
+    const previousEndpoint = before.pickerEndpointId ?? old.endpoint;
+    const next = resolvePair(candidates, { endpoint: endpoint || previousEndpoint, envelope: envelope || old.envelope });
+    const unchanged = endpoint ? endpoint === previousEndpoint : envelope === old.envelope;
+    if (next) routeMap.push({ from: bindingId(before), to: bindingId(unchanged ? before : next) });
   }
   return routeMap.length ? { routeMap } : undefined;
 }

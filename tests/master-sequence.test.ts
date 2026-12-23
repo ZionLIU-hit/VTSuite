@@ -56,13 +56,13 @@ test('streamed variable groups keep count without embedding raw tables, missing 
   assert.doesNotMatch(JSON.stringify(p.draft),/hidden/);
 });
 
-test('master XML resolves a unique original-node route, never an injection prefix or a guessed default',async()=>{
+test('master XML leaves an unassigned command blank even for one matching node',async()=>{
   const generic = {interfaceId:'named', interfaceName:'主控', enabled:true, wrapStandard:true,
     controlNode:'VXWORKBB', standardEnvelope:'sunwise_control'};
   const prefixed = {...generic,interfaceId:'injection',controlPrefixHex:'001104'};
   const load = async () => ({items:[item('b'),item('t',false)]});
   const p=await previewSequence(file(bus()+tc),'m','序列',load,undefined,undefined,[generic,prefixed]);
-  assert.equal(p.draft.steps[0].payload?.interface_id,'named');
+  assert.equal(p.draft.steps[0].payload?.interface_id,'');
   assert.equal(p.draft.steps[0].payload?.target_type,undefined);
   assert.equal(p.draft.steps[1].payload?.interface_id,'');
   const duplicate=await previewSequence(file(bus()),'m','序列',load,undefined,undefined,[generic,{...generic,interfaceId:'other'}]);

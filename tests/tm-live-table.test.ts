@@ -1,11 +1,12 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MappingEditor } from '../packages/vtsuite-telemetry-ui/src/protocol-settings.js';
+import { useColumnSizing } from '../packages/vtsuite-telemetry-ui/src/column-sizing.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TelemetryController, packetKeyFromPageId, packetPageId, packetPageTitles } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
-import { liveTableColumns, moveLiveColumn, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeColumn } from '../packages/vtsuite-telemetry-ui/src/table.js';
+import { liveTableColumns, moveLiveColumn, combinedCell, defaultHiddenColumns, definitionClipboard, displayCell, displayColumns, fitColumnWidths, fitTableWidths, livePhysicalColumns, resizeNeighbor, liveRowStripe, packetRowScrollTop, liveTelemetryClipboard, pairedDisplayEnabled, resizeColumn } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { createSearchMatcher, telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 
 const definition = { id: 'TM001', name: '温度', sourceSymbol: 'Temperature', unit: '℃', enumMapping: { '0': '关闭', '1': '开启' } };
@@ -87,7 +88,7 @@ test('mapping table provides an independent right edge for every column, includi
   assert.doesNotMatch(html,/aria-sort/);
 });
 
-test('resizing a physical live column preserves other columns including its twin and allows horizontal overflow', () => {
+test('automatic live layout respects minimum widths and comparison panes', () => {
   const selected = displayColumns.filter(column => !defaultHiddenColumns.includes(column.key));
   const fitted = fitColumnWidths(selected, {}, 1200, true);
   const fittedTotal = Object.values(fitted).reduce((sum, width) => sum + width, 0);
@@ -97,14 +98,90 @@ test('resizing a physical live column preserves other columns including its twin
   assert.equal(pairedDisplayEnabled(true, minimumGroupWidth * 2 + 15, selected), false);
   assert.equal(pairedDisplayEnabled(true, minimumGroupWidth * 2 + 16, selected), true);
   assert.equal(pairedDisplayEnabled(true, 1600, selected, true), false, 'comparison panes stay single-column at any width');
-  const before: Record<string, number> = { ...fitted, 'right:id': fitted.id, hidden: 75 };
-  const id = selected.find(c => c.key === 'id')!;
-  assert.deepEqual(resizeColumn(before, id, 28), { ...before, id: fitted.id + 28 });
-  assert.deepEqual(resizeColumn(before, { ...id, key:'right:id' }, 5000), { ...before, 'right:id': fitted.id + 5000 });
-  assert.deepEqual(resizeColumn(before, id, -5000), { ...before, id: 36 });
-  assert.equal(before.id, fitted.id);
   const compact = fitColumnWidths(selected, {}, 700, false);
   assert.equal(Object.values(compact).reduce((sum, width) => sum + width, 0), 700);
+});
+
+test('live resizing transfers width only to the adjacent field across both panes, including the central gap', () => {
+  const selected = liveTableColumns(defaultHiddenColumns).visible;
+  for (const paired of [false, true]) {
+    const columns = livePhysicalColumns(selected, 1501, paired);
+    const before = fitTableWidths(columns, {}, 1501);
+    assert.equal(before.reduce((a,b) => a+b), 1501);
+    const initial = Object.fromEntries(columns.map((c,i) => [c.key,before[i]]));
+    delete initial.gutter;
+    initial.hidden = 78;
+    for (const [i, column] of columns.entries()) {
+      if (column.key === 'gutter') { assert.equal(before[i],16); continue; }
+      const neighbor = resizeNeighbor(columns,i);
+      if (i === columns.length - 1) { assert.equal(neighbor, undefined); continue; }
+      const j = columns[i+1].key === 'gutter' ? i+2 : i+1;
+      assert.equal(neighbor, columns[j]);
+      for (const delta of [-3000,-8,13,4000]) {
+        const saved = resizeColumn(initial,column,delta,neighbor);
+        const actual = fitTableWidths(columns,saved,1501);
+        const transfer = Math.max((column.minimumWidth ?? 48)-before[i],
+          Math.min(delta,before[j]-(neighbor.minimumWidth ?? 48)));
+        assert.deepEqual(actual,before.map((w,k) => w + (k===i ? transfer : k===j ? -transfer : 0)));
+        assert.equal(saved.hidden,78);
+        assert.equal(actual.reduce((a,b) => a+b),1501);
+      }
+    }
+  }
+});
+
+test('live widths refit legacy, hidden and saved columns to the viewport without overwriting another pane', () => {
+  const selected = liveTableColumns(defaultHiddenColumns).visible;
+  const old = { name: 4096.25, 'right:name': 1250, id: 40, 'single:id': 106, hidden: 99 };
+  for (const viewport of [655,860,1301,1920,900]) {
+    for (const fields of [selected, selected.slice(0,2), selected.slice().reverse()]) {
+      const columns = livePhysicalColumns(fields,viewport,pairedDisplayEnabled(true,viewport,fields));
+      const widths = fitTableWidths(columns,old,viewport);
+      assert.equal(widths.reduce((a,b) => a+b),viewport);
+      assert.ok(columns.every((c,i) => c.key==='gutter' ? widths[i]===16 : widths[i]>=(c.minimumWidth ?? 48)));
+    }
+  }
+  const cols = livePhysicalColumns(selected,900,false);
+  assert.equal(fitTableWidths(cols, {id:75,'single:id':104},900)[1],104);
+  assert.equal(fitTableWidths(cols, {id:75},900)[1],75);
+  assert.equal(old.name,4096.25);
+});
+
+test('telemetry protocol editor keeps adjacent widths and the outer edge fixed after a saved resize', () => {
+  const columns = [
+    {key:'index',label:'序号',width:40,minimumWidth:40}, {key:'id',label:'ID',width:125},
+    {key:'name',label:'名称',width:175}, {key:'unit',label:'单位',width:68},
+  ];
+  const state = {modelId:'m',tableDisplay:{editorColumnWidths:{index:40,id:125,name:175,unit:68,hidden:88}}};
+  const controller = {getSnapshot:()=>state,display:(patch:object)=>Object.assign(state.tableDisplay,patch)} as unknown as TelemetryController;
+  let sizing!: ReturnType<typeof useColumnSizing>;
+  function Headers({width}:{width:number}) {
+    sizing = useColumnSizing(columns,'editorColumnWidths',{controller,state},width);
+    return createElement('div',null,...columns.map((_,i)=>sizing.grip(i)));
+  }
+  const render = (width:number) => renderToStaticMarkup(createElement(Headers,{width}));
+  assert.equal(render(408).match(/role="separator"/g)?.length,3);
+  assert.equal(sizing.grip(3), null);
+  const event = {currentTarget:{parentElement:{parentElement:{children:[]}}},preventDefault(){},stopPropagation(){}};
+  sizing.grip(1)!.props.onKeyDown({...event,key:'ArrowRight'});
+  render(408);
+  assert.deepEqual(sizing.widths,[40,133,167,68]);
+  assert.equal(sizing.style.width,408);
+  sizing.grip(1)!.props.onDoubleClick(event);
+  render(408);
+  assert.deepEqual(sizing.widths,[40,125,175,68]);
+  assert.equal(state.tableDisplay.editorColumnWidths.hidden,88);
+  render(310);
+  assert.equal(sizing.style.width,310);
+  assert.equal(sizing.widths[0],40);
+  render(680);
+  assert.equal(sizing.style.width,680);
+});
+
+test('unconstrained settings tables retain independent column sizing', () => {
+  const column = displayColumns.find(c => c.key==='id')!;
+  assert.deepEqual(resizeColumn({id:120,unit:48},column,28),{id:148,unit:48});
+  assert.deepEqual(resizeColumn({id:120,unit:48},column,-5000),{id:36,unit:48});
 });
 
 test('clicking packets opens distinct packet tabs with source disambiguation and preserves live tab', () => {

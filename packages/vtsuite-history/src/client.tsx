@@ -1,6 +1,7 @@
 import { retainedPanel } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
+import { historyRawText } from './history-raw.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { HistoryVariablePicker } from './history-variable-picker.js';
@@ -30,7 +31,7 @@ import basketStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
 import { HistoryResultTabs } from './history-result-tabs.js';
 import { captureHistoryPlotPng } from './history-plot.js';
-import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, historyGroupName, liveHistoryVariable, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryQueryTab, type HistoryReplayAgentCommand, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
+import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVariableKey, historyGroupName, liveHistoryVariable, MAX_HISTORY_VARIABLES, monitoringTemplateReferences, queryTemplateDocument, nsToLocalInput, formatReceiveTime, type HistoryState, type HistoryColumn, type HistoryQueryTab, type HistoryReplayAgentCommand, type HistorySampling, type HistoryValueMode, type HistoryVariable, type Json } from './controller.js';
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
@@ -826,7 +827,7 @@ function mount(root: Context) {
       </>}
       {kind === 'export' && <label className="vh-field">格式<select disabled={writing} value={format} onChange={event => {const next=event.target.value as 'csv'|'xlsx';setFormat(next);setFilename(value=>value.trim() ? value.replace(/\.[^.\\/]*$/,'')+'.'+next : '');}}><option value="xlsx">XLSX</option><option value="csv">CSV</option></select></label>}
       <label className="vh-field">文件名<input disabled={writing} value={filename} onChange={event => setFilename(event.target.value)}/></label>
-      <label className="vh-field">导出内容<select disabled={writing} value={mode} onChange={event => setMode(event.target.value as HistoryValueMode)}><option value="engineering">工程值</option><option value="raw">源码</option><option value="both">源码与工程值</option></select></label>
+      <label className="vh-field">导出内容<select disabled={writing} value={mode} onChange={event => setMode(event.target.value as HistoryValueMode)}><option value="engineering">工程值</option><option value="raw">原码</option><option value="both">原码与工程值</option></select></label>
       {(tab.plotFromNs || tab.plotToNs) && <label><input type="checkbox" checked={viewport} onChange={event => setViewport(event.target.checked)}/>仅使用当前绘图视窗</label>}
       <p className="vh-info">导出整个已冻结查询范围，不受当前表页、采样显示或滚动位置影响。文件写入当前型号「历史查询」目录；无型号时写入当前 DSH Profile 的历史导出目录。</p>
       {outputError && <p className="vh-error" role="alert">{outputError}</p>}
@@ -871,7 +872,7 @@ function mount(root: Context) {
     return <>
       {tab.view !== 'plot' && <div className="vh-result-toolbar">
         <label>显示<select aria-label="历史值模式" value={tab.valueMode} onChange={event => void controller.setValueMode(historyTabKey(tab), event.target.value as HistoryValueMode)}>
-          <option value="engineering">解码值</option><option value="raw">源码</option><option value="both">源码 + 解码值</option>
+          <option value="engineering">解码值</option><option value="raw">原码</option><option value="both">原码 + 解码值</option>
         </select></label>
         <label>采样方式<select aria-label="历史采样" value={tab.sampling} onChange={event => void controller.setSampling(historyTabKey(tab), event.target.value as HistorySampling)}>
           <option value="raw">原始采样</option><option value="second">每秒末次</option>
@@ -1411,11 +1412,11 @@ function mount(root: Context) {
 
   function ResultTable({ tab, onCopy }: { tab: HistoryQueryTab; onCopy(matrix: ClipboardMatrix): void }) {
     const state = useHistory(controller);
-    type ValueColumn = { key: string; variableId: string; field: 'raw' | 'decoded'; label: string; title: string };
+    type ValueColumn = { key: string; variableId: string; source: HistoryColumn; field: 'raw' | 'decoded'; label: string; title: string };
     const valueColumns: ValueColumn[] = tab.columns.flatMap(column => {
-      const values = tab.valueMode === 'raw' ? [['raw', '源码']]
-        : tab.valueMode === 'engineering' ? [['decoded', '解码值']] : [['raw', '源码'], ['decoded', '解码值']];
-      return values.map(([field, label]) => ({ key: `${column.id}:${field}`, variableId: column.id,
+      const values = tab.valueMode === 'raw' ? [['raw', '原码']]
+        : tab.valueMode === 'engineering' ? [['decoded', '解码值']] : [['raw', '原码'], ['decoded', '解码值']];
+      return values.map(([field, label]) => ({ key: `${column.id}:${field}`, variableId: column.id, source: column,
         field: field as ValueColumn['field'], label, title: `${column.name}${column.unit ? ` (${column.unit})` : ''} · ${column.telemetryId ?? column.id} · ${label}` }));
     });
     const tableRef = useRef<HTMLDivElement>(null);
@@ -1450,7 +1451,7 @@ function mount(root: Context) {
     const copyMatrix = (includeHeaders = false): ClipboardMatrix => ({
       headers: ['时间', ...valueColumns.map(column => column.title)],
       rows: tab.rows.map(row => [formatReceiveTime(row.timeNs),
-        ...valueColumns.map(column => formatValue(row.values[column.variableId], column.field))]),
+        ...valueColumns.map(column => formatValue(row.values[column.variableId], column))]),
       selection: copySelectionRef.current,
       includeHeaders,
       fieldFormat: 'replace',
@@ -1531,10 +1532,10 @@ function mount(root: Context) {
     }, []);
     const { tableWidth, colgroup, resizer } = useHistoryTableWidths(tableRef, valueColumns,
       `vtsuite.history.tableWidths.${state.modelId || 'workstation'}`, true);
-    const formatValue = (cell: Json | undefined, field: ValueColumn['field']) => {
+    const formatValue = (cell: Json | undefined, column: ValueColumn) => {
       if (!cell) return '';
-      const value = field === 'raw' ? cell.raw ?? cell.rawHex ?? cell.raw_value
-        : cell.engineering ?? cell.display ?? cell.engineering_value ?? cell.display_value;
+      if (column.field === 'raw') return historyRawText(cell, column.source);
+      const value = cell.engineering ?? cell.display ?? cell.engineering_value ?? cell.display_value;
       return value == null ? '' : String(value);
     };
     const groupHeader = tab.columns.map((column, i) => <th key={column.id} colSpan={tab.valueMode === 'both' ? 2 : 1}
@@ -1606,7 +1607,7 @@ function mount(root: Context) {
             </td>
             {valueColumns.map((column,valueIndex)=>{
               const cell=row.values[column.variableId],quality=String(cell?.quality_text??cell?.quality??'');
-              const value=formatValue(cell,column.field),centered=value.length<=20;
+              const value=formatValue(cell,column),centered=value.length<=20;
               const copyCell = { row: rowIndex, column: valueIndex + 1 };
               const selectedForCopy = cellSelected(copyCell);
               return <td key={column.key} data-variable-id={column.variableId}

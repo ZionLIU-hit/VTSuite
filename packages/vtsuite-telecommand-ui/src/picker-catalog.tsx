@@ -30,7 +30,7 @@ export function pickerFolders(items: CatalogItem[], bin: boolean) {
   // Skip single-child drive/path prefixes with no files of their own.
   if (bin) while (folders.size === 1) {
     const root = [...folders.values()][0];
-    if (root.children.size !== 1 || [...root.children.values()][0].count !== root.count) break;
+    if (root.name === '主控导出' || root.children.size !== 1 || [...root.children.values()][0].count !== root.count) break;
     folders = root.children;
   }
   return folders;

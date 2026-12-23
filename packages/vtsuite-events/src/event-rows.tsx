@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { eventKind, eventStatus, isSend, rowTimestamp, sendEventRow } from './presentation.js';
-import type { EventGroup, RunSends } from './run-sends.js';
+import { eventRunName, type EventGroup, type RunSends } from './run-sends.js';
 import type { VTSuiteEvent } from './types.js';
 
 const badges = {
@@ -39,10 +39,11 @@ const outcomes: Record<string, string> = {
 
 type RunProps = {
   batch: RunSends; start?: VTSuiteEvent; end?: VTSuiteEvent; active?: EventGroup | null;
+  specificationName?: string;
   onSelect(event: VTSuiteEvent | null): void;
 };
 
-export function RunSendRows({ batch, start, end, active, onSelect }: RunProps) {
+export function RunSendRows({ batch, start, end, specificationName, active, onSelect }: RunProps) {
   const [expanded, setExpanded] = useState(false);
   const { groups, flagged, runId } = batch;
   const first = rowTimestamp(start ?? groups.at(-1)!.latest);
@@ -56,8 +57,9 @@ export function RunSendRows({ batch, start, end, active, onSelect }: RunProps) {
   const status = end ? outcomes[end.status] ?? eventStatus(end.status) : start ? '待结束' : '部分记录';
   const severity = end && ['FAIL', 'ERROR', 'ABORTED', 'TIMEOUT'].includes(end.status) ? 'error'
     : flagged || end?.status === 'STOPPED' ? 'warning' : end?.severity ?? 'info';
-  const name = String(start?.details?.specificationName || end?.details?.specificationName || '细则发令');
-  const description = [name, origin + ' ' + first.date + ' ' + first.time, content, '已加载 ' + groups.length + ' 条', status, runId].join(' · ');
+  const name = eventRunName(start) || eventRunName(end) || batch.specificationName || specificationName
+    || '细则发令 · ' + runId.slice(-8);
+  const description = [name, origin + ' ' + first.date + ' ' + first.time, content, status, runId].join(' · ');
   const toggle = () => {
     if (expanded && active && groups.includes(active)) onSelect(null);
     setExpanded(!expanded);
@@ -65,8 +67,8 @@ export function RunSendRows({ batch, start, end, active, onSelect }: RunProps) {
   return <>
     <tr className="vte-run-row" onClick={toggle} title={description}>
       <Identity date={first} kind="test" code="—" origin={origin}/>
-      <td><button type="button" aria-expanded={expanded} aria-label={description}>
-        <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{name} · 已加载 {groups.length} 条
+      <td><button type="button" aria-expanded={expanded} aria-label={description} title={name}>
+        <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{name}
       </button></td>
       <td>测试细则</td>
       <td>{end || !start ? <>{finish} <time dateTime={last.utc}>{until}</time></> : finish}

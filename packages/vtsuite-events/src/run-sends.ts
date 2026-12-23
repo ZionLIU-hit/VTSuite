@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { type eventGroups, isSend } from './presentation.js';
 import type { EventRequest, VTSuiteEvent } from './types.js';
 
 export type EventGroup = ReturnType<typeof eventGroups>[number];
-export type RunSends = { runId: string; groups: EventGroup[]; flagged: number };
+export type RunSends = { runId: string; groups: EventGroup[]; flagged: number; specificationName?: string };
 type Boundary = { start?: VTSuiteEvent; end?: VTSuiteEvent };
 type Boundaries = Map<string, Boundary>;
+export const runKey = (modelId: string, runId: string) => JSON.stringify([modelId, runId]);
+export function eventRunName(event?: VTSuiteEvent) {
+  for (const name of [event?.details?.specificationName, event?.details?.specification_name])
+    if (typeof name === 'string' && name.trim()) return name.trim();
+}
 
 // The input is newest-first and already de-duplicated by request. Only send
 // records participate, even if an alarm carries the very same run id.
@@ -18,7 +23,7 @@ export function groupRunSends(groups: EventGroup[], category: string) {
     const runId = isSend(latest) && phases.map(item => item.runId || item.details?.runId)
       .find((id): id is string => typeof id === 'string' && !!id.trim());
     if (!runId) { rows.push(group); continue; }
-    const key = JSON.stringify([latest.modelId, runId]);
+    const key = runKey(latest.modelId, runId);
     let run = runs.get(key);
     if (!run) {
       run = { runId, groups: [], flagged: 0 };
@@ -26,9 +31,47 @@ export function groupRunSends(groups: EventGroup[], category: string) {
       runs.set(key, run);
     }
     run.groups.push(group);
+    if (!run.specificationName) {
+      for (const phase of phases) {
+        if ((phase.runId || phase.details?.runId) !== runId) continue;
+        run.specificationName = eventRunName(phase);
+        if (run.specificationName) break;
+      }
+    }
     if (phases.some(item => item.severity !== 'info' || ['STATE_UNCERTAIN', 'LOCAL_SEND_FAILED'].includes(item.status))) run.flagged++;
   }
   return { rows, runs };
+}
+
+// Look up each displayed run once, independently of command polling and
+// start/end pagination. Avoid rereading deleted archives on every new send.
+export function useRunNames(request: EventRequest, modelId: string, runs: Map<string, RunSends>) {
+  const cache = useRef(new Map<string, string>());
+  const [names, setNames] = useState(new Map<string, string>());
+  const membership = JSON.stringify([...runs.values()].filter(run => !run.specificationName &&
+    run.groups[0].latest.modelId === modelId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(run.runId))
+    .map(run => run.runId).sort());
+  useEffect(() => {
+    const stop = new AbortController();
+    const ids: string[] = JSON.parse(membership);
+    const missing = ids.filter(id => !cache.current.has(runKey(modelId, id)));
+    const resolve = async () => {
+      for (let i = 0; i < missing.length; i += 32) {
+        const runIds = missing.slice(i, i + 32);
+        const result = await request('run.names', { modelId, runIds }, stop.signal);
+        if (stop.signal.aborted || result.status !== 'OK' || result.modelId !== modelId || !Array.isArray(result.names)) return;
+        for (const id of runIds) cache.current.set(runKey(modelId, id), '');
+        for (const entry of result.names) {
+          if (entry && runIds.includes(entry.runId) && typeof entry.name === 'string')
+            cache.current.set(runKey(modelId, entry.runId), entry.name.trim());
+        }
+        setNames(new Map(cache.current));
+      }
+    };
+    void resolve().catch(() => {}); // An older host can still show the original events.
+    return () => stop.abort();
+  }, [request, modelId, membership]);
+  return names;
 }
 
 // Run boundaries are diagnostic events. Query them separately so command
@@ -62,7 +105,7 @@ export function useRunBoundaries(request: EventRequest, modelId: string, runs: M
         if (stop.signal.aborted) return;
         for (const event of events) {
           cursor = Math.max(cursor, event.seq);
-          if (!event.runId || !runs.has(JSON.stringify([event.modelId, event.runId]))) continue;
+          if (!event.runId || event.modelId !== modelId || !runs.has(runKey(modelId, event.runId))) continue;
           const key = event.type === 'test.run.started' ? 'start' : 'end';
           known.set(event.runId, { ...known.get(event.runId), [key]: event });
         }

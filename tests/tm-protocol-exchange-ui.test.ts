@@ -29,6 +29,23 @@ test('protocol paths preserve directories, base names and the chosen XML dialect
   assert.equal(formatFromFilename('设备.XLSX', 'xml'), 'xlsx');
 });
 
+test('imported direct and multiplier functions are visible without adding a second expression', () => {
+  for (const sourceFunction of ['Func007', 'Func0007', 'func007']) {
+    const field = { sourceFunction, sourceCoefficient: '57.29578', conversion: { scale: 57.29578 } };
+    assert.equal(displayCell(field, undefined, 'formula', 0), 'raw × 57.29578');
+    assert.equal(definitionClipboard([field], 'formula'), 'raw × 57.29578');
+    assert.equal(sourceFormula(field), sourceFunction);
+    assert.deepEqual(field.conversion, { scale: 57.29578 });
+    assert.equal(displayCell({ ...field, sourceCoefficient: '100/65535', conversion: { scale: 100/65535 } },
+      undefined, 'formula', 0), 'raw × (100/65535)');
+    const changed = replaceSourceConversion(field, { ...field, conversion: { scale: 2 } });
+    assert.equal(displayCell(changed, undefined, 'formula', 0), 'raw × 2');
+  }
+  for (const sourceFunction of ['Func004', 'Func0004']) {
+    assert.equal(displayCell({ sourceFunction }, undefined, 'formula', 0), sourceFunction + ' · 双精度直读');
+  }
+});
+
 test('unknown codes display as unresolved while storage keeps the original spelling and coefficient', async () => {
   const lib = { getSnapshot: () => ({ selectedId: 'test' }), subscribe: () => () => {} } as unknown as LibraryController;
   const row = { id: 'T1', name: '开关', availability: 'conversion_unresolved', enabled: false,

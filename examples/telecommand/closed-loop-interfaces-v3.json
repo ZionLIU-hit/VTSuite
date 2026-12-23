@@ -4,41 +4,33 @@
     {
       "id": "9b260a89-0d8c-5865-8342-096181dfe122",
       "name": "前置站 VX",
-      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
       "host": "127.0.0.1",
       "port": 50007,
       "mode": "simulation",
-      "controlNode": "VXWORK",
       "enabled": true
     },
     {
       "id": "b13ea67e-22c1-5546-b95e-08be6252c64b",
       "name": "综1模拟器",
-      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
       "host": "127.0.0.1",
       "port": 50008,
       "mode": "simulation",
-      "controlNode": "VXWORKB",
       "enabled": true
     },
     {
       "id": "aa02fab7-6464-542a-b947-934f2b118319",
       "name": "系统管理单元",
-      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
       "host": "127.0.0.1",
       "port": 50006,
       "mode": "simulation",
-      "controlNode": "VXWORKBB",
       "enabled": true
     },
     {
       "id": "7df77b46-2b36-5c21-ae6b-3a9f28a51237",
       "name": "高通模拟器",
-      "defaultEnvelopeId": "41ce1de8-5c6a-54c8-ab24-6dc9afe4c201",
       "host": "127.0.0.1",
       "port": 50009,
       "mode": "simulation",
-      "controlNode": "VXWORKC",
       "enabled": true
     }
   ],

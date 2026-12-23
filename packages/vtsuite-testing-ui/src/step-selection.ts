@@ -3,6 +3,17 @@ import { newId, type Json, type Step } from './model.js';
 export type StepSelection = { ids: Set<string>; anchor: string; active: string };
 type Modifiers = { ctrlKey?: boolean; shiftKey?: boolean; metaKey?: boolean };
 
+export function isStepGesture(keys: Modifiers) {
+  return !!(keys.ctrlKey || keys.metaKey || keys.shiftKey);
+}
+
+// The initial inspector previews the first step before any user click. That
+// preview can anchor a Shift range, but is not an extra Ctrl selection.
+export function pickAuthorStep(steps: Step[], current: StepSelection | undefined, id: string, keys: Modifiers) {
+  const start = current ?? singleStep(keys.shiftKey ? steps[0]?.step_id ?? '' : '');
+  return { value: clickStep(steps, start, id, keys), selecting: isStepGesture(keys) };
+}
+
 export function singleStep(id: string): StepSelection {
   return { ids: new Set(id ? [id] : []), anchor: id, active: id };
 }

@@ -54,6 +54,7 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
     require(QFileInfo(folder).isDir(), "DIRECTORY_REQUIRED", "请选择指令库批次。");
     const auto [source, relative] = ResourceScope::decode(rid);
     const auto dir = relative.isEmpty() ? QString() : relative + '/';
+    const bool workbookOnly = QFileInfo::exists(folder + "/.vtc-b-workbook.json");
     const auto offset = p.value("offset").toInt(0);
     require(offset >= 0, "INVALID_ARGUMENT", "无效的编辑记录偏移。");
     const auto rev = getState(m.id, "bin-edit-version").value("revision").toString("initial");
@@ -69,7 +70,7 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
       RequestGuard::checkpoint();
       const auto id = q.value(0).toString().mid(9);
       const auto [sid, path] = ResourceScope::decode(id);
-      if (sid != source || !path.startsWith(dir)) continue;
+      if (sid != source || !path.startsWith(dir) || (workbookOnly && path.mid(dir.size()).contains('/'))) continue;
       const auto meta = getState(m.id, "bin-meta:" + id);
       if (!meta.contains("editRevision") || !workbook(meta) || n++ < offset) continue;
       const auto bytes = workingBin(m.id, id, scope.resolveKind(id,"command_library"), meta, maxBytes);

@@ -10,7 +10,7 @@ import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, MonitorRulePickerDialog, REQ_LABELS, type PickedMonitorRule } from './companion-monitoring.js';
-import { clickStep, dropSteps, duplicateSteps, moveSteps, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
+import { dropSteps, duplicateSteps, isStepGesture, moveSteps, pickAuthorStep, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
 import { asJson, makeStep, move, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
@@ -21,13 +21,14 @@ function readDrawerPin() {
   catch { return false; }
 }
 
-export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, showMonitor: controlledMonitor, onShowMonitor }: {
+export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, showMonitor: controlledMonitor, onShowMonitor, eventLog }: {
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
   definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
   loadMonitoringProfiles(): Promise<Json[]>;
   showMonitor?: boolean; onShowMonitor?(open: boolean): void;
+  eventLog?: React.ReactNode;
 }) {
   const editor = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -62,15 +63,16 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   }, [target, selection]);
   const [fallbackId, setFallbackId] = useState('');
   // Keep the host's single editor target separate from the set of rows acted upon.
-  const [picked, setPicked] = useState<{ specId: string; value: StepSelection }>();
+  const [picked, setPicked] = useState<{ specId: string; value: StepSelection; selecting: boolean }>();
   const steps = specification?.steps ?? [];
   const requested = selection ?? fallbackId;
   const current = steps.find(step => step.step_id === requested);
   const matchesEditor = picked && picked.specId === specification?.specification_id &&
     picked.value.active === requested && (!requested || current) && !target;
   const group = matchesEditor ? picked.value : singleStep((current ?? steps[0])?.step_id ?? '');
-  const chooseSteps = (value: StepSelection) => {
-    setPicked({ specId: specification?.specification_id ?? '', value });
+  const selecting = matchesEditor && picked.selecting;
+  const chooseSteps = (value: StepSelection, multi = value.ids.size > 1) => {
+    setPicked({ specId: specification?.specification_id ?? '', value, selecting: multi });
     (select ?? setFallbackId)(value.active);
   };
   const [copyNote, setCopyNote] = useState('');
@@ -273,6 +275,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   };
   const assign = (item: PickerItem, card?: HTMLElement) => {
     if (busy || adding || latest.current !== spec) return;
+    if (selecting) return setProblem('请先单击要填入指令的步骤。');
     if (!selected) return insertCommands([item]);
     let index = -1;
     if (selected.step_kind === 'CONDITIONAL_SINGLE') {
@@ -487,7 +490,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     </p>}
     {(problem || referenceWarning) && <p role="alert" className="vt-test-inline-alert">{problem || referenceWarning}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
-    <div className="vt-test-edit-layout"
+    <div className="vt-test-edit-layout" data-has-detail={showMonitor || steps.length > 0}
       data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
       onDragOver={event => {
         if (!hasCommandDrag(event.dataTransfer)) return;
@@ -523,7 +526,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div className="vt-test-step-column">
         <div className="vt-author-left-tabs" role="tablist" aria-label="编制视图">
           <button type="button" role="tab" aria-selected={!showMonitor} onClick={() => setShowMonitor(false)}>
-            执行步骤 <small>{group.ids.size > 1 ? '已选 ' + group.ids.size + ' / ' : ''}{steps.length}</small>
+            执行步骤 <small>{selecting ? '已选 ' + group.ids.size + ' / ' : ''}{steps.length}</small>
           </button>
           <button type="button" role="tab" aria-selected={showMonitor} onClick={() => setShowMonitor(true)}>
             过程判读 <small>{monitoring.rules.length}</small>
@@ -564,7 +567,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             }}>
             {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => (
               <li key={step.step_id} data-insert-index={index} data-insert={dropAt === index}>
-                <button className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
+                <button type="button" className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
+                title="单击编辑，Ctrl 逐项多选，Shift 连续选择"
                 aria-pressed={group.ids.has(step.step_id)} aria-current={index === selectedIndex ? 'step' : undefined}
                 aria-haspopup="menu" aria-expanded={!stepMenu?.blank && stepMenu?.stepId === step.step_id}
                 onContextMenu={event => {
@@ -578,15 +582,26 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                   const rect = event.currentTarget.getBoundingClientRect();
                   showStepMenu(step, event.currentTarget, rect.left + 20, rect.bottom);
                 }}
+                onMouseDown={event => {
+                  if (event.button !== 0 || !isStepGesture(event)) return;
+                  // Keep a modifier-click on any part of the draggable row
+                  // from starting a native drag or selecting text.
+                  event.preventDefault();
+                  event.stopPropagation();
+                  event.currentTarget.focus({ preventScroll: true });
+                }}
                 draggable={!busy && !adding} onDragStart={event => {
+                  if (isStepGesture(event)) { event.preventDefault(); return; }
                   event.dataTransfer.setData('text/plain', step.step_id);
                   event.dataTransfer.effectAllowed = 'move';
                   if (!group.ids.has(step.step_id)) setSelectedId(step.step_id);
                   setDraggedStepId(step.step_id);
                 }} onDragEnd={() => { setDraggedStepId(''); markDrop(); }} onClick={event => {
-                  setShowMonitor(false);
+                  event.preventDefault();
+                  event.stopPropagation();
                   setCopyNote('');
-                  chooseSteps(clickStep(steps, group, step.step_id, event));
+                  const next = pickAuthorStep(steps, matchesEditor || current ? group : undefined, step.step_id, event);
+                  chooseSteps(next.value, next.selecting);
                 }}>
                 <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
                   {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
@@ -655,28 +670,46 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
           </fieldset>
         </>}
       </div>
-      {showMonitor ? (
-        <fieldset className="vt-test-step-config" disabled={busy || adding}>
-          <ResourceFocus.Provider value={spec.model_id}>
-          <GlobalMonitoring unplaced={0} busy={busy} monitoring={monitoring}
-            warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
-            open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
-            onOpenPicker={() => setRulePickerOpen(true)}
-            onRemoveRule={removeReferencedRule}
-            updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
-            onClose={() => setShowMonitor(false)}/>
-          </ResourceFocus.Provider>
-        </fieldset>
-      ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
-        browse={browse}/></ResourceFocus.Provider></fieldset>
-        : steps.length > 0 && <Empty title="未选中步骤">单击编辑，按住 Ctrl 逐项选择，按住 Shift 选择连续步骤。</Empty>}
+      <div className="vt-test-editor-pane">
+        {showMonitor ? (
+          <fieldset className="vt-test-step-config" disabled={busy || adding}>
+            <ResourceFocus.Provider value={spec.model_id}>
+            <GlobalMonitoring unplaced={0} busy={busy} monitoring={monitoring}
+              warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
+              open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
+              onOpenPicker={() => setRulePickerOpen(true)}
+              onRemoveRule={removeReferencedRule}
+              updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
+              onClose={() => setShowMonitor(false)}/>
+            </ResourceFocus.Provider>
+          </fieldset>
+        ) : selecting && selected ? (
+          <div className="vt-test-step-config">
+            <section className="vt-test-inspector" aria-label="已选步骤">
+              <header><strong role="status">已选 {group.ids.size} 个步骤</strong></header>
+              <div className="vt-test-inspector-body">
+                <div className="vt-test-hint">使用左侧工具栏或右键菜单批量操作。单击一个步骤可返回编辑。</div>
+                <table className="vt-test-table">
+                  <thead><tr><th>序号</th><th>步骤名称</th><th>步型</th></tr></thead>
+                  <tbody>{steps.filter(step => group.ids.has(step.step_id)).map(step =>
+                    <tr key={step.step_id}><td>{step.sequence}</td><td>{step.step_name || '未命名步骤'}</td><td>{stepKinds[step.step_kind]}</td></tr>
+                  )}</tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+          browse={browse}/></ResourceFocus.Provider></fieldset>
+          : steps.length > 0 && <Empty title="未选中步骤">单击编辑，按住 Ctrl 逐项选择，按住 Shift 选择连续步骤。</Empty>}
+        {eventLog}
+      </div>
     </div>
     {rulePickerOpen && !busy && !adding && (
       <MonitorRulePickerDialog profiles={monitorProfiles} existingIds={allRuleIds}
         loading={monitorLoading} feedback={monitorFeedback}
         onConfirm={addReferencedRules} onClose={() => setRulePickerOpen(false)}/>
     )}
-    {batchOpen && !busy && !adding && selected?.step_kind !== 'COMMAND' &&
+    {batchOpen && !busy && !adding && (selecting || selected?.step_kind !== 'COMMAND') &&
       <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}
     {stepMenu && !busy && !adding && (stepMenu.blank || selected?.step_id === stepMenu.stepId) &&
       <StepContextMenu target={stepMenu} index={selectedIndex} count={steps.length} close={closeStepMenu}

@@ -2,9 +2,9 @@ import { OptionSearch } from './option-search.js';
 import { SizingTable } from './column-sizing.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import React, { useState } from 'react';
-import { replaceSourceConversion, sourceFormula } from './protocol-exchange.js';
+import { replaceSourceConversion, displayFormula } from './protocol-exchange.js';
 import type { Definition } from './controller.js';
-import { explicitPositionLayout, hasPrecisePositions, hasWholeBytePositions, type ExactPosition } from '../../vtsuite-telemetry/src/editor-operations.js';
+import { float32PositionOrder, explicitPositionLayout, hasPrecisePositions, hasWholeBytePositions, type ExactPosition } from '../../vtsuite-telemetry/src/editor-operations.js';
 export function ConditionEditor({ value, onChange, definitions }: { value?: Definition; onChange(value: Definition): void; definitions: Definition[] }) {
   const condition = value ?? {}, group = condition.kind === 'all' || condition.kind === 'any';
   return <div className="vtm-condition"><div className="vtm-toolbar"><select aria-label="条件组合方式" value={condition.kind ?? 'none'} onChange={e => onChange(e.target.value === 'none' ? {} : e.target.value === 'criterion' ? { kind: 'criterion', telemetryId: definitions[0]?.id ?? '', operator: '=', value: '0' } : { kind: e.target.value, children: [] })}><option value="none">无条件</option><option value="criterion">遥测条件</option><option value="all">全部满足（AND）</option><option value="any">任一满足（OR）</option></select>{group && <button onClick={() => onChange({ ...condition, children: [...(condition.children ?? []), { kind: 'criterion', telemetryId: definitions[0]?.id ?? '', operator: '=', value: '0' }] })}>＋ 条件</button>}</div>
@@ -63,11 +63,11 @@ function normalizeFloat32Padding(field: Definition): Definition {
     return next;
   }
   const requiredBytes = Math.max(1, Math.floor((width + 14 - streamBit) / 8));
-  if (streamBit === 7 && declaredBytes === 2 && (bitWidth === 0 || width === 16))
-    next.rawFloatPaddingMode = 'zero_extend_high_16';
-  else if (streamBit === 7 && declaredBytes === 3 && (bitWidth === 0 || width === 24))
-    next.rawFloatPaddingMode = 'zero_extend_high_8';
-  else if (width < 32 && declaredBytes >= requiredBytes)
+  if (streamBit === 7 && (declaredBytes === 2 || declaredBytes === 3) && width === declaredBytes * 8) {
+    const high = next.rawFloatPaddingMode === 'zero_extend_high_16' || next.rawFloatPaddingMode === 'zero_extend_high_8';
+    if (next.rawFloatPaddingMode !== 'zero_extend_high_bits')
+      next.rawFloatPaddingMode = `zero_extend_${high ? 'high' : 'low'}_${32 - width}`;
+  } else if (width < 32 && declaredBytes >= requiredBytes)
     next.rawFloatPaddingMode = 'zero_extend_high_bits';
   else delete next.rawFloatPaddingMode;
   return next;
@@ -75,11 +75,21 @@ function normalizeFloat32Padding(field: Definition): Definition {
 
 export function FieldSettings({ value, onChange, definitions, packets, focusField }: { value: Definition; onChange(value: Definition): void; definitions: Definition[]; packets: Definition[]; focusField?: string }) {
   const [advanced, setAdvanced] = useState(false);
-  const update = (patch: Definition) => onChange(normalizeFloat32Padding({ ...value, ...patch }));
+  const update = (patch: Definition) => {
+    const next = { ...value, ...patch };
+    if (patch.declaredLength && next.dataType === 'Float32' && (next.elementCount ?? 1) === 1
+        && !hasPrecisePositions(value) && patch.declaredLength !== value.declaredLength) {
+      if (value.elementLength === value.declaredLength) next.elementLength = patch.declaredLength;
+      if (!('bitWidth' in patch) && value.bitWidth === value.declaredLength * 8)
+        next.bitWidth = patch.declaredLength * 8;
+    }
+    onChange(normalizeFloat32Padding(next));
+  };
   const textField = (key: string, label: string) => <label>{label}<input autoFocus={focusField === key} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value })}/></label>;
   const numberField = (key: string, label: string, min: number, disabled = false) => <label>{label}<input autoFocus={focusField === key} disabled={disabled} type="number" min={min} value={value[key] ?? ''} onChange={event => update({ [key]: event.target.value === '' ? undefined : Number(event.target.value) })}/></label>;
   const startByte = Number(value.streamPosition ?? 0), startBit = Number(value.streamBit ?? 7);
   const wholeByte = !value.bitWidth && startBit === 7;
+  const positionOrder = float32PositionOrder(value);
   const precisePositions = hasPrecisePositions(value);
   const wholeBytePositions = hasWholeBytePositions(value);
   const positions = precisePositions ? value.positions as Definition[] : [];
@@ -88,6 +98,9 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
     ? `精确取位：第 ${exactLayout.streamPosition} 至第 ${exactLayout.streamPosition + exactLayout.declaredLength - 1} 字节，${exactLayout.bitWidth} 位`
     : '精确取位列表含无效项';
   const width = Number(value.bitWidth || Number(value.declaredLength ?? 1) * 8);
+  const padding = advanced ? normalizeFloat32Padding(value).rawFloatPaddingMode : undefined;
+  const shortWord = width === 16 ? 'BC29' : 'BC2912';
+  const zeros = width === 16 ? '0000' : '00';
   const last = startByte * 8 + 7 - startBit + width - 1;
   const endByte = Math.floor(last / 8), endBit = 7 - last % 8;
   const boundPacket = value.packetBindings?.[0]?.packetId ?? value.identity?.packetId;
@@ -107,7 +120,17 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
       <label>数据说明<textarea rows={3} value={value.description ?? ''} onChange={event => update({ description: event.target.value })}/></label>
     </div></fieldset>
     <fieldset><legend>报文位置与位长度</legend><div className="vtm-detail-fields">
-      <label>字节序<select value={value.endianness ?? 'BigEndian'} onChange={event => update({ endianness: event.target.value })}><option value="BigEndian">BigEndian</option><option value="LittleEndian">LittleEndian</option></select></label>
+      <label>字节序<select value={value.endianness ?? 'BigEndian'} onChange={event => {
+        const endianness = event.target.value;
+        update({ endianness,
+          ...(positionOrder && positionOrder !== endianness ? { positions: [...value.positions].reverse() } : {}),
+          ...(value.dataType === 'Float32' && [2, 3, 4].includes(value.declaredLength) && value.payloadByteOrderOverride
+            ? { payloadByteOrderOverride: endianness === 'LittleEndian' ? 'little' : 'big' } : {}) });
+      }}><option value="BigEndian">BigEndian</option><option value="LittleEndian">LittleEndian</option></select></label>
+      {positionOrder && value.endianness && positionOrder !== value.endianness &&
+        <div className="vtm-detail-field" role="alert">字节位置按{positionOrder === 'LittleEndian' ? '小端' : '大端'}排列，与字段字节序不一致。
+          <button type="button" onClick={() => update({ positions: [...value.positions].reverse() })}>按当前字节序排列</button>
+        </div>}
       <label>位编号规则<select value={value.bitNumbering ?? ''} onChange={event => update({ bitNumbering: event.target.value || undefined })}><option value="">自动识别</option><option value="LSB0">最低位为 D0</option><option value="MSB0">最高位为 D0</option></select></label>
       {numberField('streamPosition','起始字节',0)}
       <div className="vtm-detail-field"><span>起止位</span><div className="vtm-bit-range">
@@ -125,6 +148,11 @@ export function FieldSettings({ value, onChange, definitions, packets, focusFiel
     <MappingEditor title="对查值" value={value.enumMapping} onChange={enumMapping => update({ enumMapping })}/>
     <FormulaSettings title="公式与符号位" value={value} onChange={next => onChange(replaceSourceConversion(value, next))} definitions={definitions} focusField={focusField}/>
     <details className="vtm-detail-advanced" onToggle={event=>setAdvanced(event.currentTarget.open)}><summary>位域与来源配置</summary>{advanced && <>
+      {padding && padding !== 'zero_extend_high_bits' && (!value.positions?.length || positionOrder) &&
+        <label>短浮点补零<select value={padding} onChange={event => update({ rawFloatPaddingMode: event.target.value })}>
+          <option value={`zero_extend_low_${32 - width}`}>低位补零（{shortWord} → {shortWord}{zeros}）</option>
+          <option value={`zero_extend_high_${32 - width}`}>高位补零（{shortWord} → {zeros}{shortWord}）</option>
+        </select></label>}
       <label>所属来源<input value={(value.sourceIds ?? []).join(',')} onChange={event => update({ sourceIds:event.target.value.split(',').map(item=>item.trim()).filter(Boolean) })}/></label>
       <label>工程值类型<select value={value.conversion?.outputType ?? ''} onChange={event => update({ conversion:{...value.conversion,outputType:event.target.value||undefined} })}><option value="">继承原始类型</option>{rawTypes.map(type=><option key={type}>{type}</option>)}</select></label>
       <fieldset><legend>位域</legend><div className="vtm-form-grid"><label>语义<select value={value.semanticType ?? 'Numeric'} onChange={e => { const next = { ...value }; if (e.target.value === 'Numeric') delete next.semanticType; else next.semanticType = e.target.value; onChange(next); }}><option value="Numeric">数值</option><option value="BitField">位域</option></select></label><label>位域最低位<input type="number" min={0} value={value.bitLsb ?? 0} onChange={e => onChange({ ...value, bitLsb: Number(e.target.value) })}/></label><label>源字段<select value={value.sourceFieldId ?? ''} onChange={e => { const next = { ...value }; if (e.target.value) { next.sourceFieldId = e.target.value; next.isDerivedBitField = true; } else { delete next.sourceFieldId; delete next.isDerivedBitField; } onChange(next); }}><option value="">独立位域（无源字段）</option>{definitions.filter(d => d.id !== value.id).map((d,i) => <option key={String(d.id) + i} value={d.id}>{d.id} · {d.name}</option>)}</select></label></div><p className="vtm-muted">独立位域不要求逐位语义映射；位置和位宽仍按正式模型校验。</p><MappingEditor title="逐位语义映射" value={value.bitMapping} onChange={bitMapping => onChange({ ...value, bitMapping })}/></fieldset>
@@ -173,10 +201,11 @@ function FormulaSettings({ value, onChange, title, definitions, focusField }: { 
   };
 
   return <fieldset><legend>{title}</legend><div className="vtm-detail-fields">
-    {value.sourceFunction && <label>原始公式<input readOnly value={sourceFormula(value)}/></label>}
+    {(value.sourceFunction || conversion.scale != null || conversion.bias != null) &&
+      <label>当前换算<input readOnly value={displayFormula(value)} title={displayFormula(value)}/></label>}
     {value.sourceCoefficient && <label>公式系数<input readOnly value={value.sourceCoefficient}/></label>}
     {value.availability === 'conversion_unresolved' && <span className="vtm-muted">此项未参与解码。填写有效换算后可手动启用。</span>}
-    <label>公式（可留空）<textarea autoFocus={/formula|conversion|TmFunc/i.test(focusField ?? "")} rows={3} value={formula?.expression ?? ''} onChange={event=>{
+    <label>自定义表达式（可留空）<textarea autoFocus={/formula|conversion|TmFunc/i.test(focusField ?? "")} rows={3} value={formula?.expression ?? ''} onChange={event=>{
     const expression=event.target.value;
     if (expression.trim()) update({type:'ArithmeticExpression',expression,dependencies:formula?.dependencies??['raw']});
     else if (formula?.type==='ArithmeticExpression') { const next: Definition={...value,conversion:{...conversion}};delete next.formula;delete next.conversion.formula;onChange(next); }

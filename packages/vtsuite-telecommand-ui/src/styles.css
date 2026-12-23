@@ -141,3 +141,9 @@
 .vtc-batch-bind .vtc-modal-content section{padding:12px;background:var(--tc-soft);line-height:1.75;overflow-wrap:anywhere}
 .vtc-batch-bind .vtc-modal-content section p{margin:6px 0 2px}
 .vtc-batch-bind .vtc-modal-content pre{margin:0;white-space:pre-wrap;font:13px/1.6 Consolas,monospace}
+
+.vtc-firmware-current{display:grid;gap:6px;background:var(--tc-soft);padding:10px 12px;border-radius:5px;margin-bottom:14px}
+.vtc-firmware-current>div{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px}
+.vtc-firmware-current strong{overflow-wrap:anywhere}
+.vtc-firmware-current small,.vtc-firmware-sources{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px)}
+.vtc-firmware-sources{font-weight:500;margin:12px 0 6px}

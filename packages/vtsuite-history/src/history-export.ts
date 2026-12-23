@@ -6,12 +6,13 @@ import { once } from 'node:events';
 import { strToU8, zipSync } from 'fflate';
 import ExcelJS from 'exceljs';
 
+import { historyRawText, type RawColumn } from './history-raw.js';
 import { defaultReportTemplate, type HistoryReportTemplate, type ReportSection } from './report-template.js';
 
 export type HistoryExportFormat = 'csv' | 'xlsx';
 export type HistoryExportValueMode = 'raw' | 'engineering' | 'both';
 
-export interface HistoryExportColumn {
+export interface HistoryExportColumn extends RawColumn {
   id: string;
   name: string;
   unit?: string;
@@ -28,6 +29,7 @@ export interface HistoryExportValue {
   qualityText?: string;
   quality_text?: string;
   rawHex?: string;
+  raw_hex?: string;
 }
 
 export interface HistoryExportRow {
@@ -121,13 +123,12 @@ function checkSignal(signal?: AbortSignal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('历史导出已取消。', 'AbortError');
 }
 
-function cellValue(value: HistoryExportValue | undefined, mode: HistoryExportValueMode) {
+function cellValue(value: HistoryExportValue | undefined, mode: HistoryExportValueMode, column: HistoryExportColumn) {
   if (!value) return mode === 'both' ? ['', ''] : '';
-  const raw = value.raw ?? value.raw_value ?? value.rawHex ?? '';
   const engineering = value.engineering ?? value.engineering_value ?? value.display ?? value.display_value ?? '';
-  if (mode === 'raw') return raw;
   if (mode === 'engineering') return engineering;
-  return [raw, engineering];
+  const raw = historyRawText(value, column);
+  return mode === 'raw' ? raw : [raw, engineering];
 }
 
 function qualityText(value: HistoryExportValue | undefined): string {
@@ -150,7 +151,7 @@ function rowValues(row: HistoryExportRow, columns: HistoryExportColumn[], mode: 
   const values: string[] = [row.timeNs, row.source ?? '', row.channel ?? '', row.session ?? '',
     row.sequence ?? '', row.frame === undefined ? '' : String(row.frame)];
   for (const column of columns) {
-    const value = cellValue(row.values[column.id], mode);
+    const value = cellValue(row.values[column.id], mode, column);
     if (Array.isArray(value)) values.push(...value);
     else values.push(value);
     values.push(qualityText(row.values[column.id]));
@@ -294,7 +295,7 @@ function reportVariableValues(row: HistoryExportRow, columns: HistoryExportColum
   return columns.map(column => {
     const value = row.values[column.id];
     const name = [column.name !== column.id ? column.name : '', column.id, column.unit].filter(Boolean).join(' · ');
-    const raw = value?.raw ?? value?.raw_value ?? value?.rawHex ?? '';
+    const raw = mode === 'engineering' ? '' : historyRawText(value, column);
     const engineering = value?.engineering ?? value?.engineering_value ?? value?.display ?? value?.display_value ?? '';
     const rendered = mode === 'both' ? `源码：${raw}；工程值：${engineering}`
       : mode === 'raw' ? `源码：${raw}` : `工程值：${engineering}`;

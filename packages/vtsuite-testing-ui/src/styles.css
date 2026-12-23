@@ -24,12 +24,12 @@
 .vt-test-shell h2 { font-size: 14pt; font-weight: 650; }
 .vt-test-shell h3 { font-size: 11pt; font-weight: 650; }
 .vt-test-shell button, .vt-test-explorer button, .vt-test-shell input, .vt-test-shell select, .vt-test-shell textarea { font: inherit; }
-.vt-test-main button, .vt-test-dialog button, .vt-test-explorer button {
+.vt-test-main button:not(:where(.vte-panel *)), .vt-test-dialog button, .vt-test-explorer button {
   min-height: 29px; padding: 3px 9px; border: 1px solid var(--vt-test-line); border-radius: 4px; background: var(--vt-test-bg);
   color: var(--vt-test-text); text-align: center; cursor: pointer; white-space: nowrap;
 }
-.vt-test-main button:disabled, .vt-test-dialog button:disabled, .vt-test-explorer button:disabled { opacity: .48; cursor: default; }
-.vt-test-main button:not(:disabled):hover, .vt-test-dialog button:not(:disabled):hover, .vt-test-explorer button:not(:disabled):hover {
+.vt-test-main button:disabled:not(:where(.vte-panel *)), .vt-test-dialog button:disabled, .vt-test-explorer button:disabled { opacity: .48; cursor: default; }
+.vt-test-main button:not(:disabled):hover:not(:where(.vte-panel *)), .vt-test-dialog button:not(:disabled):hover, .vt-test-explorer button:not(:disabled):hover {
   border-color: color-mix(in srgb, var(--vt-test-accent) 62%, var(--vt-test-line));
   background: var(--vt-test-selection);
 }
@@ -79,8 +79,14 @@
 .vt-test-main .vt-test-segment > button[aria-pressed="true"] { border-color: var(--vt-test-line); background: var(--vt-test-bg); color: var(--vt-test-accent); font-weight: 600; }
 .vt-test-main .vt-test-icon, .vt-test-explorer .vt-test-icon, .vt-test-dialog .vt-test-icon { min-width: 27px; padding: 2px 6px; }
 .vt-test-edit-layout, .vt-test-preview-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-content: stretch; min-height: 0; overflow: hidden; }
-.vt-test-edit-layout { flex: 1; min-width: 0; grid-template-rows: minmax(0, 1fr); }
-.vt-test-edit-layout:has(.vt-test-inspector) { grid-template-columns: clamp(235px, 25%, 345px) minmax(0, 1fr); }
+.vt-test-edit-layout { flex: 1; min-width: 0; grid-template-rows: minmax(0, 1fr) auto; }
+/* Only the editor shares height with the event log. The step navigator and
+   pinned command library stay full height when the log expands or resizes. */
+.vt-test-editor-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.vt-test-editor-pane > .vt-test-step-config { flex: 1 1 0; }
+.vt-test-editor-pane > .vt-test-empty { min-height: 0; overflow: auto; }
+.vt-test-edit-layout[data-has-detail=true] > .vt-test-editor-pane > .vte-panel { max-height: min(45vh, 55%); }
+.vt-test-edit-layout[data-has-detail=true] { grid-template-columns: clamp(235px, 25%, 345px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .vt-test-preview-layout:has(.vt-test-inspector) { grid-template-columns: minmax(0, 1fr) clamp(315px, 35%, 445px); }
 .vt-test-preview-layout { min-height: 150px; height: clamp(150px, 55vh, 570px); }
 .vt-test-table-scroll { min-width: 0; min-height: 0; overflow: auto; }
@@ -312,7 +318,9 @@
 .vt-test-step-list { margin: 0; padding: 0; min-width: 0; list-style: none; overflow: auto; }
 .vt-test-step-list .vt-test-step-select { display: flex; gap: 7px; width: 100%; min-height: 41px; border: 0; border-bottom: 1px solid var(--vt-test-line); border-radius: 0; text-align: left; white-space: normal; }
 .vt-test-step-list .vt-test-step-select[aria-pressed] { user-select: none; }
-.vt-test-step-list .vt-test-step-select[aria-pressed="true"]:not([aria-current]) { box-shadow: none; }
+.vt-test-step-list .vt-test-step-select[aria-pressed="true"] .vt-test-step-index {
+  background: color-mix(in srgb, var(--vt-test-accent) 17%, var(--vt-test-bg)); border-radius: 3px; text-align: center;
+}
 .vt-test-step-list .vt-test-step-select[data-selected="true"] { background: var(--vt-test-selection); box-shadow: inset 2px 0 var(--vt-test-accent); }
 .vt-test-step-list small { display: block; }
 .vt-test-footer {
@@ -683,7 +691,7 @@
 .vt-test-explorer-empty { display: block; padding: 5px 7px; }
 .vt-test-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @container (max-width: 720px) {
-  .vt-test-edit-layout:has(.vt-test-inspector) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 32% minmax(0, 1fr); }
+  .vt-test-edit-layout[data-has-detail=true] { grid-template-columns: minmax(0, 1fr); grid-template-rows: 32% minmax(0, 1fr); }
   .vt-test-step-config > .vt-test-inspector { border-left: 0; border-top: 1px solid var(--vt-test-line); }
   .vt-test-runtime .vt-test-table th, .vt-test-runtime .vt-test-table td { padding-inline: 5px; }
 }

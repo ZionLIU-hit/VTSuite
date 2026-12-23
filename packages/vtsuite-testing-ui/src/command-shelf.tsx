@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { commandDragProps, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
 import { displayBinName } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import { commandStepName, initialCommandRoute, loadBinFiles, loadProtocolFiles, loadCommands, type CommandOption, type CommandRead } from './command-options.js';
-import { choices, commandKey, type PickerItem } from './command-choices.js';
+import { choices, commandFolder, commandKey, type PickerItem } from './command-choices.js';
 import { CommandCombo } from './command-combo.js';
 import { Dialog } from './components.js';
 import { emptySpecial } from './special-commands.js';
@@ -149,9 +149,9 @@ export function commandGroups(rows: BrowserRow[], by: GroupBy, search: string, s
   let total = 0;
   for (const row of rows) {
     const path = row.path?.replaceAll('\\', '/') || '';
-    const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    const folder = commandFolder(row, path);
     const category = row.category?.trim() || '未分类';
-    if (!matches([row.id, row.label, path, category])) continue;
+    if (!matches([row.id, row.label, folder, path, category])) continue;
     const group = by === 'category' ? category : folder || '未分目录';
     groups.set(group, (groups.get(group) || 0) + 1);
     total++;
@@ -207,7 +207,7 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
           const item: CommandDrag = bin ? { modelId, kind: 'bin', resourceId: row.id, name: row.label }
             : { modelId, kind: 'command', resourceId: row.protocolResourceId!, name: row.label, commandId: row.id };
           const key = bin ? row.id : commandKey(item.resourceId, row.id);
-          const detail = by === 'folder' && row.category ? row.category : group;
+          const detail = by === 'folder' && row.category && !row.displayFolder ? row.category : group;
           return <button key={key} disabled={busy} aria-current={value === key || undefined}
             {...commandDragProps(!mode && !busy ? item : undefined)} onClick={() => insert(item)} title={row.path ?? row.label}>
             <span>{highlight(row.label)}</span><small>{highlight(detail)}</small><b>{mode ? '选择' : '插入'}</b>

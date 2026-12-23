@@ -16,6 +16,11 @@ export function binKey(resourceId: string) {
   return JSON.stringify(['bin', resourceId, null]);
 }
 
+export function commandFolder(row: CommandOption, path: string) {
+  return row.displayFolder?.trim().replaceAll('\\', '/').replace(/\/+$/, '')
+    || path.slice(0, Math.max(0, path.lastIndexOf('/')));
+}
+
 // Share the lightweight BIN index across steps and conditional branches.
 const indexes = new WeakMap<CommandOption[], PickerItem[]>();
 export function choices(rows: (CommandOption & { protocolResourceId?: string })[]): PickerItem[] {
@@ -25,7 +30,7 @@ export function choices(rows: (CommandOption & { protocolResourceId?: string })[
     const protocol = row.protocolResourceId;
     const code = protocol ? displayCommandCode(row.id, row.vtcNode) : row.code ?? '';
     const path = row.path?.replaceAll('\\', '/') ?? '';
-    const folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    const folder = commandFolder(row, path);
     const raw = row.label.startsWith(code + ' ') ? row.label.slice(code.length + 1) : row.label;
     const name = !protocol && row.path && raw === row.path ? path.split('/').pop()! : raw;
     return {

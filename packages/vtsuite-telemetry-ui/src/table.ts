@@ -1,5 +1,5 @@
 import { identity, refKey, type Definition } from './controller.js';
-import { sourceFormula } from './protocol-exchange.js';
+import { displayFormula } from './protocol-exchange.js';
 // Two-column display fills the left half first, then the right half.
 export function packetRowScrollTop(index: number, logicalCount: number, rowHeight: number, viewportHeight: number) {
   if (index < 0 || logicalCount < 1) return 0;
@@ -123,7 +123,7 @@ export function displayCell(definition: Definition, value: Definition | undefine
   if (column === 'name') return text(definition.name);
   if (column === 'variable') return text(definition.variableName ?? definition.sourceSymbol ?? definition.variable);
   if (column === 'unit') return text(value?.unit ?? definition.unit);
-  if (column === 'formula') { const source = sourceFormula(definition); if (source) return source; const formula=definition.conversion?.formula??definition.formula,conversion=definition.conversion??{};if(formula?.expression)return String(formula.expression);if(formula?.type==='Linear')return `raw × ${formula.parameters?.k??1} + ${formula.parameters?.b??0}`;if(formula&&formula.type!=='Direct')return formula.type+': '+JSON.stringify(formula.parameters??{});if(conversion.scale===null)return '未配置工程换算';const scale=conversion.scale??definition.scale??1,bias=conversion.bias??definition.bias??0;return scale===1&&bias===0?'raw':`raw × ${scale} ${bias<0?'-':'+'} ${Math.abs(bias)}`; }
+  if (column === 'formula') return displayFormula(definition);
   if (column === 'dataDescription') {
     const description = text(definition.description);
     const mappings = Object.entries(definition.enumMapping ?? {})
@@ -149,7 +149,7 @@ export function tableClipboard(rows: Definition[], selected: string[], columns: 
   return [...(includeHeaders ? [columns.map(c => c.label).join('\t')] : []), ...chosen.map(row => columns.map(column => displayCell(row, values[refKey(identity(row))], column.key, rows.indexOf(row)).replaceAll('\t', ' ').replaceAll('\r', '').replaceAll('\n', ' ')).join('\t'))].join('\r\n');
 }
 export function definitionClipboard(rows: Definition[], kind: 'id' | 'variable' | 'formula' | 'id-name' | 'full'): string {
-  const field=(value:unknown)=>String(value??'').replace(/[\t\r\n]/g,' '),lines=rows.map(d=>{const id=field(identity(d).telemetryId),name=field(d.name),formula=field(sourceFormula(d) || (d.conversion?.formula?.expression??d.formula?.expression??''));if(kind==='id')return id;if(kind==='variable')return name;if(kind==='formula')return formula;if(kind==='id-name')return id+'\t'+name;return [id,name,formula,field(d.unit),field(d.dataType??'Unknown')].join('\t');});
+  const field=(value:unknown)=>String(value??'').replace(/[\t\r\n]/g,' '),lines=rows.map(d=>{const id=field(identity(d).telemetryId),name=field(d.name),formula=field(displayFormula(d));if(kind==='id')return id;if(kind==='variable')return name;if(kind==='formula')return formula;if(kind==='id-name')return id+'\t'+name;return [id,name,formula,field(d.unit),field(d.dataType??'Unknown')].join('\t');});
   return [...(kind==='full'?['遥测ID\t变量名称\t公式\t单位\t数据类型']:[]),...lines].join('\n');
 }
 export interface CellCoordinate { row: number; column: number }
@@ -164,9 +164,39 @@ export function selectedCellMap(rowCount: number, columnCount: number, selection
   }
   return result;
 }
-export function resizeColumn(widths: Record<string, number>, column: DisplayColumn, delta: number) {
-  const next = (widths[column.key] ?? column.width) + delta;
-  return { ...widths, [column.key]: Math.max(36, Math.min(8192, next)) };
+export function resizeColumn(widths: Record<string, number>, column: DisplayColumn, delta: number, neighbor?: DisplayColumn) {
+  const current = widths[column.key] ?? column.width;
+  if (!neighbor) return { ...widths, [column.key]: Math.max(36, Math.min(8192, current + delta)) };
+  const adjacent = widths[neighbor.key] ?? neighbor.width;
+  const transfer = Math.max((column.minimumWidth ?? 48) - current,
+    Math.min(adjacent - (neighbor.minimumWidth ?? 48), Math.round(delta)));
+  return { ...widths, [column.key]: current + transfer, [neighbor.key]: adjacent - transfer };
+}
+
+// The paired table has a fixed spacer, not a resizable column. The final
+// outer edge has no neighbor to borrow width from and gets no handle.
+export function resizeNeighbor(columns: DisplayColumn[], index: number) {
+  return columns[index + (columns[index + 1]?.key === 'gutter' ? 2 : 1)];
+}
+
+export function livePhysicalColumns(columns: DisplayColumn[], viewportWidth: number, paired: boolean) {
+  const fitted = fitColumnWidths(columns, {}, viewportWidth, paired);
+  const pane = (prefix: string) => columns.map(c => ({ ...c, key: prefix + c.key, width: fitted[c.key] }));
+  if (!paired) return pane('single:');
+  return [...pane(''), { key: 'gutter', label: '', width: 16 }, ...pane('right:')];
+}
+
+export function fitTableWidths(columns: DisplayColumn[], saved: Record<string, number>, viewportWidth: number) {
+  const preferred: Record<string, number> = {};
+  const gutter = columns.find(c => c.key === 'gutter');
+  const fields = columns.filter(c => c !== gutter);
+  for (const { key } of fields) {
+    // Older profiles share the left pane's widths with the right and single views.
+    const width = saved[key] ?? saved[key.split(':').pop()!];
+    if (Number.isFinite(width) && width > 0) preferred[key] = Math.round(width);
+  }
+  const fitted = fitColumnWidths(fields, preferred, viewportWidth - (gutter?.width ?? 0), false);
+  return columns.map(c => c === gutter ? c.width : fitted[c.key]);
 }
 
 export function fitColumnWidths(
@@ -203,9 +233,10 @@ export function fitColumnWidths(
   }
   const spare = Math.max(0, target - sizes.reduce((sum, size) => sum + size, 0));
   const flexible = columns.map((column, index) =>
-    ['name', 'variable', 'engineeringValue', 'displayValue','reading','codes'].includes(column.key) ? index : -1
+    ['name', 'variable', 'engineeringValue', 'displayValue','reading','codes'].includes(column.key.split(':').pop()!) ? index : -1
   ).filter(index => index >= 0);
-  if (flexible.length && spare > 0) {
+  if (!flexible.length) flexible.push(...columns.map((_, index) => index));
+  if (spare > 0) {
     const share = Math.floor(spare / flexible.length), remainder = spare % flexible.length;
     flexible.forEach((index, order) => { sizes[index] += share + (order < remainder ? 1 : 0); });
   }

@@ -230,7 +230,7 @@ export function nativeCommunicationSettings(settings:ModelCommunicationSettings 
     const old = settings?.[key];
     const migrated = settings?.storageVersion === 3 && routes.find(r => {
       const label = labels.get(r.interfaceId);
-      return label?.endpointId === key && label.isEndpointDefault;
+      return label?.legacyTarget === key;
     });
     return {...(migrated || old || disabledDefault(key)), revision};
   };
@@ -518,9 +518,6 @@ export class ModelCommunicationSettingsService {
       const settings = expandSplit(next, assertSettings);
       const runtime = this.runtimeForModel(modelId);
       if (!runtime) return fail('TC_UNAVAILABLE', '保存接口与封装需要遥控运行时。');
-      const oldDefaults = new Map((current.split ?? legacyPairs(current).catalog).endpoints.map(e => [e.id, e.defaultEnvelopeId]));
-      const defaultChanges = new Set(next.endpoints.filter(e => oldDefaults.get(e.id) !== e.defaultEnvelopeId)
-        .map(e => next.pairs.find(p => p.endpointId === e.id && p.envelopeId === e.defaultEnvelopeId)?.interfaceId));
       const checks: {args:Record<string, unknown>; binding?:string}[] = [];
       const required: string[] = [];
       for (const configuration of [settings.standard,settings.dynamics,...settings.routes ?? []]) {
@@ -528,8 +525,7 @@ export class ModelCommunicationSettingsService {
         const targetType = configuration.targetType;
         const previous = 'interfaceId' in configuration
           ? current.routes?.find(r => r.interfaceId === configuration.interfaceId) : current[targetType];
-        const id = 'interfaceId' in configuration ? String(configuration.interfaceId) : targetType;
-        if (!defaultChanges.has(id) && JSON.stringify(configuration) === JSON.stringify(previous)) continue;
+        if (JSON.stringify(configuration) === JSON.stringify(previous)) continue;
         const args = { modelId, targetType, configuration, expectedRevision, externalStorage:true };
         const review = await this.invokeRuntime(runtime,'tc.interface.review',args,signal);
         if (review.status !== 'REVIEW_REQUIRED' || typeof review.bindingMessage !== 'string' || !review.bindingMessage)

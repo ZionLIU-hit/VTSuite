@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEditorOperation, explicitPositionLayout, renumberTelemetryIds, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
+import { float32PositionOrder, applyEditorOperation, explicitPositionLayout, renumberTelemetryIds, rewriteProtocolReferences, nextTelemetryId, telemetryInsertionStart } from '../packages/vtsuite-telemetry/src/editor-operations.js';
 import { tableClipboard, displayColumns, cellSelectionClipboard, selectedCellMap, definitionClipboard } from '../packages/vtsuite-telemetry-ui/src/table.js';
 import { definitionReferences, identity, matchesReference } from '../packages/vtsuite-telemetry-ui/src/controller.js';
 const fields = () => [
@@ -154,6 +154,23 @@ test('following precise fields retain physical span during linked reflow', () =>
   assert.equal(shifted.declaredLength, 4);
   assert.deepEqual(shifted.positions, [{ byteOffset: 5, bit: 7 }, { byteOffset: 8, bit: 2 }]);
 });
+test('short Float32 ordering and low padding are independent', () => {
+  for (const length of [2, 3]) {
+    const field = { id: 'F', name: '截短浮点', dataType: 'Float32', endianness: 'BigEndian',
+      streamPosition: 5, streamBit: 7, declaredLength: length, bitWidth: length * 8,
+      rawFloatPaddingMode: 'zero_extend_low_' + (32 - length * 8),
+      positions: Array.from({ length }, (_, i) => ({ byteOffset: 5 + i, bit: -1 })) };
+    assert.equal(float32PositionOrder(field), 'BigEndian');
+    const result = applyEditorOperation([field], {
+      kind: 'replace', index: 0, definition: { ...field, endianness: 'LittleEndian' },
+    }, false).definitions[0]!;
+    assert.equal(result.rawFloatPaddingMode, field.rawFloatPaddingMode);
+    assert.equal(float32PositionOrder(result), 'LittleEndian');
+    assert.deepEqual(result.positions, field.positions.slice().reverse());
+    assert.equal(float32PositionOrder({ ...field, bitWidth: 12 }), undefined);
+  }
+});
+
 test('ordered whole byte Float32 span can be resized as implicit byte layout', () => {
   const float = { id: 'FLOAT', name: '短浮点', dataType: 'Float32', streamPosition: 5, streamBit: 7,
     declaredLength: 2, elementLength: 2, bitWidth: 16, rawFloatPaddingMode: 'zero_extend_high_16',
@@ -247,4 +264,25 @@ test('linked insertion derives its position from the preceding field in the same
   assert.equal(inserted[2].streamPosition, 15);
   assert.equal(inserted[3].streamPosition, 14);
   assert.equal(fields[2].streamPosition, 14);
+});
+
+test('four-byte Float32 edits keep the logical byte order across saves, moves and repeated switches', () => {
+  const field = { id: 'test3', name: 'test3', dataType: 'Float32', streamPosition: 3, declaredLength: 4,
+    positions: [3,4,5,6].map(byteOffset => ({ byteOffset, bit: -1 })) };
+  const edit = (original: typeof field, patch: object) => applyEditorOperation([original], {
+    kind: 'replace', index: 0, definition: { ...original, ...patch },
+  }, false).definitions[0] as typeof field;
+  const little = edit(field, { endianness: 'LittleEndian' });
+  assert.equal(float32PositionOrder(little), 'LittleEndian');
+  assert.deepEqual(little.positions.map(v => v.byteOffset), [6,5,4,3]);
+  assert.equal(float32PositionOrder(field), 'BigEndian');
+  assert.deepEqual(edit(JSON.parse(JSON.stringify(little)), { endianness: 'BigEndian' }).positions, field.positions);
+  assert.deepEqual(edit(field, { endianness: 'LittleEndian', streamPosition: 4 }).positions.map(v => v.byteOffset), [7,6,5,4]);
+  assert.deepEqual(edit(field, { endianness: 'LittleEndian', positions: little.positions }).positions, little.positions);
+  const custom = { ...field, positions: [3,5,4,6].map(byteOffset => ({ byteOffset, bit: -1 })) };
+  assert.equal(float32PositionOrder(custom), undefined);
+  assert.deepEqual(edit(custom, { endianness: 'LittleEndian' }).positions, custom.positions);
+  const prior = { ...field, endianness: 'LittleEndian' };
+  assert.deepEqual(edit(prior, { name: 'renamed' }).positions, prior.positions);
+  assert.deepEqual(edit(prior, { positions: little.positions }).positions, little.positions);
 });

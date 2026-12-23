@@ -1,5 +1,5 @@
 import { plainControlName, splitSettings, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
-import { applySelection, createEndpoint, planCatalogImport, reviewCatalog, saveCatalog, type ImportPreview } from './split-editor.js';
+import { applySelection, createEndpoint, modeForTarget, newId, planCatalogImport, reviewCatalog, saveCatalog, type ImportPreview } from './split-editor.js';
 import { prefixAction, profileLabel, presetLabels, spacedHex } from './control-labels.js';
 import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
 import React, { useEffect, useState } from 'react';
@@ -13,13 +13,7 @@ export interface CommunicationSettingsDialogProps {
   onClose(): void;
   onChanged?(settings: ModelCommunicationSettings): void;
 }
-// The persisted mode is a compatibility detail. Use the target, never a second user choice.
-export function modeForTarget(host: string): CommunicationEndpoint['mode'] {
-  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return 'simulation';
-  const octets = host.split('.');
-  return octets.length === 4 && octets[0] === '127' &&
-    octets.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? 'simulation' : 'real';
-}
+export { modeForTarget };
 const envelopeNames = {
   raw: '直发（无封装）',
   complete: '仅限完整报文（直发）',
@@ -64,14 +58,6 @@ export function controlPreset(draft: Draft, preset: Preset): Draft {
   return preset === 'custom' ? base : { ...base, ...presets[preset] };
 }
 
-// randomUUID is unavailable on non-secure LAN origins.
-function newId() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  return [...bytes].map((b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
-}
 export function newInterface(interfaceId: string, targetType: CommunicationTarget = 'standard'): Draft {
   // Compatibility adapter for legacy calls. No physical address is implied.
   return { targetType, interfaceId, interfaceName: '', enabled: true, host: '', port: 0,
@@ -267,7 +253,7 @@ function EnvelopeFields({ profile, update }: { profile: EnvelopeProfile; update(
       };
       next.name = names[envelopeFor(next)];
     }
-    update(profile.endpointIds ? { ...next, endpointIds: profile.endpointIds } : next);
+    update(next);
   };
   const patch = (fields: Partial<EnvelopeProfile>) => {
     const next = { ...profile, ...fields };
@@ -366,7 +352,7 @@ function ImportRows({ plan, selected, select }: {
 function ReviewTargets({ approvals }: { approvals: string[] }) {
   return <div className="vt-comm-review" role="alert">
     <strong>确认真实设备配置</strong>
-    <p>保存将更新以下接口和封装，当前不会发令。</p>
+    <p>接口和封装分别保存。以下实发组合会受影响，保存时不会发令。</p>
     {approvals.map((item, i) => {
       try {
         const { configuration } = JSON.parse(item);
@@ -414,7 +400,11 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
     if (result.status !== 'OK' || !result.settings) throw Error(resultMessage(result));
     const settings = result.settings as ModelCommunicationSettings;
     const next = splitSettings(settings);
-    setMigrating(settings.storageVersion === 2 || (!settings.split && next.endpoints.length > 0));
+    const merged = (settings.split?.endpoints.length ?? 0) - next.endpoints.length;
+    setMigrating(settings.storageVersion === 2 || (!settings.split && next.endpoints.length > 0) || merged > 0 ||
+      !!settings.split?.endpoints.some(e => e.controlNode || e.defaultEnvelopeId) ||
+      !!settings.split?.envelopes.some(p => p.endpointIds));
+    if (merged > 0) setNotice('已合并 ' + merged + ' 个同址接口，保存后生效');
     setCatalog(next); setBase(next); setRevision(settings.revision);
     if (result.runtimeAvailable !== undefined) setAvailable(result.runtimeAvailable === true);
     onChanged?.(settings);
@@ -434,12 +424,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
     select('envelopes', item.id);
   };
   const changeEnvelope = (profile: EnvelopeProfile) => {
-    const endpoints = catalog.endpoints.map(item => {
-      if (item.defaultEnvelopeId !== profile.id || !profile.endpointIds || profile.endpointIds.includes(item.id)) return item;
-      const { defaultEnvelopeId, ...address } = item;
-      return address;
-    });
-    change({ endpoints, envelopes: catalog.envelopes.map(item => item === current ? profile : item) });
+    change({ ...catalog, envelopes: catalog.envelopes.map(item => item === current ? profile : item) });
   };
   const add = () => {
     if (kind === 'envelopes') return createEnvelope();
@@ -449,16 +434,8 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
   };
   const remove = () => {
     if (!current || disabled) return;
-    if (kind === 'envelopes') {
-      const endpoints = catalog.endpoints.map(item => {
-        if (item.defaultEnvelopeId !== current.id) return item;
-        const { defaultEnvelopeId, ...address } = item;
-        return address;
-      });
-      change({ endpoints, envelopes: catalog.envelopes.filter(item => item.id !== current.id) });
-    } else change({ endpoints: catalog.endpoints.filter(item => item.id !== current.id),
-      envelopes: catalog.envelopes.map(p => p.endpointIds
-        ? { ...p, endpointIds: p.endpointIds.filter(id => id !== current.id) } : p) });
+    if (kind === 'envelopes') change({ ...catalog, envelopes: catalog.envelopes.filter(item => item.id !== current.id) });
+    else change({ ...catalog, endpoints: catalog.endpoints.filter(item => item.id !== current.id) });
     setRemoving(false);
   };
   const loadFile = async (file: File) => {
@@ -552,25 +529,7 @@ function InterfaceEditor({ model, call, onClose, onChanged }: CommunicationSetti
                 {'host' in current ?
                   <EndpointFields endpoint={current}
                     update={next => change({ ...catalog, endpoints: catalog.endpoints.map(item => item === current ? next : item) })}/> :
-                  <>
-                    <EnvelopeFields profile={current} update={changeEnvelope}/>
-                    <fieldset className="vt-envelope-scope">
-                      <legend>适用接口</legend>
-                      <label className="vt-checkbox"><input type="checkbox" checked={!current.endpointIds}
-                        onChange={event => {
-                          const { endpointIds, ...profile } = current;
-                          changeEnvelope(event.target.checked ? profile : { ...profile, endpointIds: [] });
-                        }}/>全部可用接口</label>
-                      {current.endpointIds && catalog.endpoints.map(e =>
-                        <label key={e.id} className="vt-checkbox" title={e.host + ':' + e.port}>
-                          <input type="checkbox" checked={current.endpointIds!.includes(e.id)}
-                            onChange={event => changeEnvelope({ ...current, endpointIds: event.target.checked
-                              ? [...current.endpointIds!, e.id] : current.endpointIds!.filter(id => id !== e.id) })}/>
-                          {e.name}
-                        </label>)}
-                      {current.endpointIds?.length === 0 && <small>未选择接口，此封装暂不可用。</small>}
-                    </fieldset>
-                  </>}
+                  <EnvelopeFields profile={current} update={changeEnvelope}/>}
               </fieldset>}
           </div>
         </>}

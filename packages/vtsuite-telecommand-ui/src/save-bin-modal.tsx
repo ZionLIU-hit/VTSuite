@@ -3,7 +3,7 @@ import { ProtocolInterface, ProtocolRoutes } from './protocol-interface.js';
 import React, { useContext, useState } from 'react';
 import { binRoute } from './route-defaults.js';
 import { acceptsContent, routeOptions, routeLabel } from './pending.js';
-import { resolveBinding } from './route-pairs.js';
+import { pairOf, resolveBinding } from './route-pairs.js';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
 import { useTc } from './components.js';
 
@@ -67,7 +67,10 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
           onChange={event => setCode(event.target.value)}/></label>
         <label>指令名称<input aria-label="成品指令名称" maxLength={160} value={name} onChange={event => setName(event.target.value)}/></label>
         <ProtocolInterface hasControl metadata={{ ...definition?.metadata, default_interface_id: endpoint }}
-          disabled={!!state.busy} onChange={id => { setEndpoint(id); setDraft(undefined); }}/>
+          disabled={!!state.busy} onChange={id => {
+            if (pairOf(resolveBinding(options, id)).envelope !== pairOf(route).envelope) setDraft(undefined);
+            setEndpoint(id);
+          }}/>
       </div>
       {!endpoint && route && <div className="vtc-help">当前分配 · {routeLabel(route, 'command_payload')}</div>}
       {main && <CommandControl draft={draft} change={value => {
@@ -79,7 +82,7 @@ export function SaveBinModal({ controller, library, pickDirectory }: ModalProps)
         defaults={inherited ?? controlDraft(route.controlDefaults)} defaultsLabel={inherited ? '沿用指令原值' : undefined}/>}
       {issue && <div className="vtc-form-error" role="alert">{issue}</div>}
     </> : state.definition?.metadata?.default_interface_id &&
-      <label>默认接口<ProtocolInterface metadata={state.definition.metadata}/></label>}
+      <label>发送接口与封装<ProtocolInterface metadata={state.definition.metadata}/></label>}
     <label>保存目录<div className="vtc-path-input"><input aria-label="BIN 保存目录" list="vtc-bin-save-directories" value={modal.directory ?? ''} onChange={event => controller.modal({ directory: event.target.value })}/><button disabled={!!state.busy} onClick={() => void pickDirectory().then(directory => { if (directory) controller.modal({ directory }); }).catch(error => controller.patch({ error: String(error) }))}>选择目录…</button></div><datalist id="vtc-bin-save-directories">{directories.map(directory => <option key={directory.id} value={directory.absolutePath}>{directory.displayName}</option>)}</datalist></label>
     <label>{modal.method.startsWith('tc.memory.') ? '文件名（多条按序编号）' : '文件名'}<input autoFocus aria-label="BIN 文件名" value={suggested} onChange={event => {
       setCustomFilename(true);

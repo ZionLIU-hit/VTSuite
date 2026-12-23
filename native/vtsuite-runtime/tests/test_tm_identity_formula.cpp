@@ -4,9 +4,12 @@
 #include "protocol/LegacyFrameDecoder.h"
 #include "protocol/ProtocolImportDraft.h"
 #include "protocol/ProtocolJsonCodec.h"
+#include "protocol/XmlProtocolCodec.h"
 #include "testverdict/VerdictEngine.h"
 
 #include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <limits>
 
@@ -160,6 +163,103 @@ private slots:
         QVERIFY(!issue.isEmpty());
         invalid["sourceFunction"] = "FuncCustom";
         QVERIFY(!LegacyConversion::apply(&invalid, &issue));
+    }
+
+    void satelliteFloatFunctionsRoundTripAndDecode_data()
+    {
+        QTest::addColumn<QString>("function");
+        QTest::addColumn<QString>("coefficient");
+        QTest::addColumn<QByteArray>("payload");
+        QTest::addColumn<double>("expectedRaw");
+        QTest::addColumn<double>("scale");
+        // Exact binary64 value just above 1.0: narrowing to binary32 must fail.
+        const auto precise = QByteArray::fromHex("3FF0000000000001");
+        for (const auto* code : {"Func004", "Func0004", ""}) {
+            QTest::newRow(*code ? code : "name-only-Func004")
+                << QString::fromLatin1(code) << QString{} << precise << 0x1.0000000000001p0 << 1.0;
+        }
+        const auto prefix = QByteArray::fromHex("BC29");
+        QTest::newRow("direct-prefix") << QStringLiteral("Func001") << QString{} << prefix
+                                       << -0.01031494140625 << 1.0;
+        QTest::newRow("Func007-degrees") << QStringLiteral("Func007") << QStringLiteral("57.29578")
+                                         << prefix << -0.01031494140625 << 57.29578;
+        QTest::newRow("Func0007-angles") << QStringLiteral("Func0007") << QStringLiteral("57.29578")
+                                         << QByteArray::fromHex("B8D9") << -0.000103473663330078125 << 57.29578;
+        QTest::newRow("Func0007-ratio") << QStringLiteral("Func0007") << QStringLiteral("100/65535")
+                                        << prefix << -0.01031494140625 << (100.0 / 65535.0);
+    }
+
+    void satelliteFloatFunctionsRoundTripAndDecode()
+    {
+        QFETCH(QString, function);
+        QFETCH(QString, coefficient);
+        QFETCH(QByteArray, payload);
+        QFETCH(double, expectedRaw);
+        QFETCH(double, scale);
+        const bool isDouble = payload.size() == 8;
+        QString positions;
+        for (int i = 0; i < payload.size(); ++i)
+            positions += QStringLiteral("<GetData>%1</GetData>").arg(i);
+        const auto func = coefficient.isEmpty()
+            ? QStringLiteral("<TmFunc code=\"%1\" name=\"%2\"/>")
+                .arg(function, function.isEmpty() ? QStringLiteral("Func004") : QStringLiteral("直读"))
+            : QStringLiteral("<TmFunc code=\"%1\" name=\"乘法\"><乘数数组>%2</乘数数组></TmFunc>")
+                .arg(function, coefficient);
+        const auto xml = QStringLiteral(R"xml(<Satellite name="Float" code="FLOAT">
+          <TmPktHeader><HeaderItem name="包标识" bitLen="16" startBitLocation="0" role="包识别符"/></TmPktHeader>
+          <SubSystems><SubSystem name="Control"><TmPkts>
+            <TmPkt name="FloatPacket"><包标识>0x0610</包标识><包长度>0x0007</包长度>
+              <TmParas><Tmpara><Code>ANGLE</Code><Name>角度</Name><Direction>HToL</Direction>
+                <Pos>%1</Pos><InputType name="%2浮点数" code="synthetic"/>
+                <Calibration/><OutputType>%2浮点型</OutputType>%3<Unit/><Range/>
+              </Tmpara></TmParas>
+            </TmPkt>
+          </TmPkts></SubSystem></SubSystems>
+        </Satellite>)xml").arg(positions, isDouble ? QStringLiteral("双精度") : QStringLiteral("单精度"), func).toUtf8();
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile input(directory.filePath("float.xml"));
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        QCOMPARE(input.write(xml), xml.size());
+        input.close();
+
+        QString error;
+        QJsonObject metadata;
+        QVector<TelemetryDefinition> imported, reopened;
+        QVERIFY2(XmlProtocolCodec::loadFromFile(input.fileName(), &imported, &error, &metadata), qPrintable(error));
+        const auto saved = directory.filePath("float.json");
+        QVERIFY2(ProtocolJsonCodec::saveToFile(saved, imported, &error, metadata), qPrintable(error));
+        QVERIFY2(ProtocolJsonCodec::loadFromFile(saved, &reopened, &error), qPrintable(error));
+        for (const auto* definitions : {&imported, &reopened}) {
+            QCOMPARE(definitions->size(), 1);
+            const auto& field = definitions->first();
+            QVERIFY(field.enabled);
+            QCOMPARE(field.dataType, isDouble ? TelemetryDataType::Float64 : TelemetryDataType::Float32);
+            QCOMPARE(field.rawFloatPaddingMode, isDouble ? QString{} : QStringLiteral("zero_extend_low_16"));
+            QCOMPARE(field.sourceFunction, function.isEmpty() ? QStringLiteral("Func0004") : function);
+            QCOMPARE(field.sourceCoefficient, coefficient);
+            QCOMPARE(field.scale.value_or(1.0), scale);
+            QCOMPARE(field.bias, 0.0);
+            QVERIFY(!field.formula.has_value());
+
+            LegacyFrameDecoder decoder;
+            TelemetryStore store;
+            QVERIFY2(decoder.configure(*definitions, &error), qPrintable(error));
+            QVERIFY2(store.initialize(*definitions, &error), qPrintable(error));
+            // Nonzero trailing bytes must not be consumed by a two-byte prefix.
+            const auto packet = QByteArray::fromHex("061000000007") + payload.leftJustified(8, char(0xa5));
+            TelemetryBatch batch;
+            QVERIFY2(decoder.decodePacket(packet, 123, &batch, &error), qPrintable(error));
+            QCOMPARE(batch.updates.size(), 1);
+            QCOMPARE(batch.updates.first().sourceRawBytes, payload);
+            QCOMPARE(batch.updates.first().logicalRawHex,
+                     QString::fromLatin1(payload.leftJustified(4, char(0)).toHex().toUpper()));
+            store.applyBatch(batch);
+            const auto& value = store.runtimeValue(0);
+            QCOMPARE(value.quality, DataQuality::Valid);
+            QVERIFY(value.rawValue == expectedRaw);
+            QCOMPARE(value.engineeringValue, expectedRaw * scale);
+        }
     }
 
     void unresolvedFormulaSurvivesConfirmationAndClearsOnlyOnCorrection()

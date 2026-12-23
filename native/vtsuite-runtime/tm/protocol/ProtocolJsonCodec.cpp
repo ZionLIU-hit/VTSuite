@@ -2282,11 +2282,7 @@ bool ProtocolJsonCodec::loadFromObject(const QJsonObject& protocol,
         }
         normalizeLegacyDefinition(&definition);
         const QString normalizedType = dataTypeToString(definition.dataType);
-        const bool paddedFloat32 = normalizedType == QStringLiteral("Float32")
-            && definition.elementCount == 1
-            && (definition.elementLength <= 0 || definition.elementLength == definition.declaredLength)
-            && Float32Padding::matches(definition.rawFloatPaddingMode,
-                definition.declaredLength, definition.bitWidth, definition.streamBit);
+        const bool paddedFloat32 = Float32Padding::matchesDefinition(definition);
         if (!definition.rawFloatPaddingMode.isEmpty() && !paddedFloat32)
             return fail(error, QStringLiteral(
                 "遥测 %1 的 Float32 零扩展模式与位宽或实际物理覆盖长度不匹配。")

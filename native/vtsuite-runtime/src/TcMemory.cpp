@@ -72,10 +72,12 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     const auto rid = p.value("firmwareResourceId").toString(); const auto file = scope.resolve(rid); const auto hash = fileVersion(file, 512LL * 1024 * 1024); QString error;
     vtc::MemorySymbolService parsed; require(parsed.importFirmware(file, QDir(m.directory).filePath("symbol-cache"), p.value("forceReparse").toBool(), &error), "FIRMWARE_PARSE_FAILED", error);
     require(hash == fileVersion(file, 512LL * 1024 * 1024), "FIRMWARE_CHANGED", "固件在解析期间发生变化。");
-    require(parsed.firmware().sha256 == hash, "FIRMWARE_CHANGED", "解析出的固件身份与当前读取版本不一致。"); m.memory.adoptFirmware(parsed.firmware(), parsed.symbols(), parsed.cacheHits(), parsed.parseCount());
-    m.firmwareResourceId = rid; m.firmwareVersion = hash;
-    const QJsonObject selection{{"resourceId", rid}, {"version", hash}, {"firmware", m.memory.firmware().toJson()}, {"file", fileMetadata(file)}, {"symbolCount", m.memory.symbols().size()}};
+    require(parsed.firmware().sha256 == hash, "FIRMWARE_CHANGED", "解析出的固件身份与当前读取版本不一致。");
+    const QJsonObject selection{{"resourceId", rid}, {"version", hash}, {"firmware", parsed.firmware().toJson()},
+                                {"file", fileMetadata(file)}, {"symbolCount", parsed.symbols().size()}};
     putState(m.id, "firmware", selection);
+    m.memory.adoptFirmware(parsed.firmware(), parsed.symbols(), parsed.cacheHits(), parsed.parseCount());
+    m.firmwareResourceId = rid; m.firmwareVersion = hash;
     auto result = selection; result["status"] = "OK"; result["parseState"] = "PARSED"; result["selected"] = true; return result;
   }
   const bool addresses = method.startsWith("tc.memory.") && p.contains("addresses");
@@ -87,12 +89,19 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
   const vtc::MemorySymbolService* firmware = &m.memory;
   if (!addresses && !manualOnly) {
     const auto saved = getState(m.id, "firmware"); const auto rid = p.value("firmwareResourceId").toString(saved.value("resourceId").toString()); require(!rid.isEmpty(), "FIRMWARE_REQUIRED", "请选择当前型号登记的 ELF/OUT 固件。");
+    const auto current = saved.value("resourceId").toString();
+    const bool selected = current == rid;
+    if (!current.isEmpty() && scope.actor.value("kind") == "ui")
+      require(selected, "FIRMWARE_CHANGED", "当前固件已替换，请重新选择变量。");
     const auto actualVersion = fileVersion(scope.resolve(rid), 512LL * 1024 * 1024);
-    if (rid == saved.value("resourceId").toString()) require(actualVersion == saved.value("version").toString(), "FIRMWARE_CHANGED", "固件已变化，必须明确重新解析后才能使用符号。");
+    if (selected) require(actualVersion == saved.value("version").toString(), "FIRMWARE_CHANGED", "固件已变化，必须明确重新解析后才能使用符号。");
     if (p.contains("firmwareVersion")) require(p.value("firmwareVersion").toString() == actualVersion, "FIRMWARE_CHANGED", "请求中的符号来自旧固件，请重新选择变量。");
     if (m.firmwareResourceId != rid || m.firmwareVersion != actualVersion || !m.memory.hasFirmware()) {
       QString error;
-      require(queriedFirmware.importFirmware(scope.resolve(rid), QDir(m.directory).filePath("symbol-cache"), false, &error), "FIRMWARE_PARSE_FAILED", error);
+      // Explicit agent lookups may inspect a registered file without
+      // switching the model or displacing the selected firmware on disk.
+      const auto cache = selected ? QDir(m.directory).filePath("symbol-cache") : QString();
+      require(queriedFirmware.importFirmware(scope.resolve(rid), cache, false, &error), "FIRMWARE_PARSE_FAILED", error);
       firmware = &queriedFirmware;
     }
     require(fileVersion(scope.resolve(rid), 512LL * 1024 * 1024) == actualVersion && firmware->firmware().sha256 == actualVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");

@@ -42,16 +42,21 @@ test('BIN routing presents independent endpoints and envelopes and does not infe
   assert.equal(resolvePair(routes, { endpoint:'A',envelope:'file' }), routes[2]);
 });
 
-test('only envelopes available for the chosen destination are listed', () => {
+test('both dimensions are selectable in either order even for a sparse legacy catalog', () => {
   const render = (active?: PendingRoute) => renderToStaticMarkup(React.createElement(RouteSelectors, {
     options: [routes[0],routes[1],routes[5]], active, onChange() {},
   }));
-  assert.match(render(), /先选接口/);
-  assert.doesNotMatch(render(), /B 令裸码|闭环文件注入/);
-  assert.match(render(routes[0]), /主控封装.*B 令裸码/);
-  assert.doesNotMatch(render(routes[0]), /闭环文件注入/);
-  assert.match(render(routes[5]), /闭环文件注入/);
-  assert.doesNotMatch(render(routes[5]), /B 令裸码/);
+  assert.doesNotMatch(render(), /先选接口|<select disabled/);
+  for (const html of [render(),render(routes[0]),render(routes[5])]) {
+    assert.match(html, /终端A.*终端B/);
+    assert.match(html, /主控封装.*B 令裸码.*闭环文件注入/);
+  }
+  const single = renderToStaticMarkup(React.createElement(RouteSelectors, {
+    options: [routes[0]], draft:{endpoint:'A',envelope:''}, onChange() {},
+  }));
+  assert.match(single, /value="A"[^>]*selected="">终端A/);
+  assert.match(single, /请选择封装/);
+  assert.doesNotMatch(single, /value="own"[^>]*selected/);
 });
 
 test('bulk assignment preserves every other axis and never falls back to a default on missing pairs', () => {
@@ -95,4 +100,13 @@ test('old address aliases present one destination without changing the saved com
   assert.equal(resolvePair(available,{endpoint:'A',envelope:'outer'})?.interfaceId,'eb90');
   assert.equal(resolvePair(pickerBindings([a,b,c],b),{endpoint:'A',envelope:'wire'})?.interfaceId,'alias');
   assert.equal(c.endpointId,'B');
+  const primary = {...a, interfaceId:'primary'};
+  const alias = {...b, endpointId:'A'};
+  for (const items of [[primary,alias,c],[alias,primary,c]]) {
+    assert.equal(resolvePair(pickerBindings(items),{endpoint:'A',envelope:'wire'})?.interfaceId,'primary');
+    assert.equal(resolvePair(pickerBindings(items,alias),{endpoint:'A',envelope:'wire'})?.interfaceId,'alias');
+    assert.equal(batchAssignment(items,{endpoint:'A',envelope:'wire'})?.defaultInterfaceId,'primary');
+    assert.equal(batchAssignment(items,{endpoint:'A',envelope:''})?.routeMap?.find(x=>x.from==='alias')?.to,'alias');
+    assert.equal(batchAssignment(items,{endpoint:'',envelope:'outer'})?.routeMap?.find(x=>x.from==='alias')?.to,'eb90');
+  }
 });

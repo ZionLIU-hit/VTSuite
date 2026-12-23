@@ -53,3 +53,37 @@ export function sourceFormula(field: Definition): string {
   const name = String(field.sourceFunction ?? '').trim();
   return name && field.availability === 'conversion_unresolved' ? name + '（无法解析）' : name;
 }
+
+// Display only. The native decoder applies the imported scale once.
+export function displayFormula(field: Definition): string {
+  const source = sourceFormula(field);
+  const conversion = field.conversion ?? {};
+  const formula = conversion.formula ?? field.formula;
+  const scale = conversion.scale ?? field.scale ?? 1;
+  const bias = conversion.bias ?? field.bias ?? 0;
+  if (/^func0{0,3}7$/i.test(source)) {
+    const factor = String(field.sourceCoefficient ?? '').trim() || String(scale);
+    const operand = Number.isFinite(Number(factor)) ? factor : `(${factor})`;
+    return `raw × ${operand}`;
+  }
+  if (/^func0{0,3}4$/i.test(source)) return source + ' · 双精度直读';
+  if (/^func0{0,3}3$/i.test(source)) return source + ' · 单精度直读';
+  if (source) return source;
+  if (formula?.expression) return String(formula.expression);
+  if (formula?.type === 'Linear') return `raw × ${formula.parameters?.k ?? 1} + ${formula.parameters?.b ?? 0}`;
+  if (formula && formula.type !== 'Direct') return formula.type + ': ' + JSON.stringify(formula.parameters ?? {});
+  if (conversion.scale === null) return '未配置工程换算';
+  if (bias === 0) return scale === 1 ? 'raw' : `raw × ${scale}`;
+  return `raw × ${scale} ${bias < 0 ? '-' : '+'} ${Math.abs(bias)}`;
+}
+
+export function paddingLabel(mode?: string): string {
+  switch (mode) {
+    case 'zero_extend_low_16': return '低位补零（16 位）';
+    case 'zero_extend_low_8': return '低位补零（8 位）';
+    case 'zero_extend_high_16': return '高位补零（16 位）';
+    case 'zero_extend_high_8': return '高位补零（8 位）';
+    case 'zero_extend_high_bits': return '高位补零（位域）';
+    default: return mode ?? '';
+  }
+}

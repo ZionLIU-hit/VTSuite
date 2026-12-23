@@ -95,7 +95,7 @@ export function routeOptions(routes: PendingRoute[]) {
 }
 export function routeLabel(route: PendingRoute, semantics: unknown) {
   if (route.endpointName && route.envelopeName) return (route.enabled ? '' : '停用 · ') +
-    route.endpointName + ' · ' + envelopeLabel(route, String(semantics));
+    (route.pickerEndpointName || route.endpointName) + ' · ' + envelopeLabel(route, String(semantics));
   const name = route.interfaceName || route.host + ':' + route.port;
   if (semantics !== 'full_datagram' && route.wrapStandard &&
       (route.standardEnvelope === 'sunwise_control' || route.standardEnvelope === 'zlq_eb90')) {
@@ -114,16 +114,10 @@ export function routeKey(route: PendingRoute) {
     ...(route.controlPrefixHex || route.controlSuffixHex ? [route.controlPrefixHex, route.controlSuffixHex] : [])]);
 }
 
-// The imported node recommends the initial route. An explicit operator choice
-// always wins. No transport is implied by the legacy source target.
-export function catalogRoute(options: PendingRoute[], choice?: string, node?: string) {
+// A node is a UI hint only. Even a single possible pair requires a choice
+// or a saved assignment, regardless of defaults in older interface catalogs.
+export function catalogRoute(options: PendingRoute[], choice?: string) {
   if (choice) return options.find(r => r.interfaceId && !r.deleted && routeKey(r) === choice);
-  if (node) {
-    const matching = options.filter(r => r.enabled && r.controlNode === node && r.standardEnvelope === 'sunwise_control' &&
-      acceptsContent(r, 'command_payload', node));
-    const defaults = matching.filter(r => r.isEndpointDefault);
-    return defaults.length === 1 ? defaults[0] : matching.length === 1 ? matching[0] : undefined;
-  }
 }
 export function requiresRoute(row: PendingItem) {
   return !!row.needsInterface || !!(row.controlNode || row.controlSignature || row.defaultInterfaceId) && !row.interfaceRevision;
@@ -209,8 +203,8 @@ export function pendingStep(row: PendingItem) {
 export async function validatePending(row: PendingItem, model: string,
     api: (method: string, args: Record<string, unknown>, id: string) => Promise<TcResult>) {
   if (row.model !== model) throw Error('型号已切换，请返回原型号。');
-  if (requiresRoute(row)) throw Error('请选择发送接口。');
-  if (row.interfaceRevision && !row.interfaceId) throw Error('请选择发送接口。');
+  if (requiresRoute(row)) throw Error('请选择发送接口和封装。');
+  if (row.interfaceRevision && !row.interfaceId) throw Error('请选择发送接口和封装。');
   if (row.interfaceId) {
     const route = (await api('tc.interface.describe', { interfaceId: row.interfaceId }, model)).configuration;
     if (!route?.enabled || !acceptsContent(route, row.semantics, row.controlNode, !!row.controlSignature) ||

@@ -178,16 +178,25 @@ export class ParameterTableStore {
       await workbook.xlsx.readFile(source);
       signal.throwIfAborted();
       if (!workbook.worksheets.length) throw new Error('工作簿不含工作表');
+      // An explicit refresh is bound to the previously selected sheet. A
+      // different workbook may need a new sheet choice, even if only one
+      // sheet remains. Never silently switch sheets when a name disappears.
+      const current = prior ?? (args.replaceCurrent === true ? await this.reader.load(modelId, file) : undefined);
+      signal.throwIfAborted();
       this.candidate = { modelId, file, source, token: randomUUID(), filename: path.basename(source), workbook,
         sheet: '', rows: [], expires: Date.now() + 600_000 };
-      const previous = prior && workbook.worksheets.find(row => row.name === prior.sheet);
+      const previous = current && workbook.worksheets.find(row => row.name === current.sheet);
       const preview = review(this.candidate, previous || workbook.worksheets[0]);
       if (prior && !previous) {
         this.candidate.rows = [];
         preview.sheet = '';
         preview.issue = '原工作表已更名或删除，请重新选择工作表。';
       }
-      return { status: 'OK', review: preview };
+      const unambiguous = prior ? !!previous : workbook.worksheets.length === 1 && (!current || !!previous);
+      if (args.replaceCurrent !== true || !unambiguous || preview.issue || !preview.count)
+        return { status: 'OK', review: preview };
+      // Use the same guarded atomic commit as a manually confirmed preview.
+      args = { action: 'commit', token: preview.token, sheet: preview.sheet, revision: args.revision };
     }
     const candidate = this.candidate;
     if (!candidate || candidate.token !== args.token || candidate.modelId !== modelId || candidate.file !== file)

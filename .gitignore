@@ -28,3 +28,21 @@ VTSuite-interfaces.json
 *.sqlite
 *.sqlite-*
 *.sqlite.parts/
+
+# Local firmware, imported workbooks and model configuration
+*.out
+*.elf
+*.axf
+!native/vtsuite-runtime/tests/fixtures/firmware_fixture.elf
+*.xls
+*.xlsm
+.vtc-b-workbook.json
+.B-XLSX-*.json
+.vtc-b-history/
+.vtc-rollback-*/
+bin-resource-routes.json
+communications.json
+parameter-table.json
+symbol-cache/
+VTSuite-Full-*.zip*
+VTSuite-Desktop-*.zip*

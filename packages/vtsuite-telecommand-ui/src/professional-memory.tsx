@@ -77,13 +77,14 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     drafts.get(controller)?.set(activeDraftKey, next);
     return next;
   });
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     const firmwareVersion = state.firmwareInfo?.version;
     const firmwareParseRevision = state.firmwareParseRevision ?? 0;
     if (draft.firmwareResourceId === state.firmwareId && draft.firmwareVersion === firmwareVersion
       && draft.firmwareParseRevision === firmwareParseRevision) return;
     update({ firmwareResourceId: state.firmwareId, firmwareVersion, firmwareParseRevision,
       symbols: [], total: 0, nextOffset: undefined, searchedQuery: undefined, selected: [],
+      selectedCellKey: undefined, selectedCellText: undefined,
       ...(usesSymbols ? { operations: draft.operations.filter(row => row.manual), selectedOperations: [], result: undefined,
         previewStale: false, notice: '固件已更换，请重新添加变量。' } : {}) });
   }, [state.firmwareId, state.firmwareInfo?.version, state.firmwareParseRevision]);
@@ -96,21 +97,26 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     searchAbort.current?.abort();
     const abort = new AbortController();
     searchAbort.current = abort;
+    const current = () => {
+      const live = controller.getSnapshot();
+      return !abort.signal.aborted && live.modelId === state.modelId && live.firmwareId === state.firmwareId
+        && live.firmwareInfo?.version === version && live.firmwareParseRevision === state.firmwareParseRevision;
+    };
     setSearching(true);
     setSearchError('');
     try {
       const result = await controller.api('tc.symbol.search', { firmwareResourceId: state.firmwareId,
         firmwareVersion: version, query, offset, limit: 100 }, state.modelId, abort.signal);
-      if (abort.signal.aborted) return;
+      if (!current()) return;
       if (result.firmwareVersion !== version || result.firmwareResourceId !== state.firmwareId)
         throw new Error('固件版本已变化，请重新解析。');
       update({ searchedQuery: draft.query, ...(offset ? {} : { selected: [] }),
         symbols: offset ? [...draft.symbols, ...(result.symbols ?? [])] : result.symbols ?? [],
         total: result.total ?? 0, nextOffset: result.nextOffset ?? undefined });
     } catch (error) {
-      if (!abort.signal.aborted) setSearchError(error instanceof Error ? error.message : String(error));
+      if (current()) setSearchError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (!abort.signal.aborted) setSearching(false);
+      if (current()) setSearching(false);
     }
   };
   const [searchRevision, setSearchRevision] = useState(0);

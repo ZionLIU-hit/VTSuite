@@ -21,21 +21,16 @@ export function RouteSelectors(props: Props) {
   const options = pickerBindings(availableBindings(props.options),active);
   const revision = options[0]?.revision ?? '';
   const pair = props.draft ?? pairOf(options.find(r => r.interfaceId === active?.interfaceId));
-  const envelopes = pair.endpoint ? options.filter(r => pairOf(r).endpoint === pair.endpoint) : [];
   const transient = mode === 'cells' && !!props.onReset;
   const tooltip = mode === 'cells' ? ' · 临时选择，永久设置请用「编辑指令」' : '';
   const choose = (dimension: Dimension, value: string) => {
     if (value === '__reset__') { props.onReset?.(); return; }
     const next = { ...pair, [dimension]: value };
     const route = resolvePair(options, next);
-    if (!route && dimension === 'endpoint' && !pair.envelope) {
-      const compatible = options.filter(r => pairOf(r).endpoint === value);
-      if (compatible.length === 1) { props.onChange(compatible[0]); return; }
-    }
     if (route) { props.onChange(route); return; }
     // No compatible pair: make the missing choice explicit. Do not silently
     // change the user's endpoint (especially simulation vs real) or framing.
-    if (props.onDraft) { props.onDraft({ ...pairOf(), [dimension]: value }); return; }
+    if (props.onDraft) { props.onDraft(next); return; }
     setPending({ dimension, value, revision });
   };
   const title = (dimension: Dimension, r: PendingRoute) => dimension === 'endpoint'
@@ -45,17 +40,16 @@ export function RouteSelectors(props: Props) {
     ? endpointLabel(r) + (recommendedNode && r.controlNode === recommendedNode ? ' · 推荐' : '')
     : envelopeLabel(r, semantics);
   const selector = (dimension: Dimension) => {
-    const choices = dimension === 'envelope' ? envelopes : options;
-    const selected = choices.find(r => pairOf(r)[dimension] === pair[dimension]);
+    const selected = options.find(r => pairOf(r)[dimension] === pair[dimension]);
     const heading = fields[dimension];
-    const select = <select disabled={disabled || (!choices.length && !props.onReset)}
+    const select = <select disabled={disabled || (!options.length && !props.onReset)}
       aria-label={heading + (label ? ' ' + label : '')} value={selected ? pair[dimension] : ''}
       title={selected ? title(dimension, selected) + tooltip : props.placeholder ?? heading}
       onChange={e => choose(dimension, e.target.value)}>
-      {!selected && <option value="" disabled>{dimension === 'envelope' && !pair.endpoint ? '先选接口' : props.draft ? '请选择' + heading :
-        props.placeholder ?? (choices.length ? mode === 'fields' ? '选择' + heading : dimension === 'endpoint' ? '选接口' : '选封装' : '无可用' + heading)}</option>}
+      {!selected && <option value="" disabled>{props.draft ? '请选择' + heading :
+        props.placeholder ?? (options.length ? mode === 'fields' ? '选择' + heading : dimension === 'endpoint' ? '选接口' : '选封装' : '无可用' + heading)}</option>}
       {props.onReset && <option value="__reset__">{props.resetLabel ?? '恢复默认分配'}</option>}
-      {routeChoices(choices, dimension).map(([key, r]) =>
+      {routeChoices(options, dimension).map(([key, r]) =>
         <option key={key} value={key} title={title(dimension, r)}>{text(dimension, r)}</option>)}
     </select>;
     return mode === 'fields' ? <label>{heading}{select}</label> : select;

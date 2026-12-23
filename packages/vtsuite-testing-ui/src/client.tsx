@@ -26,8 +26,9 @@ import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { useBinDiagnostics } from './bin-diagnostics.js';
 import { Authoring } from './authoring.js';
+import { SpecGroups } from './spec-groups.js';
 import { useSpecMenu } from './spec-menu.js';
-import { Dialog, Empty, Mark, Status } from './components.js';
+import { Dialog, Empty } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
 import { bindTestingAgent } from './agent-context.js';
@@ -249,12 +250,11 @@ function mount(ctx: Context) {
     const [query, setQuery] = useState('');
     const [creatingFolder, setCreatingFolder] = useState(false);
     const [newFolderName, setNewFolderName] = useState('');
-    const [focusFolders, setFocusFolders] = useState<string[]>([]);
     const [queueFolderTarget, setQueueFolderTarget] = useState<string>();
     const [batchSendCommands, setBatchSendCommands] = useState(true);
     const [batchEndMode, setBatchEndMode] = useState<'IMMEDIATE' | 'FIXED_DURATION' | 'MANUAL'>('IMMEDIATE');
     const [batchEndSeconds, setBatchEndSeconds] = useState(60);
-    useEffect(() => { setQuery(''); setFocusFolders([]); setCreatingFolder(false); }, [state.modelId]);
+    useEffect(() => { setQuery(''); setCreatingFolder(false); }, [state.modelId]);
     const highlight = useSearchHighlight(query);
     const matches = createSearchMatcher(query);
     const drafts = state.listed.map(item => ({
@@ -265,18 +265,6 @@ function mount(ctx: Context) {
       .filter(item => !state.listed.some(draft => draft.specification_id === item.specification_id)).map(item => [item.specification_id, item])).values())
       .filter(item => matches([item.name || '未命名细则', item.specification_id, '第' + item.publication_revision + '版', 'APPROVED', statusLabels.APPROVED]));
     const allFolders = Array.from(new Set([...state.folders, ...drafts.map(d => d.item.folder || '').filter(Boolean)])).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-    const activeFocus = focusFolders.filter(f => allFolders.includes(f));
-    const visibleFolders = activeFocus.length ? allFolders.filter(f => activeFocus.includes(f)) : allFolders;
-    const rootDrafts = activeFocus.length ? [] : drafts.filter(d => !(d.item.folder || ''));
-    const renderDraftRow = ({ item, revision, status }: (typeof drafts)[number]) => {
-      const current = state.draft?.specification_id === item.specification_id;
-      return <button key={item.specification_id} className="vt-test-explorer-item" aria-current={current ? 'true' : undefined}
-        onContextMenu={event => menu.open(event, item)}
-        disabled={state.busy} onClick={() => { c.open(item.specification_id, status === 'DRAFT' ? 'author' : 'review'); select(); }}>
-        <Mark/><span><strong>{highlight(item.name || '未命名细则')}</strong>
-          <small>{revision && highlight((status === 'APPROVED' ? '第 ' : '上次发布第 ') + revision + ' 版 ')}<Status value={status} highlight={highlight}/></small></span>
-      </button>;
-    };
     return <nav className="vt-test-explorer" aria-label="测试细则资源" onContextMenu={event => menu.open(event)}>
       <div className="vt-test-explorer-head">
         <strong>测试细则</strong>
@@ -305,42 +293,9 @@ function mount(ctx: Context) {
       </div>}
       <input className="vt-test-spec-search" type="search" aria-label="搜索测试细则" placeholder="搜索名称、分类、版本或状态" title="多个关键词用空格分隔"
         value={query} onChange={e => setQuery(e.target.value)}/>
-      {allFolders.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '2px 6px 6px', fontSize: 11 }} aria-label="工作集分类筛选">
-        <button type="button" aria-pressed={!activeFocus.length} onClick={() => setFocusFolders([])}
-          style={{ opacity: !activeFocus.length ? 1 : 0.65 }}>全部</button>
-        {allFolders.map(folder => {
-          const on = activeFocus.includes(folder);
-          return <button key={folder} type="button" aria-pressed={on} title={on ? '点击取消聚焦该分类' : '点击仅查看该分类（工作集）'}
-            style={{ opacity: on ? 1 : 0.7 }}
-            onClick={() => setFocusFolders(prev => prev.includes(folder) ? prev.filter(f => f !== folder) : [...prev, folder])}>
-            {folder}
-          </button>;
-        })}
-      </div>}
-      {visibleFolders.map(folder => {
-        const items = drafts.filter(d => (d.item.folder || '') === folder);
-        return <details key={folder} open style={{ marginBottom: 4 }}>
-          <summary style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '3px 6px', cursor: 'pointer', fontSize: 12 }}>
-            <span>📁 {highlight(folder)} <small style={{ opacity: 0.7 }}>({items.length})</small></span>
-            <span style={{ display: 'inline-flex', gap: 2 }} onClick={e => e.stopPropagation()}>
-              <button type="button" className="vt-test-icon" title={`在「${folder}」中新建细则`} disabled={state.busy} onClick={() => create(folder)}>＋</button>
-              {items.length > 0 && <button type="button" className="vt-test-icon" title={`将「${folder}」下已发布细则整组加入队列`} disabled={state.busy}
-                onClick={() => setQueueFolderTarget(folder)}>▶</button>}
-              {items.length === 0 && <button type="button" className="vt-test-icon" title={`删除空分类「${folder}」`} disabled={state.busy}
-                onClick={() => void c.removeFolder(folder)}>×</button>}
-            </span>
-          </summary>
-          <div style={{ paddingLeft: 10 }}>
-            {items.length ? items.map(renderDraftRow) : <small className="vt-test-explorer-empty">暂无细则</small>}
-          </div>
-        </details>;
-      })}
-      {rootDrafts.map(renderDraftRow)}
-      {!activeFocus.length && released.map(item => <button key={item.specification_id} className="vt-test-explorer-item" aria-current={!state.draft && state.publication?.specification_id === item.specification_id ? 'true' : undefined}
-        onContextMenu={event => menu.open(event, 'released', item)}
-        disabled={state.busy} onClick={() => { c.openReleased(item.specification_id); select(); }}>
-        <Mark/><span><strong>{highlight(String(item.name || '未命名细则'))}</strong><small>{highlight('第 ' + item.publication_revision + ' 版 ')}<Status value="APPROVED" highlight={highlight}/></small></span>
-      </button>)}
+      <SpecGroups key={JSON.stringify([state.modelId, query])} state={state} controller={c}
+        drafts={drafts} folders={allFolders} released={released}
+        openMenu={menu.open} highlight={highlight} create={create} queue={setQueueFolderTarget} activate={select}/>
       {!drafts.length && !released.length && !allFolders.length && <small className="vt-test-explorer-empty">{query.trim() ? '没有匹配的细则' : state.modelId ? '暂无已保存的细则' : '请先选择型号'}</small>}
       {queueFolderTarget !== undefined && <Dialog title={`整组加入队列 · ${queueFolderTarget}`} close={() => setQueueFolderTarget(undefined)} actions={<>
         <button disabled={state.busy} onClick={() => setQueueFolderTarget(undefined)}>取消</button><span className="vt-test-spacer"/>
@@ -423,6 +378,7 @@ function mount(ctx: Context) {
     useEffect(() => {
       if (!modelId) return;
       return watchCommandChanges(modelId, kind => {
+        if (kind === 'firmware') return;
         // Closing a local protocol clears the UI before its saved selection is cleared.
         // Re-read once that write finishes. Local BIN edits already have a revision.
         if (!owner || kind === 'routes' || (kind === 'protocol' && !activeId)) setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
@@ -520,7 +476,10 @@ function mount(ctx: Context) {
     const showImport = () => c.beforeImport(() => {
       if (state.dirty) setImportGuard(true); else setModal({ kind: 'import' });
     });
-    const setPhase = (phase: Phase) => React.startTransition(() => c.patch({ phase }));
+    const setPhase = (phase: Phase) => React.startTransition(() => {
+      if (phase === 'author') void c.returnToAuthor();
+      else c.patch({ phase });
+    });
     const showLaunch = (mode: LaunchMode) => {
       if (state.publication) setModal({ kind: 'launch', mode, publication: state.publication });
     };
@@ -531,6 +490,7 @@ function mount(ctx: Context) {
       }
     };
     const startExecution = async (args: Json) => c.ui(modelId, 'startExecution', args) as Promise<{ run: Run }>;
+    const eventLog = modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>;
     return <div className="vt-test-shell" data-testid="testing-workbench">
       <main className="vt-test-main vt-message-anchor">
         <WorkbenchHeader kind="testing" model={model?.name}><button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新细则</button>
@@ -551,7 +511,7 @@ function mount(ctx: Context) {
             <button className="vt-test-primary" disabled={state.busy} onClick={() => c.newDraft()}>新建细则</button>
             <button disabled={state.busy} onClick={showImport}>导入细则…</button>
           </>}>从左侧列表选择草稿进行编制，或选择已发布的细则查看和执行。</Empty>
-          : editing ? <Authoring key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+          : editing ? <Authoring eventLog={eventLog} key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
@@ -565,7 +525,7 @@ function mount(ctx: Context) {
             noteError={state.error} onSaveNote={(row, note) => c.saveVersionNote(row, note)} onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onExportDelivery={exportDelivery}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
-        {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
+        {!editing && eventLog}
       </main>
       {agentOpen && <NativeAgentPane attachContext={attachContext} controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
         Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-agent', {})}

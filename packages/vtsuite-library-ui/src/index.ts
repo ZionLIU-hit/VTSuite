@@ -1,3 +1,4 @@
+import { unregisterUnavailable } from './unregister-unavailable.js';
 import { WindowBridgeHost } from './window-bridge-host.js';
 import { categoryPaths, isProtocolDirectory, isRecordingSidecar, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
@@ -228,6 +229,8 @@ export class LibraryUiHost extends TypertRemoteService {
         }));
         return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision, ...this.windowManager.getSharedState() };
       }
+      if (operation === 'source_unregister_unavailable')
+        return await unregisterUnavailable(catalog, args, signal, () => this.windowManager.getSharedState().activeModelId);
       if (operation === 'project_organize') return await project.organize(args.modelId, signal);
       if (operation === 'project_initialize') return await project.initialize(args, signal);
       if (operation === 'project_git_diagnose') {

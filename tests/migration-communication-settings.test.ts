@@ -74,7 +74,7 @@ test('one VX rule can serve previously mixed BIN metadata', async t => {
   const file=await readFile(new URL('../examples/telecommand/closed-loop-interfaces-v3.json',import.meta.url),'utf8');
   const input=importSplitFile(file,current.split!).catalog;
   const settings=(await f.service.changeSplit(m.id,input,current.revision,true,[],signal())).settings!;
-  const route=settings.routes!.find(r=>r.controlNode==='VXWORK' && !r.controlPrefixHex)!;
+  const route=settings.routes!.find(r=>r.interfaceName.startsWith('前置站 VX · ') && !r.controlPrefixHex)!;
   const rules=['standard','dynamics'].flatMap(targetType=>[{node:'VXWORK'},{node:'',hasControl:true}].map(group=>
     ({targetType,payloadSemantics:'command_payload',interfaceId:route.interfaceId,...group})));
   await f.service.saveRouteDefaults(m.id,'',settings.revision,rules,signal());
@@ -635,13 +635,13 @@ test('split settings share addresses and profiles, preserve old binding IDs, and
   const persisted = JSON.parse(await readFile(path.join(model.root,'.vtsuite','communications.json'),'utf8'));
   assert.equal(persisted.schemaVersion,3);
   assert.equal(persisted.routes,undefined);
-  assert.equal(persisted.endpoints.filter((e:any)=>e.controlNode==='VXWORKBB').length,1);
+  assert.ok(persisted.endpoints.every((e:any)=> !('controlNode' in e) && !('defaultEnvelopeId' in e)));
   assert.ok(persisted.endpoints.every((e:any)=> !('controlPrefixHex' in e)));
   assert.ok(persisted.envelopes.every((p:any)=> !('host' in p)));
   const after = (await f.service.snapshot(model.id,signal()))!;
   for (const old of prior.routes!) {
     const current = after.routes!.find(r=>r.interfaceId===old.interfaceId)!;
-    assert.equal(current.controlNode,old.controlNode);
+    assert.equal(current.controlNode,undefined);
     assert.equal(current.host,old.host);
     assert.equal(current.controlPrefixHex,old.controlPrefixHex);
     assert.deepEqual(current.controlDefaults,old.controlDefaults);
@@ -649,8 +649,8 @@ test('split settings share addresses and profiles, preserve old binding IDs, and
   }
   const labels = pairLabels(after.split!,after.pairs!);
   const routes = after.routes!.map(r => ({...r, ...labels.get(r.interfaceId), revision:after.revision}));
-  const first = routes.find(r=>r.controlNode==='VXWORKBB' && r.controlPrefixHex==='001101')!;
-  const other = routes.find(r=>r.controlNode==='VXWORK' && r.controlPrefixHex==='001104')!;
+  const first = routes.find(r=>r.endpointName==='系统管理单元' && r.controlPrefixHex==='001101')!;
+  const other = routes.find(r=>r.endpointName==='前置站 VX' && r.controlPrefixHex==='001104')!;
   const move = batchAssignment(routes,{ endpoint:pairOf(other).endpoint, envelope:'' })!;
   const newId = move.routeMap!.find(pair=>pair.from===first.interfaceId)!.to;
   assert.equal(labels.get(newId)!.envelopeId,first.envelopeId);
@@ -684,7 +684,7 @@ test('split save checks real approvals per changed binding, keeps disabled endpo
   assert.equal(next.endpoints.length,4);
   assert.equal(next.envelopes.length,4);
   assert.ok(next.endpoints.every(e => !('targetType' in e)));
-  const e=next.endpoints.find(e=>e.controlNode)!;
+  const e=next.endpoints[0];
   const port=e.port;
   e.port=12345;
   await assert.rejects(request(true,review.approvals),/真实接口配置已变化/);
@@ -696,11 +696,11 @@ test('split save checks real approvals per changed binding, keeps disabled endpo
   assert.equal((await f.service.snapshot(model.id,signal()))!.revision,current.revision);
   const final=await request(true,review.approvals);
   assert.equal(final.status,'OK');
-  assert.ok(final.settings!.routes!.filter(r=>r.controlNode).every(r=>!r.enabled));
+  assert.ok(final.settings!.routes!.every(r=>!r.enabled && !r.controlNode));
   assert.deepEqual(importSplitFile(JSON.stringify(json),final.settings!.split!).catalog,final.settings!.split);
 });
 
-test('legacy VX and ZLQ keep both configured names and IDs even at the same address', async () => {
+test('legacy VX and ZLQ share one address while preserving both command IDs', async () => {
   const { parseSaved } = await import('../packages/vtsuite-library/src/catalog/communication-settings.js');
   const { splitSettings } = await import('../packages/vtsuite-library/src/catalog/split-settings.js');
   const { splitFile } = await import('../packages/vtsuite-library/src/catalog/split-runtime.js');
@@ -713,31 +713,93 @@ test('legacy VX and ZLQ keep both configured names and IDs even at the same addr
     const old = load(order);
     const original = structuredClone(old);
     const catalog = splitSettings(old);
-    assert.deepEqual(catalog.endpoints.map(e => e.name), order.map(row => row.interfaceName));
+    assert.deepEqual(catalog.endpoints.map(e => e.name), [zlq.interfaceName]);
     const saved = parseSaved(Buffer.from(JSON.stringify(splitFile(catalog, old))));
     for (const settings of [old, saved]) {
       const { routes, labels } = boundRoutes(settings);
       const options = routes.map(r => ({ ...r, ...labels.get(r.interfaceId), revision: settings.revision }));
-      assert.equal(routeChoices(options, 'endpoint').length, 2);
+      assert.equal(routeChoices(options, 'endpoint').length, 1);
       assert.equal(routeChoices(options, 'envelope').length, 2);
       for (const input of order) {
-        const endpoint = input.interfaceId;
-        assert.equal(labels.get(input.interfaceId)?.endpointName, input.interfaceName);
+        const endpoint = catalog.endpoints[0].id;
+        assert.equal(labels.get(input.interfaceId)?.endpointName, zlq.interfaceName);
         const envelope = labels.get(input.interfaceId)!.envelopeId;
         const actual = resolvePair(options, { endpoint, envelope })!;
         assert.equal(actual.interfaceId, input.interfaceId);
         assert.equal(actual.standardEnvelope, input.standardEnvelope);
-        assert.equal(actual.controlNode, input === main ? 'VXWORK' : undefined);
-        assert.equal(actual.isEndpointDefault, true);
+        assert.equal(actual.controlNode, settings === old && input === main ? 'VXWORK' : undefined);
+        assert.ok(!('isEndpointDefault' in actual));
         assert.equal(envelopeLabel(actual), input === main ? '主控封装（不补前后缀）' : '闭环注入（旧 ZLQ，补 00 11 04）');
       }
     }
     assert.deepEqual(old, original);
   }
-  for (const different of [{port: 50007}, {host:'127.0.0.2'}, {mode:'real'}, {enabled:false},
-    {controlNode:'VXWORKBB'}, {interfaceName:'备用前置站'}]) {
+  for (const different of [{port: 50007}, {host:'127.0.0.2'}, {mode:'real'}, {enabled:false}]) {
     assert.equal(splitSettings(load([zlq, { ...main, ...different }])).endpoints.length, 2);
   }
   const other = { ...main, interfaceName: '前置站 VX 3', interfaceId: randomUUID() };
-  assert.equal(splitSettings(load([zlq, main, other])).endpoints.length, 3);
+  assert.equal(splitSettings(load([zlq, main, other])).endpoints.length, 1);
+});
+
+test('v3 combines old transport copies without dropping duplicate IDs or reintroducing defaults on re-save', async () => {
+  const { parseSaved } = await import('../packages/vtsuite-library/src/catalog/communication-settings.js');
+  const { splitSettings, importSplitFile } = await import('../packages/vtsuite-library/src/catalog/split-settings.js');
+  const { splitFile } = await import('../packages/vtsuite-library/src/catalog/split-runtime.js');
+  const { pickerBindings } = await import('../packages/vtsuite-telecommand-ui/src/route-pairs.js');
+  const raw = {id:randomUUID(), name:'直接', wrapStandard:false};
+  const main = {id:randomUUID(), name:'主控', wrapStandard:true, standardEnvelope:'sunwise_control'};
+  const a = {id:randomUUID(), name:'工位', host:'192.0.2.1', port:50001, mode:'real', enabled:true, defaultEnvelopeId:raw.id};
+  const b = {...a,id:randomUUID(), name:'工位 2', controlNode:'VXWORK', defaultEnvelopeId:main.id};
+  const c = {...a,id:randomUUID(), name:'工位 B', port:50002};
+  const original = {schemaVersion:3, revision:'r1', endpoints:[a,b,c],
+    envelopes:[raw,{...main,endpointIds:[b.id]}],
+    pairs:[a,b,c].map(e=>({endpointId:e.id,envelopeId:raw.id,interfaceId:randomUUID()}))
+      .concat({endpointId:b.id,envelopeId:main.id,interfaceId:randomUUID()})};
+  const parse = (obj:unknown) => parseSaved(Buffer.from(JSON.stringify(obj)));
+  const prior = parse(original);
+  const catalog = splitSettings(prior);
+  assert.equal(catalog.endpoints.length,2);
+  assert.deepEqual(catalog.envelopes,[raw,main]);
+  const file = splitFile(catalog,prior);
+  assert.equal(file.pairs.length,4);
+  assert.deepEqual(file.pairs[0].aliasIds,[original.pairs[1].interfaceId]);
+  assert.equal(file.pairs[1].interfaceId,original.pairs[3].interfaceId);
+  assert.doesNotMatch(JSON.stringify(file), /controlNode|endpointIds|defaultEnvelopeId|工位 2/);
+  const after = parse(file);
+  assert.deepEqual(splitFile(splitSettings(after),after),file);
+  assert.deepEqual(importSplitFile(JSON.stringify(original),catalog).catalog,catalog);
+  const {routes,labels} = boundRoutes(after);
+  const visible = routes.map(r=>({...r,...labels.get(r.interfaceId),revision:after.revision}));
+  assert.equal(pickerBindings(visible).length,4);
+  for(const row of prior.routes!) {
+    const current = visible.find(r=>r.interfaceId===row.interfaceId)!;
+    assert.equal(current.host,row.host);
+    assert.equal(current.port,row.port);
+    assert.equal(current.standardEnvelope,row.standardEnvelope);
+    assert.equal(current.wrapStandard,row.wrapStandard);
+    assert.ok(pickerBindings(visible,current).some(r=>r.interfaceId===row.interfaceId));
+  }
+  const bad = structuredClone(file);
+  bad.pairs[0].aliasIds = [bad.pairs[1].interfaceId];
+  assert.throws(()=>parse(bad),/重复/);
+  const noRaw = parse(splitFile({...catalog,envelopes:[catalog.envelopes[1]]},after));
+  assert.ok(!noRaw.routes!.some(r=>r.interfaceId===original.pairs[1].interfaceId));
+});
+
+test('standalone addresses validate without any envelope, standalone profiles need no destination',async t=>{
+  const f=await fixture(t,false), model=await f.model('独立保存');
+  const settings=(await f.service.get(model.id,signal())).settings!;
+  const e = {id:randomUUID(),host:'127.0.0.1',port:50000,mode:'simulation',enabled:true,name:'回环'};
+  const save=(endpoints:object[],envelopes:object[],revision=settings.revision)=>
+    f.service.changeSplit(model.id,{endpoints,envelopes},revision,true,[],signal());
+  await assert.rejects(save([{...e,host:'invalid'}],[]),/IP/);
+  await assert.rejects(save([{...e,host:'192.0.2.9'}],[]),/回环/);
+  await assert.rejects(save([e,{...e,name:'重复',id:randomUUID()}],[]),/重复/);
+  const first=(await save([e],[])).settings!;
+  assert.deepEqual(first.split,{endpoints:[e],envelopes:[]});
+  assert.deepEqual(first.pairs,[]);
+  const profile={id:randomUUID(),name:'直发',wrapStandard:false};
+  const second=(await save([], [profile],first.revision)).settings!;
+  assert.deepEqual(second.split,{endpoints:[],envelopes:[profile]});
+  assert.deepEqual(second.pairs,[]);
 });

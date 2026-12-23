@@ -1,11 +1,12 @@
 import { retainedPanel } from './retained-panel.js';
-import { notifyCommandChange } from './command-notifications.js';
+import { notifyCommandChange, watchCommandChanges } from './command-notifications.js';
 import { useSearchHighlight, ClearSearch } from './search-highlight.js';
 import { createWindowBridge } from './window-bridge-client.js';
 import { PanelOwnership, panelGroup } from './panel-ownership.js';
 import { commandDragProps, libraryCommandDrag } from './command-drag.js';
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
 import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
+import { FirmwareGroup } from './firmware-group.js';
 import { UnavailableSources } from './unavailable-sources.js';
 import { directoryFileActions } from './directory-file-actions.js';
 import { categoryPaths, COMMAND_CATEGORY, isProtocolDirectory, RESOURCE_CATEGORIES, RESOURCE_KINDS, RESOURCE_KIND_LABELS, resourceCategory, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
@@ -50,7 +51,7 @@ const CATEGORIES: readonly string[] = RESOURCE_CATEGORIES;
 const FIRMWARE_CATEGORY = '固件与符号';
 const FIRMWARE_EXTENSIONS = new Set(['.out', '.elf', '.axf']);
 const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTENSIONS.has(source.absolutePath.match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? '');
-type Dialog = { kind: 'organize'; model: UiModel } | { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
+type Dialog = { kind: 'organize'; model: UiModel } | { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-unavailable'; model: UiModel; sources: UiSource[] } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
 interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; authorListHidden?: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 interface PanelWebView {
@@ -317,10 +318,12 @@ export class LibraryController {
     try {
       const result = await this.call(operation, args);
       if (result.cancelled === true) return;
+      if (operation === 'firmware_select' && typeof args.modelId === 'string')
+        notifyCommandChange(args.modelId, 'firmware');
       if (this.refreshTask) await this.refreshTask;
       await this.refresh();
       if (['model_create', 'project_initialize'].includes(operation) && result.modelId) await this.select(result.modelId);
-      const detail = operation === 'project_organize' ? result.message : operation === 'model_copy' ? `已创建独立型号、六个标准目录和新 DSH 工作区；复制 ${result.copiedSourceCount ?? 0} 项主目录外引用，未复制历史会话。` : undefined;
+      const detail = operation === 'project_organize' || operation === 'source_unregister_unavailable' ? result.message : operation === 'model_copy' ? `已创建独立型号、六个标准目录和新 DSH 工作区；复制 ${result.copiedSourceCount ?? 0} 项主目录外引用，未复制历史会话。` : undefined;
       const skipped = operation === 'model_copy' && Array.isArray(result.skippedModelRootSources) && result.skippedModelRootSources.length ? ` 主目录内 ${result.skippedModelRootSources.length} 项资料未复制，请在副本中重新登记。` : '';
       this.patch({ notice: result.gitStatus ? `${notice} ${result.gitStatus}` : detail ? detail + skipped : result.status === 'OPEN_REQUEST_ACCEPTED' ? '系统已接收请求，请检查实际打开的窗口。' : notice, ...(closeDialog ? { dialog: null } : {}) });
       return result;
@@ -589,14 +592,30 @@ function mountUi(root: Context) {
     const [gitStatus, setGitStatus] = useState<UiResult | undefined>();
     const [protocolImport, setProtocolImport] = useState<{ sourceName: string; sourceFiles: ImportProtocolFile[]; targets: ImportProtocolTarget[]; initialSourceResourceId?: string } | null>(null);
     useEffect(() => {
-      if (!model) { setCollapsedGroups([]); setFirmwareStatus(undefined); setGitStatus(undefined); return; }
+      if (!model) { setCollapsedGroups([]); setGitStatus(undefined); return; }
       try { const raw = localStorage.getItem(`vtsuite.resource-groups.${model.id}`); setCollapsedGroups(raw ? JSON.parse(raw) as string[] : []); }
       catch { setCollapsedGroups([]); }
       let current = true;
-      void controller.call('firmware_status', { modelId: model.id }).then(value => { if (current) setFirmwareStatus(value); }).catch(error => { if (current) setFirmwareStatus({ status: 'TC_UNAVAILABLE', message: message(error) }); });
       void controller.call('project_git_diagnose', { modelId: model.id }).then(value => { if (current) setGitStatus(value); }).catch(error => { if (current) setGitStatus({ status: 'STATUS_READ_FAILED', message: message(error) }); });
       return () => { current = false; };
     }, [model?.id]);
+    useEffect(() => setFirmwareStatus(undefined), [model?.id]);
+    useEffect(() => {
+      if (!model) return;
+      let revision = 0;
+      const refresh = async () => {
+        const ticket = ++revision;
+        try {
+          const result = await controller.call('firmware_status', { modelId: model.id });
+          if (ticket === revision) setFirmwareStatus(result);
+        } catch (error) {
+          if (ticket === revision) setFirmwareStatus({ status: 'TC_UNAVAILABLE', message: message(error) });
+        }
+      };
+      void refresh();
+      const stop = watchCommandChanges(model.id, kind => { if (kind === 'firmware') void refresh(); });
+      return () => { ++revision; stop?.(); };
+    }, [model?.id, state.directoryRevision]);
     const toggleGroup = (category: string) => {
       if (!model) return;
       const next = collapsedGroups.includes(category) ? collapsedGroups.filter(value => value !== category) : [...collapsedGroups, category];
@@ -787,11 +806,19 @@ function mountUi(root: Context) {
                 <button onClick={() => void controller.refreshResources(model.id)}>↻ 刷新资料</button>
               </div>}
             </header>
-            <UnavailableSources sources={resourceTree.topLevel} busy={state.busy} menu={openResourceMenu}
+            <UnavailableSources key={model.id} sources={resourceTree.topLevel} busy={state.busy} menu={openResourceMenu}
               edit={source => controller.patch({ dialog: { kind: 'source', modelId: model.id, type: source.type, source } })}
+              unregisterAll={sources => controller.patch({ dialog: { kind: 'remove-unavailable', model, sources } })}
               unregister={source => controller.patch({ dialog: { kind: 'remove-source', source } })}/>
             {(childrenByCategory.get('') ?? []).map(renderResourceGroup)}
-            {(() => { const entries = sources.filter(isFirmware), active = firmwareStatus?.status === 'OK' && typeof firmwareStatus.resourceId === 'string'; return <section className="vt-resource-group vt-firmware-group"><header><button className="vt-group-toggle" aria-expanded={!collapsedGroups.includes(FIRMWARE_CATEGORY)} onClick={() => toggleGroup(FIRMWARE_CATEGORY)}><span aria-hidden="true">{collapsedGroups.includes(FIRMWARE_CATEGORY) ? '▸' : '▾'}</span><h3>{FIRMWARE_CATEGORY}<span>{entries.length}</span></h3></button><button onClick={() => add('file', FIRMWARE_CATEGORY)}>＋ 登记固件</button></header>{!collapsedGroups.includes(FIRMWARE_CATEGORY) && <>{entries.length ? entries.map(source => { const resourceId = 'vts1.' + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify([source.sourceId, ''])))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, ''); const selected = active === true && (firmwareStatus?.sourceId === source.id || firmwareStatus.resourceId === resourceId); const parseState = selected && typeof firmwareStatus?.parseState === 'string' ? firmwareStatus.parseState : selected ? 'UNSELECTED' : 'NOT_LOADED'; return <article className="vt-source vt-firmware-source" key={source.id}><span className="vt-source-icon"><Glyph kind="file"/></span><div className="vt-source-detail"><div><strong>{source.displayName || source.absolutePath.split(/[\\/]/).at(-1)}</strong><span className={'vt-status ' + (!source.exists ? 'warning' : '')}>{source.exists ? '已登记' : '不可访问'}</span><small>{selected ? parseState === 'PARSED' ? '已解析' : parseState === 'STALE' ? '文件已变化，需重新解析' : '当前固件' : '未解析'}</small></div>{selected && Boolean(firmwareStatus?.version) && <small>固件指纹：{String(firmwareStatus.version).slice(0, 16)}… · {Number(firmwareStatus.symbolCount ?? 0)} 个符号</small>}</div><div className="vt-source-actions"><button aria-label={`资源操作 ${source.displayName || source.absolutePath}`} title="资源操作" aria-haspopup="menu" onClick={event=>openResourceMenu(event,source)}>⋯</button>{source.resourceKind === 'tc_protocol' && (source.type === 'directory' || /\.(json|xml)$/i.test(source.absolutePath)) && <button disabled={!source.exists} onClick={() => void openProtocolImport(source)}>合并导入协议…</button>}<button disabled={!source.exists || state.busy} onClick={() => void controller.perform('firmware_select', { modelId: model.id, sourceId: source.id }, '当前固件已解析并写入 Runtime 状态。').then(() => controller.call('firmware_status', { modelId: model.id }).then(setFirmwareStatus).catch(() => {}))}>设为当前固件</button><button disabled={!source.exists || state.busy || !selected} onClick={() => void controller.perform('firmware_select', { modelId: model.id, sourceId: source.id, forceReparse: true }, '固件已重新解析。').then(() => controller.call('firmware_status', { modelId: model.id }).then(setFirmwareStatus).catch(() => {}))}>重新解析</button><button onClick={() => void controller.perform('source_locate', { sourceId: source.id }, '')}>定位</button><button className="vt-danger" onClick={() => controller.patch({ dialog: { kind: 'remove-source', source } })}>取消登记</button></div></article>; }) : <p className="vt-group-empty">登记当前型号的 ELF、OUT 或 AXF 文件后，可从内存操作中按需选择符号。</p>}<div className="vt-firmware-status"><span>Runtime 固件状态：{firmwareStatus?.status === 'TC_UNAVAILABLE' ? '遥控服务未启用' : firmwareStatus?.status === 'OK' ? typeof firmwareStatus.parseState === 'string' ? firmwareStatus.parseState === 'PARSED' ? '已解析' : firmwareStatus.parseState === 'STALE' ? '需重新解析' : firmwareStatus.parseState : '未选择' : String(firmwareStatus?.message ?? '读取中')}</span>{firmwareStatus?.status === 'OK' && Boolean(firmwareStatus.firmware) && <small>{String((firmwareStatus.firmware as Record<string, unknown>).file_name ?? (firmwareStatus.firmware as Record<string, unknown>).firmware_name ?? '')}</small>}</div></>}</section>; })()}
+            <FirmwareGroup key={model.id} sources={sources.filter(isFirmware)} status={firmwareStatus}
+              busy={state.busy} collapsed={collapsedGroups.includes(FIRMWARE_CATEGORY)} toggle={() => toggleGroup(FIRMWARE_CATEGORY)}
+              pick={() => add('file', FIRMWARE_CATEGORY)}
+              select={(source, forceReparse) => void controller.perform('firmware_select',
+                { modelId: model.id, sourceId: source.id, forceReparse }, forceReparse ? '已重新解析当前固件。' : '已替换当前固件。')}
+              locate={source => void controller.perform('source_locate', { sourceId: source.id }, '')}
+              remove={source => controller.patch({ dialog: { kind: 'remove-source', source } })}
+              menu={openResourceMenu}/>
           </section>
           {model.rootPath && <section className="vt-git-state" aria-label="型号主目录 Git 状态"><strong>型号主目录 Git 状态</strong><span>{gitStatus?.gitState === 'BRANCH' ? `分支 ${gitStatus.branch}${gitStatus.hasUncommittedChanges ? ` · ${gitStatus.changedCount} 项未提交修改` : ' · 工作区干净'}` : gitStatus?.gitState === 'NO_INITIAL_COMMIT' ? '尚未首次提交' : gitStatus?.gitState === 'DETACHED_HEAD' ? '当前确为分离 HEAD' : gitStatus?.gitState === 'NOT_A_REPOSITORY' ? '此目录不是 Git 仓库' : gitStatus?.gitState === 'STATUS_READ_FAILED' ? `读取状态失败：${gitStatus.message}` : '正在读取状态'}</span><button onClick={() => void controller.call('project_git_diagnose', { modelId: model.id }).then(setGitStatus).catch(error => setGitStatus({ status: 'STATUS_READ_FAILED', message: message(error) }))}>刷新状态</button></section>}
         </>}
@@ -1320,12 +1347,14 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
   const [rootPath, setRootPath] = useState(''), [initializeGit, setInitializeGit] = useState(false);
   const [path, setPath] = useState(dialog.kind === 'source' ? dialog.source?.absolutePath ?? dialog.draft?.path ?? '' : ''), [displayName, setDisplayName] = useState(dialog.kind === 'source' ? dialog.source?.displayName ?? dialog.draft?.name ?? '' : ''), [category, setCategory] = useState(dialog.kind === 'source' ? dialog.source ? resourceCategory(dialog.source) : dialog.category || '工程资料' : '工程资料'), [tags, setTags] = useState(dialog.kind === 'source' ? dialog.source?.tags.join(', ') ?? '' : ''), [type, setType] = useState<'file' | 'directory'>(dialog.kind === 'source' ? dialog.type : 'file');
   const [resourceKind, setResourceKind] = useState<ResourceKind>(dialog.kind === 'source' ? dialog.source?.resourceKind ?? dialog.draft?.resourceKind ?? (dialog.category === '测试细则' ? 'test_specification' : dialog.category === COMMAND_CATEGORY || dialog.category?.startsWith(COMMAND_CATEGORY + '/') ? 'command_library' : 'unspecified') : 'unspecified');
-  const removing = dialog.kind === 'remove-model' || dialog.kind === 'remove-source';
+  const importingFirmware = dialog.kind === 'source' && !dialog.source && category === FIRMWARE_CATEGORY;
+  const bulk = dialog.kind === 'remove-unavailable';
+  const removing = bulk || dialog.kind === 'remove-model' || dialog.kind === 'remove-source';
   const sourcePath = dialog.kind === 'remove-source' ? dialog.source.absolutePath : '';
   const sourceName = dialog.kind === 'remove-source'
     ? (dialog.source.displayName === sourcePath ? '' : dialog.source.displayName) || sourcePath.split(/[\\/]/).filter(Boolean).at(-1) || sourcePath
     : '';
-  const title = dialog.kind === 'organize' ? '整理型号目录' : dialog.kind === 'model' ? dialog.model ? '编辑型号' : '新建型号' : dialog.kind === 'copy-model' ? '复制型号配置' : dialog.kind === 'root' ? '设置主文件夹' : dialog.kind === 'source' ? dialog.source ? '修改资料登记' : type === 'directory' ? '添加目录' : '添加文件' : dialog.kind === 'remove-model' ? '取消型号登记' : '取消资料登记';
+  const title = importingFirmware ? '导入当前固件' : bulk ? '取消所有不可访问的登记' : dialog.kind === 'organize' ? '整理型号目录' : dialog.kind === 'model' ? dialog.model ? '编辑型号' : '新建型号' : dialog.kind === 'copy-model' ? '复制型号配置' : dialog.kind === 'root' ? '设置主文件夹' : dialog.kind === 'source' ? dialog.source ? '修改资料登记' : type === 'directory' ? '添加目录' : '添加文件' : dialog.kind === 'remove-model' ? '取消型号登记' : '取消资料登记';
   const close = () => !state.busy && controller.patch({ dialog: null });
   const choose = async (file = false) => {
     try { const value = file ? await (pickDesktopFile() ?? controller.call('pick_file', {}).then(result => result.path)) : await pickDirectory(); if (value) setPath(value); }
@@ -1333,7 +1362,11 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
   };
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setError('');
-    if (dialog.kind === 'organize') {
+    if (bulk) {
+      if (state.selectedId !== dialog.model.id) return setError('当前型号已变更，请返回并重新确认。');
+      const entries = dialog.sources.map(({ id, absolutePath, type }) => ({ id, absolutePath, type }));
+      await controller.perform('source_unregister_unavailable', { modelId: dialog.model.id, entries }, '已处理不可访问的登记。', true);
+    } else if (dialog.kind === 'organize') {
       await controller.perform('project_organize', { modelId: dialog.model.id }, '目录已整理。', true);
     } else if (dialog.kind === 'copy-model') {
       if (!name.trim()) return setError('请输入副本型号名称。');
@@ -1349,11 +1382,19 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
     } else if (dialog.kind === 'source') {
       if (!path.trim()) return setError('请输入 Windows Host 上的真实绝对路径。');
       if (category === FIRMWARE_CATEGORY && (type !== 'file' || !FIRMWARE_EXTENSIONS.has(path.trim().match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? ''))) return setError('固件与符号只登记 .out、.elf 或 .axf 文件。');
+      if (importingFirmware) {
+        const source = await controller.perform('source_register', { modelId: dialog.modelId, path, displayName,
+          category, tags: tags.split(/[,，]/).map(t => t.trim()).filter(Boolean) }, '');
+        if (source?.sourceId) await controller.perform('firmware_select',
+          { modelId: dialog.modelId, sourceId: source.sourceId }, '已解析并更新当前固件。', true);
+        return;
+      }
       await controller.perform(dialog.source ? 'source_update' : 'source_register', { ...(dialog.source ? { sourceId: dialog.source.id } : { modelId: dialog.modelId }), path, displayName, category, resourceKind, tags: tags.split(/[,，]/).map(t => t.trim()).filter(Boolean) }, dialog.source ? '资料已更新' : '资料已登记', true);
     } else if (dialog.kind === 'remove-model') await controller.perform('model_remove', { modelId: dialog.model.id }, '型号与资料引用已取消登记，原始文件及会话仍保留。', true);
     else if (dialog.kind === 'remove-source') await controller.perform('source_unregister', { sourceId: dialog.source.id }, '已取消登记，原始文件仍在原位置。', true);
   }
   return <div className="vt-modal-backdrop" onKeyDown={event => { if (event.key === 'Escape') close(); }}><section className={removing ? 'vt-dialog vt-remove-dialog' : 'vt-dialog'} role="dialog" aria-modal="true" aria-labelledby="vt-dialog-title" aria-describedby={removing ? 'vt-remove-description' : undefined}><header><h2 id="vt-dialog-title">{title}</h2><button aria-label="关闭编辑窗口" onClick={close} disabled={state.busy}>×</button></header><form onSubmit={event => void submit(event)}>
+    {importingFirmware && <p className="vt-form-help">解析成功后替换本型号的当前固件和符号。原文件保持不变。</p>}
     {dialog.kind === 'organize' && <div>
       <p>将“{dialog.model.name}”的旧文件整理到实际目录。请先停止录波、关闭历史查询和细则编辑。</p>
       <p className="vt-form-help">{dialog.model.rootPath}</p>
@@ -1367,7 +1408,14 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
     {(dialog.kind === 'model' || dialog.kind === 'copy-model') && <><label>{dialog.kind === 'copy-model' ? '副本型号名称' : '型号名称'} *<input autoFocus required aria-label="型号名称" value={name} onChange={event => setName(event.target.value)} maxLength={256}/></label><label>型号编码<input aria-label="型号编码" value={code} onChange={event => setCode(event.target.value)} maxLength={128}/></label><label>型号说明<textarea aria-label="型号说明" value={description} onChange={event => setDescription(event.target.value)} maxLength={2048}/></label>{dialog.kind === 'model' && dialog.model?.rootPath && <p className="vt-form-help">主文件夹：{dialog.model.rootPath}</p>}</>}
     {(dialog.kind === 'root' || dialog.kind === 'copy-model' || dialog.kind === 'model' && !dialog.model) && <><label>主文件夹 *<div className="vt-path-input"><input required aria-label="主文件夹" value={rootPath} onChange={event => setRootPath(event.target.value)} placeholder="例如 D:\Projects\TW2"/><button type="button" onClick={() => void pickDirectory().then(value => { if (value) setRootPath(value); }).catch(reason => setError(message(reason)))}>选择目录…</button></div></label><p className="vt-form-help">{dialog.kind === 'copy-model' ? '副本使用新的主目录和 DSH 工作区，不复制文件或历史会话。外部资料引用会创建新的登记 ID；主目录内资料需手动重新登记。' : '可选择已有目录，或填写要创建的新目录。保留已有资料，并关联型号工作区。'}</p>{dialog.kind !== 'copy-model' && <><label className="vt-checkbox"><input type="checkbox" checked={initializeGit} onChange={event => setInitializeGit(event.target.checked)}/>初始化本地 Git 仓库</label><p className="vt-form-help">仅初始化本地仓库，不提交或推送。主目录外登记的资料不自动纳入此仓库。</p></>}</>}
     {dialog.kind === 'source' && <><label>资料类型<select aria-label="资料类型" value={type} onChange={event => setType(event.target.value as 'file' | 'directory')}><option value="file">文件</option><option value="directory">目录</option></select></label><label>Windows 本地路径<div className="vt-path-input"><input autoFocus aria-label="Windows 本地路径" value={path} onChange={event => setPath(event.target.value)} placeholder={type === 'directory' ? String.raw`例如 D:\资料\技术文档` : String.raw`例如 D:\资料\设计说明.docx`}/><button type="button" onClick={() => void choose(type === 'file')}>{type === 'file' ? '选择文件…' : '选择目录…'}</button></div></label><label>显示名称<input aria-label="资料显示名称" value={displayName} onChange={event => setDisplayName(event.target.value)}/></label><label>资料用途<select aria-label="资料用途" value={resourceKind} onChange={event => setResourceKind(event.target.value as ResourceKind)}>{RESOURCE_KINDS.map(kind => <option key={kind} value={kind}>{RESOURCE_KIND_LABELS[kind]}{type === 'directory' && (kind === 'tc_protocol' || kind === 'tm_protocol') ? '目录' : ''}</option>)}</select></label><label>资料分类<select aria-label="资料分类" value={category} onChange={event => setCategory(event.target.value)}>{!categoryOptions.includes(category) && <option>{category}</option>}{categoryOptions.map(c => <option key={c}>{c}</option>)}</select></label><label>标签<input aria-label="资料标签" value={tags} onChange={event => setTags(event.target.value)} placeholder="使用逗号分隔"/></label></>}
-    {removing && <>
+    {bulk && <>
+      <div className="vt-remove-target">
+        <strong>{dialog.model.name} · {dialog.sources.length} 项不可访问的登记</strong>
+        <ul className="vt-remove-paths">{dialog.sources.map(source => <li key={source.id}>{source.absolutePath}</li>)}</ul>
+      </div>
+      <p id="vt-remove-description" className="vt-remove-description">仅移除清单中仍不可访问的登记，保留磁盘文件。若目录只是暂时离线，请返回。</p>
+    </>}
+    {removing && !bulk && <>
       <div className="vt-remove-target">
         <strong>{dialog.kind === 'remove-model' ? dialog.model.name : sourceName}</strong>
         {sourcePath && sourcePath !== sourceName && <span>{sourcePath}</span>}
@@ -1379,8 +1427,8 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
       {dialog.kind === 'model' && dialog.model && <button className="vt-danger vt-left" type="button" onClick={() => controller.patch({ dialog: { kind: 'remove-model', model: dialog.model! } })}>取消型号登记</button>}
       <button type="button" onClick={close} disabled={state.busy}>{removing ? '返回' : '取消'}</button>
       {removing
-        ? <button className="vt-remove-confirm" type="submit" disabled={state.busy} aria-busy={state.busy}>{state.busy ? '正在取消登记…' : '确认取消登记'}</button>
-        : <button className="vt-primary" type="submit" disabled={state.busy}>{state.busy ? '正在保存…' : dialog.kind === 'model' && !dialog.model ? '创建型号' : dialog.kind === 'copy-model' ? '创建副本' : dialog.kind === 'organize' ? '开始整理' : '保存'}</button>}
+        ? <button className="vt-remove-confirm" type="submit" disabled={state.busy} aria-busy={state.busy}>{state.busy ? '正在取消登记…' : bulk ? '确认取消 ' + dialog.sources.length + ' 项登记' : '确认取消登记'}</button>
+        : <button className="vt-primary" type="submit" disabled={state.busy}>{state.busy ? '正在保存…' : importingFirmware ? '解析并替换' : dialog.kind === 'model' && !dialog.model ? '创建型号' : dialog.kind === 'copy-model' ? '创建副本' : dialog.kind === 'organize' ? '开始整理' : '保存'}</button>}
     </footer>
   </form></section></div>;
 }

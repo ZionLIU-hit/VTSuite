@@ -23,3 +23,17 @@ export function removeReplacementRow<T extends ReplacementRow>(rows: T[], index:
   }
   return remaining;
 }
+
+// Dropping firmware rows must not shift manually entered addresses to
+// a different position in the telemetry packet.
+export function retainManualReplacements<T extends ReplacementRow>(rows: T[]) {
+  const { parts } = compileReplacement(rows);
+  const kept: T[] = [];
+  rows.forEach((row, i) => {
+    if (row.variable) return;
+    if (parts[i].automatic && rows[i - 1]?.variable)
+      kept.push({ ...row, offset: String(parts[i].offset ?? '') });
+    else kept.push(row);
+  });
+  return kept;
+}

@@ -107,6 +107,7 @@ export class TelecommandController {
   private persistedValueBodies = new Map<string, string>();
   private communicationRevisions = new Map<string, string>();
   private syncFlights = new Set<string>();
+  private firmwareChecks = new Map<string, symbol>();
   private resourceRevisions = new Map<string, string>();
   private catalogPages = new Map<string, CatalogPage>();
   private folderLoad?: FolderLoad;
@@ -161,6 +162,7 @@ export class TelecommandController {
   async dispose() {
     this.setProtocolPanel('');
     this.compositionDrafts.clear();
+    this.firmwareChecks.clear();
     for (const timer of this.valueTimers.values()) clearTimeout(timer);
     for (const timer of this.noticeTimers.values()) clearTimeout(timer);
     this.catalogPages.clear();
@@ -495,20 +497,32 @@ export class TelecommandController {
   }
   async refreshFirmwareStatus(modelId = this.activeId) {
     if (!modelId) return;
+    const check = Symbol();
+    this.firmwareChecks.set(modelId, check);
     try {
       const result = await this.api('tc.firmware.status', {}, modelId);
-      const selected = result.selected === true && result.status === 'OK';
-      this.patch({ firmwareId: selected ? result.resourceId : '', firmwareInfo: result.status === 'OK' ? result : undefined }, modelId);
+      const prior = this.states.get(modelId);
+      if (!prior || this.firmwareChecks.get(modelId) !== check || result.status !== 'OK') return;
+      const firmwareId = result.selected ? result.resourceId : '';
+      const changed = firmwareId !== prior.firmwareId || result.version !== prior.firmwareInfo?.version;
+      this.patch({ firmwareId, firmwareInfo: result,
+        ...(changed ? { symbols: [], firmwareParseRevision: prior.firmwareParseRevision + 1 } : {}) }, modelId);
     } catch {
-      this.patch({ firmwareId: '', firmwareInfo: undefined }, modelId);
+      // A polling failure does not mean the current firmware was cleared.
+    } finally {
+      if (this.firmwareChecks.get(modelId) === check) this.firmwareChecks.delete(modelId);
     }
   }
   async selectFirmware(resourceId: string, forceReparse = false, returnModal: TcState['modal'] = null, modelId = this.activeId) {
     if (!resourceId) { this.patch({ error: '请选择当前型号已登记的固件。' }, modelId); return; }
     await this.work(forceReparse ? '重新解析固件' : '选择固件', async id => {
       const result = await this.api('tc.firmware.select', { firmwareResourceId: resourceId, forceReparse }, id);
+      if (result.status !== 'OK' || result.resourceId !== resourceId) throw Error('固件切换未完成，请重新选择。');
+      // Ignore any status read that started before this selection committed.
+      this.firmwareChecks.delete(id);
       const prior = this.states.get(id) ?? initial(id);
       this.patch({ firmwareId: resourceId, firmwareInfo: result, firmwareParseRevision: prior.firmwareParseRevision + 1, symbols: [], modal: returnModal }, id);
+      notifyCommandChange(id, 'firmware');
     }, true, modelId);
   }
   async reloadProtocol(discard = false) {

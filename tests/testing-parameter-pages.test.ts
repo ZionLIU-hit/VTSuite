@@ -72,7 +72,7 @@ test('new protocol and BIN steps resolve named defaults once; unavailable inputs
     controlNode:'VXWORKBB', wrapStandard:true, standardEnvelope:'sunwise_control' };
   const prefixed = { ...automatic, interfaceId:'raw', controlPrefixHex:'001101' };
   const incoming = {vtcNode:'VXWORKBB'};
-  assert.equal(initialCommandRoute(incoming,[prefixed,automatic]).interface_id,'generic');
+  assert.equal(initialCommandRoute(incoming,[prefixed,automatic]).interface_id,'');
   assert.equal(initialCommandRoute(incoming,[prefixed]).interface_id,'');
   assert.equal(initialCommandRoute({...incoming,defaultInterfaceId:'prior'},[automatic]).interface_id,'prior');
   const html=renderToStaticMarkup(React.createElement(StepEditor, {step:item,definitions:[],update(){},
@@ -97,7 +97,7 @@ test('legacy drafts display only their original alias without mutating the old p
   assert.doesNotMatch(render('standard'), /标准通道|动力学通道/);
 });
 
-test('authoring uses command, group, then indexed node defaults without silently replacing stale IDs', async () => {
+test('authoring uses command and group assignments without silently replacing stale IDs', async () => {
   const indexed = { interfaceId:'auto', interfaceName:'主控', revision:'r', enabled:true, targetType:'standard',
     controlNode:'VXWORKBB', wrapStandard:true, standardEnvelope:'sunwise_control' };
   const overrides = { ...indexed, interfaceId:'override', interfaceName:'备用', controlNode:'VXWORK' };
@@ -132,7 +132,8 @@ test('draft commands and branches follow the catalog, preserving missing resourc
     {...makeStep('COMMAND'),payload:{...unassigned,bin_resource_id:'unloaded'}},
   ];
   const spec = {...makeSpecification('m'),steps};
-  const resources = { interfaces:[{interfaceId:'b-route',interfaceName:'BIN 设备'},{interfaceId:'c-route',interfaceName:'协议设备'}],
+  const resources = { interfaces:[{interfaceId:'b-route',interfaceName:'BIN 设备',enabled:true,mode:'real'},
+    {interfaceId:'manual',enabled:true,mode:'real'},{interfaceId:'c-route',interfaceName:'协议设备',enabled:true,mode:'real'}],
     bins:[{id:'b',label:'示例',defaultInterfaceId:'b-route'}],
     catalog:{rows:[
       {id:'C',label:'同名',protocolResourceId:'other',defaultInterfaceId:'other'},
@@ -147,16 +148,43 @@ test('draft commands and branches follow the catalog, preserving missing resourc
   assert.equal(changed.steps[0].payload?.interface_name,'BIN 设备');
   assert.equal(changed.steps[1].payload?.conditional_branches?.[0].payload?.interface_id,'c-route');
   assert.equal(changed.steps[1].payload?.conditional_branches?.[1].payload?.interface_id,'b-route');
-  assert.equal(changed.steps[2].payload?.interface_id,'b-route');
-  assert.equal(changed.steps[3].payload?.interface_id,'b-route');
+  assert.equal(changed.steps[2],steps[2]);
+  assert.equal(changed.steps[3],steps[3]);
   assert.equal(changed.steps[4], steps[4]);
   const scene = {...spec, steps:[{...steps[0],payload:{...unassigned,interface_id:'scene',scene_frame:{number:1,total:1,sha256:'0'.repeat(64)}}}]};
   assert.equal(inheritDraftRoutes(scene,resources),scene);
   const cleared = inheritDraftRoutes(changed,{...resources,bins:[{id:'b',label:'示例'}]});
-  assert.equal(cleared.steps[0].payload?.interface_id,'');
-  assert.equal(cleared.steps[0].payload?.interface_name,undefined);
+  assert.equal(cleared,changed, 'removing a catalog preference must not wipe a saved step');
   assert.equal(inheritDraftRoutes(cleared,{...resources,bins:[{id:'b',label:'示例'}]}),cleared);
   assert.equal(inheritDraftRoutes(changed,resources),changed);
+});
+
+test('catalog updates cannot redirect removed, disabled or simulated draft routes to a live destination', () => {
+  const route = {enabled:true,mode:'real',revision:'r'};
+  const interfaces = [
+    {...route,interfaceId:'live'},
+    {...route,interfaceId:'disabled',enabled:false},
+    {...route,interfaceId:'deleted',deleted:true},
+    {...route,interfaceId:'sim',mode:'simulation',legacyTarget:'dynamics'},
+    {...route,interfaceId:'previous',legacyTarget:'standard'},
+  ];
+  const resources = {interfaces,bins:[{id:'bin',label:'A',defaultInterfaceId:'live'}],
+    catalog:{rows:[{id:'c',protocolResourceId:'p',label:'C',defaultInterfaceId:'live'}]}};
+  const source = {command_source:'bin',bin_resource_id:'bin'};
+  const steps = [
+    ...['sim','unknown','disabled','deleted','dynamics'].map(interface_id =>
+      ({...makeStep('COMMAND'),payload:{...source,interface_id}})),
+    {...makeStep('COMMAND'),payload:{...source,interfaceId:'sim'}},
+    {...makeStep('COMMAND'),payload:{...source,target_type:'dynamics'}},
+    {...makeStep('CONDITIONAL_SINGLE'),payload:{conditional_branches:[{
+      branch_id:'sim',payload:{command_source:'protocol_command',protocol_resource_id:'p',command_id:'c',interface_id:'sim'}
+    }]}},
+  ];
+  const draft = {...makeSpecification('m'),steps};
+  assert.equal(inheritDraftRoutes(draft,resources),draft);
+  assert.equal(inheritDraftRoutes(draft,{...resources,interfaces:interfaces.slice(0,1)}),draft);
+  const live = {...draft,steps:[{...makeStep('COMMAND'),payload:{...source,target_type:'standard'}}]};
+  assert.equal(inheritDraftRoutes(live,resources).steps[0].payload?.interface_id,'live');
 });
 
 test('a step shows the effective endpoint and envelope as read-only text without alternate choices', () => {

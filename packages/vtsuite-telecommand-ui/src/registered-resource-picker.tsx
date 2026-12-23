@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { pickDesktopFile } from '../../vtsuite-library-ui/src/pickers.js';
 import { Frame, Cancel, type ModalProps } from './modal-frame.js';
 import { useTc } from './components.js';
-import { firmwareLabel } from './firmware-label.js';
+import { currentFirmware, firmwareLabel } from './firmware-label.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 
 const fileResourceId = (sourceId: string) => uiResourceId(sourceId);
@@ -65,10 +65,19 @@ function FilePicker({ controller, library }: ModalProps) {
     if (protocol) await controller.openProtocol(protocol, false, modal.returnMode);
     if (importProtocol) await controller.importProtocol(importProtocol);
   };
-  const candidates = modal.candidates ?? [];
-  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? modal.action === 'import' ? '选择要合并的协议' : '打开遥控协议' : '加载 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>{firmware ? '打开' : '加载到工作集'}</button>}</>}>
+  const active = firmware ? currentFirmware(library.getSnapshot().sources, state) : undefined;
+  const candidates = (modal.candidates ?? []).filter((row: any) => !active || row.resourceId !== state.firmwareId);
+  return <Frame title={firmware ? '选择当前固件' : modal.resourceType === 'protocol' ? modal.action === 'import' ? '选择要合并的协议' : '打开遥控协议' : '加载 BIN 文件'} controller={controller} wide footer={<><Cancel controller={controller}/>{!protocol && <button className="vtc-primary" disabled={!modal.path || !!state.busy} onClick={() => void apply()}>{firmware ? active ? '替换当前固件' : '设为当前固件' : '加载到工作集'}</button>}</>}>
+    {firmware && <section className="vtc-firmware-current">
+      <div><span>当前固件</span><strong title={active?.title}>{active?.name || '未选择'}</strong>
+        {active && <button type="button" disabled={!!state.busy}
+          onClick={() => void controller.selectFirmware(state.firmwareId, true, modal.returnModal ?? null, state.modelId)}>重新解析</button>}
+      </div>
+      <small>每个型号只保留一份当前固件。新文件解析成功后自动替换，原文件不变。</small>
+    </section>}
     {!protocol && <label>已登记资源路径<div className="vtc-path-input"><input autoFocus aria-label="遥控资源本地路径" value={modal.path ?? ''} onChange={event => controller.modal({ path: event.target.value })}/><button onClick={() => void choose()}>选择文件…</button></div></label>}
-    {<div className="vtc-candidate-list">{candidates.map((row: any) => <button key={row.resourceId} disabled={!!state.busy || row.exists === false} title={row.path} onClick={() => void apply(row.resourceId)}><strong>{row.name}</strong><small>{row.path}</small></button>)}{!candidates.length && <p>{protocol ? '暂无已登记的遥控协议，请先在型号库设置资料用途。' : firmware ? '没有可用的已登记固件。' : '暂无已登记的指令库，请先在型号库设置资料用途。'}</p>}{modal.nextOffset != null && <button onClick={() => void controller.work('读取资源', async () => { const result = await controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { offset: modal.nextOffset, limit: 100 }); controller.modal({ candidates: [...candidates, ...(result.protocols ?? result.items ?? [])], nextOffset: result.nextOffset }); })}>更多</button>}</div>}
+    {firmware && <h4 className="vtc-firmware-sources">{active ? '可替换来源' : '已登记来源'}</h4>}
+    <div className="vtc-candidate-list">{candidates.map((row: any) => <button key={row.resourceId} disabled={!!state.busy || row.exists === false} title={row.path} onClick={() => void apply(row.resourceId)}><strong>{row.name}</strong><small>{row.path}</small>{firmware && <span>{row.exists === false ? '不可访问' : active ? '替换' : '使用'}</span>}</button>)}{!candidates.length && <p>{protocol ? '暂无已登记的遥控协议，请先在型号库设置资料用途。' : firmware ? active ? '暂无其他来源，可在型号库登记新固件。' : '请先在型号库登记固件。' : '暂无已登记的指令库，请先在型号库设置资料用途。'}</p>}{modal.nextOffset != null && <button onClick={() => void controller.work('读取资源', async () => { const result = await controller.api(modal.resourceType === 'protocol' ? 'tc.protocol.list' : 'tc.bin.list', { offset: modal.nextOffset, limit: 100 }); controller.modal({ candidates: [...candidates, ...(result.protocols ?? result.items ?? [])], nextOffset: result.nextOffset }); })}>更多</button>}</div>
   </Frame>;
 }
 

@@ -37,7 +37,7 @@ test('a deleted publication directory and BIN can be repaired or unregistered wi
     const result = await call('source_list', { modelId }) as { sources: UiSource[] };
     const tree = groupRegisteredFiles(result.sources);
     const html = renderToStaticMarkup(React.createElement(UnavailableSources, {
-      sources: tree.topLevel, busy: false, edit() {}, unregister() {}, menu() {},
+      sources: tree.topLevel, busy: false, edit() {}, unregister() {}, unregisterAll() {}, menu() {},
     }));
     return { tree, html };
   };
@@ -50,6 +50,9 @@ test('a deleted publication directory and BIN can be repaired or unregistered wi
   assert.deepEqual(page.children.map(row => row.registeredSourceId), [sibling.id]);
   const missing = await snapshot();
   assert.deepEqual(missing.tree.children.get(parent.id)?.map(row => row.id), [sibling.id]);
+  assert.match(missing.html, /^<details[^>]*><summary>不可访问的登记 <span>2<\/span><\/summary>/);
+  assert.doesNotMatch(missing.html, /<details[^>]*\bopen\b/);
+  assert.match(missing.html, /取消所有登记（2）/);
   assert.equal((missing.html.match(/>取消登记</g) ?? []).length, 2);
   for (const target of [folder, file]) {
     assert.ok(missing.html.includes('修改登记 ' + target.absolutePath));

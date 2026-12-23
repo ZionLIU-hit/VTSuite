@@ -56,6 +56,7 @@ test('changed preflight or blocking errors cannot authorize a publication', asyn
 
 test('review location preserves the unsaved step and clears when editing resumes', () => {
   const { controller, draft } = fixture();
+  controller.patch({ dirty: true, draft: { ...draft, review_status: 'DRAFT' } });
   const stepId = draft.steps[0].step_id;
   controller.locate({ stepId, group: 'expectation', criterionIndex: 0 });
   assert.equal(controller.getSnapshot().phase, 'author');
@@ -106,4 +107,78 @@ test('explorer shows the matching published revision and separates new edits fro
   assert.deepEqual(explorerVersion(source, releases, true), { revision: 2, status: 'DRAFT' });
   assert.deepEqual(explorerVersion({ ...source, revision: 'new' }, releases, false), { revision: 2, status: 'PENDING_REVIEW' });
   assert.equal(explorerVersion(source, [], false).revision, undefined);
+});
+
+function pendingFixture(failure?: 'save' | 'refresh' | 'published') {
+  const draft = { ...makeSpecification('m', '条件判读'), steps: [makeStep('VERDICT')],
+    review_status: 'PENDING_REVIEW', revision: 'pending', folder: '工况A' };
+  const old = { specification_id: draft.specification_id, publication_revision: 1,
+    source_revision: failure === 'published' ? 'pending' : 'previous' };
+  const saves: unknown[] = [], deletes: unknown[] = [];
+  let listed = [draft];
+  const controller = new TestingController(async (_, method, args) => {
+    if (method === 'test.spec.list') {
+      if (failure === 'refresh' && saves.length) throw Error('无法刷新');
+      return { specifications: listed };
+    }
+    if (method === 'test.publish.list') return { publications: [old] };
+    if (method === 'test.spec.saveDraft') {
+      saves.push(args);
+      if (failure === 'save') throw Error('版本冲突');
+      listed = [{ ...draft, review_status: 'DRAFT', revision: 'back' }];
+      return { specification: listed[0] };
+    }
+    if (method === 'test.spec.delete') {
+      deletes.push(args);
+      listed = [];
+      return { deleted: true };
+    }
+    throw Error(method);
+  }, async () => { throw Error('no operator activity'); });
+  controller.selectModel('m');
+  controller.patch({ phase: 'review', draft, listed, preflight: { hash: 'checked', errors: [], warnings: [], frozen_steps: [] } });
+  return { controller, draft, saves, deletes, old };
+}
+
+test('return to author withdraws only the pending revision and allows immediate deletion without another edit', async () => {
+  const { controller, draft, saves, deletes, old } = pendingFixture();
+  await Promise.all([controller.returnToAuthor(), controller.returnToAuthor()]);
+  const state = controller.getSnapshot();
+  assert.deepEqual(saves, [{ specification: { ...draft, review_status: 'DRAFT' },
+    specificationId: draft.specification_id, expectedRevision: 'pending' }]);
+  assert.equal(state.phase, 'author');
+  assert.equal(state.dirty, false);
+  assert.equal(state.preflight, undefined);
+  assert.equal(state.draft?.review_status, 'DRAFT');
+  assert.equal(state.listed[0].revision, 'back');
+  await controller.removeDraft(() => {}, state.listed[0]);
+  assert.deepEqual(deletes, [{ specificationId: draft.specification_id, expectedRevision: 'back' }]);
+  assert.deepEqual(controller.getSnapshot().catalogPublications, [old]);
+});
+
+test('locating a pending step preserves its editor target even when refreshing the directory fails', async () => {
+  const { controller, draft } = pendingFixture('refresh');
+  const stepId = draft.steps[0].step_id;
+  await controller.locate({ stepId, group: 'expectation', criterionIndex: 0 });
+  const state = controller.getSnapshot();
+  assert.equal(state.authorStepId, stepId);
+  assert.equal(state.reviewTarget?.criterionIndex, 0);
+  assert.equal(state.draft?.revision, 'back');
+  assert.equal(state.listed[0].review_status, 'DRAFT');
+  assert.match(state.error, /无法刷新/);
+});
+
+test('failed withdrawal stays in review, and neither pending nor published sources can be directly deleted', async () => {
+  for (const outcome of ['save', 'published'] as const) {
+    const { controller, draft, saves, deletes } = pendingFixture(outcome);
+    await controller.returnToAuthor();
+    const state = controller.getSnapshot();
+    assert.equal(state.draft, draft);
+    assert.equal(state.phase, outcome === 'save' ? 'review' : 'author');
+    if (outcome === 'save') assert.match(state.error, /版本冲突/);
+    else assert.equal(saves.length, 0);
+    await controller.removeDraft(() => assert.fail('should remain open'));
+    assert.deepEqual(deletes, []);
+    assert.match(controller.getSnapshot().error, outcome === 'save' ? /撤回/ : /发布/);
+  }
 });

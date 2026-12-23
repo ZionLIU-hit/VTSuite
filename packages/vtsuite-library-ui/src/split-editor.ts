@@ -1,7 +1,24 @@
 import { controlHex, controlHexKeys, validControlDefaults } from '../../vtsuite-library/src/catalog/control-envelope.js';
-import { compatibleProfile, importSplitFile, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
+import { importSplitFile, type SplitCatalog, type SplitEndpoint, type EnvelopeProfile } from '../../vtsuite-library/src/catalog/split-settings.js';
 import type { CommunicationSettingsCall } from './communication-settings.js';
 import type { UiResult } from './remote.js';
+
+// The target determines the persisted mode for both manual entry and XML import.
+export function modeForTarget(host: string): SplitEndpoint['mode'] {
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return 'simulation';
+  const octets = host.split('.');
+  return octets.length === 4 && octets[0] === '127' &&
+    octets.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? 'simulation' : 'real';
+}
+
+// randomUUID is unavailable on non-secure LAN origins.
+export function newId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return [...bytes].map((b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
+}
 
 export function createEndpoint(id: string): SplitEndpoint {
   return { id, name: '', host: '', port: 0, enabled: false, mode: 'simulation' };
@@ -13,7 +30,7 @@ export type ImportPreview = SplitCatalog & { messages: string[] };
 function readStationXml(text: string) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   if (doc.documentElement.tagName !== 'TestNodes') throw Error('请选择主控 TestNodeConfig.xml 或接口 JSON 文件。');
-  const controlRoutes = [];
+  const endpoints: SplitEndpoint[] = [];
   for (const node of Array.from(doc.documentElement.children)) {
     const controlNode = node.getAttribute('id');
     if (node.tagName !== 'TestNode' || !controlNode || !['VXWORK','VXWORKB','VXWORKBB','VXWORKC'].includes(controlNode)) continue;
@@ -23,9 +40,10 @@ function readStationXml(text: string) {
     const port = Number(config?.querySelector('Config[name="port"]')?.getAttribute('value'));
     if (!interfaceName || !host || !Number.isInteger(port) || port < 1 || port > 65535)
       throw Error('主控终端 ' + controlNode + ' 的名称、UDP 地址或端口无效。');
-    controlRoutes.push({ interfaceName, host, port, controlNode });
+    endpoints.push({ id: newId(), name: interfaceName, host, port, enabled: true, mode: modeForTarget(host) });
   }
-  return JSON.stringify({ schemaVersion: 1, controlRoutes });
+  if (!endpoints.length) throw Error('没有可导入的主控接口。');
+  return JSON.stringify({ schemaVersion: 3, endpoints, envelopes: [] });
 }
 
 export function planCatalogImport(text: string, current: SplitCatalog): ImportPreview {
@@ -39,20 +57,16 @@ export function planCatalogImport(text: string, current: SplitCatalog): ImportPr
 }
 
 export function applySelection(current: SplitCatalog, plan: ImportPreview, selected: Set<string>): SplitCatalog {
-  const additions = plan.endpoints.filter(e => selected.has('endpoints' + e.id));
-  const endpoints = [...current.endpoints, ...additions];
-  const envelopes = [...current.envelopes, ...plan.envelopes.filter(e => selected.has('envelopes' + e.id)).map(p =>
-    p.endpointIds ? { ...p, endpointIds: p.endpointIds.filter(id => endpoints.some(e => e.id === id)) } : p)];
-  return { endpoints: [...current.endpoints, ...additions.map(item => {
-    if (!item.defaultEnvelopeId || envelopes.some(p => p.id === item.defaultEnvelopeId)) return item;
-    const { defaultEnvelopeId, ...address } = item;
-    return address;
-  })], envelopes };
+  return {
+    endpoints: [...current.endpoints, ...plan.endpoints.filter(e => selected.has('endpoints' + e.id))],
+    envelopes: [...current.envelopes, ...plan.envelopes.filter(e => selected.has('envelopes' + e.id))],
+  };
 }
 
 export function formatEnvelope(profile: EnvelopeProfile) {
   if (!profile.name.trim()) throw Error('请输入封装名称。');
-  const next = { ...profile, name: profile.name.trim() };
+  const { endpointIds: _legacyScope, ...layout } = profile;
+  const next = { ...layout, name: profile.name.trim() };
   if (next.standardEnvelope === 'sunwise_control') {
     if (next.controlDefaults && !validControlDefaults(next.controlDefaults))
       throw Error('请核对「' + next.name + '」的功能号、接口号（0–65535）和部件号（0–255）。');
@@ -72,10 +86,8 @@ function checkedDraft(catalog: SplitCatalog): SplitCatalog {
     if (!item.name.trim()) throw Error('请输入接口名称。');
     if (!item.host || !Number.isInteger(item.port) || item.port < 1 || item.port > 65535)
       throw Error('请核对「' + item.name + '」的目标 IP 和 UDP 端口（1–65535）。');
-    if (item.defaultEnvelopeId && !envelopes.some(p => p.id === item.defaultEnvelopeId && compatibleProfile(item, p)))
-      throw Error('请为接口「' + item.name + '」选择兼容的默认封装。');
-    const { targetType: _legacyType, ...endpoint } = item;
-    return { ...endpoint, name: item.name.trim() };
+    const { id, name, host, port, enabled, mode } = item;
+    return { id, name: name.trim(), host, port, enabled, mode };
   });
   return { endpoints, envelopes };
 }

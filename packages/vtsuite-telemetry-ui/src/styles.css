@@ -45,7 +45,7 @@
 .vtm-editor-table{width:max-content;min-width:100%;border-collapse:collapse}
 .vtm-editor-table thead{position:sticky;top:0;z-index:1;background:var(--tm-layer)}
 .vtm-table-scroll .vtm-editor-table th{font-weight:600;text-align:center}
-.vtm-table-scroll .vtm-editor-table .vtm-editor-row-number{width:40px;min-width:40px;padding-inline:4px;text-align:center;background:var(--tm-layer);font-variant-numeric:tabular-nums}
+.vtm-table-scroll .vtm-editor-table .vtm-editor-row-number{box-sizing:border-box;min-width:40px;padding-inline:4px;text-align:center;background:var(--tm-layer);font-variant-numeric:tabular-nums}
 .vtm-editor-table tbody tr:not(:has(td[colspan])){height:30px;cursor:default}
 .vtm-editor-table tbody td:not([colspan]){box-sizing:border-box;padding:0 7px!important;max-width:245px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-editor-table tbody tr:nth-child(even){background:var(--tm-layer)}
@@ -162,7 +162,7 @@
   border:1px solid var(--tm-border);border-radius:5px;box-shadow:var(--dsw-elevation-subtle,0 3px 10px #00000018);user-select:none}
 .vtm-plot .vtm-legend .vtm-legend-grip{justify-self:start}
 .vtm-plot .vtm-legend .vtm-legend-entry{
-  display:grid;grid-template-columns:18px minmax(0,1fr) auto;
+  display:grid;grid-template-columns:18px minmax(0,1fr);grid-auto-flow:column;
   align-items:center;gap:7px;min-height:27px;padding:2px 6px;border:0;border-radius:3px;background:transparent;
   text-align:left;color:var(--tm-text);font:500 16px/1.35 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)}
 .vtm-plot .vtm-legend .vtm-legend-entry:hover{background:color-mix(in srgb,var(--tm-border) 28%,transparent)}
@@ -317,6 +317,7 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
 .vtm-visible-columns label{display:flex;align-items:center;gap:4px}
 
 .vtm-table-scroll th.vtm-live-heading{cursor:default}
+.vtm-table-view .vtm-table-scroll .vtm-gutter{box-sizing:border-box;padding:0}
 .vtm-live-heading .vtm-column-handle{display:block;cursor:grab;line-height:27px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-live-heading .vtm-column-handle:active{cursor:grabbing}
 .vtm-live-heading[data-insert=before]{box-shadow:inset 3px 0 var(--tm-accent)}

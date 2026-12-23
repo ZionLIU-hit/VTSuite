@@ -96,7 +96,8 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
   const label = original.isB ? 'B 令原码' : payloadSemantics === 'full_datagram' ? '完整报文' : '指令码字';
   const title = '编辑指令' + (original.commandCode ? ' · ' + original.commandCode : '');
   const error = review === 'stale' ? '文件或工作集已变化，请关闭后重新打开指令。'
-    : review === 'failed' ? '文件核对失败，请重新核对。' : partial ? '请完整选择发送接口和封装。' : issue;
+    : review === 'failed' ? '文件核对失败，请重新核对。' : partial?.endpoint && partial.envelope
+      ? '所选接口与封装组合不可用，请重新选择。' : partial ? '请完整选择发送接口和封装。' : issue;
   return <Frame title={title} controller={controller} className="vtc-catalog-edit" onClose={close} footer={<>
     <small>仅更新工作集，保留原文件</small>
     <button type="button" disabled={busy} onClick={close}>取消</button>
@@ -137,7 +138,7 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
         onClick={() => update({ defaultInterfaceId: endpointId(route) })}>固定当前组合</button>}</div>}
     {route && (!route.wrapStandard || payloadSemantics === 'full_datagram') && <div className="vtc-help">原样直发，不加帧头、前后缀或校验，不使用主控参数。</div>}
     {original.isB && route?.controlNode && route.controlNode !== values.node &&
-      <div className="vtc-warning">默认接口节点与发送方向不同，发送时按所选接口封装。</div>}
+      <div className="vtc-warning">所选接口与原发送方向不同，请核对目标地址。</div>}
     <label><span>{label}（HEX）{hex.length % 2 === 0 && !/[^A-F0-9]/.test(hex) &&
       <small>{hex.length / 2} B</small>}</span>
       <textarea aria-label={label + '（HEX）'} disabled={busy} spellCheck={false} rows={3}
@@ -153,7 +154,7 @@ export function CatalogEditDialog({ controller, edit }: EditProps) {
     </details>}
     {!error && (payloadSemantics === 'unknown' ? <small>请确认内容语义后预览报文。</small>
       : route ? <WirePreview controller={controller} edit={edit} draft={draft} route={route}/>
-      : <small>请选择可用的默认发送接口以预览报文。</small>)}
+      : <small>请选择发送接口和封装以预览报文。</small>)}
     <div className="vtc-edit-line vtc-edit-source">
       <span title={original.file?.path}>{original.file?.name ?? original.resourceId}</span>
       {suggestion && <button type="button" disabled={busy} onClick={() => update({ commandCode: suggestion.commandCode,

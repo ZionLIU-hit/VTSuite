@@ -5,7 +5,7 @@ import resizeStyles from './event-table.css';
 import { businessValue, rowTimestamp, eventGroups, mergeEventPage, isSend, sendEventRow, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
 import { EventRow, RunSendRows } from './event-rows.js';
-import { groupRunSends, useRunBoundaries } from './run-sends.js';
+import { groupRunSends, runKey, useRunBoundaries, useRunNames } from './run-sends.js';
 import { EventTable } from './event-table.js';
 import { SendPackets } from './send-packets.js';
 export interface EventPanelProps { active?: boolean; modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
@@ -96,6 +96,7 @@ function ModelEvents(props: EventPanelProps) {
   const groups = React.useMemo(() => eventGroups(events), [events]);
   const { rows, runs } = React.useMemo(() => groupRunSends(groups, category), [groups, category]);
   const boundaries = useRunBoundaries(request, modelId, runs);
+  const runNames = useRunNames(request, modelId, runs);
   const active = selected && groups.find(group => group.phases.some(item => item.eventId === selected.eventId));
   useEffect(() => {
     if (selected && active?.latest.eventId !== selected.eventId) setSelected(active?.latest ?? null);
@@ -122,6 +123,7 @@ function ModelEvents(props: EventPanelProps) {
           <EventTable sendTable={sendTable}>
             <tbody>{rows.map(row => 'groups' in row
               ? <RunSendRows key={'run-' + row.runId} batch={row} {...boundaries.get(row.runId)}
+                  specificationName={runNames.get(runKey(modelId, row.runId))}
                   active={active} onSelect={setSelected}/>
               : <EventRow key={row.latest.eventId} event={row.latest} selected={active === row}
                   flagged={row.phases.some(item => item.severity !== 'info')} onSelect={setSelected}/>)}</tbody>

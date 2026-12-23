@@ -16,7 +16,7 @@ const route: PendingRoute = { ...ordinary, interfaceId: 'r1', interfaceName: 'no
   standardEnvelope: 'sunwise_control', wrapStandard: true };
 const other = { ...route, interfaceId: 'r2', controlNode: 'VXWORKB' };
 
-test('source node recommends a route while explicit choices can use direct, ordinary or another control envelope', () => {
+test('source node does not assign a route and explicit choices can use direct, ordinary or another control envelope', () => {
   for (const n of ['VXWORK', 'VXWORKB', 'VXWORKBB', 'VXWORKC']) {
     const r = { ...route, controlNode: n };
     assert.ok(acceptsContent(r, semantics, n));
@@ -36,13 +36,13 @@ test('source node recommends a route while explicit choices can use direct, ordi
   const routes = [{ ...ordinary, interfaceId: undefined }, other, route, { ...route, deleted: true }, direct];
   const options = routeOptions(routes);
   assert.deepEqual(options, [other, route, direct]);
-  assert.equal(catalogRoute(options, routeKey(other), node), other);
-  assert.equal(catalogRoute(options, routeKey(direct), node), direct);
-  assert.equal(catalogRoute(options, undefined, node), route);
+  assert.equal(catalogRoute(options, routeKey(other)), other);
+  assert.equal(catalogRoute(options, routeKey(direct)), direct);
+  assert.equal(catalogRoute(options), undefined);
   const second = { ...route, interfaceId: 'r3' };
-  assert.equal(catalogRoute([...options, second], undefined, node), undefined);
-  assert.equal(catalogRoute([...options, second], routeKey(second), node), second);
-  assert.equal(catalogRoute(options, routeKey(second), node), undefined);
+  assert.equal(catalogRoute([...options, second]), undefined);
+  assert.equal(catalogRoute([...options, second], routeKey(second)), second);
+  assert.equal(catalogRoute(options, routeKey(second)), undefined);
 });
 
 test('registered file, control metadata and route revision are rechecked before transfer', async () => {

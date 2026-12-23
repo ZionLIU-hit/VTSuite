@@ -599,7 +599,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   </select>, [manualOptions, manualSelection, state.protocol, duplicateNames]);
   const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
   const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
-  const containsUnsafeInteger = references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
+  const containsUnsafeInteger = page?.saved && references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
 
   const updateSettings = (fn: (value: PlotSettings) => PlotSettings) => setSettings(current => fn(structuredClone(current)));
   const updateAxis = (axis: PlotAxis, patch: Partial<AxisRange>) => updateSettings(current => {
@@ -969,6 +969,24 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const xLabel = settings.axes.x.label || (isTimePlot ? '时间' : axisName(references[0]));
   const yLabel = type === 'xyz' || type === 'xy' ? settings.axes.y.label || axisName(references[1]) : settings.axes.left.label || '工程值';
 
+  // Only saved plots include live readings in their legend. Temporary plots
+  // expose readings on the curve itself, without changing the legend width.
+  const legendValue = (series: PlotSettings['series'][number], definition?: Definition) => {
+    if (!page?.saved) return;
+    const key = refKey(series.reference);
+    for (let i = samples.length - 1; i >= 0; i--) {
+      const sample = samples[i]!;
+      const value = valueAt(sample, series.reference, series.valueMode);
+      if (!Number.isFinite(value)) continue;
+      const stateText = livePlotState(sample, key, definition);
+      if (stateText !== undefined) return stateText;
+      const raw = sample.rawValues?.[key];
+      if (series.valueMode === 'raw' && raw !== undefined) return raw;
+      if (unsafeIntegerRaw(state.values[key])) return String(state.values[key]?.rawInteger);
+      return formatCalloutValue(String(value)).display;
+    }
+    return unsafeIntegerRaw(state.values[key]) ? String(state.values[key]?.rawInteger) : '—';
+  };
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
   const { x, y, width, height } = settings.legend;
@@ -1138,22 +1156,16 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
 
     {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}>
       {visibleLegendSeries.map(series => {
-        let latest: StatePlotSample | undefined;
-        for (let i = samples.length - 1; i >= 0; i--) {
-          if (Number.isFinite(valueAt(samples[i]!, series.reference,series.valueMode))) { latest = samples[i]; break; }
-        }
         const definition = definitionByKey.get(refKey(series.reference));
+        const label = seriesLabel(definition, series.reference, series);
+        const name = label === series.reference.telemetryId ? label : label + ' · ' + series.reference.telemetryId;
         const unit = definition?.unit && String(definition.unit).toLowerCase() !== 'code' ? ' (' + definition.unit + ')' : '';
-        const exactRaw = String(state.values[refKey(series.reference)]?.rawInteger ?? '');
-        const label = seriesLabel(definition, series.reference,series);
-        const rawDisplay=latest?.rawValues?.[refKey(series.reference)];
-        const stateText = latest && livePlotState(latest, refKey(series.reference), definition);
-        const value = stateText ?? (series.valueMode==='raw'&&rawDisplay!==undefined?rawDisplay:unsafeIntegerRaw(state.values[refKey(series.reference)])
-          ? exactRaw : latest ? formatCalloutValue(String(valueAt(latest, series.reference, series.valueMode))).display : '—');
+        const value = legendValue(series, definition);
         return <button key={refKey(series.reference)} type="button" className="vtm-legend-entry"
-          aria-pressed={series.visible} title={`${label} (${series.reference.telemetryId}) · ${value}${unit}`}
+          aria-pressed={series.visible} title={value === undefined ? name : `${label} (${series.reference.telemetryId}) · ${value}${unit}`}
           onClick={() => toggleSeries(plotReferenceKey(series.reference))}>
-          <LivePlotSwatch color={series.color} width={series.lineWidth} pattern={series.linePattern}/><span>{label}{label !== series.reference.telemetryId && ' · ' + series.reference.telemetryId}{unit}</span><small>{value}</small>
+          <LivePlotSwatch color={series.color} width={series.lineWidth} pattern={series.linePattern}/>
+          <span>{name}{value !== undefined && unit}</span>{value !== undefined && <small>{value}</small>}
         </button>;
       })}
       <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"

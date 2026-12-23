@@ -1085,7 +1085,7 @@ static bool importDraftImpl(const QString& filePath, QJsonObject* draft, QString
                         if (definition.value(QStringLiteral("dataType")).toString()
                                 == QStringLiteral("Float32")
                             && definition.value(QStringLiteral("rawFloatPaddingMode")).toString().isEmpty()) {
-                            const QString inferredMode = Float32Padding::modeForLayout(
+                            const QString inferredMode = Float32Padding::importModeForLayout(
                                 definition.value(QStringLiteral("declaredLength")).toInteger(-1),
                                 definition.value(QStringLiteral("bitWidth")).toInt(0),
                                 definition.value(QStringLiteral("streamBit")).toInt(7));

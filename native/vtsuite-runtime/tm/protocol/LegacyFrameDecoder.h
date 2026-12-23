@@ -105,6 +105,7 @@ private:
         QVector<Position> positions;
         int bitCount = 0;
         InputKind inputKind = InputKind::UnsignedInteger;
+        int floatLowPaddingBits = 0;
         bool logicalBitField = false;
         bool positionsSelectLogicalBits = false;
         bool signedBitField = false;

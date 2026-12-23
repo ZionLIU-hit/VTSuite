@@ -440,6 +440,7 @@ bool LegacyFrameDecoder::sharedRecordMatches(
         || fallback.dataType != variant.dataType || fallback.inputKind != variant.inputKind
         || fallback.declaredLength != variant.declaredLength
         || fallback.bitCount != variant.bitCount
+        || fallback.floatLowPaddingBits != variant.floatLowPaddingBits
         || fallback.elementCount != variant.elementCount
         || fallback.elementLength != variant.elementLength
         || fallback.logicalBitField != variant.logicalBitField
@@ -611,6 +612,7 @@ void LegacyFrameDecoder::configureRouteSpecificity(const QVector<Route*>& family
             const QJsonObject physical{{QStringLiteral("source"), record.sourceIdentity},
                 {QStringLiteral("positions"), positions}, {QStringLiteral("bits"), record.bitCount},
                 {QStringLiteral("input"), static_cast<int>(record.inputKind)},
+                {QStringLiteral("floatLowPaddingBits"), record.floatLowPaddingBits},
                 {QStringLiteral("dataType"), static_cast<int>(record.dataType)},
                 {QStringLiteral("logical"), record.logicalBitField},
                 {QStringLiteral("selectedBits"), record.positionsSelectLogicalBits},
@@ -748,6 +750,7 @@ void LegacyFrameDecoder::configureConditionDependencies(const QVector<Route*>& f
         if (a.inputKind != b.inputKind || a.logicalBitField != b.logicalBitField
             || a.positionsSelectLogicalBits != b.positionsSelectLogicalBits
             || a.signedBitField != b.signedBitField || a.bitCount != b.bitCount
+            || a.floatLowPaddingBits != b.floatLowPaddingBits
             || a.bitOffset != b.bitOffset || a.bitWidth != b.bitWidth
             || a.endianness != b.endianness || a.bitNumbering != b.bitNumbering
             || a.elementCount != b.elementCount || a.elementLength != b.elementLength
@@ -836,12 +839,7 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
             ? definition.elementLength : definition.elementCount > 1
                 ? definition.declaredLength / definition.elementCount
                 : definition.declaredLength;
-        const bool paddedFloat32 = definition.dataType == TelemetryDataType::Float32
-            && definition.elementCount == 1 && floatElementLength == definition.declaredLength
-            && !definition.isDerived && !definition.isDerivedBitField
-            && Float32Padding::matches(definition.rawFloatPaddingMode,
-                                       floatElementLength, definition.bitWidth,
-                                       definition.streamBit);
+        const bool paddedFloat32 = Float32Padding::matchesDefinition(definition);
         if (hasFloatPaddingMode && !paddedFloat32)
             return fail(error, QStringLiteral("遥测 %1 的 rawFloatPaddingMode 与 Float32 短字段位宽或物理覆盖长度不匹配。")
                 .arg(definition.id));
@@ -972,6 +970,8 @@ bool LegacyFrameDecoder::configure(const QVector<TelemetryDefinition>& definitio
             bits = static_cast<int>(qMin<qint64>(sourceLength * 8, 64));
         }
         Record record{telemetryIndices.at(index), std::move(positions), bits, kind};
+        if (Float32Padding::isLowMode(definition.rawFloatPaddingMode))
+            record.floatLowPaddingBits = 32 - bits;
         record.logicalBitField = definition.isDerivedBitField || standaloneBitField
             || paddedFloat32;
         record.positionsSelectLogicalBits = record.logicalBitField && !definition.positions.isEmpty()
@@ -1269,7 +1269,9 @@ quint64 LegacyFrameDecoder::extractBits(const QByteArray& payload, const Record&
         }
     }
     if (ok) *ok = true;
-    return sum;
+    // Byte order is resolved by positions. Only the logical Float32 word
+    // receives zero low bits; sourceBytes still contains the transmitted bytes.
+    return sum << record.floatLowPaddingBits;
 }
 
 QByteArray LegacyFrameDecoder::sourceBytes(
@@ -2077,7 +2079,7 @@ bool LegacyFrameDecoder::decodePrepared(const HistoryPreparedPacket& prepared,co
             update.rawInteger = QString::number(BitFieldCodec::signExtend(decodedRaw, record.bitCount));
         update.logicalRawHex = plainByte ? byteText.hex[decodedRaw] : QString::number(decodedRaw, 16).toUpper();
         update.logicalRawBitWidth = record.logicalBitField
-            ? logicalWidth : record.bitCount;
+            ? logicalWidth : record.bitCount + record.floatLowPaddingBits;
         update.logicalRawSigned = (record.logicalBitField && record.signedBitField)
             || record.inputKind == InputKind::SignedInteger;
         update.rawBytes = displayedBytes;

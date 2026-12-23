@@ -8,3 +8,41 @@
 }
 .vt-test-explorer .vt-test-spec-menu .vt-test-remove-spec,
 .vt-test-main .vt-test-spec-menu .vt-test-remove-spec { color: var(--vt-test-bad); }
+
+.vt-spec-groups { user-select: none; }
+.vt-spec-groups section { margin: 3px 5px 7px; min-width: 0; }
+.vt-spec-heading, .vt-spec-actions {
+  display: flex; align-items: center; gap: 2px; padding: 2px 4px;
+  background: var(--vt-test-panel); border-block: 1px solid var(--vt-test-line);
+}
+.vt-test-explorer .vt-spec-heading button, .vt-test-explorer .vt-spec-actions button {
+  min-height: 24px; min-width: 22px; border-color: transparent; background: transparent;
+  font-size: 12px; padding: 2px 4px;
+}
+.vt-test-explorer .vt-spec-heading .vt-spec-toggle {
+  display: flex; align-items: center; flex: 1; gap: 6px; text-align: left;
+  font-size: 13px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; min-width: 0;
+}
+.vt-spec-toggle svg { flex: none; }
+.vt-spec-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.vt-spec-folder .vt-spec-heading {
+  background: var(--vt-test-selection); color: var(--vt-test-accent);
+  border-color: color-mix(in srgb, var(--vt-test-accent) 20%, var(--vt-test-line));
+}
+.vt-spec-folder .vt-spec-children {
+  margin: 0 0 0 13px; padding: 2px 0 2px 7px;
+  border-left: 2px solid color-mix(in srgb, var(--vt-test-accent) 36%, var(--vt-test-line));
+}
+.vt-spec-children > button + button { margin-top: 1px; }
+.vt-spec-root .vt-spec-heading { margin-top: 9px; }
+.vt-spec-root .vt-test-explorer-item svg { color: var(--vt-test-muted); }
+.vt-test-explorer .vt-spec-groups button.vt-test-explorer-item[aria-pressed=true] {
+  background: color-mix(in srgb, var(--vt-test-accent) 16%, var(--vt-test-bg));
+  box-shadow: inset 3px 0 var(--vt-test-accent); border-color: var(--vt-test-accent);
+}
+.vt-spec-actions {
+  position: sticky; top: 0; z-index: 2; flex-wrap: wrap;
+  background: var(--vt-test-bg); padding-inline: 7px; font-size: 12px;
+}
+.vt-spec-actions strong { margin-right: auto; color: var(--vt-test-accent); }
+.vt-spec-confirm { max-height: 35vh; overflow: auto; overflow-wrap: anywhere; padding-left: 20px; }

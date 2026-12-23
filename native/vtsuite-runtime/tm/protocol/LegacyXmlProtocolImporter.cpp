@@ -694,7 +694,7 @@ QJsonObject makeDefinition(const QJsonObject& values, const QJsonObject& raw,
         || values.value(QStringLiteral("InputType")).toString().trimmed()
             == QStringLiteral("补码整数");
     const QString floatPaddingMode = dataType == QStringLiteral("Float32")
-        ? Float32Padding::modeForLayout(layout.declaredLength, bitCount, layout.streamBit)
+        ? Float32Padding::importModeForLayout(layout.declaredLength, bitCount, layout.streamBit)
         : QString{};
     const bool zeroExtendFloat32 = !floatPaddingMode.isEmpty();
     if (dataType == QStringLiteral("Float32") || dataType == QStringLiteral("Float64")) {
@@ -1558,18 +1558,33 @@ void parseSatelliteFunction(QXmlStreamReader& xml, QJsonObject* raw)
     const QXmlStreamAttributes attributes = xml.attributes();
     raw->insert(QStringLiteral("TmFuncName"),
                 satelliteAttribute(attributes, QStringLiteral("name")));
-    raw->insert(QStringLiteral("TmFuncCode"),
-                satelliteAttribute(attributes, QStringLiteral("code")));
+    QString code = satelliteAttribute(attributes, QStringLiteral("code"));
+    QString body;
     QJsonObject parameters;
     QJsonArray order;
     QStringList operands;
-    while (xml.readNextStartElement()) {
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isEndElement()) break;
+        if (xml.isCharacters()) body += xml.text();
+        if (!xml.isStartElement()) continue;
         const QString key = localName(xml);
         const QString text = xml.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
         parameters.insert(key, text);
         order.append(key);
         operands.append(text);
     }
+    // Recover an explicit function number from a blank code only when
+    // unambiguous. Never infer a conversion from the field type or units.
+    if (code.isEmpty()) {
+        const auto name = canonicalFunction(raw->value(QStringLiteral("TmFuncName")).toString());
+        const auto text = canonicalFunction(body);
+        const bool named = isImplementedLegacyFunction(name);
+        const bool written = isImplementedLegacyFunction(text);
+        if (named && written && name != text) code.clear();
+        else if (named || written) code = named ? name : text;
+    }
+    raw->insert(QStringLiteral("TmFuncCode"), code);
     if (!order.isEmpty()) raw->insert("TmFuncOrder", order);
     raw->insert("TmFuncOperands", operands.join(','));
     raw->insert(QStringLiteral("TmFuncParameters"), parameters);

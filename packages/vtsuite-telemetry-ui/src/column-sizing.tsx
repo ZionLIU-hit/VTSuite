@@ -1,6 +1,6 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { TelemetryController, TmState } from './controller.js';
-import { resizeColumn, type DisplayColumn } from './table.js';
+import { fitTableWidths, resizeNeighbor, resizeColumn, type DisplayColumn } from './table.js';
 
 type Owner = { controller: TelemetryController; state: Pick<TmState, 'modelId' | 'tableDisplay'> };
 type Widths = Record<string, number>;
@@ -8,7 +8,7 @@ export const TableOwner = React.createContext<Owner | undefined>(undefined);
 
 // Snapshot the rendered header on the first drag. This includes any spare space
 // distributed by the browser, so the other columns stay exactly where they were.
-export function useColumnSizing(columns: DisplayColumn[], preference: string, owner?: Owner) {
+export function useColumnSizing(columns: DisplayColumn[], preference: string, owner?: Owner, viewportWidth?: number) {
   const context = useContext(TableOwner);
   const source = owner ?? context;
   const [local, setLocal] = useState<Widths>({});
@@ -21,11 +21,14 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
     return () => cleanup.current?.();
   }, [model, preference, signature]);
   const saved: Widths = source?.state.tableDisplay[preference] ?? local;
-  const widths = columns.map(({key,width}) => {
-    const value = draft?.[key] ?? saved[key];
-    return Number.isFinite(value) && value > 0 ? value : width;
-  });
-  const fixed = !!draft || columns.some(c => saved[c.key] > 0);
+  const widths = useMemo(() => {
+    if (viewportWidth !== undefined) return fitTableWidths(columns, draft ?? saved, viewportWidth);
+    return columns.map(({key,width}) => {
+      const value = draft?.[key] ?? saved[key];
+      return Number.isFinite(value) && value > 0 ? value : width;
+    });
+  }, [columns, draft, saved, viewportWidth]);
+  const fixed = viewportWidth !== undefined || !!draft || columns.some(c => saved[c.key] > 0);
   const style: React.CSSProperties = { width: widths.reduce((a,b) => a+b, 0), minWidth: fixed ? 0 : '100%', tableLayout: 'fixed' };
   const commit = (next: Widths) => {
     if (!source) setLocal(next);
@@ -33,11 +36,13 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
   };
   function grip(index: number, className = 'vtm-column-resizer') {
     const column = columns[index];
+    const neighbor = viewportWidth !== undefined ? resizeNeighbor(columns, index) : undefined;
+    if (viewportWidth !== undefined && !neighbor) return null;
     const snapshot = (handle: HTMLElement) => {
       const cells = handle.parentElement!.parentElement!.children;
       const result = { ...saved };
       columns.forEach((c, i) => {
-        if (c.key !== 'gutter') result[c.key] = cells[i]?.getBoundingClientRect().width || widths[i];
+        if (c.key !== 'gutter') result[c.key] = neighbor ? widths[i] : cells[i]?.getBoundingClientRect().width || widths[i];
       });
       return result;
     };
@@ -47,7 +52,7 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
       cleanup.current?.();
       const initial = snapshot(event.currentTarget);
       const { clientX, pointerId } = event;
-      const measure = (e: PointerEvent) => resizeColumn(initial, column, e.clientX - clientX);
+      const measure = (e: PointerEvent) => resizeColumn(initial, column, e.clientX - clientX, neighbor);
       const move = (e: PointerEvent) => { if (e.pointerId === pointerId) preview(measure(e)); };
       const stop = () => {
         window.removeEventListener('pointermove', move);
@@ -71,11 +76,16 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
     return <span className={className} role="separator" aria-orientation="vertical" tabIndex={0}
       aria-label={'调整 ' + (column.label || '操作') + ' 列宽'} aria-valuenow={Math.round(widths[index])}
       onClick={e => e.stopPropagation()} onPointerDown={start}
-      onDoubleClick={e => { e.stopPropagation(); commit({ ...snapshot(e.currentTarget), [column.key]: column.width }); }}
+      onDoubleClick={e => {
+        e.stopPropagation();
+        const initial = snapshot(e.currentTarget);
+        commit(neighbor ? resizeColumn(initial, column, column.width - initial[column.key], neighbor)
+          : { ...initial, [column.key]: column.width });
+      }}
       onKeyDown={e => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
         e.preventDefault(); e.stopPropagation();
-        commit(resizeColumn(snapshot(e.currentTarget), column, e.key === 'ArrowLeft' ? -8 : 8));
+        commit(resizeColumn(snapshot(e.currentTarget), column, e.key === 'ArrowLeft' ? -8 : 8, neighbor));
       }}/>;
   }
   return { widths, fixed, style, grip };

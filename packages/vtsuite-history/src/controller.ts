@@ -1,6 +1,7 @@
 import { nsToLocalInput } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
 export { nsToLocalInput, formatReceiveTime } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
+import type { RawColumn } from './history-raw.js';
 import type { HistoryFigure } from './history-figures.js';
 
 export type Json = Record<string, any>;
@@ -61,7 +62,7 @@ export interface HistoryVariable {
   [key: string]: any;
 }
 
-export interface HistoryColumn {
+export interface HistoryColumn extends RawColumn {
   id: string;
   name: string;
   unit?: string;

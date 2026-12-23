@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatExample, protocolPacketHasReferences, protocolTemplateFieldHasReferences, protocolTemplateHasReferences, remapTemplateReferences, replacePacketIdReferences } from '../packages/vtsuite-telemetry-ui/src/protocol-settings.js';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FieldSettings, formatExample, protocolPacketHasReferences, protocolTemplateFieldHasReferences, protocolTemplateHasReferences, remapTemplateReferences, replacePacketIdReferences } from '../packages/vtsuite-telemetry-ui/src/protocol-settings.js';
+
+test('short Float32 settings keep padding in advanced settings and show only the multiplication', () => {
+  const render = (payload: Record<string, unknown>) => renderToStaticMarkup(createElement(FieldSettings, {
+    value: { dataType: 'Float32', streamPosition: 41, declaredLength: 2, sourceFunction: 'Func0007',
+      positions: [{ byteOffset: 41, bit: -1 }, { byteOffset: 42, bit: -1 }],
+      sourceCoefficient: '57.29578', conversion: { scale: 57.29578 }, ...payload },
+    definitions: [], packets: [], onChange() {},
+  }));
+  const html = render({});
+  assert.match(html, /当前换算.*raw × 57\.29578/);
+  assert.doesNotMatch(html, /Func0007|短浮点补零|BC29/);
+  assert.doesNotMatch(render({ rawFloatPaddingMode: 'zero_extend_high_16' }), /短浮点补零/);
+  assert.doesNotMatch(render({ declaredLength: 4, positions: [] }), /短浮点补零/);
+  assert.doesNotMatch(render({ bitWidth: 12 }), /短浮点补零/);
+});
 
 test('packet IDs remain protected while telemetry, protocol views or model pages reference them', () => {
   const packet = { id: 'P01', name: '温度包' };

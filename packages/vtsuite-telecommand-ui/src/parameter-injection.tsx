@@ -20,7 +20,10 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
   const run = async (action: 'pick' | 'refresh' | 'open_source' | 'review' | 'commit', sheet = review?.sheet) => {
     setBusy(true); setError('');
     try {
-      const result = await controller.request('parameter_table', { action, sheet: sheet ?? '', token: review?.token ?? '', revision: table.info?.revision ?? '' }, modelId);
+      const result = await controller.request('parameter_table', {
+        action, sheet: sheet ?? '', token: review?.token ?? '', revision: table.info?.revision ?? '',
+        replaceCurrent: action === 'pick' || action === 'refresh',
+      }, modelId);
       if (result.cancelled || result.opened) return;
       if (result.review) setReview(result.review);
       else {
@@ -50,6 +53,7 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
     <section className="vtc-pt">
       {table.info ? <p>当前总表　{table.info.filename} · {table.info.sheet} · {table.info.count} 项</p>
         : !table.pending && !table.error && <p>请选择包含参数名称、参数编码、参数类型的 XLSX 表格。导入后可离线使用。</p>}
+      {!review && table.info && <p>校验通过后直接更新当前总表，仅保留最新一份。更新后需重新选取注入项。</p>}
       {review ? <>
         <div className="vtc-pt-bar"><strong>{review.filename}</strong>
           <select aria-label="工作表" disabled={busy} value={review.sheet} onChange={e => void run('review', e.target.value)}>

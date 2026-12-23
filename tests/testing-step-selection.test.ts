@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { makeSpecification, withSteps, type Step } from '../packages/vtsuite-testing-ui/src/model.js';
 import {
-  clickStep, dropSteps, duplicateSteps, moveSteps, removeSteps, singleStep, stepReferenceWarning,
+  clickStep, dropSteps, duplicateSteps, moveSteps, pickAuthorStep, removeSteps, singleStep, stepReferenceWarning,
 } from '../packages/vtsuite-testing-ui/src/step-selection.js';
 
 function rows(): Step[] {
@@ -12,6 +12,24 @@ const order = (steps: Step[]) => steps.map(step => step.step_id).join('');
 const select = (steps: Step[], ids: string) => Array.from(ids).reduce(
   (state, id) => clickStep(steps, state, id, { ctrlKey: true }), singleStep(''),
 );
+
+test('modified clicks select without opening the active row editor or adding an untouched preview', () => {
+  const steps = rows();
+  const ctrl = { ctrlKey: true };
+  const first = pickAuthorStep(steps, undefined, 'C', ctrl);
+  assert.deepEqual(first, { value: singleStep('C'), selecting: true });
+  const next = pickAuthorStep(steps, first.value, 'F', ctrl);
+  assert.deepEqual(next.value.ids, new Set('CF'));
+  const only = pickAuthorStep(steps, next.value, 'C', ctrl);
+  assert.equal(only.selecting, true);
+  assert.deepEqual(only.value.ids, new Set('F'));
+  assert.deepEqual(pickAuthorStep(steps, only.value, 'F', {}), { value: singleStep('F'), selecting: false });
+  assert.deepEqual(pickAuthorStep(steps, undefined, 'C', { shiftKey: true }).value.ids, new Set('ABC'));
+  const range = pickAuthorStep(steps, next.value, 'B', { shiftKey: true });
+  assert.equal(range.selecting, true);
+  assert.deepEqual(range.value.ids, new Set('BCDEF'));
+  assert.deepEqual(pickAuthorStep(steps, range.value, 'F', { shiftKey: true }), { value: singleStep('F'), selecting: true });
+});
 
 test('Ctrl toggles only the clicked row, including the last selected row, and plain click resets selection', () => {
   const steps = rows();

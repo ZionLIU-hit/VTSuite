@@ -95,11 +95,10 @@ class MemorySymbolService final : public QObject {
 public:
     explicit MemorySymbolService(QObject *parent = nullptr);
 
-    // This is part of the derived SymbolDB contract.  FirmwareService uses
-    // it for registry metadata and cache paths so the parser version cannot
-    // drift between the GUI, External API and the cache implementation.
     static QString parserVersion();
-
+    // The caller supplies a model-specific directory. Explicit lookups of
+    // another registered file use an empty directory and never write a cache.
+    static QString cacheFileName();
     bool importFirmware(const QString &path, const QString &cacheRoot, bool force,
                         QString *error = nullptr);
     // Applies a completed import on the owning/UI thread. Parsing and cache

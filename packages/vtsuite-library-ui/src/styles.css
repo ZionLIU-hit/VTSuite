@@ -510,6 +510,12 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
   padding:10px 15px;
   border-bottom:1px solid var(--vt-border);
   min-height:33px}
+.vt-unavailable>summary{padding:10px 15px;font-weight:600;cursor:pointer;user-select:none}
+.vt-unavailable>summary span{margin-inline-start:5px;font-weight:400;color:var(--vt-muted)}
+.vt-unavailable[open]>summary{border-bottom:1px solid var(--vt-border)}
+.vt-unavailable>header .vt-danger{color:var(--vt-danger)}
+.vt-remove-paths{max-height:30vh;overflow:auto;margin:4px 0;padding-inline-start:18px}
+.vt-remove-paths li+li{margin-top:6px}
 .vt-unavailable>header small{color:var(--vt-muted)}
 .vt-unavailable-list{max-height:clamp(150px,32vh,360px);overflow:auto}
 .vt-unavailable-list .vt-source{padding:9px 15px;align-items:center}
@@ -1368,11 +1374,6 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 .vt-panel-actions button:hover,.vt-panel-away button:hover,.vt-panel-actions [aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-state-business-primary)}
 .vt-rail-sep{width:28px;height:1px;border:0;margin:4px auto;background:var(--dsw-alias-border-l2,#d9dee7);flex:none}
 
-.vt-envelope-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; min-width:0; margin:12px 0 0; padding:10px 0 0; border:0; border-top:1px solid var(--dsw-alias-border-l2); }
-.vt-envelope-scope legend { padding:0 8px 0 0; }
-.vt-envelope-scope .vt-checkbox { margin:0; min-width:0; overflow-wrap:anywhere; }
-.vt-envelope-scope small { color:var(--dsw-alias-label-secondary); }
-
 .vt-dialog.vt-protocol-leave{padding:0;width:min(460px,92vw);color:var(--dsw-alias-label-primary);box-sizing:border-box}
 .vt-protocol-leave::backdrop{background:var(--dsw-alias-bg-mask-1,rgba(0,0,0,.32))}
 .vt-protocol-leave p{margin:0;padding:16px 22px;font:14px/1.7 "Microsoft YaHei UI",sans-serif}
@@ -1389,3 +1390,9 @@ body:has(.vt-sidebar > .vt-rail) :is(
 ) { left:56px; }
 .vt-dialog.vt-protocol-leave button { font-weight:500; }
 .vt-dialog.vt-protocol-leave footer .vt-primary { background:var(--vt-accent); color:var(--vt-accent-text); }
+
+.vt-firmware-alternatives { border-top:1px solid var(--vt-border); }
+.vt-firmware-alternatives summary { padding:9px 14px; color:var(--vt-muted); cursor:pointer; }
+.vt-firmware-group .vt-firmware-source { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.vt-firmware-source .vt-source-detail { flex:1 1 230px; min-width:0; }
+.vt-firmware-source .vt-source-detail>small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

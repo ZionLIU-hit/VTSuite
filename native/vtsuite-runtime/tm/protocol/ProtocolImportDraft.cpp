@@ -158,9 +158,14 @@ void normalizeFloat32PaddingMode(QJsonObject* definition, bool replaceExisting)
         return;
     }
 
-    const QString mode = Float32Padding::modeForLayout(declaredBytes, bitWidth, streamBit);
+    const auto current = definition->value(QStringLiteral("rawFloatPaddingMode")).toString();
+    if (Float32Padding::matches(current, declaredBytes, bitWidth, streamBit)) return;
+    const bool keepHigh = Float32Padding::isByteMode(current) && !Float32Padding::isLowMode(current);
+    const QString mode = keepHigh
+        ? Float32Padding::modeForLayout(declaredBytes, bitWidth, streamBit)
+        : Float32Padding::importModeForLayout(declaredBytes, bitWidth, streamBit);
     if (!mode.isEmpty()) {
-        if (replaceExisting || definition->value(QStringLiteral("rawFloatPaddingMode")).toString().isEmpty())
+        if (replaceExisting || current.isEmpty())
             definition->insert(QStringLiteral("rawFloatPaddingMode"), mode);
         return;
     }
