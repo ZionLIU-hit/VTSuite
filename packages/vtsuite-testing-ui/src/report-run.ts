@@ -115,7 +115,7 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
     notes.push(unstarted === 'SKIPPED_BY_SELECTION' ? '本次未勾选该步骤'
       : unstarted === 'NOT_RUN' ? '运行结束前未进入该步骤'
       : step.status === 'SKIPPED_BY_FLOW' ? '流程跳转越过该步骤' : '已跳过');
-  } else if (!actual.length && verdict === 'INCOMPLETE' && !notes.length) {
+  } else if (!actual.length && (stopped || verdict === 'INCOMPLETE') && !notes.length) {
     notes.push(stepOutcome(step, stopped));
   }
   if (raw) notes.push('原码判据，曲线显示工程值。');

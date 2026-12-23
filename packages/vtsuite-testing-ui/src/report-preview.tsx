@@ -353,7 +353,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
             <h3><span data-verdict={item.verdict}>{verdictLabels[item.verdict]}</span>
               {displayName(item.name, '第 ' + (index+1) + ' 项')}</h3>
             <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>
-            {interval && <dl><dt>{stepTime ? '步骤时段' : '判读时段'}</dt><dd>{interval}</dd></dl>}
+            {interval && <dl><dt>{windowName}时段</dt><dd>{interval}</dd></dl>}
             {info.database && <small>遥测记录　{info.database}</small>}
             {item.warning && <p className="vtr-warning">{item.warning}</p>}
             {figure ? <>

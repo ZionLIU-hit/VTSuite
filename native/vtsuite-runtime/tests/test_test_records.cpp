@@ -167,7 +167,20 @@ private slots:
     const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "equal"}, {"value", 42}};
     const QJsonObject expectation{{"atoms", QJsonArray{atom}}, {"timeout_ms", 3000}, {"stable_for_ms", 200}, {"max_age_ms", 60000}};
     const QJsonObject step{{"step_id", "check"}, {"step_kind", "VERDICT"}, {"step_name", "Check"}, {"expectation", expectation}};
+    const auto rule = [](const QString& id, int threshold) {
+      const QJsonObject condition{{"criterion_id", "c-" + id}, {"telemetry_id", "A"}, {"op", "less_equal"},
+                                   {"value", threshold}, {"value_source", "ENGINEERING"}};
+      return QJsonObject{{"rule_id", id}, {"name", id}, {"enabled", true}, {"severity", "CRITICAL"},
+        {"alarm_action", "ALARM"}, {"alarm_direction", "WHEN_FALSE"},
+        {"judgement_interval", QJsonObject{{"requirement", "HOLD"}, {"start", QJsonObject{{"type", "IMMEDIATE"}}},
+          {"end", QJsonObject{{"type", "SESSION_END"}}}}},
+        {"assertion", QJsonObject{{"logic", "AND"}, {"criteria", QJsonArray{condition}}}}};
+    };
+    const QJsonObject group{{"group_id", "g"}, {"name", "Power"}, {"rules", QJsonArray{rule("quiet", 50), rule("alarm", 10)}}};
+    const QJsonObject profile{{"document_type", "vtm.monitoring-profile"}, {"schema_version", "1.0"},
+      {"profile_id", "test-profile"}, {"name", "Monitor"}, {"version", "1.0"}, {"groups", QJsonArray{group}}};
     const QJsonObject publication{{"specification_id", "test-spec"}, {"publication_revision", 1}, {"snapshot_sha256", "test-fixture-fixture"},
+      {"monitoring_snapshot", QJsonObject{{"profile", profile}}},
       {"frozen_steps", QJsonArray{}}, {"specification", QJsonObject{{"name", "Runner fixture"}, {"steps", QJsonArray{step}}}}};
     QJsonObject summary;
     TestingRunner runner(tc, tm, events, secret,
@@ -185,6 +198,7 @@ private slots:
     request["specificationId"] = "test-spec";
     request["publicationRevision"] = 1;
     runner.call("test.judge.start", request, resources);
+    tm.call("tm.decode", sample);
     QTRY_VERIFY_WITH_TIMEOUT(!summary.isEmpty(), 4000);
     const auto record = records.call("test.record.get", {{"runId", summary.value("runId")}}, resources);
     const auto judgement = record.value("steps").toArray().first().toObject().value("judgement").toObject();
@@ -192,6 +206,21 @@ private slots:
     const auto value = judgement.value("extrema").toArray().first().toObject();
     QCOMPARE(value.value("last").toInt(), 42);
     QVERIFY(value.value("lastNs").toVariant().toLongLong() > 0);
+    QCOMPARE(record.value("monitorRuleTotal").toInt(), 2);
+    const auto page = records.call("test.record.get", {{"runId", summary.value("runId")}, {"section", "monitorEvents"}}, resources);
+    QStringList alarms, ended;
+    for (const auto& entry : page.value("monitorEvents").toArray()) {
+      const auto event = entry.toObject();
+      if (event.value("kind") == "ALARM_STARTED") alarms.append(event.value("rule_id").toString());
+      if (event.value("kind") != "JUDGEMENT_CYCLE_ENDED") continue;
+      ended.append(event.value("rule_id").toString());
+      const auto criteria = event.value("evidence").toObject().value("criteria").toArray();
+      QCOMPARE(criteria.size(), 1);
+      QCOMPARE(criteria.first().toObject().value("actual_value").toInt(), 42);
+    }
+    QCOMPARE(alarms, QStringList{"alarm"});
+    ended.sort();
+    QCOMPARE(ended, (QStringList{"alarm", "quiet"}));
   }
   void archivedMonitorRulesWithAndWithoutAlarm() {
     for (const auto alarm : {false, true}) {
