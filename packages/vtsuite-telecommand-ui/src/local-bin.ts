@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { copyFile, open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectSourcePath, type CatalogService } from '../../vtsuite-library/src/catalog/catalog.js';
-import { resourceId } from '../../vtsuite-library/src/search/resources.js';
+import { resourceId, stableResourceId } from '../../vtsuite-library/src/search/resources.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { TelecommandService } from '../../vtsuite-telecommand/src/service.js';
@@ -14,10 +14,6 @@ function ownerOf(scope: NativeModelScope, location: string) {
     const rel = path.relative(source.absolutePath, location);
     return !rel || (source.type === 'directory' && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
   }).sort((a, b) => b.absolutePath.length - a.absolutePath.length)[0];
-}
-
-function commandId(source: NativeModelScope['sources'][number], file: string) {
-  return resourceId(source.id, path.relative(source.absolutePath, file).split(path.sep).join('/'));
 }
 
 async function ensureOrdinaryFolder(directory: string) {
@@ -83,7 +79,8 @@ export async function importLocalBin(scope: NativeModelScope, args: Record<strin
   // A destination outside a library registers only this file, never its siblings.
   try {
     const owner = ownerOf(scope, file);
-    const id = owner?.resourceKind === 'command_library' ? commandId(owner, file)
+    const id = owner?.resourceKind === 'command_library'
+      ? await stableResourceId(owner, path.relative(owner.absolutePath, file).split(path.sep).join('/'), signal)
       : resourceId((await catalog.register({ modelId, path: file, resourceKind: 'command_library', category: '指令' }, signal)).id, '');
     if (selected.container) return { status: 'OK', container: true, resourceId: id, path: file };
     const opened = await service.forModel('tc.bin.workset.openFile', { modelId, resourceId: id, assignImportCode: true }, signal);

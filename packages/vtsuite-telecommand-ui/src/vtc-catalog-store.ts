@@ -3,6 +3,7 @@ import { bDisplayIdentity, bNumber, readBWorkbook, writeBWorkbook } from './b-wo
 import { createHash } from 'node:crypto';
 import { open, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile, lstat, unlink } from 'node:fs/promises';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
+import { MASTER_DIRECTORY, MASTER_MANIFEST, readMasterManifest } from '../../vtsuite-library/src/search/master-commands.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 
@@ -83,11 +84,12 @@ async function inspect(file: string, signal: AbortSignal, source: ImportSource |
     const catalog=workbookCatalog;
     return {id:batchId(catalog,settings),definitions:[] as Json[],catalog,rows:indexRows(settings),bins:'',settings,payloads};
   }
-  // Only a managed legacy batch can contain both a protocol and a BIN index.
+  // Only a managed batch can contain both a protocol and a BIN index.
   // A file selection never inspects siblings, and a directory selection never reads a catalog.
   const managed = source === 'managed';
   const bins = source === 'commands' ? await directory(file, signal) : path.dirname(file);
-  const managedBins = managed && path.basename(bins).startsWith('VTC-SW-');
+  const master = managed && path.basename(bins) === MASTER_DIRECTORY;
+  const managedBins = master || managed && path.basename(bins).startsWith('VTC-SW-');
   const catalog = source === 'commands' ? undefined : await regular(file, signal).catch(e => {
     if (managedBins && missing(e)) return undefined;
     throw e;
@@ -103,6 +105,17 @@ async function inspect(file: string, signal: AbortSignal, source: ImportSource |
   if (!rows.length && !definitions.length) invalid(settings ? '指令库索引中没有 BIN。' : '文件中没有遥控协议。');
   const digest = batchId(catalog, settings);
   const id = managed ? path.basename(bins) : digest;
+  // The installed master has a fixed physical path. Validate its two immutable
+  // indices and retain each original batch ID for worksets and scene snapshots.
+  if (master) {
+    const manifest = await readMasterManifest(path.dirname(bins), signal);
+    if (!manifest || !catalog || !settings || !rows.length || !definitions.length ||
+        manifest.settingsSha256 !== workbookHash(settings) || manifest.catalogSha256 !== workbookHash(catalog) ||
+        manifest.origins.size !== rows.length + 1 || !manifest.origins.has(catalogName) ||
+        rows.some(([file]) => !manifest.origins.has(file)))
+      return invalid('主控导出的协议或指令索引与安装清单不一致，请核对型号资料。');
+    return { id, definitions, catalog, rows, bins, settings, origins: manifest.origins, payloads: undefined, workbook: false };
+  }
   // Only standalone workbooks can acquire a new content hash at a stable path.
   const workbook = managed && catalog?.equals(workbookCatalog) && settings && rows.length &&
     rows.every(([key, item]) => {
@@ -196,6 +209,23 @@ export async function installCatalog(scope: NativeModelScope, file: string, sign
   const { root } = await destination(scope, signal);
   const b = await inspect(file, signal, source);
   if (expected && b.id !== expected) invalid('预览后 VTC 资料已变化，请重新选择。');
+  // Reuse the verified local installation even when an identical export was
+  // selected elsewhere. An old subset must never silently open the whole set.
+  if (source === 'commands' && b.settings) {
+    const master = await readMasterManifest(root, signal);
+    if (master) {
+      const digest = workbookHash(b.settings);
+      const home = path.join(root, MASTER_DIRECTORY);
+      if (digest === master.settingsSha256 || !path.relative(home, b.bins)) {
+        const installed = await inspect(path.join(home, catalogName), signal, 'managed');
+        if (!installed.settings?.equals(b.settings)) invalid('预览后 VTC 资料已变化，请重新选择。');
+        await verifyBins(installed, signal);
+        return { ...describe(b), id: MASTER_DIRECTORY, existing: true };
+      }
+      if ([...master.legacyIndexes.values()].includes(digest))
+        return invalid('该批次已合并到「主控导出」，请从已导入的指令库加载。');
+    }
+  }
   const target = path.join(root, b.id);
   const exists = await lstat(target).then(() => true, e => { if (missing(e)) return false; throw e; });
   if (exists) {
@@ -253,6 +283,8 @@ async function workbookLocation(root: string, selected: string, signal: AbortSig
     if (path.relative(next, home)) return invalid('目标目录包含重定向。');
   }
   const rel = path.relative(root, home).replaceAll('\\', '/');
+  if (rel.split('/')[0] === MASTER_DIRECTORY && await present(path.join(root, MASTER_DIRECTORY, MASTER_MANIFEST)))
+    return invalid('不能写入受管的主控导出目录，请选择普通指令目录或原 B 令目录。');
   return { home, relative: rel, id: locationId(rel) };
 }
 
@@ -421,6 +453,29 @@ function binRows(rows: Bundle['rows'], info: ReturnType<typeof describe>, cursor
   return {status:'OK',info,items,fields:[],next:start+items.length<rows.length ? start+items.length : null};
 }
 
+async function* presetBatches(root: string, ids: string[], signal: AbortSignal) {
+  for (const id of ids) {
+    const home = await directory(path.join(root, id), signal);
+    if (id === MASTER_DIRECTORY) {
+      const master = await inspect(path.join(home, catalogName), signal, 'managed');
+      if (!master.origins || !master.settings) return invalid('缺少主控导出来源记录。');
+      const origins = master.origins;
+      const presets = parse(master.settings, settingsName).preset_batches ?? {};
+      for (const [origin, catalog] of Object.entries(presets as Record<string, Json>)) {
+        const rows = master.rows.filter(([file]) => origins.get(file) === origin);
+        if (!rows.length) invalid('指令实例来源与主控导出目录不匹配。');
+        yield {id: origin, catalog, rows};
+      }
+    } else {
+      const settings = await regular(path.join(home, settingsName), signal);
+      const catalog = parse(settings, settingsName).preset_instances;
+      if (!catalog) continue;
+      if (batchId(undefined, settings) !== id) invalid('已安装的指令索引已变化，请重新导入。');
+      yield {id, catalog, rows: indexRows(settings)};
+    }
+  }
+}
+
 export class VtcCatalogStore {
   // Retain only the last immutable protocol for row selection. Loading a batch
   // always revalidates its manifest against the current registered directory.
@@ -489,15 +544,10 @@ export class VtcCatalogStore {
       const merged = new Map<string, Json>();
       const snapshots: Json = {};
       const profiles: Json[] = [];
-      for (const id of batches.directories) {
-        const home = await directory(path.join(root, id), signal);
-        const settings = await regular(path.join(home, settingsName), signal);
-        const data = parse(settings, settingsName);
-        const catalog = data.preset_instances;
+      for await (const {id, catalog, rows: batchRows} of presetBatches(root, batches.directories, signal)) {
         if (!catalog || typeof args.commandId !== 'string' || !args.commandId || catalog.template_ids?.[key] !== args.commandId) continue;
-        if (batchId(undefined, settings) !== id) invalid('已安装的指令索引已变化，请重新导入。');
         if (!Array.isArray(catalog.instances)) invalid('指令实例索引无效。');
-        const rows = new Map(indexRows(settings).filter(([,item]) => item.template_id === key)
+        const rows = new Map(batchRows.filter(([,item]) => item.template_id === key)
           .map(([file,item]) => [item.resource_id, { file, binding:item.main_control_binding }]));
         const instances = catalog.instances.filter((c: Json) => c.template_id === key).map((c: Json) => {
           const row = rows.get(c.command_id);
@@ -534,6 +584,8 @@ export class VtcCatalogStore {
     if (args.action === 'list') {
       const entries = await readdir(root, {withFileTypes:true});
       const ids = entries.filter(e => e.isDirectory() && batchPattern.test(e.name)).map(e => e.name);
+      if (entries.some(e => e.isDirectory() && e.name === MASTER_DIRECTORY)
+          && await present(path.join(root, MASTER_DIRECTORY, MASTER_MANIFEST))) ids.push(MASTER_DIRECTORY);
       const locations: Record<string, string> = {};
       const imported: Record<string, number> = {};
       const directories = new Set<string>();
@@ -541,6 +593,7 @@ export class VtcCatalogStore {
         const dir = await directory(path.join(root,id), signal);
         const data = await lstat(dir);
         imported[id] = data.birthtimeMs || data.mtimeMs;
+        if (id === MASTER_DIRECTORY) { directories.add(id); return null; }
         if (!id.startsWith('VTC-SW-')) return null;
         const catalog = await lstat(path.join(dir, catalogName)).catch(e => { if (missing(e)) return; throw e; });
         if (!catalog) { directories.add(id); return null; }
@@ -569,14 +622,23 @@ export class VtcCatalogStore {
       return {status:'OK', ids, imported, locations, directories: ids.filter(id => directories.has(id)), workbooks: workbooks.filter(Boolean)};
     }
     const marker = path.join(root, '.vtc-load-once');
+    let binsOnly = args.action === 'load_bins';
     if (args.action === 'startup') {
       const queued = await regular(marker, signal, 32).catch(e => {if (missing(e)) return; throw e;});
       if (!queued) return {status: 'OK'};
-      args = {...args, id: queued.toString('utf8').trim()};
+      let id = queued.toString('utf8').trim();
+      if (batchPattern.test(id) && !await present(path.join(root, id))) {
+        const master = await readMasterManifest(root, signal);
+        if (master && [...master.origins.values()].includes(id)) {
+          binsOnly = master.origins.get(catalogName) !== id;
+          id = MASTER_DIRECTORY;
+        }
+      }
+      args = {...args, id};
     }
-    const id = String(args.id ?? '');
+    let id = String(args.id ?? '');
     const direct = directId.test(id);
-    if (!batchPattern.test(id) && !direct) invalid('无效的 VTC 资料编号。');
+    if (!batchPattern.test(id) && !direct && id !== MASTER_DIRECTORY) invalid('无效的 VTC 资料编号。');
     if (args.action === 'install') {
       const picked = this.picked.get(model);
       if (!picked || picked.id !== id) return invalid('请重新选择 VTC 文件。');
@@ -611,7 +673,9 @@ export class VtcCatalogStore {
           return result;
         } finally { this.installing.delete(root); }
       }
-      await installCatalog(scope, picked.file, signal, id, picked.source);
+      const installed = await installCatalog(scope, picked.file, signal, id, picked.source);
+      id = installed.id;
+      binsOnly = picked.source === 'commands';
       this.picked.delete(model);
     }
     const selected = direct ? await directBundle(root, id, signal) : undefined;
@@ -679,7 +743,7 @@ export class VtcCatalogStore {
         if (response.openedCount + skippedB !== b.rows.length) invalid('工作集与 VTC 索引数量不一致。');
       }
       let protocolId: string | undefined;
-      if (b.catalog && info.count && args.action !== 'load_bins') {
+      if (b.catalog && info.count && !binsOnly) {
         // Keep the imported snapshot immutable. The editor owns a separate copy.
         const editable = path.join(home, 'protocol.json');
         try { await writeFile(editable, b.catalog, {flag:'wx',signal}); }
@@ -690,7 +754,7 @@ export class VtcCatalogStore {
       return {status:'OK', loaded: info, skippedB, folder: home, workbookOnly:direct, ...(protocolId && {protocolId})};
     }
     if (args.action !== 'browse') invalid('未知 VTC 资料操作。');
-    if (!b.catalog || info.bWorkbook) {
+    if (!b.catalog || info.bWorkbook || (id === MASTER_DIRECTORY && args.view !== 'protocol' && !args.code)) {
       this.binPage = {file, model, info, rows:b.rows};
       return binRows(b.rows, info, args.start);
     }

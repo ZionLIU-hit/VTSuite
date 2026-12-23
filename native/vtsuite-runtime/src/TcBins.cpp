@@ -296,9 +296,19 @@ public:
             }
           }
           const auto settings = dir + "/bin-settings.json";
-          if (QFileInfo::exists(settings)) {
-            const auto id = ResourceScope::id(owner.value("id").toString(), QDir(root).relativeFilePath(settings));
-            load(dir, scope_.resolveKind(id, "command_library"));
+          const auto master = dir + "/.vtc-master.json";
+          const bool consolidated = dir == root + "/主控导出" && QFileInfo::exists(master);
+          if (consolidated || QFileInfo::exists(settings)) {
+            const auto sid = owner.value("id").toString();
+            const auto id = ResourceScope::id(sid, QDir(root).relativeFilePath(settings));
+            QString expected;
+            if (consolidated) {
+              const auto mapId = ResourceScope::id(sid, QDir(root).relativeFilePath(master));
+              const auto index = readBounded(scope_.resolveKind(mapId, "command_library"), 8LL * 1024 * 1024);
+              expected = QJsonDocument::fromJson(index).object().value("settingsSha256").toString();
+              require(expected.size() == 64, "VTC_INDEX_INVALID", "主控导出缺少指令索引校验值。");
+            }
+            load(dir, scope_.resolveKind(id, "command_library"), expected);
           }
           if (dir.size() == root.size()) break;
           dir = QFileInfo(dir).path();
@@ -324,11 +334,13 @@ public:
   }
 
 private:
-  void load(const QString& dir, const QString& file) {
+  void load(const QString& dir, const QString& file, const QString& expected) {
     // Scope resolution and a fresh read are mandatory, including at dispatch.
     // Reuse only a standalone validated index. A second sidecar must always run
     // the collision checks against the bindings accumulated by this request.
     const auto bytes = readBounded(file, 32LL * 1024 * 1024);
+    require(expected.isEmpty() || QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() == expected.toLatin1(),
+            "VTC_INDEX_INVALID", "主控导出索引已改变，请核对原资料。");
     const auto prefix = dir.toCaseFolded() + '/';
     const bool standalone = roots_.isEmpty() && bindings_.isEmpty();
     struct ValidatedIndex { QByteArray bytes; QString prefix; BinIndex bindings; };
@@ -600,7 +612,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
   const bool routeBatch = method == "tc.bin.edit.routePreview" || method == "tc.bin.edit.routeApply";
   if (!routeBatch && method.startsWith("tc.bin.edit.")) return editBin(method,p,scope,m);
   auto state = getState(m.id, "bin-workset"); auto items = state.value("items").toArray();
-  const auto rid = p.value("resourceId").toString();
+  const auto rid = scope.stableCommandId(p.value("resourceId").toString());
   RegisteredVtc registered(scope);
   if (routeBatch) {
     // Never enumerate an operator-supplied path. Only intersect the current
@@ -630,8 +642,9 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     }
     QSet<QString> wanted;
     for (const auto& id : ids) {
-      require(!id.toString().isEmpty() && !wanted.contains(id.toString()), "INVALID_ARGUMENT", "指令选择无效。");
-      wanted.insert(id.toString());
+      const auto stable = scope.stableCommandId(id.toString());
+      require(!stable.isEmpty() && !wanted.contains(stable), "INVALID_ARGUMENT", "指令选择无效。");
+      wanted.insert(stable);
     }
     const auto settings = getState(m.id, "interfaces");
     const BatchBindings bindings(settings, p);

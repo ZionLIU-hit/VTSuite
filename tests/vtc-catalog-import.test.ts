@@ -139,6 +139,81 @@ test('name prefixes support ASCII descriptions but workbook remarks take precede
   }
 });
 
+test('one physical master keeps old batch identities, scene snapshots and the embedded B workbook',async t=>{
+  const f=await fixture(t,3);
+  const home=path.join(f.dir,'主控导出');
+  await mkdir(path.join(home,'器上指令'),{recursive:true});
+  await mkdir(path.join(home,'前置站'));
+  const hash=(value: Buffer | string)=>createHash('sha256').update(value).digest('hex');
+  const first='VTC-SW-111111111111', second='VTC-SW-222222222222';
+  const preset=(id:string)=>({template_ids:{T06:'template'},enum_profiles:[[]],
+    instances:[{command_id:id,name:'示例',category:'器上指令',template_id:'T06',scene_slots:['S1']}],
+    scene_snapshots:{S1:{template_id:'T06',enum_profile:0,values:[id]}}});
+  const b=f.entry('SW_XLSX_MENU_0001'), bytes=Buffer.from([0,17,1,0,1]);
+  b.main_control_binding.sha256=hash(bytes);
+  const settings=JSON.stringify({schema_version:'1.0',bins:{
+    '器上指令/a.bin':{...f.entry('SW_A'),template_id:'T06'},
+    '器上指令/b.bin':{...f.entry('SW_B'),template_id:'T06'},
+    '前置站/c.bin':b,
+  },preset_batches:{[first]:preset('SW_A'),[second]:preset('SW_B')}});
+  const origins={'command_catalog.json':first,'器上指令/a.bin':first,'器上指令/b.bin':second,'前置站/c.bin':first};
+  await writeFile(path.join(home,'command_catalog.json'),f.json);
+  await writeFile(path.join(home,'bin-settings.json'),settings);
+  await f.prepare();
+  const legacyIndexes={[first]:hash(await readFile(f.settings))};
+  await writeFile(path.join(home,'.vtc-master.json'),JSON.stringify({
+    schemaVersion:1,origins,legacyIndexes,settingsSha256:hash(settings),catalogSha256:hash(f.json)}));
+  await writeFile(path.join(home,'器上指令/a.bin'),'same');
+  await writeFile(path.join(home,'器上指令/b.bin'),'same');
+  await writeFile(path.join(home,'前置站/c.bin'),bytes);
+  const store=new VtcCatalogStore();
+  const run=(action:string,args:Record<string,unknown>={})=>store.request(f.scope,{action,id:'主控导出',...args},
+    new AbortController().signal,async()=>workbook, async rid=>{
+      assert.deepEqual(decodeResourceId(rid),['source','主控导出']);
+      return {status:'OK',openedCount:3};
+    }, async()=>{throw Error('unexpected protocol');},async rid=>{
+      assert.deepEqual(decodeResourceId(rid),['source','主控导出']);
+      return {status:'OK',revision:'1',items:[],nextOffset:null};
+    });
+  let workbook='';
+  const list=await run('list');
+  assert.deepEqual(list.ids,['主控导出']);
+  assert.deepEqual(list.workbooks,[]);
+  const files=await run('browse');
+  assert.equal(files.info.bCount,1);
+  assert.deepEqual(files.items.map((item:any)=>item.group),['器上指令','器上指令','前置站']);
+  assert.equal((await run('browse',{view:'protocol'})).items[0].code,'SW_A');
+  assert.equal((await run('browse',{code:'SW_A'})).fields[0].name,'温度');
+  const presets=await run('template_instances',{templateId:'T06',commandId:'template'});
+  assert.equal(presets.instances.length,2);
+  for (const item of presets.instances) {
+    const key=item.command_id==='SW_A'?'器上指令/a.bin':'器上指令/b.bin';
+    assert.deepEqual(decodeResourceId(item.resourceId),['source',origins[key]+'/'+key]);
+    assert.equal(presets.snapshots[item.scene_slots[0]].values[0],item.command_id);
+  }
+  const {preview}=await run('pick_commands',{path:home});
+  assert.equal((await run('install',{id:preview.id})).loaded.id,'主控导出');
+  const old=await run('pick_commands',{path:path.dirname(f.settings)});
+  await assert.rejects(run('install',{id:old.preview.id}),/已合并/);
+  const copy=path.join(f.root,'外部主控');
+  await cp(home,copy,{recursive:true});
+  const duplicate=await run('pick_commands',{path:copy});
+  assert.equal((await run('install',{id:duplicate.preview.id})).loaded.id,'主控导出');
+  assert.deepEqual(await readdir(f.dir),['主控导出']);
+  await writeFile(path.join(f.dir,'.vtc-load-once'),second);
+  assert.equal((await run('startup')).loaded.id,'主控导出');
+  assert.equal((await run('startup')).loaded,undefined);
+  await writeFile(path.join(f.dir,'.vtc-load-once'),first);
+  assert.equal((await f.req('startup')).protocolId,'p');
+  assert.deepEqual(f.registered,[path.join(home,'protocol.json')]);
+  workbook=(await run('export_b')).path;
+  const picked=await run('pick_b',{chooseLocation:true});
+  assert.equal(picked.preview.bCount,1);
+  await assert.rejects(run('b_destination',{id:picked.preview.id,path:path.join(home,'器上指令')}),/主控导出/);
+  await writeFile(path.join(home,'bin-settings.json'),settings+' ');
+  await assert.rejects(run('load_bins'),/安装清单/);
+});
+
 test('legacy mixed batches reopen by model and activate once without repacking',async t=>{
   const f=await fixture(t); await f.prepare();
   const hash=createHash('sha256').update(f.json).update(await readFile(f.settings)).digest('hex');

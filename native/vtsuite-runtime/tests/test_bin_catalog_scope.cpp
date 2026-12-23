@@ -923,17 +923,100 @@ private slots:
     QCOMPARE(list(group + "/器上指令").value("total").toInt(), 1);
   }
 
+  void mergedCommandIdsRoundTripOnlyListedFiles() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto root = temp.filePath("commands"), group = root + "/主控导出";
+    const QString first = "VTC-SW-0123456789AB", second = "VTC-SW-0123456789CD";
+    const auto scopeFor = [&](const QString& kind) {
+      auto registered = source("library", root);
+      registered["resourceKind"] = kind;
+      const QJsonObject scope{{"modelId", "demo"}, {"sources", QJsonArray{registered}}};
+      return ResourceScope(QJsonObject{{"modelId", "demo"}, {"scope", scope}});
+    };
+    const auto id = [](const QString& key) { return ResourceScope::id("library", key); };
+    QJsonObject origins{{"command_catalog.json", first}};
+    QVERIFY(writeBin(group + "/command_catalog.json"));
+    QJsonArray refs;
+    for (int i = 0; i < 12; ++i) {
+      const auto path = "器上指令/总线令/" + QString::number(i) + ".bin";
+      const auto batch = i % 2 ? first : second;
+      origins[path] = batch;
+      QVERIFY(writeBin(group + "/" + path));
+      refs.append(id(batch + "/" + path));
+    }
+    const auto writeMapping = [&](const QJsonObject& entries) {
+      QFile file(group + "/.vtc-master.json");
+      const auto bytes = QJsonDocument(QJsonObject{{"schemaVersion", 1}, {"origins", entries}}).toJson();
+      return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(writeMapping(origins));
+    const auto scope = scopeFor("command_library");
+    const auto dense = scope.registeredFiles(refs, {"bin"}, {}, 0, "command_library");
+    QCOMPARE(dense.size(), refs.size());
+    QSet<QString> expected;
+    for (int i = 0; i < refs.size(); ++i) {
+      const auto legacy = refs.at(i).toString();
+      const auto path = "主控导出/器上指令/总线令/" + QString::number(i) + ".bin";
+      const auto physical = id(path);
+      expected.insert(legacy);
+      QCOMPARE(scope.stableCommandId(physical), legacy);
+      QCOMPARE(scope.physicalCommandId(legacy), physical);
+      QCOMPARE(scope.resolveKind(legacy, "command_library"), root + "/" + path);
+      QCOMPARE(scope.resolve(physical), scope.resolve(legacy));
+      QCOMPARE(dense.at(i).toObject().value("resourceId").toString(), legacy);
+      QCOMPARE(dense.at(i).toObject().value("path").toString(), root + "/" + path);
+    }
+    const auto listed = scope.enumerate({"bin"}, "library", 0, "主控导出/器上指令", "command_library");
+    QCOMPARE(listed.size(), refs.size());
+    for (const auto& row : listed) QVERIFY(expected.remove(row.toObject().value("resourceId").toString()));
+    QVERIFY(expected.isEmpty());
+    QCOMPARE(scope.resolve(id(first + "/command_catalog.json")), group + "/command_catalog.json");
+    QVERIFY_EXCEPTION_THROWN(scope.resolve(id(first), true), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(scope.resolve(id(first + "/器上指令/总线令/0.bin")), RuntimeError);
+    QVERIFY_EXCEPTION_THROWN(scopeFor("tc_protocol").resolve(refs.first().toString()), RuntimeError);
+    QVERIFY(writeBin(group + "/manual.bin"));
+    QCOMPARE(scope.stableCommandId(id("主控导出/manual.bin")), id("主控导出/manual.bin"));
+    QVERIFY_EXCEPTION_THROWN(scope.resolve(id(first + "/manual.bin")), RuntimeError);
+    // An independently restored directory wins for that batch only.
+    QVERIFY(writeBin(root + "/" + second + "/器上指令/总线令/0.bin"));
+    const auto restored = scopeFor("command_library");
+    QCOMPARE(restored.resolve(refs.first().toString()), root + "/" + second + "/器上指令/总线令/0.bin");
+    QCOMPARE(restored.resolve(refs.at(1).toString()), group + "/器上指令/总线令/1.bin");
+    QVERIFY(writeMapping({{"../escape.bin", first}}));
+    QVERIFY_EXCEPTION_THROWN(scopeFor("command_library").resolve(refs.at(1).toString()), RuntimeError);
+    QVERIFY(writeMapping({{"manual.bin", "../another"}}));
+    QVERIFY_EXCEPTION_THROWN(scopeFor("command_library").resolve(refs.at(1).toString()), RuntimeError);
+  }
+
   void masterExportOfflineFixture() {
-    const auto root = qEnvironmentVariable("VTSUITE_MASTER_COMMAND_FIXTURE");
-    if (root.isEmpty()) QSKIP("Set VTSUITE_MASTER_COMMAND_FIXTURE to an unpacked command fixture.");
+    const auto fixture = qEnvironmentVariable("VTSUITE_MASTER_COMMAND_FIXTURE");
+    if (fixture.isEmpty()) QSKIP("Set VTSUITE_MASTER_COMMAND_FIXTURE to an unpacked command fixture.");
+    const auto root = QFileInfo(fixture).canonicalFilePath();
+    QVERIFY(!root.isEmpty());
     QTemporaryDir temp;
     const auto state = temp.filePath("state");
     EventStore events(state);
     TcService service(state, events, "test",
       [](const QByteArray&, const QString&, quint16, QString*) -> qint64 { qFatal("Unexpected datagram"); });
     const QJsonArray sources{source("library", root)};
-    const auto opened = query(service, sources, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", "")}});
+    const QJsonObject context{{"modelId", "demo"}, {"sources", sources}};
+    const ResourceScope scope(QJsonObject{{"modelId", "demo"}, {"scope", context}});
     const auto group = root + "/主控导出";
+    QVERIFY(QFileInfo(group).isDir());
+    const auto mapping = QJsonDocument::fromJson(readBounded(group + "/.vtc-master.json", 8 * 1024 * 1024)).object();
+    const auto origins = mapping.value("origins").toObject();
+    QSet<QString> legacyBatches, pending;
+    for (auto it = origins.constBegin(); it != origins.constEnd(); ++it) {
+      const auto batch = it.value().toString();
+      QVERIFY(batch.startsWith("VTC-SW-"));
+      legacyBatches.insert(batch);
+      if (it.key().endsWith(".bin", Qt::CaseInsensitive)) pending.insert(it.key());
+    }
+    QCOMPARE(legacyBatches.size(), 4);
+    for (const auto& batch : legacyBatches) QVERIFY(!QFileInfo::exists(root + "/" + batch));
+    QCOMPARE(pending.size(), 3379);
+    const auto opened = query(service, sources, "workset.openDirectory", {{"resourceId", ResourceScope::id("library", "")}});
     const auto page = query(service, sources, "list", {{"folder", group}, {"openedOnly", true}});
     QCOMPARE(page.value("total"), opened.value("openedCount"));
     int total = 0, offset = 0;
@@ -942,17 +1025,23 @@ private slots:
         {{"openedOnly", true}, {"authoringSummary", true}, {"limit", 2000}, {"offset", offset}});
       for (const auto& entry : part.value("items").toArray()) {
         const auto item = entry.toObject();
-        QVERIFY(item.value("displayFolder").toString().startsWith(group + "/"));
-        QCOMPARE(item.value("resourceId").toString(),
-                 ResourceScope::id("library", QDir(root).relativeFilePath(item.value("path").toString())));
+        const auto actual = item.value("path").toString();
+        QVERIFY(actual.startsWith(group + "/"));
+        QVERIFY(QFileInfo(actual).isFile());
+        const auto relative = actual.mid(group.size() + 1);
+        QVERIFY(pending.remove(relative));
+        const auto expected = ResourceScope::id("library", origins.value(relative).toString() + "/" + relative);
+        QCOMPARE(item.value("resourceId").toString(), expected);
+        QCOMPARE(scope.resolveKind(expected, "command_library"), actual);
         ++total;
       }
       if (part.value("nextOffset").isNull()) break;
       QVERIFY(part.value("nextOffset").toInt() > offset);
       offset = part.value("nextOffset").toInt();
     }
+    QVERIFY(pending.isEmpty());
     QCOMPARE(total, page.value("total").toInt());
-    QVERIFY(total > 0);
+    QCOMPARE(total, 3379);
     qInfo() << "Master export commands" << total << "first page folders" << page.value("folders").toArray().size();
   }
 

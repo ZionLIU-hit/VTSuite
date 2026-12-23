@@ -3,6 +3,7 @@ import path from 'node:path';
 import { lstat, realpath, opendir } from 'node:fs/promises';
 import { type Source, type Resource, fail, checkSignal, errorResult, integer } from '../types.js';
 import { CatalogService } from '../catalog/catalog.js';
+import { isMasterManifest, MasterCommandPaths } from './master-commands.js';
 import { isRecordingSidecar } from '../resource-kinds.js';
 
 export function resourceId(sourceId: string, relativePath: string) {
@@ -30,9 +31,7 @@ export async function sourceRoot(source: Pick<Source, 'absolutePath' | 'type'>, 
   if ((source.type === 'file' && !info.isFile()) || (source.type === 'directory' && !info.isDirectory())) fail('SOURCE_MISSING', '登记来源类型已变化，请更新登记路径。');
   return realpath(source.absolutePath);
 }
-export async function validateResource(source: Source, rel: string, signal: AbortSignal): Promise<Resource> {
-  const root = await sourceRoot(source, signal);
-  if (source.type === 'file' && rel !== '' || source.type === 'directory' && rel === '') fail('OUTSIDE_REGISTERED_SCOPE', 'resourceId 与来源类型不匹配。');
+async function checkedFile(root: string, rel: string, signal: AbortSignal) {
   const target = rel ? path.resolve(root, ...rel.split('/')) : root;
   if (!inside(root, target)) fail('OUTSIDE_REGISTERED_SCOPE', '文件不在登记范围内。');
   // Junctions and file symlinks are skipped even when they point back into the root.
@@ -46,7 +45,21 @@ export async function validateResource(source: Source, rel: string, signal: Abor
   const info = await lstat(actual);
   if (!info.isFile()) fail('NOT_FOUND', '目标不是普通文件。');
   checkSignal(signal);
-  return { resourceId: resourceId(source.id, rel), sourceId: source.id, modelId: source.modelId, filename: path.basename(actual), relativePath: rel,
+  return { actual, info };
+}
+export async function stableResourceId(source: Pick<Source, 'id' | 'absolutePath' | 'type' | 'resourceKind'>, relativePath: string, signal: AbortSignal) {
+  if (source.type !== 'directory' || source.resourceKind !== 'command_library') return resourceId(source.id, relativePath);
+  const root = await sourceRoot(source, signal);
+  const { identity, physical } = await new MasterCommandPaths().resolve(source, root, relativePath, signal);
+  if (identity !== physical) await checkedFile(root, physical, signal);
+  return resourceId(source.id, identity);
+}
+export async function validateResource(source: Source, rel: string, signal: AbortSignal, paths = new MasterCommandPaths()): Promise<Resource> {
+  const root = await sourceRoot(source, signal);
+  if (source.type === 'file' && rel !== '' || source.type === 'directory' && rel === '') fail('OUTSIDE_REGISTERED_SCOPE', 'resourceId 与来源类型不匹配。');
+  const { identity, physical } = await paths.resolve(source, root, rel, signal);
+  const { actual, info } = await checkedFile(root, physical, signal);
+  return { resourceId: resourceId(source.id, identity), sourceId: source.id, modelId: source.modelId, filename: path.basename(actual), relativePath: physical,
     absolutePath: actual, extension: path.extname(actual).toLowerCase().slice(1), size: info.size, modifiedAt: info.mtime.toISOString(), exists: true };
 }
 export class ResourceResolver {
@@ -80,10 +93,11 @@ export class ResourceSearchService {
       if (results.length >= limit) reasons.add('MAX_RESULTS');
       return reasons.has('MAX_ENTRIES') || reasons.has('TIMEOUT') || reasons.has('MAX_RESULTS');
     };
+    const paths = new MasterCommandPaths();
     const matchesQuery = createSearchMatcher(args.query);
     const add = async (s: Source, rel: string) => {
-      if (!matchesQuery([s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)])) return;
-      if (matches++ >= offset) results.push(await validateResource(s, rel, signal));
+      if (isMasterManifest(s, rel) || !matchesQuery([s.displayName, s.category, ...s.tags, rel, path.basename(s.absolutePath)])) return;
+      if (matches++ >= offset) results.push(await validateResource(s, rel, signal, paths));
     };
     const report = (s: Source, error: unknown) => {
       checkSignal(signal); const e = errorResult(error); reasons.add('UNAVAILABLE_ENTRY');

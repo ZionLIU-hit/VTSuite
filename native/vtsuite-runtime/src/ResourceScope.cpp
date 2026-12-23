@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSet>
+#include <QRegularExpression>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <QTimeZone>
@@ -64,14 +65,100 @@ QString ResourceScope::resolveKind(const QString& rid, const QString& kind, bool
   require(registeredKind == kind, "RESOURCE_KIND_MISMATCH", kind == "tc_protocol" ? "该资料未登记为遥控协议，不能使用遥控协议 API。" : kind == "tm_protocol" ? "该资料未登记为遥测协议，请先在型号库设置资料用途。" : "该资料未登记为指令库，请先在型号库设置资料用途。");
   return actual;
 }
-static QJsonObject listedMetadata(const QString& actual, const QString& kind, QJsonObject metadata,
-                                 const QJsonObject& owner, const QString& root) {
+namespace {
+const QString masterRoot = QStringLiteral("主控导出/");
+const QString legacyPrefix = QStringLiteral("VTC-SW-");
+}
+
+// The sidecar cannot redirect individual file names or cross a registration:
+// it supplies only a validated, absent batch name for an unchanged relative
+// path. Cache it in this request's scope, not in the persistent model.
+const QHash<QString, QString>& ResourceScope::masterOrigins(const QJsonObject& owner) const {
+  const auto sid = owner.value("id").toString();
+  const auto cached = masterOrigins_.constFind(sid);
+  if (cached != masterOrigins_.cend()) return cached.value();
+  const auto root = checkedSourceRoot(owner);
+  const auto master = QDir(root).filePath(masterRoot.chopped(1));
+  const QFileInfo dir(master);
+  QHash<QString, QString> mapping;
+  if (dir.isDir() && !dir.isSymLink() && !dir.isJunction()) {
+    const QFileInfo sidecar(master + "/.vtc-master.json");
+    require(!sidecar.isSymLink() && !sidecar.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "主控导出索引不能是链接。");
+    if (sidecar.exists()) {
+      require(sidecar.isFile(), "VTC_INDEX_INVALID", "主控导出索引不是普通文件。");
+      const auto manifest = QJsonDocument::fromJson(readBounded(sidecar.absoluteFilePath(), 8LL * 1024 * 1024)).object();
+      const auto origins = manifest.value("origins").toObject();
+      require(manifest.value("schemaVersion") == 1 && !origins.isEmpty(),
+              "VTC_INDEX_INVALID", "主控导出目录映射无效。");
+      static const QRegularExpression batchPattern(QStringLiteral("\\AVTC-SW-[A-F0-9]{12}\\z"));
+      QHash<QString, bool> migrated;
+      QSet<QString> seen;
+      mapping.reserve(origins.size());
+      for (auto it = origins.constBegin(); it != origins.constEnd(); ++it) {
+        RequestGuard::checkpoint();
+        const auto key = it.key(), batch = it.value().toString();
+        relativeCheck(key);
+        const auto folded = key.toCaseFolded();
+        require((key == "command_catalog.json" || key.endsWith(".bin", Qt::CaseInsensitive))
+                && batchPattern.match(batch).hasMatch() && !seen.contains(folded),
+                "VTC_INDEX_INVALID", "主控导出目录映射包含无效或重复的文件。");
+        for (const auto& part : key.split('/'))
+          require(!part.endsWith('.') && !part.endsWith(' '), "VTC_INDEX_INVALID", "主控导出文件名无效。");
+        seen.insert(folded);
+        if (!migrated.contains(batch)) {
+          const QFileInfo original(QDir(root).filePath(batch));
+          migrated.insert(batch, !original.exists() && !original.isSymLink() && !original.isJunction());
+        }
+        if (migrated.value(batch)) mapping.insert(key, batch);
+      }
+    }
+  }
+  return masterOrigins_.insert(sid, std::move(mapping)).value();
+}
+
+QString ResourceScope::physicalCommandPath(const QJsonObject& owner, const QString& path) const {
+  if (!path.startsWith(legacyPrefix) || owner.value("resourceKind") != "command_library"
+      || owner.value("type") != "directory") return path;
+  const auto split = path.indexOf('/');
+  if (split != legacyPrefix.size() + 12) return path;
+  const auto child = path.mid(split + 1);
+  // No directory aliases: a request for one former batch must never expand
+  // into all batches, and a guessed batch prefix must not claim another BIN.
+  return masterOrigins(owner).value(child) == path.left(split) ? masterRoot + child : path;
+}
+
+QString ResourceScope::stableCommandPath(const QJsonObject& owner, const QString& path) const {
+  if (!path.startsWith(masterRoot) || owner.value("resourceKind") != "command_library"
+      || owner.value("type") != "directory") return path;
+  const auto child = path.mid(masterRoot.size());
+  const auto batch = masterOrigins(owner).value(child);
+  return batch.isEmpty() ? path : batch + '/' + child;
+}
+
+QString ResourceScope::stableCommandId(const QString& rid) const {
+  if (rid.isEmpty()) return rid;
+  const auto [sid, path] = decode(rid);
+  if (!path.startsWith(masterRoot)) return rid;
+  const auto stable = stableCommandPath(source(sid), path);
+  return stable == path ? rid : id(sid, stable);
+}
+
+QString ResourceScope::physicalCommandId(const QString& rid) const {
+  if (rid.isEmpty()) return rid;
+  const auto [sid, path] = decode(rid);
+  if (!path.startsWith(legacyPrefix)) return rid;
+  const auto physical = physicalCommandPath(source(sid), path);
+  return physical == path ? rid : id(sid, physical);
+}
+
+QJsonObject ResourceScope::listedMetadata(const QString& actual, const QString& kind, QJsonObject metadata,
+                                          const QJsonObject& owner, const QString& root) const {
   const auto ownerKind = owner.value("resourceKind").toString("unspecified");
   if (ownerKind == "conflict" || (!kind.isEmpty() && ownerKind != kind)) return {};
   const auto ownerId = owner.value("id").toString(); if (ownerId.isEmpty()) return {};
   const auto relative = owner.value("type") == "directory" ? QDir(root).relativeFilePath(actual) : QString();
   if (metadata.isEmpty()) metadata = fileMetadata(actual);
-  metadata["resourceId"] = ResourceScope::id(ownerId, relative); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
+  metadata["resourceId"] = ResourceScope::id(ownerId, stableCommandPath(owner, relative)); metadata["sourceId"] = ownerId; metadata["resourceKind"] = ownerKind; metadata["state"] = "REGISTERED";
   return metadata;
 }
 
@@ -113,7 +200,8 @@ QJsonArray ResourceScope::registeredFiles(const QJsonArray& ids, const QStringLi
     RequestGuard::checkpoint();
     require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
     try {
-      const auto [sid, relative] = decode(ids.at(i).toString());
+      auto [sid, relative] = decode(ids.at(i).toString());
+      if (relative.startsWith(legacyPrefix)) relative = physicalCommandPath(source(sid), relative);
       const auto split = relative.lastIndexOf('/');
       const auto name = relative.mid(split + 1);
       if (name.contains('*') || name.contains('?') || !name.endsWith(".bin", Qt::CaseInsensitive)) continue;
@@ -305,7 +393,8 @@ QString ResourceScope::id(const QString& sourceId, const QString& relativePath) 
 }
 QString ResourceScope::resolve(const QString& resourceId, bool allowDirectory) const {
   RequestGuard::checkpoint();
-  const auto [sid, relative] = decode(resourceId); const auto s = source(sid); const auto root = checkedSourceRoot(s);
+  const auto [sid, path] = decode(resourceId); const auto s = source(sid); const auto root = checkedSourceRoot(s);
+  const auto relative = physicalCommandPath(s, path);
   require(s.value("type") == "directory" || relative.isEmpty(), "OUTSIDE_REGISTERED_SCOPE", "文件来源不能附加相对路径。");
   QString cursor = root;
   if (!relative.isEmpty()) for (const auto& part : relative.split('/')) { cursor = QDir(cursor).filePath(part); QFileInfo info(cursor); require(!info.isSymLink() && !info.isJunction(), "OUTSIDE_REGISTERED_SCOPE", "不允许通过符号链接或 Junction 访问资源。"); }

@@ -40,12 +40,14 @@ export function VtcCatalog({controller, model, directory, pickDirectory, close}:
   const [exported,setExported]=useState('');
   const [imported,setImported]=useState<Record<string,number>>({});
   function batchLabel(id: string) {
+    if (id === '主控导出') return id;
     const type = directories.includes(id) ? '指令库' : workbooks.includes(id) ? 'B 令'
       : id.startsWith('VTC-SW-') ? '协议及指令库' : '遥控协议';
     const stamp = imported[id];
     const date = stamp ? new Date(stamp).toLocaleString('sv-SE', {dateStyle:'short', timeStyle:'short'}) : '';
     return [type, date, locations[id] || id.slice(-8)].filter(Boolean).join(' · ');
   }
+  const [browseBins, setBrowseBins] = useState(false);
   const [info, setInfo] = useState<Info>();
   const [preview, setPreview] = useState<Info | undefined>(directory?.info);
   const [items, setItems] = useState<Row[]>([]);
@@ -70,10 +72,10 @@ export function VtcCatalog({controller, model, directory, pickDirectory, close}:
     try { await fn(); } catch (e) { message((e as Error).message); }
     finally { pending(''); }
   }
-  async function browse(id: string) {
+  async function browse(id: string, view: 'bins' | 'protocol' = 'bins') {
     ++ticket.current;
     setExported('');
-    const result = await request('browse', id);
+    const result = await controller.request('vtc_catalog', {action:'browse', id, view}, model);
     while(result.next!=null){
       const more=await controller.request('vtc_catalog',{action:'browse',id,start:result.next},model);
       if (more.next != null && more.next <= result.next) throw Error('指令列表分页没有前进。');
@@ -82,7 +84,9 @@ export function VtcCatalog({controller, model, directory, pickDirectory, close}:
     }
     setInfo(result.info); setItems(result.items); select(undefined); setFields([]);
     search(''); filter('');
-    if (result.info.count && result.items.length) await detail(result.items[0], id);
+    const bins = !result.info.count || (id === '主控导出' && view === 'bins');
+    setBrowseBins(bins);
+    if (!bins && result.items.length) await detail(result.items[0], id);
   }
   async function detail(row: Row, id = info?.id) {
     const n = ++ticket.current;
@@ -173,6 +177,9 @@ export function VtcCatalog({controller, model, directory, pickDirectory, close}:
       {ids.length > 0 && <select aria-label="已导入的批次" value={info?.id || ''} disabled={!!busy}
         onChange={e => {const id=e.currentTarget.value; void run('读取批次…', () => browse(id));}}>
         {ids.map(id => <option key={id} value={id}>{batchLabel(id)}</option>)}</select>}
+      {info?.id === '主控导出' && <button disabled={!!busy}
+        onClick={() => void run('读取主控导出…', () => browse(info.id, browseBins ? 'protocol' : 'bins'))}>
+        {browseBins ? '查看协议' : '查看指令'}</button>}
       <button disabled={!!busy} onClick={pickWorkbook}>导入 B 令 XLSX…</button>
       {!!info?.bCount && <button disabled={!!busy} onClick={()=>void run('导出 B 令…',async()=>{
         const result=await request('export_b',info.id);
@@ -199,7 +206,7 @@ export function VtcCatalog({controller, model, directory, pickDirectory, close}:
             : '按序号将 BIN 直接写入所选目录，不新建子目录，不覆盖其他文件。'}</p>
           <p className="vtc-bundle-note">加载后，工作集中的 B 令将切换到本次导入的工作簿。</p>
         </section>
-      : info && !info.count ? <>
+      : info && browseBins ? <>
         <div className="vtc-bundle-bar"><input type="search" placeholder={info.bWorkbook ? '搜编号、名称或备注' : '搜编号、名称或文件夹'} value={query} onChange={e=>search(e.target.value)}/>
           <ClearSearch value={query} onClear={() => search('')}/><span>{visible.length} 条</span></div>
         <div className="vtc-b-table" ref={table} onScroll={event => {

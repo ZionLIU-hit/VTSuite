@@ -2,6 +2,7 @@ import path from 'node:path';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import type { Source } from '../../vtsuite-library/src/types.js';
 import { isRecordingSidecar, resourceCategory } from '../../vtsuite-library/src/resource-kinds.js';
+import { isMasterManifest, MasterCommandPaths } from '../../vtsuite-library/src/search/master-commands.js';
 import { resourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 
 export interface DirectoryBrowseChild {
@@ -154,6 +155,7 @@ export async function listRegisteredDirectoryChildren(input: {
       target = resolved;
     }
 
+    const paths = new MasterCommandPaths();
     const entries: DirectoryBrowseChild[] = [];
     let directory;
     try { directory = await opendir(target); }
@@ -164,6 +166,7 @@ export async function listRegisteredDirectoryChildren(input: {
         if (child.isSymbolicLink() || (!child.isDirectory() && !child.isFile())) continue;
         if (isRecordingSidecar(child.name, child.isDirectory())) continue;
         const relativeChildPath = [...parts, child.name].join('/');
+        if (isMasterManifest(source, relativeChildPath)) continue;
         const childPath = path.join(target, child.name);
         const matches = registeredByPath.get(`${source.modelId}\0${normalizedAbsolutePath(childPath)}`);
         const registered = matches?.find(candidate => resourceCategory(candidate) === category);
@@ -173,7 +176,7 @@ export async function listRegisteredDirectoryChildren(input: {
           name: child.name,
           directory: child.isDirectory(),
           relativePath: relativeChildPath,
-          ...(!child.isDirectory() ? { resourceId: resourceId(source.id, relativeChildPath) } : {}),
+          ...(!child.isDirectory() ? { resourceId: resourceId(source.id, (await paths.resolve(source, root, relativeChildPath, signal)).identity) } : {}),
           ...(registered ? { registeredSourceId: registered.id } : {}),
         });
       }

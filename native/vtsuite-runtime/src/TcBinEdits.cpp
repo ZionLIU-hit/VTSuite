@@ -47,7 +47,7 @@ QByteArray TcService::workingBin(const QString& modelId, const QString& rid, con
 
 QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   require(scope.actor.value("kind") == "ui", "MODEL_SCOPE_DENIED", "请在当前型号的指令库中编辑。");
-  const auto rid = p.value("resourceId").toString();
+  const auto rid = scope.stableCommandId(p.value("resourceId").toString());
   auto db = events_.database();
   if (method == "tc.bin.edit.changes") {
     const auto folder = scope.resolveKind(rid, "command_library", true);
@@ -69,8 +69,9 @@ QJsonObject TcService::editBin(const QString& method, const QJsonObject& p, cons
     while (q.next()) {
       RequestGuard::checkpoint();
       const auto id = q.value(0).toString().mid(9);
-      const auto [sid, path] = ResourceScope::decode(id);
-      if (sid != source || !path.startsWith(dir) || (workbookOnly && path.mid(dir.size()).contains('/'))) continue;
+      if (ResourceScope::decode(id).first != source) continue;
+      const auto path = ResourceScope::decode(scope.physicalCommandId(id)).second;
+      if (!path.startsWith(dir) || (workbookOnly && path.mid(dir.size()).contains('/'))) continue;
       const auto meta = getState(m.id, "bin-meta:" + id);
       if (!meta.contains("editRevision") || !workbook(meta) || n++ < offset) continue;
       const auto bytes = workingBin(m.id, id, scope.resolveKind(id,"command_library"), meta, maxBytes);
