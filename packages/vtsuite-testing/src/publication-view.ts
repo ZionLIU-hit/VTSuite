@@ -3,7 +3,9 @@ import { readFile, writeFile, rename, lstat, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
-import { decodeResourceId } from '../../vtsuite-library/src/search/resources.js';
+import { LibraryError } from '../../vtsuite-library/src/types.js';
+import { MasterCommandPaths } from '../../vtsuite-library/src/search/master-commands.js';
+import { decodeResourceId, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 
 type Row = Record<string, unknown>;
 type Note = { label: string; pinned: boolean; gitRef: string };
@@ -14,6 +16,8 @@ export async function binState(scope: NativeModelScope, ids: unknown, signal: Ab
   const entries = [...new Set(ids)];
   const files: Row[] = [];
   // Cache parent checks within this pass only. A moved directory must be detected next time.
+  const paths = new MasterCommandPaths();
+  const roots = new Map<string, Promise<string>>();
   const checked = new Map<string, ReturnType<typeof lstat>>();
   const inspect = (file: string) => {
     if (!checked.has(file)) checked.set(file, lstat(file));
@@ -30,7 +34,16 @@ export async function binState(scope: NativeModelScope, ids: unknown, signal: Ab
       let file = source.absolutePath;
       if (!relative) name = path.basename(file);
       if (path.extname(name).toLowerCase() !== '.bin') return { id, name, error: '关联文件不是 BIN。' };
-      for (const part of relative ? relative.split('/') : []) {
+      // Drafts and releases keep their original IDs. Only probe the mapped file,
+      // without loading a workset or rewriting the captured command reference.
+      let physical = relative;
+      if (relative) {
+        if (!roots.has(sourceId)) roots.set(sourceId, sourceRoot(source, signal));
+        file = await roots.get(sourceId)!;
+        physical = (await paths.resolve(source, file, relative, signal)).physical;
+      }
+      for (const part of physical ? physical.split('/') : []) {
+        signal.throwIfAborted();
         const dir = await inspect(file);
         if (!dir?.isDirectory() || dir.isSymbolicLink()) return { id, name, error: '来源目录无效或已重定向。' };
         file = path.join(file, part);
@@ -39,7 +52,11 @@ export async function binState(scope: NativeModelScope, ids: unknown, signal: Ab
       if (!info.isFile() || info.isSymbolicLink()) return { id, name, error: '文件无效或已重定向。' };
       return { id, name, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs };
     } catch (e) {
-      const missing = ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code || '');
+      signal.throwIfAborted();
+      if (e instanceof LibraryError && (e.status === 'VTC_INDEX_INVALID' || e.status === 'OUTSIDE_REGISTERED_SCOPE'))
+        return { id, name, error: e.message };
+      const missing = (e instanceof LibraryError && e.status === 'SOURCE_MISSING') ||
+        ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code || '');
       return { id, name, missing, error: missing ? '文件缺失' : '无法读取关联文件，请核对路径与权限。' };
     }
   }
@@ -47,6 +64,7 @@ export async function binState(scope: NativeModelScope, ids: unknown, signal: Ab
     signal.throwIfAborted();
     files.push(...await Promise.all(entries.slice(i, i + 12).map(probe)));
   }
+  signal.throwIfAborted();
   return { status: 'OK', files };
 }
 

@@ -40,6 +40,36 @@ test('binState returns valid, missing and out-of-scope outcomes together without
   assert.ok(result.files[2].error && result.files[3].error);
 }));
 
+test('specification checks keep original IDs after consolidating four command batches, and still detect real loss', () => sample(async scope => {
+  const root = scope.rootPath!, master = path.join(root, '主控导出');
+  const origins: Record<string, string> = {}, ids: string[] = [];
+  const signal = new AbortController().signal;
+  for (let i = 0; i < 4; ++i) {
+    const batch = 'VTC-SW-00000000000' + i, child = '设备' + i + '/通用.BIN';
+    origins[child] = batch;
+    ids.push(resourceId('a', batch + '/' + child));
+    await mkdir(path.dirname(path.join(master, child)), { recursive: true });
+    await writeFile(path.join(master, child), Buffer.alloc(i + 1));
+  }
+  const manifest = path.join(master, '.vtc-master.json');
+  await writeFile(manifest, JSON.stringify({ schemaVersion: 1, origins }));
+  const service = Object.create(TestingService.prototype);
+  service.access = { forModel: async () => scope };
+  const check = () => service.forModel('m', 'test.publish.binState', { ids }, signal) as ReturnType<typeof binState>;
+  const result = await check();
+  assert.deepEqual(result.files.map(f => f.id), ids);
+  assert.deepEqual(result.files.map(f => f.size), [1, 2, 3, 4]);
+  assert.ok(result.files.every(f => !f.error && !f.missing && f.name === '通用.BIN'));
+  await rm(path.join(master, '设备1/通用.BIN'));
+  await mkdir(path.join(root, origins['设备2/通用.BIN']));
+  const changed = (await check()).files;
+  assert.deepEqual(changed.map(f => !!f.missing), [false, true, true, false]);
+  await writeFile(manifest, JSON.stringify({ schemaVersion: 1, origins: { '../fake.bin': origins['设备0/通用.BIN'] } }));
+  const invalid = (await check()).files[0];
+  assert.ok(invalid.error && !invalid.missing);
+  await assert.rejects(binState(scope, ids, AbortSignal.abort()), { name: 'AbortError' });
+}));
+
 test('only an explicit read-only view may fall back to a verified historical snapshot', () => sample(async scope => {
   const service = Object.create(TestingService.prototype);
   service.access = { forModel: async () => scope };
