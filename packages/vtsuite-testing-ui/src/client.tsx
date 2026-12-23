@@ -371,7 +371,6 @@ function mount(ctx: Context) {
       const result = getResult(await monitoring.request('list', { modelId }));
       return Array.isArray(result.profiles) ? result.profiles.map(asJson) : [];
     }, [modelId]);
-    const validateProcessRule = (profile: Json) => validateProfile(modelId, profile);
     const readCommand = useMemo<TcRead>(() => async (method, args, signal) => {
       const tc = ctx.get('remote.vtsuiteTc') as { request(operation: string, args: Json, signal?: AbortSignal): Promise<unknown> } | undefined;
       if (!tc) throw new Error('遥控界面服务未启用。');
@@ -533,7 +532,7 @@ function mount(ctx: Context) {
           : editing ? <Authoring eventLog={eventLog} key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
-            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} validateProcessRule={validateProcessRule} remoteTelemetry={telemetry?.remote ? telemetry : undefined}
+            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} remoteTelemetry={telemetry?.remote ? telemetry : undefined}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
             target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}
             showMonitor={!!state.showMonitor} onShowMonitor={showMonitor => c.patch({ showMonitor })}/>

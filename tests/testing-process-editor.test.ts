@@ -4,17 +4,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ProcessRuleEditor, checkedProcessProfile, processDraft, inlineRuleCopy, validateInlineRules} from '../packages/vtsuite-testing-ui/src/process-rule-editor.js';
+import {ProcessRuleEditor, checkedProcessProfile, processDraft, insertProcessRule, inlineRuleCopy, validateInlineRules} from '../packages/vtsuite-testing-ui/src/process-rule-editor.js';
 import {summarizeMonitoringRules} from '../packages/vtsuite-testing-ui/src/companion-monitoring.js';
 
-test('a direct process rule uses the common editor without library save or group controls', () => {
-  const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
-    definitions:[],validate:async()=>{},commit(){},close(){},
-  }));
-  assert.match(html,/新建过程判读规则.*判读时机与约束.*判读内容.*新增判据.*应用到细则/s);
-  assert.match(html, /启用此规则.*关闭新建过程判读规则.*基本信息.*判读时机与约束.*新增判据.*遥测变量.*暂无判据.*报告设置/s);
-  assert.doesNotMatch(html,/另存为|新增分组|监视准则编辑器/);
+test('a new row uses the inline editor and leaves only criterion and condition subdialogs', () => {
   const profile = processDraft();
+  const existing = summarizeMonitoringRules({profile})[0];
+  const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
+    existing, definitions:[],commit(){},onSaveDraft(){},
+  }));
+  assert.match(html, /vtsm-inline-rule.*启用此规则.*规则名称.*判读时机与约束.*新增判据.*遥测变量.*暂无判据.*报告设置/s);
+  assert.doesNotMatch(html,/<dialog|应用到细则|另存为|新增分组|监视准则编辑器/);
   assert.throws(()=>checkedProcessProfile(profile),/新增判据/);
   const draft = profile.groups[0].rules[0];
   draft.assertion.criteria.push({telemetry_id:'A',value:18.5,op:'equal'});
@@ -44,7 +44,7 @@ test('an existing process rule opens in the pane with no modal or second apply a
   const profile = processDraft();
   const existing = summarizeMonitoringRules({profile})[0];
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor,{
-    existing, definitions:[],validate:async()=>{},commit(){},close(){},onSaveDraft(){},
+    existing, definitions:[],commit(){},onSaveDraft(){},
   }));
   assert.match(html,/vtsm-inline-rule.*启用此规则.*规则名称.*判读模式.*判读时机与约束.*判读内容.*报告设置/s);
   assert.doesNotMatch(html,/<dialog|应用到细则|编辑规则|另存为/);
@@ -90,4 +90,24 @@ test('inline validation protects draft saves, leaves library originals intact, a
   assert.equal(original.raw.name,'新监视规则');
   profile.groups[0].rules.pop();
   await validateInlineRules({profile},async()=>{throw Error('removed rule')});
+});
+
+test('empty and consecutive insertions produce distinct unsaved rules and validate untouched rows', async () => {
+  const first = insertProcessRule([], '');
+  const second = insertProcessRule(first.groups, first.rule.rule_id);
+  assert.deepEqual(second.groups[0].rules, [first.rule, second.rule]);
+  assert.notEqual(first.rule.rule_id, second.rule.rule_id);
+  assert.notEqual(first.rule.name, second.rule.name);
+  assert.notEqual(first.rule.assertion, second.rule.assertion);
+  assert.equal(first.groups[0].rules.length, 1);
+  await assert.rejects(validateInlineRules({profile:{groups:second.groups}},async()=>{}),/新增判据/);
+});
+
+test('insert after the selection in its group without changing a referenced profile', () => {
+  const source = [{group_id:'A',rules:[{rule_id:'a'}]}, {group_id:'B',rules:[{rule_id:'b'},{rule_id:'c'}]}];
+  const {groups, rule} = insertProcessRule(source,'b');
+  assert.equal(groups[0], source[0]);
+  assert.equal(groups[1].group_id,'B');
+  assert.deepEqual(groups[1].rules,[source[1].rules[0],rule,source[1].rules[1]]);
+  assert.deepEqual(source[1].rules,[{rule_id:'b'},{rule_id:'c'}]);
 });

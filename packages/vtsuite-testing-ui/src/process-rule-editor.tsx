@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { DialogErrorContext, ProfileEditor, type Picker } from '../../vtsuite-monitoring/src/editor.js';
 import { newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
@@ -40,7 +40,7 @@ export function checkedProcessProfile(profile: Json) {
   return value;
 }
 
-// Only modified copies need the validation previously done by the modal's Apply button.
+// Newly inserted rows need validation even if the user never edits a field.
 // Keep this bookkeeping outside the serialized draft and never write to the rule library.
 const editedCopies = new WeakSet<Json>();
 export function inlineRuleCopy(profile: Json) {
@@ -49,6 +49,27 @@ export function inlineRuleCopy(profile: Json) {
   delete rule._changes;
   editedCopies.add(rule);
   return rule;
+}
+
+export function insertProcessRule(groups:Json[], afterId:string) {
+  const rule = inlineRuleCopy(processDraft());
+  const names = new Set<string>();
+  let groupIndex = 0, at = 0;
+  groups.forEach((group, i) => {
+    if (!Array.isArray(group.rules)) return;
+    group.rules.forEach((row:Json, j:number) => {
+      names.add(String(row.name ?? '').trim());
+      if (afterId && row.rule_id === afterId) { groupIndex = i; at = j + 1; }
+    });
+  });
+  const base = rule.name;
+  for (let n = 2; names.has(rule.name); n++) rule.name = base + ' ' + n;
+  const next = groups.slice();
+  const group = next[groupIndex] ?? {group_id:'referenced-rules', name:'过程判读'};
+  const rules = Array.isArray(group.rules) ? group.rules.slice() : [];
+  rules.splice(at, 0, rule);
+  next[groupIndex] = {...group, rules};
+  return {groups:next, rule};
 }
 
 export async function validateInlineRules(snapshot: Json, validate:(profile:Json)=>Promise<void>) {
@@ -67,15 +88,16 @@ export async function validateInlineRules(snapshot: Json, validate:(profile:Json
 
 type Selection = { limit: number; ids: string[]; done(rows: Json[] | null): void; title?: string };
 
-export function ProcessRuleEditor({existing, definitions, validate, commit, close, remoteTelemetry, onSaveDraft}: {
-  onSaveDraft?():void;
+export function ProcessRuleEditor({existing, definitions, commit, remoteTelemetry, onSaveDraft, nameRef}: {
+  onSaveDraft():void;
+  nameRef?: React.Ref<HTMLInputElement>;
   remoteTelemetry?: VTSuiteWorkbench['telemetrySelection'];
-  existing?: MonitorRule; definitions: Json[]; validate(profile: Json): Promise<void>;
-  commit(rule: Json): void; close(): void;
+  existing: MonitorRule; definitions: Json[];
+  commit(rule: Json): void;
 }) {
-  // Both presentations edit an isolated copy. Nested condition dialogs keep their own drafts.
+  // Nested condition dialogs keep their own drafts until the user confirms.
   const [controller] = useState(() => {
-    const local = new MonitorController(async () => { throw new Error('请在细则中应用当前规则。'); });
+    const local = new MonitorController(async () => { throw new Error('请在细则中保存草稿。'); });
     local.open(processDraft(existing));
     return local;
   });
@@ -83,14 +105,11 @@ export function ProcessRuleEditor({existing, definitions, validate, commit, clos
   const profile = state.editor!.profile;
   const last = useRef(profile);
   React.useLayoutEffect(() => {
-    if (!onSaveDraft || last.current === profile) return;
+    if (last.current === profile) return;
     last.current = profile;
     commit(inlineRuleCopy(profile));
-  }, [profile, onSaveDraft, commit]);
+  }, [profile, commit]);
   const [selection, setSelection] = useState<Selection>();
-  const active = useRef(true);
-  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const cancel = () => { active.current = false; close(); };
   const picker: Picker = {
     definitions: () => definitions,
     browse: (limit, ids, done, title) => {
@@ -108,21 +127,9 @@ export function ProcessRuleEditor({existing, definitions, validate, commit, clos
     setSelection(undefined);
     selection?.done(rows);
   };
-  const apply = () => {
-    const current = controller.getSnapshot();
-    if (current.busy || current.browsing || current.editor?.criterion || current.editor?.boundary) return;
-    const draft = current.editor!.profile;
-    void controller.run('正在校验…', async () => {
-      const profile = checkedProcessProfile(draft);
-      await validate(profile);
-      if (!active.current) return;
-      if (controller.getSnapshot().editor?.profile !== draft) throw new Error('规则已修改，请重新应用。');
-      commit(profile.groups[0].rules[0]);
-    });
-  };
   return <DialogErrorContext.Provider value={state.error}>
     <ProfileEditor controller={controller} state={state} picker={picker}
-      single={{title: existing ? '编辑过程判读规则' : '新建过程判读规则', inline:!!onSaveDraft, apply:onSaveDraft ?? apply, cancel}}/>
+      single={{nameRef, onSaveDraft}}/>
     {selection && <TelemetryBrowser definitions={definitions} limit={selection.limit} title={selection.title}
       initialIds={selection.ids} onSelect={finish} onClose={() => finish(null)}/>}
   </DialogErrorContext.Provider>;

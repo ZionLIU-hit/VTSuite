@@ -240,7 +240,7 @@ function RuleSummary({rule, mode}: {rule: MonitorRule; mode: string}) {
 
 export function GlobalMonitoring({
   unplaced, busy, monitoring, warning, open, feedback,
-  activeRuleId, onOpenPicker, onEditRule, canReference = true, onRemoveRule, updateWarning,
+  activeRuleId, onOpenPicker, onCreateRule, canReference = true, onRemoveRule, updateWarning,
   onClose, children, browse, onReportChange,
 }: ReportProps & {
   unplaced: number;
@@ -251,7 +251,7 @@ export function GlobalMonitoring({
   feedback: string;
   activeRuleId?: string;
   onOpenPicker(): void;
-  onEditRule?(id?: string): void;
+  onCreateRule?(): void;
   canReference?: boolean;
   onRemoveRule(ruleId: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
@@ -292,7 +292,7 @@ export function GlobalMonitoring({
       ) : (
         <EditorCard title="添加过程判读规则" className="vt-test-verdict" resourceKey="ref-empty" open
           tools={<>
-            {onEditRule && <button type="button" className="vt-test-primary" disabled={busy} onClick={() => onEditRule()}>新建规则</button>}
+            {onCreateRule && <button type="button" className="vt-test-primary" disabled={busy} onClick={onCreateRule}>新建规则</button>}
             <button type="button" disabled={busy || !canReference} onClick={onOpenPicker}>从判读库引用…</button>
           </>}>
           <div className="vt-monitor-empty-row">
