@@ -56,7 +56,7 @@
 
 .vt-launch-end { padding: 8px 0 10px; border-top: 1px solid var(--vt-test-line); }
 .vt-launch-end small { display: block; color: var(--vt-test-muted); margin-top: 6px; }
-.vt-test-author-bar > .vt-end-strategy, .vt-end-strategy {
+.vt-end-strategy {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
 }
 .vt-end-strategy > label, .vt-end-strategy .vt-test-field {
@@ -67,3 +67,27 @@
 .vt-end-strategy .vt-test-field input { width: 7em; height: 30px; }
 .vt-end-strategy .vt-test-field { flex-direction: row; flex-wrap: wrap; }
 .vt-end-strategy .vt-test-field small { white-space: normal; }
+
+.vt-launch-end summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.vt-launch-end summary span { color: var(--vt-test-muted); margin-left: 8px; font-weight: 400; }
+.vt-launch-end[open] summary { margin-bottom: 8px; }
+.vt-test-step-column > button.vt-end-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 42px; flex: none;
+  padding: 7px 10px; border: 0; border-top: 1px solid var(--vt-test-line); border-radius: 0;
+  background: var(--vt-test-panel); font-size: 13px; text-align: left; white-space: nowrap;
+}
+.vt-end-row > svg { color: var(--vt-test-accent); flex: none; }
+.vt-end-row > span { color: var(--vt-test-muted); overflow: hidden; text-overflow: ellipsis; }
+.vt-end-row[data-incomplete=true] > span { color: var(--vt-test-bad); }
+.vt-test-step-column > button.vt-end-row:is([aria-current=step], :hover) {
+  background: var(--vt-test-selection); box-shadow: inset 2px 0 var(--vt-test-accent);
+}
+.vt-end-editor > header span { color: var(--vt-test-muted); font-size: 13px; }
+.vt-end-editor > .vt-test-inspector-body { padding: 16px; gap: 14px; }
+.vt-end-editor .vt-end-strategy { gap: 10px 20px; font-size: 13px; }
+.vt-end-editor .vt-end-strategy :is(select, input) { height: 30px; font-size: 13px; border-radius: 5px; }
+.vt-end-conditions { border-top: 1px solid var(--vt-test-line); }
+.vt-end-conditions h4 { font-size: 13px; margin: 12px 0 8px; }
+.vt-end-review { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 10px 12px;
+  background: var(--vt-test-panel); border-top: 1px solid var(--vt-test-line); overflow-wrap: anywhere; }
+.vt-end-review > strong { color: var(--vt-test-accent); }

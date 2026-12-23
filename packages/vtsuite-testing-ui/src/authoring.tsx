@@ -1,4 +1,5 @@
-import { EndStrategyField, specificationEnd } from './end-strategy.js';
+import { EndStep } from './end-step.js';
+import { describeEnd, specificationEnd } from './end-strategy.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
@@ -7,6 +8,7 @@ import { CommandDialog, type CommandActions } from './command-dialog.js';
 import { commandStep, stepsFromChoices, useCommandCatalog } from './command-shelf.js';
 import { choices, type PickerItem } from './command-choices.js';
 import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer.js';
+import { AuthoringDivider } from './authoring-divider.js';
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
@@ -72,11 +74,14 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const steps = specification?.steps ?? [];
   const requested = selection ?? fallbackId;
   const current = steps.find(step => step.step_id === requested);
+  const [editingEnd, setEditingEnd] = useState(false);
+  const atEnd = editingEnd && !target;
   const matchesEditor = picked && picked.specId === specification?.specification_id &&
     picked.value.active === requested && (!requested || current) && !target;
-  const group = matchesEditor ? picked.value : singleStep((current ?? steps[0])?.step_id ?? '');
-  const selecting = matchesEditor && picked.selecting;
+  const group = atEnd ? singleStep('') : matchesEditor ? picked.value : singleStep((current ?? steps[0])?.step_id ?? '');
+  const selecting = !atEnd && matchesEditor && picked.selecting;
   const chooseSteps = (value: StepSelection, multi = value.ids.size > 1) => {
+    setEditingEnd(false);
     setPicked({ specId: specification?.specification_id ?? '', value, selecting: multi });
     (select ?? setFallbackId)(value.active);
   };
@@ -167,7 +172,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   latest.current = specification;
   useEffect(() => {
     setStepMenu(undefined);
-    setPicked(undefined); setDraggedStepId(''); setCopyNote('');
+    setEditingEnd(false); setPicked(undefined); setDraggedStepId(''); setCopyNote('');
     setAdding(false); chooseProtocol(''); setProblem(''); setDropAt(undefined);
     return () => { pending.current?.abort(); pending.current = undefined; };
   }, [specification?.specification_id]);
@@ -368,6 +373,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const end = specificationEnd(spec, snapshot.profile ? snapshot : {
     profile: monitorProfiles.find(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId)),
   });
+  const pure = !steps.length && monitoring.rules.some(rule => rule.enabled);
+  const missingEnd = end.mode === 'UNTIL_CONDITION' && !end.criteriaGroup?.atoms?.length;
   const allRuleIds = new Set(monitoring.rules.map(r => r.id));
 
   const materializeRules = () => {
@@ -502,8 +509,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         <input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/>
         <span title={dirty ? '有未保存的修改' : undefined}><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && ' *'}</span>
       </div>
-      <EndStrategyField value={end} disabled={busy || adding} pure={!steps.length && !!monitoring.rules.some(r => r.enabled)}
-        condition={end} onChange={end_strategy => patch({end_strategy, endStrategy:undefined})}/>
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
@@ -522,7 +527,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       </div>
       <div className="vt-test-actions">
         <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
-        <button className="vt-test-primary" onClick={onReview} disabled={busy || !!waiting || !spec.name.trim() || !steps.length}>{published && !dirty ? '查看发布版' : '送审'}</button>
+        <button className="vt-test-primary" onClick={onReview} title={missingEnd ? '请先配置结束步的遥测条件' : undefined}
+          disabled={busy || !!waiting || !spec.name.trim() || (!steps.length && !pure) || missingEnd}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
     {resources.routeError && <p role="alert" className="vt-test-inline-alert">
@@ -531,7 +537,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     </p>}
     {(problem || referenceWarning) && <p role="alert" className="vt-test-inline-alert">{problem || referenceWarning}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
-    <div className="vt-test-edit-layout" data-has-detail={showMonitor || steps.length > 0}
+    <div className="vt-test-edit-layout" data-has-detail={showMonitor || atEnd || steps.length > 0}
       data-dropping={dropAt !== undefined} data-append={dropAt === steps.length}
       onDragOver={event => {
         if (!hasCommandDrag(event.dataTransfer)) return;
@@ -641,7 +647,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                   event.preventDefault();
                   event.stopPropagation();
                   setCopyNote('');
-                  const next = pickAuthorStep(steps, matchesEditor || current ? group : undefined, step.step_id, event);
+                  const next = pickAuthorStep(steps, !atEnd && (matchesEditor || current) ? group : undefined, step.step_id, event);
                   chooseSteps(next.value, next.selecting);
                 }}>
                 <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
@@ -652,6 +658,17 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               </button></li>
             ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
           </fieldset>
+          <button type="button" className="vt-end-row" aria-current={atEnd ? 'step' : undefined} disabled={busy || adding}
+            data-incomplete={missingEnd} title={describeEnd(end)}
+            onClick={() => {
+              (select ?? setFallbackId)('');
+              setEditingEnd(true); setStepMenu(undefined); setCopyNote(''); setPicked(undefined);
+            }}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+              <path d="M3 15V2c3-3 6 3 10 0v7c-4 3-7-3-10 0"/>
+            </svg>
+            <strong>结束步</strong><span>{describeEnd(end)}</span>
+          </button>
         </> : <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
             <button disabled={busy} onClick={() => openRule()}>+ 新建</button>
@@ -712,6 +729,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
           </fieldset>
         </>}
       </div>
+      <AuthoringDivider/>
       <div className="vt-test-editor-pane">
         {showMonitor ? (
           <fieldset className="vt-test-step-config" disabled={busy || adding}>
@@ -723,6 +741,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               onRemoveRule={removeReferencedRule}
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
               onClose={() => setShowMonitor(false)}/>
+            </ResourceFocus.Provider>
+          </fieldset>
+        ) : atEnd ? (
+          <fieldset className="vt-test-step-config" disabled={busy || adding}>
+            <ResourceFocus.Provider value={spec.model_id}>
+              <EndStep key={spec.specification_id} value={end} pure={pure} definitions={definitions} browse={browse}
+                validate={resources.validateCriterion} update={end_strategy => patch({end_strategy, endStrategy:undefined})}/>
             </ResourceFocus.Provider>
           </fieldset>
         ) : selecting && selected ? (

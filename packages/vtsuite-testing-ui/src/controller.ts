@@ -1,4 +1,4 @@
-import { specificationEnd } from './end-strategy.js';
+import { specificationEnd, validateEnd } from './end-strategy.js';
 import { bulkLabels, type LibraryAction } from './spec-selection.js';
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
@@ -391,6 +391,7 @@ export class TestingController {
         const spec = publication.specification;
         const endStrategy = specificationEnd(options.endStrategy ? { ...spec, end_strategy: options.endStrategy } : spec,
           publication.monitoring_snapshot);
+        await validateEnd(endStrategy, call);
         await call('test.queue.add', { ...ref, sendCommands: options.sendCommands && spec.steps.length > 0, endStrategy });
         added++;
       }
@@ -436,6 +437,11 @@ export class TestingController {
       // directory lists once, without keeping the review locked on file scans.
       const saved = await this.saveFor(id, call);
       try {
+        const end = specificationEnd(saved);
+        if (end.mode === 'UNTIL_CONDITION') {
+          await validateEnd(end, call);
+          if (this.snapshot.modelId !== id || this.snapshot.draft !== saved) return;
+        }
         const reviewDraft = saved.review_status === 'PENDING_REVIEW' ? saved :
           (await call<{ specification: Specification }>('test.spec.submitReview', this.idArgs(saved))).specification;
         return await this.checkFor(call, reviewDraft, true);
@@ -561,6 +567,11 @@ export class TestingController {
     if (!draft?.revision || dirty || draft.review_status !== 'PENDING_REVIEW' ||
         !preflight?.hash || preflight.errors.length || isPublished(draft, this.snapshot.publications)) return;
     return this.act(async (id, call) => {
+      const end = specificationEnd(draft);
+      if (end.mode === 'UNTIL_CONDITION') {
+        await validateEnd(end, call);
+        if (this.snapshot.modelId !== id || this.snapshot.draft !== draft || this.snapshot.phase !== 'review') return;
+      }
       const approval = await call<Approval>('test.publish.review', this.idArgs(draft));
       if (this.snapshot.modelId !== id || this.snapshot.draft !== draft || this.snapshot.phase !== 'review') return;
       this.patch({ preflight: approval.preflight, diff: undefined }, id);

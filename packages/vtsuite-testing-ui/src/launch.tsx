@@ -1,4 +1,4 @@
-import { EndStrategyField, specificationEnd, hasEnabledMonitoring, durationSeconds } from './end-strategy.js';
+import { describeEnd, validateEnd, EndStrategyField, specificationEnd, hasEnabledMonitoring, durationSeconds } from './end-strategy.js';
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
@@ -167,6 +167,7 @@ function LaunchSetup({
     if (busy || !canSubmit) return;
     setError(''); setBusy(true);
     try {
+      await validateEnd(endStrategy, call);
       const presets = {
         ...(t0PresetSeconds !== undefined ? { t0PresetSeconds } : {}),
         ...(f0OffsetSeconds !== undefined ? { f0OffsetSeconds } : {}),
@@ -225,14 +226,11 @@ function LaunchSetup({
       </div>}
     </div>
     <fieldset disabled={busy}>
-      <div className="vt-launch-end">
+      <details className="vt-launch-end">
+        <summary>结束步 <span>{describeEnd(endStrategy)}</span></summary>
         <EndStrategyField value={endStrategy} pure={monitorOnly} condition={initialEnd} onChange={setEndStrategy}/>
-        <small>{endStrategy.mode === 'IMMEDIATE' ? '最后一步完成时结束本次测试。'
-          : (monitorOnly ? '' : '步骤完成后继续监视。') +
-            (endStrategy.mode === 'MANUAL' ? '在运行台点击「结束监视并完成」。' :
-              endStrategy.mode === 'FIXED_DURATION' ? '到达指定时长后自动结束。' : '按已配置的遥测条件结束。')}
-          {endStrategy.mode !== 'IMMEDIATE' && ' 出图需提前开启遥测历史记录。'}</small>
-      </div>
+        {endStrategy.mode !== 'IMMEDIATE' && <small>出图需提前开启遥测历史记录。</small>}
+      </details>
       {mode === 'judge' ? <div className="vt-test-form-grid">
         {monitorOnly ? <strong>仅过程判读</strong> : judgeSubset ? <div><strong>仅复测失败步骤</strong>
           {steps.filter(step => selected.has(step.step_id)).map(step =>

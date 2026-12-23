@@ -1,4 +1,4 @@
-import { describeEnd, specificationEnd } from './end-strategy.js';
+import { describeEnd, endTimeoutMs, specificationEnd } from './end-strategy.js';
 import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
@@ -367,6 +367,7 @@ function VersionReview({
   const [showMonitor, setShowMonitor] = useState(false);
   const tabId = React.useId();
   const snapshot = release?.monitoring_snapshot ?? document.monitoring_snapshot;
+  const end = specificationEnd(document, snapshot);
   const monRules = useMemo(() => summarizeMonitoringRules(asJson(snapshot)), [snapshot]);
   const warning = document.telemetry_interruption_warning;
   useEffect(() => {
@@ -471,7 +472,7 @@ function VersionReview({
             </button>
           </div>
           <div className="vt-test-check-pills">
-            <span>结束方式　{describeEnd(specificationEnd(document, snapshot))}</span>
+
             {check && <>
               <span data-tone={errors.length ? 'bad' : 'good'}><b>{errors.length}</b> 阻断</span>
               <span data-tone={warnings.length ? 'warn' : 'neutral'}><b>{warnings.length}</b> 警告</span>
@@ -509,6 +510,13 @@ function VersionReview({
               )}</tbody>
               </ReviewLayouts.Provider>
             </table>}
+          {!onlyProblems && <div className="vt-end-review">
+            <strong>结束步</strong>
+            {end.mode === 'UNTIL_CONDITION' ? <>
+              <div><Criteria value={end.criteriaGroup}/></div>
+              <span>{endTimeoutMs(end) ? '等待上限 ' + formatDuration(endTimeoutMs(end)) : '不限时'}</span>
+            </> : <span>{describeEnd(end)}</span>}
+          </div>}
         </div>
         <div role="tabpanel" id={tabId + '-monitor-panel'} aria-labelledby={tabId + '-monitor'}
           className="vt-test-table-scroll" hidden={!showMonitor} tabIndex={0}>

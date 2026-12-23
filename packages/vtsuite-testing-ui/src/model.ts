@@ -105,6 +105,7 @@ export type EndStrategy = {
   timeoutSeconds?: number;
   timeoutMs?: number;
   criteriaGroup?: Expectation;
+  criteria_group?: Expectation;
 };
 export type QueueItem = Json & {
   queueItemId: string; specificationId: string; publicationRevision: number; name: string; selectedSteps: string[];
@@ -272,7 +273,11 @@ export function normalizeDraftTolerances(draft: Specification): Specification {
     if (Array.isArray(branches)) updated.payload = { ...step.payload, conditional_branches: branches.map(fixCriteria) };
     return updated;
   });
-  return changed ? { ...draft, steps } : draft;
+  const end = draft.end_strategy ?? draft.endStrategy;
+  const criteriaGroup = end?.criteriaGroup && fixGroup(end.criteriaGroup);
+  return changed ? { ...draft, steps, ...(criteriaGroup ? {
+    [draft.end_strategy ? 'end_strategy' : 'endStrategy']: { ...end, criteriaGroup },
+  } : {}) } : draft;
 }
 
 export function evidenceIdentity(evidence: Json): Partial<TelemetryIdentity> {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { SecondsField } from './seconds-field.js';
-import { asJson, type EndStrategy, type Json, type Specification, type QueueItem } from './model.js';
+import { asJson, summarizeExpectation, type Call, type EndStrategy, type Json, type Specification, type QueueItem } from './model.js';
 
 export function hasEnabledMonitoring(snapshot?: Json) {
   const groups = asJson(snapshot?.profile).groups;
@@ -14,7 +14,11 @@ export function specificationEnd(spec: Specification, snapshot = spec.monitoring
   const pure = !spec.steps?.length && hasEnabledMonitoring(snapshot);
   // A queue item records an independent operator choice. Old items defaulted to immediate.
   const saved = queued ? queued.endStrategy : spec.end_strategy ?? spec.endStrategy;
-  if (saved && !(pure && saved.mode === 'IMMEDIATE')) return saved;
+  if (saved && !(pure && saved.mode === 'IMMEDIATE')) {
+    if (saved.mode === 'UNTIL_CONDITION' && !saved.criteriaGroup && saved.criteria_group)
+      return {...saved, criteriaGroup:saved.criteria_group};
+    return saved;
+  }
   return { mode: pure || !queued && hasEnabledMonitoring(snapshot) ? 'MANUAL' : 'IMMEDIATE' };
 }
 
@@ -23,6 +27,10 @@ export const endNames = {
   IMMEDIATE:'步骤完成即结束', FIXED_DURATION:'继续监视指定时长', MANUAL:'手动结束监视', UNTIL_CONDITION:'满足条件后结束',
 };
 export function describeEnd(value: EndStrategy) {
+  if (value.mode === 'UNTIL_CONDITION') {
+    const timeout = endTimeoutMs(value);
+    return (summarizeExpectation(value.criteriaGroup) || '待设置遥测条件') + (timeout ? ' · 上限 ' + timeout / 1000 + ' s' : '');
+  }
   return value.mode === 'FIXED_DURATION' ? '继续监视 ' + durationSeconds(value) + ' s' : endNames[value.mode];
 }
 
@@ -45,4 +53,21 @@ export function EndStrategyField({value, onChange, disabled, pure, condition}: {
         onChange={ms => onChange({mode:'FIXED_DURATION', durationSeconds:ms / 1000})}/>
     </fieldset>}
   </div>;
+}
+
+export const endTimeoutMs = (value:EndStrategy) =>
+  value.timeoutSeconds != null ? Math.round(value.timeoutSeconds * 1000) : value.timeoutMs ?? 0;
+
+// End triggers live outside the numbered command plan. The normal step preflight
+// doesn't visit them, so validate against the same telemetry service before use.
+export async function validateEnd(value:EndStrategy, call:Call) {
+  if (value.mode !== 'UNTIL_CONDITION') return;
+  const atoms = value.criteriaGroup?.atoms;
+  if (!Array.isArray(atoms) || !atoms.length) throw new Error('结束步需要至少一条遥测条件。');
+  const limit = endTimeoutMs(value);
+  if (!Number.isFinite(limit) || limit < 0 || limit > 604800000) throw new Error('结束步等待上限应为 0 至 604800 秒。');
+  for (const [i, criterion] of atoms.entries()) {
+    const result = await call<{valid:boolean;error?:string}>('test.spec.validateCriterion', {criterion});
+    if (!result.valid) throw new Error('结束步第 ' + (i + 1) + ' 条条件无效。' + (result.error || '请检查遥测标识和目标值。'));
+  }
 }

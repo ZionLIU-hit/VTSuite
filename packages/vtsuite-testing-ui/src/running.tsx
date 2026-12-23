@@ -1,3 +1,4 @@
+import { describeEnd } from './end-strategy.js';
 import { planReader, RunPlan } from './run-plan.js';
 import { RunColumns } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
@@ -421,7 +422,8 @@ export function Running({
           {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' && (
             <div className="vt-test-positive-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>
-                步骤已完成，正在继续监视
+                {displayed.endStrategy?.mode === 'UNTIL_CONDITION'
+                  ? '结束步 · 等待 ' + describeEnd(displayed.endStrategy) : '步骤已完成，正在继续监视'}
                 <span ref={clock.post}>{typeof displayed.postMonitorRemainingMs === 'number'
                   ? '（剩余 ' + seconds(displayed.postMonitorRemainingMs) + '）'
                   : typeof displayed.postMonitorElapsedMs === 'number'

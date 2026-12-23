@@ -29,6 +29,7 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false}:{title:
     <button disabled={selected<=0} onClick={()=>move(-1)}>上移</button>
     <button disabled={selected<0||selected===value.criteria.length-1} onClick={()=>move(1)}>下移</button>
     <button disabled={selected<0} onClick={()=>{onChange({...value,criteria:value.criteria.filter((_:Json,i:number)=>i!==selected)});setSelected(-1);}}>删除</button>
+    <span aria-hidden="true" className="vtsm-actions-divider"/>
     <button className="vtsm-add-criterion" onClick={()=>onEdit(-1)}>+ 新增判据</button>
    </div>
   </header>
@@ -90,7 +91,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   // Keep the condition and its editor adjacent to the selected boundary.
   return <div className="vtsm-condition-row" aria-hidden={boundary.type!=='CONDITION'}>
    {boundary.type==='CONDITION'&&<>
-    <span className="vtsm-condition-summary">条件<span>{boundary.criteria.length?boundary.criteria.length+' 项 · '+(boundary.logic==='AND'?'全部满足':'任一满足'):'尚未设置'}</span></span>
+    <span className="vtsm-condition-summary"><span>{boundary.criteria.length?boundary.criteria.length+' 项 · '+(boundary.logic==='AND'?'全部满足':'任一满足'):'尚未设置'}</span></span>
     <button aria-label={which==='start'?'编辑开始条件':'编辑结束条件'} onClick={()=>openBoundary(which)}>编辑条件</button>
    </>}
   </div>;
@@ -111,25 +112,34 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  <div className="vtsm-rule-form" key={e.selected}>{rule?<>
  <section className="vtsm-rule-basics">
   <strong>基本信息</strong>
+  <div className="vtsm-info-grid">
   <div className="vtsm-profile-row"><label>规则名称<input value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label></div>
-  <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</>}</div>
+  <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
+  </div>
  </section>
  <section className="vtsm-schedule">
   <strong>判读时机与约束</strong>
   <div className="vtsm-interval-line">
    <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>updateRule(r=>r.judgement_interval.start.type=v)}/>
-   <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
-   {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
-   {conditionRow('start')}
+   <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
   </div>
   <div className="vtsm-interval-line">
    <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>updateRule(r=>r.judgement_interval.end.type=v)}/>
-   {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :<span className="vtsm-duration-space" aria-hidden="true"/>}
+   <div className="vtsm-boundary-slot">
+   {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :null}
    {conditionRow('end')}
+   </div>
   </div>
-  {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-extra-time">
+  <div className="vtsm-time-line">
+   <span>时间约束</span>
+   <div className="vtsm-time-fields">
+   <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
+   {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
+   {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-extra-time">
    {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}
-  </div>}
+   </div>}
+   </div>
+  </div>
  </section>
  <CriteriaTable title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
  <ReportSettings scope={rule.rule_id} value={rule.report} onChange={value=>updateRule(r=>r.report=value)}

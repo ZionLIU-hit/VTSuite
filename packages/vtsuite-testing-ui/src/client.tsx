@@ -35,6 +35,7 @@ import type { CriterionValidator } from './step-editor.js';
 import { bindTestingAgent } from './agent-context.js';
 import { TestingController, isPublished, explorerVersion, type CommandDestination, type CommandTransfer } from './controller.js';
 import { ImportDialog } from './imports.js';
+import { validateEnd } from './end-strategy.js';
 import { LaunchDialog, startQueuedItem, type LaunchMeta } from './launch.js';
 import { asJson, statusLabels, isLive, publicationCommands, publicRef, type Json, type Phase, type Publication, type QueueItem, type Run } from './model.js';
 import { Review, type LaunchMode } from './review.js';
@@ -598,6 +599,10 @@ function mount(ctx: Context) {
       call={call}
       onRefresh={() => c.bumpMonitor()}
       onStartQueueItem={async (item, signal) => {
+        if (item.endStrategy?.mode === 'UNTIL_CONDITION') {
+          await validateEnd(item.endStrategy, call);
+          if (signal.aborted || c.getSnapshot().modelId !== modelId) return;
+        }
         let run: Run;
         if (item.sendCommands === false) {
           const latest = c.getSnapshot();
