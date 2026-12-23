@@ -1,3 +1,4 @@
+import { EndStrategyField, specificationEnd } from './end-strategy.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import { hasCommandDrag, readCommandDrag, type CommandDrag } from '../../vtsuite-library-ui/src/command-drag.js';
@@ -364,6 +365,9 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     }
     setEditingRule(id);
   };
+  const end = specificationEnd(spec, snapshot.profile ? snapshot : {
+    profile: monitorProfiles.find(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId)),
+  });
   const allRuleIds = new Set(monitoring.rules.map(r => r.id));
 
   const materializeRules = () => {
@@ -498,6 +502,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         <input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/>
         <span title={dirty ? '有未保存的修改' : undefined}><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && ' *'}</span>
       </div>
+      <EndStrategyField value={end} disabled={busy || adding} pure={!steps.length && !!monitoring.rules.some(r => r.enabled)}
+        condition={end} onChange={end_strategy => patch({end_strategy, endStrategy:undefined})}/>
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>

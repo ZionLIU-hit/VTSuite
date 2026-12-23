@@ -75,17 +75,18 @@ export function MonitorRulePickerDialog({
   onClose(): void;
 }) {
   const [query, setQuery] = useState('');
-  const [scope, setScope] = useState({profile: '', group: ''});
+  const [scope, setScope] = useState('');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [showSelected, setShowSelected] = useState(false);
   const catalog = useMemo(() => ruleCatalog(profiles), [profiles]);
   const search = query.trim().toLowerCase();
   const matches = useMemo(() => groupBy(catalog.filter(item => item.search.includes(search)), 'profileKey'), [catalog, search]);
-  const profile = matches.get(scope.profile) ?? matches.values().next().value ?? [];
-  const groups = groupBy(profile, 'groupKey');
+  const profile = matches.get(scope) ?? matches.values().next().value ?? [];
+  const groups = useMemo(() => groupBy(catalog, 'groupKey'), [catalog]);
   const picked = catalog.filter(item => selected.has(item.key));
   const reviewing = showSelected && !!picked.length;
-  const visible = reviewing ? picked : groups.get(scope.group) ?? profile;
+  const visible = reviewing ? picked : profile;
+  const sections = groupBy(visible, 'groupKey');
   const checked = visible.filter(item => selected.has(item.key)).length;
   const mark = (items: Entry[], add: boolean) => {
     const next = new Set(selected);
@@ -93,8 +94,8 @@ export function MonitorRulePickerDialog({
     if (!next.size) setShowSelected(false);
     setSelected(next);
   };
-  const navigate = (profile: string, group = '') => {
-    setScope({profile, group});
+  const navigate = (key: string) => {
+    setScope(key);
     setShowSelected(false);
   };
   return <Dialog title="引用判读规则" wide close={onClose} actions={<>
@@ -113,22 +114,13 @@ export function MonitorRulePickerDialog({
       {loading && <p className="vt-test-muted">正在读取判读库…</p>}
       {!loading && feedback && <p className="vt-test-muted">{feedback}</p>}
       <div className="vt-rule-picker-body">
-        <nav aria-label="准则和分组">
-          <strong>准则和分组</strong>
-          {[...matches].map(([key, items]) => {
-            const active = profile[0]?.profileKey === key;
-            return <React.Fragment key={key}>
-              <button type="button" title={items[0].profileName} aria-pressed={!reviewing && active && !groups.has(scope.group)}
-                onClick={() => navigate(key)}>
-                <span>{items[0].profileName}</span><small>{items.length}</small>
-              </button>
-              {active && [...groups].map(([groupKey, children]) =>
-                <button type="button" className="vt-rule-picker-group" key={groupKey} title={children[0].groupName}
-                  aria-pressed={!reviewing && groupKey === scope.group} onClick={() => navigate(key, groupKey)}>
-                  <span>{children[0].groupName}</span><small>{children.length}</small>
-                </button>)}
-            </React.Fragment>;
-          })}
+        <nav aria-label="判读准则">
+          <strong>判读准则</strong>
+          {[...matches].map(([key, items]) =>
+            <button type="button" key={key} title={items[0].profileName}
+              aria-pressed={!reviewing && profile[0]?.profileKey === key} onClick={() => navigate(key)}>
+              <span>{items[0].profileName}</span><small>{items.length}</small>
+            </button>)}
         </nav>
         <div className="vt-rule-picker-list" key={JSON.stringify([scope, search, reviewing])}>
           <label className="vt-rule-picker-heading">
@@ -136,21 +128,39 @@ export function MonitorRulePickerDialog({
               ref={el => { if (el) el.indeterminate = checked > 0 && checked < visible.length; }}
               disabled={!visible.length} checked={!!visible.length && checked === visible.length}
               onChange={e => mark(visible, e.target.checked)}/>
-            <span>规则名称</span><span>判读内容</span><span>{reviewing ? '准则 / 分组' : '分组'}</span><span>判读模式</span><span>处理</span>
+            <span>规则名称</span><span>判读内容</span><span>判读模式</span><span>处理</span>
           </label>
           {!visible.length && !loading && <p className="vt-rule-picker-empty">
             {catalog.length ? '没有匹配的判读规则。' : '当前型号的判读库中没有已启用的规则。'}
           </p>}
-          {visible.map(item => {
-            const source = reviewing ? item.profileName + ' / ' + item.groupName : item.groupName;
-            return <label key={item.key} className="vt-rule-picker-row" data-selected={selected.has(item.key)}>
-              <input type="checkbox" checked={selected.has(item.key)} onChange={e => mark([item], e.target.checked)}/>
-              <span className="vt-rule-picker-name"><span title={item.name}>{item.name}</span>
-                {existingIds.has(item.id) && <small title="再次引用将创建副本">已引用</small>}
-              </span>
-              <span title={item.summary}>{item.summary}</span><span title={source}>{source}</span>
-              <span>{item.mode}</span><span>{item.handling}</span>
-            </label>;
+          {[...sections].map(([key, items]) => {
+            const first = items[0];
+            const source = reviewing ? first.profileName + ' / ' + first.groupName : first.groupName;
+            // The table header affects visible rows. A group checkbox always means the full
+            // enabled group, even when only a subset matches the query.
+            const targets = reviewing ? items : groups.get(key)!;
+            const count = targets.filter(item => selected.has(item.key)).length;
+            const action = reviewing ? '取消本组已选' : '整组选择';
+            return <section key={key} aria-label={source}>
+              <label className="vt-rule-picker-group">
+                <input type="checkbox" aria-label={action + ' ' + source + ' ' + targets.length + ' 条'}
+                  checked={count === targets.length}
+                  ref={el => { if (el) el.indeterminate = count > 0 && count < targets.length; }}
+                  onChange={e => mark(targets, e.target.checked)}/>
+                <span title={source}>{source}</span>
+                <small>{items.length < targets.length && '匹配 ' + items.length + ' 条 · '}
+                  {reviewing ? '已选 ' : '整组 '}{targets.length} 条</small>
+              </label>
+              {items.map(item =>
+                <label key={item.key} className="vt-rule-picker-row" data-selected={selected.has(item.key)}>
+                  <input type="checkbox" checked={selected.has(item.key)} onChange={e => mark([item], e.target.checked)}/>
+                  <span className="vt-rule-picker-name"><span title={item.name}>{item.name}</span>
+                    {existingIds.has(item.id) && <small title="再次引用将创建副本">已引用</small>}
+                  </span>
+                  <span title={item.summary}>{item.summary}</span>
+                  <span>{item.mode}</span><span>{item.handling}</span>
+                </label>)}
+            </section>;
           })}
         </div>
       </div>

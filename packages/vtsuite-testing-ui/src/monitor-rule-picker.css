@@ -1,4 +1,4 @@
-/* Compact rule browser. Only the active profile's groups and rule list expand. */
+/* Flat profile navigation, grouped rules in the detail pane. */
 .vt-rule-picker-count { margin-right: auto; color: var(--vt-test-muted); }
 .vt-rule-picker { display: flex; flex-direction: column; gap: 10px; }
 .vt-rule-picker-tools { display: flex; gap: 10px; }
@@ -21,7 +21,6 @@
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 35px; padding: 4px 10px;
   border: none; border-radius: 0; text-align: left; font-weight: 600;
 }
-.vt-rule-picker-body nav button.vt-rule-picker-group { padding-left: 26px; font-weight: 400; }
 .vt-rule-picker-body nav button small { margin-left: auto; }
 .vt-rule-picker-body nav button[aria-pressed=true], .vt-rule-picker-tools button[aria-pressed=true] {
   color: var(--vt-test-accent); background: var(--vt-test-selection);
@@ -29,9 +28,18 @@
 .vt-rule-picker-body nav button[aria-pressed=true] { box-shadow: inset 3px 0 var(--vt-test-accent); }
 .vt-rule-picker-body span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
 .vt-rule-picker-list label {
-  grid-template-columns: 15px minmax(6em, 1fr) minmax(7em, 1.5fr) minmax(5em, 1fr) 5.25em 4.25em;
-  gap: 10px; min-width: 510px; cursor: pointer;
+  grid-template-columns: 15px minmax(6em, 1fr) minmax(7em, 1.4fr) 5.25em 4.25em;
+  gap: 10px; min-width: 422px; cursor: pointer;
 }
+.vt-rule-picker-list label.vt-rule-picker-group {
+  grid-template-columns: 15px minmax(0,1fr) auto; min-height: 30px;
+  background: color-mix(in srgb, var(--vt-test-selection) 56%, var(--vt-test-bg));
+  font-weight: 600; padding-block: 3px;
+}
+.vt-rule-picker-list .vt-rule-picker-group small { color: var(--vt-test-muted); font-weight: 400; }
+.vt-rule-picker-list label.vt-rule-picker-group:hover { background: var(--vt-test-selection); }
+.vt-rule-picker-list :is(.vt-rule-picker-heading,.vt-rule-picker-row) > span:first-of-type { padding-left: 12px; }
+.vt-rule-picker-list input[type=checkbox] { margin: 0; justify-self: center; accent-color: var(--vt-test-accent); }
 .vt-rule-picker-row:hover, .vt-rule-picker-row[data-selected=true] { background: var(--vt-test-selection); }
 .vt-rule-picker-name { display: flex; gap: 5px; align-items: center; }
 .vt-test-shell .vt-rule-picker-name small { flex: none; color: var(--vt-test-accent); }
@@ -40,6 +48,6 @@
   .vt-rule-picker-body { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
   .vt-rule-picker-body nav { display: flex; border-right: 0; border-bottom: 1px solid var(--vt-test-line); }
   .vt-rule-picker-body nav strong { display: none; }
-  .vt-rule-picker-body nav button, .vt-rule-picker-body nav button.vt-rule-picker-group { width: auto; flex: none; padding-inline: 10px; }
+  .vt-rule-picker-body nav button { width: auto; flex: none; padding-inline: 10px; }
   .vt-rule-picker-body nav button[aria-pressed=true] { box-shadow: inset 0 -2px var(--vt-test-accent); }
 }

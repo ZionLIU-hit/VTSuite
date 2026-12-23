@@ -9,7 +9,8 @@ test('a direct process rule uses the common editor without library save or group
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
     definitions:[],validate:async()=>{},commit(){},close(){},
   }));
-  assert.match(html,/新建过程判读规则.*判读区间.*时间约束.*判读内容.*新增判据.*应用到细则/s);
+  assert.match(html,/新建过程判读规则.*判读时机与约束.*判读内容.*新增判据.*应用到细则/s);
+  assert.match(html, /启用此规则.*关闭新建过程判读规则.*基本信息.*判读时机与约束.*新增判据.*遥测变量.*暂无判据.*报告设置/s);
   assert.doesNotMatch(html,/另存为|新增分组|监视准则编辑器/);
   const profile = processDraft();
   assert.throws(()=>checkedProcessProfile(profile),/新增判据/);

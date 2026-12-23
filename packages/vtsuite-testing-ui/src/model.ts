@@ -63,6 +63,8 @@ export type Specification = Json & {
   review_status: string;
   revision?: string;
   steps: Step[];
+  end_strategy?: EndStrategy;
+  endStrategy?: EndStrategy;
   monitoring_snapshot?: Json;
   telemetry_interruption_warning?: { enabled: boolean; timeout_ms: number };
 };

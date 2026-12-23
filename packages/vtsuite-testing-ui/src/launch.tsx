@@ -1,9 +1,10 @@
+import { EndStrategyField, specificationEnd, hasEnabledMonitoring, durationSeconds } from './end-strategy.js';
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
 import { selectionIssue } from './launch-selection.js';
 import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
-import { asJson, publicRef, stepKinds, type Call, type EndStrategy, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
+import { publicRef, stepKinds, type Call, type EndStrategy, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
 import type { LaunchMode } from './review.js';
 import type { RunPurpose } from './run-meta.js';
 
@@ -53,13 +54,8 @@ function LaunchPublication(props: LaunchDialogProps) {
     return () => { disposed = true; };
   }, [call, reference.specification_id, reference.publication_revision, attempt]);
 
-  const hasEnabledMonitors = useMemo(() => {
-    if (!result || !('publication' in result)) return false;
-    const snap = asJson(result.publication.monitoring_snapshot ?? result.publication.specification.monitoring_snapshot);
-    const groups = Array.isArray(asJson(snap.profile).groups) ? asJson(snap.profile).groups as Json[] : [];
-    return groups.some(g => Array.isArray(asJson(g).rules) && (asJson(g).rules as Json[]).some(r => asJson(r).enabled !== false));
-  }, [result]);
-
+  const hasEnabledMonitors = result && 'publication' in result &&
+    hasEnabledMonitoring(result.publication.monitoring_snapshot ?? result.publication.specification.monitoring_snapshot);
   if (result && 'publication' in result && (result.publication.specification.steps.length || hasEnabledMonitors)) {
     return <LaunchSetup {...props} publication={result.publication}/>;
   }
@@ -143,22 +139,15 @@ function LaunchSetup({
   const [startStepId, setStartStepId] = useState(steps[0]?.step_id ?? '');
   const [t0PresetSeconds, setT0] = useState<number | undefined>(item?.t0PresetSeconds);
   const [f0OffsetSeconds, setF0] = useState<number | undefined>(item?.f0OffsetSeconds);
-  const [sendCommands, setSendCommands] = useState<boolean>(mode === 'judge' ? false : (item?.sendCommands ?? true));
-  const [endMode, setEndMode] = useState<EndStrategy['mode']>(item?.endStrategy?.mode ?? (steps.length ? 'IMMEDIATE' : 'MANUAL'));
-  const [endDurationSeconds, setEndDurationSeconds] = useState<number | undefined>(
-    item?.endStrategy?.durationSeconds ?? (item?.endStrategy?.durationMs ? item.endStrategy.durationMs / 1000 : 60),
-  );
+  const [sendCommands, setSendCommands] = useState<boolean>(mode === 'judge' || !steps.length ? false : (item?.sendCommands ?? true));
+  const [initialEnd] = useState(() => specificationEnd(publication.specification, publication.monitoring_snapshot, item));
+  const [endStrategy, setEndStrategy] = useState<EndStrategy>(initialEnd);
   const [mirror, useMirror] = useState(false);
   const [address, setAddress] = useState('');
   const [port, setPort] = useState<number>();
   const [interfaceAddress, setInterface] = useState('');
   const selectedSteps = useMemo(() => steps.filter(step => selected.has(step.step_id)).map(step => step.step_id), [steps, selected]);
   const monitorOnly = steps.length === 0;
-  const endStrategy: EndStrategy = useMemo(() => endMode === 'FIXED_DURATION'
-    ? { mode: 'FIXED_DURATION', durationSeconds: endDurationSeconds && endDurationSeconds > 0 ? endDurationSeconds : 60 }
-    : endMode === 'UNTIL_CONDITION' && item?.endStrategy?.mode === 'UNTIL_CONDITION'
-      ? item.endStrategy
-      : { mode: endMode === 'UNTIL_CONDITION' ? 'MANUAL' : endMode }, [endMode, endDurationSeconds, item?.endStrategy]);
   const issue = useMemo(() => mode === 'judge' || monitorOnly ? undefined : selectionIssue(publication, selected, t0PresetSeconds),
     [mode, monitorOnly, publication, selected, t0PresetSeconds]);
   const marked = React.useRef<HTMLInputElement>(null);
@@ -214,7 +203,7 @@ function LaunchSetup({
   const title = mode === 'judge' ? (purposeLabel ? `${purposeLabel} · 伴随判读` : '启动测试（只判读）')
     : mode === 'queue' ? (item ? '编辑队列项设置' : '加入测试队列')
     : purposeLabel || '启动测试';
-  const durationValid = endMode !== 'FIXED_DURATION' || (endDurationSeconds != null && endDurationSeconds > 0);
+  const durationValid = endStrategy.mode !== 'FIXED_DURATION' || (durationSeconds(endStrategy) >= 0.001 && durationSeconds(endStrategy) <= 604800);
   const canSubmit = !durationValid ? false
     : mode === 'judge' ? (!judgeSubset || selected.size > 0 || monitorOnly) && (!mirror || !!address.trim() && !!port && port <= 65535)
     : !issue && (mode === 'queue' ? (selected.size > 0 || monitorOnly) : (!sendCommands ? (selected.size > 0 || monitorOnly) : !!grant));
@@ -236,8 +225,16 @@ function LaunchSetup({
       </div>}
     </div>
     <fieldset disabled={busy}>
+      <div className="vt-launch-end">
+        <EndStrategyField value={endStrategy} pure={monitorOnly} condition={initialEnd} onChange={setEndStrategy}/>
+        <small>{endStrategy.mode === 'IMMEDIATE' ? '最后一步完成时结束本次测试。'
+          : (monitorOnly ? '' : '步骤完成后继续监视。') +
+            (endStrategy.mode === 'MANUAL' ? '在运行台点击「结束监视并完成」。' :
+              endStrategy.mode === 'FIXED_DURATION' ? '到达指定时长后自动结束。' : '按已配置的遥测条件结束。')}
+          {endStrategy.mode !== 'IMMEDIATE' && ' 出图需提前开启遥测历史记录。'}</small>
+      </div>
       {mode === 'judge' ? <div className="vt-test-form-grid">
-        {judgeSubset ? <div><strong>仅复测失败步骤</strong>
+        {monitorOnly ? <strong>仅过程判读</strong> : judgeSubset ? <div><strong>仅复测失败步骤</strong>
           {steps.filter(step => selected.has(step.step_id)).map(step =>
             <div key={step.step_id}>{step.sequence}. {step.step_name || stepKinds[step.step_kind]}</div>)}
           {!selected.size && <p role="alert">此版本未找到对应的失败步骤。</p>}
@@ -267,16 +264,10 @@ function LaunchSetup({
         </label>)}</div>
       </>}
       <div className="vt-test-form-grid" style={{ marginBottom: 8 }}>
-        <label className="vt-test-check">
+        {!monitorOnly && <label className="vt-test-check vt-test-full">
           <input type="checkbox" checked={sendCommands} onChange={event => { setError(''); setSendCommands(event.target.checked); }}/>
           由本机发送指令{!sendCommands && <small style={{ marginLeft: 6, opacity: 0.75 }}>（零发令只判读，跳过纯发令步骤）</small>}
-        </label>
-        <SelectField label="步骤结束后策略" value={endMode} options={[
-          ['IMMEDIATE', '步骤完成即结束'],
-          ['FIXED_DURATION', '继续监视固定时长'],
-          ['MANUAL', '保持监视直到人工结束'],
-        ]} onChange={value => setEndMode(value as EndStrategy['mode'])}/>
-        {endMode === 'FIXED_DURATION' && <NumberField label="继续监视时长（秒）" value={endDurationSeconds} minimum={1} onChange={setEndDurationSeconds}/>}
+        </label>}
       </div>
       <details className="vt-launch-timing" open={item?.t0PresetSeconds != null || item?.f0OffsetSeconds != null}>
         <summary>时间预置{t0PresetSeconds != null && <span>T0 {t0PresetSeconds} s</span>}{f0OffsetSeconds != null && <span>F0 {f0OffsetSeconds} s</span>}</summary>

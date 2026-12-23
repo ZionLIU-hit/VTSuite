@@ -375,7 +375,7 @@ export function Running({
         {displayed ? <>
           <div className="vt-monitor-run-banner">
             <div className="vt-monitor-run-title">
-              <h2>{runName(displayed)}</h2>
+              <h2 title={runName(displayed)}>{runName(displayed)}</h2>
               <Status value={displayed.status}/>
               <span className="vt-monitor-mode-pill">{modeName(displayed.mode)}</span>
               {displayed.publicationRevision != null && <span className="vt-monitor-meta">细则第 {displayed.publicationRevision} 版</span>}
@@ -399,8 +399,6 @@ export function Running({
                 {displayed.status === 'WAITING_CONFIRMATION' && displayed.confirmation?.stepId &&
                   <button className="vt-test-primary" onClick={() => setConfirm(true)}>核对当前指令…</button>}
               </>}
-              {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' &&
-                <button className="vt-test-primary" disabled={busy} onClick={() => finishMonitoring(displayed)}>结束监视并完成</button>}
               {section === 'live' && isLive(displayed.status) && <button className="vt-test-danger" disabled={busy} onClick={() => setStopRun(displayed)}>停止…</button>}
               {onReport && !isLive(displayed.status) && (section === 'record' || reportPolicy !== 'manual') &&
                 <button className="vt-test-primary" disabled={busy} onClick={() => void act(() => onReport([displayed.runId]))}>查看报告</button>}
@@ -423,7 +421,7 @@ export function Running({
           {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' && (
             <div className="vt-test-positive-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>
-                步骤已完成，正在执行后续过程监视
+                步骤已完成，正在继续监视
                 <span ref={clock.post}>{typeof displayed.postMonitorRemainingMs === 'number'
                   ? '（剩余 ' + seconds(displayed.postMonitorRemainingMs) + '）'
                   : typeof displayed.postMonitorElapsedMs === 'number'

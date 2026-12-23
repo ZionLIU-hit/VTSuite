@@ -1,3 +1,4 @@
+import { widthTransfer } from '../../vtsuite-library-ui/src/column-width.js';
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 type Column = { label: string; tooltip?: string; min: number; basis: number; max?: number; grow?: number; className?: string };
@@ -31,10 +32,14 @@ const maxWidth = 1400;
 const clamp = (column: Column, value: number) => Math.max(column.min, Math.min(column.max ?? maxWidth, Math.round(value)));
 
 export function catalogWidths(kind: Kind, available: number, saved: Widths, visible: boolean[]) {
-  const schema = columns[kind];
+  return fitTableColumns(columns[kind], available, saved, visible);
+}
+
+export function fitTableColumns(schema: Column[], available: number, saved: Widths, visible: boolean[]) {
+  available = Math.floor(available);
   const widths = fitColumns(schema, available, saved, visible);
   // Refit from the saved preferences, never persist a temporary sidebar resize.
-  if (kind !== 'picker') shrinkToPane(schema, widths, available);
+  shrinkToPane(schema, widths, available);
   // Older drags could leave a gap.
   let gap = Math.floor(available) - widths.reduce((a, b) => a + b, 0);
   if (gap > 0) {
@@ -45,6 +50,12 @@ export function catalogWidths(kind: Kind, available: number, saved: Widths, visi
       gap -= extra;
       if (!gap) break;
     }
+  }
+  // Also fill fixed-schema tables, and very wide panes exceeding the normal drag limits.
+  if (gap > 0) {
+    const fill = widths.findIndex((width, i) => width && schema[i].label && schema[i].grow);
+    const index = fill >= 0 ? fill : widths.findIndex((width, i) => width && schema[i].label);
+    if (index >= 0) widths[index] += gap;
   }
   return widths;
 }
@@ -65,19 +76,23 @@ function shrinkToPane(schema: Column[], widths: number[], available: number) {
 
 // Move one separator. Hidden columns take no space, and the table edges stay fixed.
 export function resizeCatalogColumns(kind: Kind, initial: number[], index: number, requested: number) {
-  const schema = columns[kind];
+  return resizeTableColumns(columns[kind], initial, index, requested);
+}
+
+export function resizeTableColumns(schema: Column[], initial: number[], index: number, requested: number) {
   const right = initial.findIndex((width, i) => i > index && width > 0);
   if (!initial[index] || !schema[index].label || right < 0) return initial;
-  const delta = clamp(schema[index], requested) - initial[index];
+  const delta = widthTransfer(initial[index], initial[right], requested - initial[index],
+    schema[index].min, schema[right].min, schema[index].max ?? maxWidth, schema[right].max ?? maxWidth);
   const next = initial.slice();
-  next[right] = clamp(schema[right], initial[right] - delta);
-  next[index] += initial[right] - next[right];
+  next[index] += delta;
+  next[right] -= delta;
   return next;
 }
 
 function fitColumns(schema: Column[], available: number, saved: Widths, visible: boolean[]) {
   const widths = schema.map((c, i) => !visible[i] ? 0 :
-    c.label && Number.isFinite(saved[i]) ? clamp(c, saved[i]!) : c.basis);
+    (c.label || i > 0) && Number.isFinite(saved[i]) ? clamp(c, saved[i]!) : c.basis);
   let extra = available - widths.reduce((a, b) => a + b, 0);
   const adjustable = schema.map((c, i) => widths[i] && !Number.isFinite(saved[i]) ? c.grow ?? 0 : 0);
   let weight = adjustable.reduce((a, b) => a + b, 0);
@@ -162,7 +177,14 @@ function TableHeader({ schema, catalog, storageKey: key, selection, onResizeStar
       table.style.width = values.reduce((a, b) => a + b, 0) + 'px';
       cells.forEach((cell, i) => {
         cell.style.width = values[i] + 'px';
-        if (schema[i].label) cell.lastElementChild?.setAttribute('aria-valuenow', String(values[i]));
+        const grip = cell.querySelector<HTMLElement>('.vtc-width-handle');
+        if (grip) {
+          const right = values.findIndex((w, j) => j > i && w > 0);
+          grip.hidden = right < 0;
+          grip.setAttribute('aria-valuenow', String(values[i]));
+          if (right >= 0) grip.setAttribute('aria-valuemax', String(Math.min(schema[i].max ?? maxWidth,
+            values[i] + values[right] - schema[right].min)));
+        }
       });
     };
     const available = () => {
@@ -173,22 +195,17 @@ function TableHeader({ schema, catalog, storageKey: key, selection, onResizeStar
       if (!pane.clientWidth || cancel) return;
       const visible = cells.map(c => getComputedStyle(c).display !== 'none');
       const space = available();
-      const next = catalog ? catalogWidths(catalog, space, saved, visible) : fitColumns(schema, space, saved, visible);
-      if (table.closest('.vtc-pending')) shrinkToPane(schema, next, space);
-      draw(next);
+      draw(fitTableColumns(schema, space, saved, visible));
     };
     const persist = () => {
       saved = freezeVisibleColumns(saved, widths);
       try { localStorage.setItem(key, JSON.stringify(saved)); } catch { /* session only */ }
     };
     const resize = (index: number, width: number, initial = widths) => {
-      if (catalog) return draw(resizeCatalogColumns(catalog, initial, index, width));
-      const next = initial.slice();
-      next[index] = clamp(schema[index], width);
-      draw(next);
+      draw(resizeTableColumns(schema, initial, index, width));
     };
     const reset = (index: number) => {
-      const defaults = fitColumns(schema, available(), [], cells.map(c => getComputedStyle(c).display !== 'none'));
+      const defaults = fitTableColumns(schema, available(), [], cells.map(c => getComputedStyle(c).display !== 'none'));
       resize(index, defaults[index]);
       persist();
     };
@@ -275,8 +292,8 @@ function TableHeader({ schema, catalog, storageKey: key, selection, onResizeStar
   }, [key, schema, catalog]);
 
   return <thead><tr ref={row}>{schema.map((c, i) => <th scope="col" key={i} title={c.tooltip || c.label || undefined} className={c.className}>
-    {c.label ? <>{c.label}{(!catalog || i < schema.length - 1) && <span className="vtc-width-handle" role="separator" aria-orientation="vertical"
+    {c.label ? <>{c.label}{i < schema.length - 1 && <span className="vtc-width-handle" role="separator" aria-orientation="vertical"
       aria-label={'调整' + c.label + '列宽'} tabIndex={0} aria-valuemin={c.min} aria-valuemax={c.max ?? maxWidth}
-      title="拖动调整列宽，双击恢复默认宽度"/>}</> : selection}
+      title="拖动调整相邻两列，双击恢复默认宽度"/>}</> : selection}
   </th>)}</tr></thead>;
 }

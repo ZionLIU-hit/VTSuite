@@ -912,6 +912,8 @@ function mount(root: Context) {
       try { return Math.max(280, Math.min(520, Number(localStorage.getItem('vtsuite.history.conditionsWidth')) || 300)); } catch { return 300; }
     });
     const layoutRef = useRef<HTMLDivElement>(null);
+    const conditionsDrag = useRef<{ x:number; width:number }>();
+    const resultsDrag = useRef<{ x:number; percent:number }>();
     const resultsRef = useRef<HTMLElement>(null);
     const [sourceOpen, setSourceOpen] = useState(false);
     const [templateOpen, setTemplateOpen] = useState(false);
@@ -1145,9 +1147,10 @@ function mount(root: Context) {
       setDraftMenu({ x: Math.min(event.clientX, window.innerWidth - 188), y: Math.min(event.clientY, window.innerHeight - 48), keys, label });
     };
     const resizeConditions = (event: React.PointerEvent<HTMLDivElement>) => {
-      if (conditionsCollapsed || !layoutRef.current) return;
-      const rect = layoutRef.current.getBoundingClientRect();
-      setConditionsWidth(Math.max(280, Math.min(520, event.clientX - rect.left)));
+      const start = conditionsDrag.current;
+      if (conditionsCollapsed || !start || !layoutRef.current) return;
+      const max = Math.min(520, layoutRef.current.clientWidth - 180);
+      setConditionsWidth(Math.max(280, Math.min(max, start.width + event.clientX - start.x)));
     };
     const copy = async (matrix: ClipboardMatrix) => {
       const text = selectionToTsv(matrix);
@@ -1260,15 +1263,25 @@ function mount(root: Context) {
         </aside>
         <div className="vh-splitter" role="separator" aria-orientation="vertical" aria-label="调整查询条件宽度"
           aria-valuemin={280} aria-valuemax={520} aria-valuenow={conditionsWidth} tabIndex={0}
-          onPointerDown={event => { if (conditionsCollapsed) return; event.currentTarget.setPointerCapture(event.pointerId); resizeConditions(event); }}
+          onPointerDown={event => {
+            if (conditionsCollapsed || event.button !== 0 || !event.isPrimary) return;
+            event.preventDefault();
+            conditionsDrag.current = {x:event.clientX, width:event.currentTarget.previousElementSibling!.getBoundingClientRect().width};
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerCancel={() => { if (conditionsDrag.current) setConditionsWidth(conditionsDrag.current.width); conditionsDrag.current = undefined; }}
           onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeConditions(event); }}
           onPointerUp={event => {
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-            try { localStorage.setItem('vtsuite.history.conditionsWidth', String(conditionsWidth)); } catch { /* layout preference is optional */ }
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            resizeConditions(event);
+            conditionsDrag.current = undefined;
+            event.currentTarget.releasePointerCapture(event.pointerId);
           }}
           onKeyDown={event => {
-            if (event.key === 'ArrowLeft') setConditionsWidth(width => Math.max(280, width - 16));
-            if (event.key === 'ArrowRight') setConditionsWidth(width => Math.min(520, width + 16));
+            if (conditionsCollapsed || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+            event.preventDefault();
+            const max = Math.min(520, (layoutRef.current?.clientWidth ?? 700) - 180);
+            setConditionsWidth(width => Math.max(280, Math.min(max, width + (event.key === 'ArrowLeft' ? -16 : 16))));
           }}/>
         <main className="vh-results" ref={resultsRef}>
           <WorkbenchHeader kind="history" model={model?.name || '独立工作区'}>
@@ -1279,13 +1292,17 @@ function mount(root: Context) {
             {leftTabs.length > 0 && rightTabs.length > 0 && <div className="vh-result-splitter" role="separator" tabIndex={0}
               aria-label="调整历史查询左右工作区宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75}
               aria-valuenow={Math.round(splitPercent)} onPointerDown={event => {
-                if (event.button !== 0) return;
+                if (event.button !== 0 || !event.isPrimary) return;
+                resultsDrag.current = {x:event.clientX, percent:splitPercent};
                 event.currentTarget.setPointerCapture(event.pointerId);
                 event.preventDefault();
               }} onPointerMove={event => {
                 if (!event.currentTarget.hasPointerCapture(event.pointerId) || !panesRef.current) return;
-                const rect = panesRef.current.getBoundingClientRect();
-                setSplit((event.clientX - rect.left) * 100 / rect.width);
+                const start = resultsDrag.current;
+                if (start) setSplit(start.percent + (event.clientX - start.x) * 100 / Math.max(1, panesRef.current.clientWidth));
+              }} onPointerCancel={() => {
+                if (resultsDrag.current) setSplit(resultsDrag.current.percent);
+                resultsDrag.current = undefined;
               }} onKeyDown={event => {
                 if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
                 event.preventDefault();

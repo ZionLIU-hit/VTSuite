@@ -15,7 +15,10 @@ export interface VTSuiteWorkbench {
   links?: Pick<VTSuiteWorkbench, 'testing' | 'monitoring' | 'history' | 'telemetrySelection' | 'telemetryResource' | 'telecommandResource'>;
   report?: import('./report-types.js').ReportBridge;
   renderReportPlot?: import('./report-types.js').RenderReportPlot;
-  monitoring?: { add(definitions: Record<string, any>[]): void };
+  monitoring?: {
+    add(definitions: Record<string, any>[]): void;
+    observe?(modelId: string, runtime: Record<string, any>): void;
+  };
   history?: {
     append(references: { telemetryId: string; sourceId: string; packetId: string; sourceName?: string; packetName?: string; name?: string; variableName?: string; unit?: string }[]): void;
     fromEvent(event: Record<string, unknown>): void;

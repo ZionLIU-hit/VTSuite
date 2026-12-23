@@ -565,53 +565,102 @@
 .vtsm-detail-layout td:nth-child(2), .vtsm-detail-layout td:nth-child(5) { font-size: var(--vtsuite-font-ui,14px); }
 .vtsm-dialog.wide { width: 1120px; }
 .vtsm-dialog .vtsm-editor-grid { flex-shrink: 0; }
-.vtsm-dialog .vtsm-rule-form { display: flex; flex-direction: column; gap: 10px; }
+/* Standalone process rule and the rule panel inside the monitoring profile share this form. */
+.vtsm-dialog.rule-dialog { width: 92vw; max-width: 820px; }
+.vtsm-dialog:is(.profile-dialog,.rule-dialog) > header { gap: 16px; padding: 10px 16px; }
+.vtsm-dialog:is(.profile-dialog,.rule-dialog) > header strong { flex: 1; }
+.vtsm-dialog:is(.profile-dialog,.rule-dialog) > header button { width: 30px; padding: 0; }
+.vtsm-dialog.rule-dialog > .vtsm-dialog-body { padding: 16px 18px 8px; }
+.vtsm-dialog.rule-dialog > footer { border-top-color: #eef0f3; padding: 10px 18px; gap: 8px; }
+.vtsm-dialog.rule-dialog > footer button:last-child { background: var(--sm-accent); color: #fff; border-color: var(--sm-accent); }
+.vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) {
+  --sm-form-heading: #1f2937; --sm-form-label: #4b5563; --sm-divider: #eef0f3;
+  font-size: 13px;
+}
+.vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) :is(input,select,button):not(:where(.vtsm-rule-tree *)) {
+  height: 30px; min-height: 30px; font-size: 13px; padding: 0 8px; border: 1px solid #d0d7de; border-radius: 6px;
+}
+.vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) input[type=checkbox] {
+  flex: none; width: 15px; margin: 0; padding: 0;
+}
+.vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) label {
+  font-size: 13px; color: var(--sm-form-label); gap: 8px; white-space: nowrap;
+}
+.vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) :is(input,select) { color: var(--sm-form-heading); background: var(--sm-bg); }
+.vtsm-dialog:is(.rule-dialog,.profile-dialog) input:disabled { color: #87909c; background: #f3f4f6; cursor: not-allowed; }
+.vtsm-dialog .vtsm-rule-form {
+  --label-width: 72px;
+  --first-field: clamp(240px, calc(100% - 452px), 43%);
+  display: flex; flex-direction: column; gap: 16px; padding-right: 2px;
+}
 .vtsm-rule-form > * { flex-shrink: 0; }
-.vtsm-rule-form > .vtsm-section:first-child > .vtsm-profile-row { margin: 10px 12px 0; }
-.vtsm-rule-form > .vtsm-section:first-child > .vtsm-fields { margin: 6px 12px 9px; gap: 8px 20px; }
-.vtsm-rule-form > .vtsm-section:first-child > .vtsm-fields > label:first-child select { min-width: 136px; }
-.vtsm-rule-form > .vtsm-section:first-child label { white-space: nowrap; }
-.vtsm-rule-cards {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(285px, 36%);
-  gap: 10px;
-  font-variant-numeric: tabular-nums;
+.vtsm-rule-form > section { display: flex; flex-direction: column; gap: 10px; }
+.vtsm-rule-form > section + section { border-top: 1px solid var(--sm-divider); padding-top: 16px; }
+.vtsm-rule-form > section > strong, .vtsm-criteria-block > header > strong {
+  font-size: 13px; color: var(--sm-form-heading); font-weight: 650;
 }
-.vtsm-rule-cards > :only-child { grid-column: 1 / -1; }
-.vtsm-card-body { font-size: var(--vtsuite-font-form,15px); display: grid; gap: 10px; padding: 12px; }
-/* VTM keeps a row under each boundary for its condition, including in immediate mode. */
-.vtsm-rule-cards .vtsm-card-body { grid-auto-rows: minmax(36px,auto); row-gap: 4px; }
-.vtsm-interval-line, .vtsm-condition-row {
-  display: grid; grid-template-columns: minmax(220px,1fr) minmax(190px,.91fr); align-items: center; gap: 18px;
+.vtsm-rule-form .vtsm-profile-row { display: grid; grid-template-columns: var(--first-field) minmax(0,1fr); gap: 16px; }
+.vtsm-dialog .vtsm-rule-form .vtsm-profile-row label,
+.vtsm-dialog .vtsm-modes label, .vtsm-dialog .vtsm-interval-line > label:first-child {
+  display: grid; grid-template-columns: var(--label-width) minmax(0,1fr);
 }
-.vtsm-dialog .vtsm-interval-line > label:first-child, .vtsm-condition-summary {
-  display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 8px;
+.vtsm-modes, .vtsm-interval-line, .vtsm-extra-time {
+  display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
 }
-.vtsm-condition-summary > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--sm-muted); }
-.vtsm-dialog .vtsm-condition-row button {
-  margin-inline: calc(4em + 8px) calc(1em + 8px); min-height: 34px; padding-inline: 5px; font-size: inherit; color: var(--sm-accent);
+.vtsm-modes label:first-child, .vtsm-interval-line > label:first-child, .vtsm-extra-time > label:first-child { width: var(--first-field); }
+.vtsm-interval-line > label:nth-child(2) { width: 220px; }
+.vtsm-modes label:nth-child(2) { width: 220px; }
+.vtsm-modes label:nth-child(3) { width: 200px; }
+.vtsm-rule-form :is(.vtsm-modes,.vtsm-interval-line) select { width: 160px; }
+.vtsm-modes label:not(:first-child) select { width: 100%; }
+.vtsm-dialog .vtsm-rule-form .vtsm-seconds { display: grid; grid-template-columns: var(--label-width) 76px 1em; }
+.vtsm-dialog .vtsm-rule-form .vtsm-seconds:has([type=checkbox]) { grid-template-columns: var(--label-width) 15px 76px 1em; }
+.vtsm-dialog .vtsm-rule-form .vtsm-seconds input[type=number] { width: 76px; font-variant-numeric: tabular-nums; }
+.vtsm-seconds span:last-child, .vtsm-condition-summary > span { color: var(--sm-muted); }
+.vtsm-extra-time:empty, .vtsm-duration-space, .vtsm-condition-row[aria-hidden=true] { display: none; }
+.vtsm-condition-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.vtsm-condition-summary { display: grid; grid-template-columns: var(--label-width) auto; gap: 8px; color: var(--sm-form-label); }
+.vtsm-dialog .vtsm-condition-row button { color: var(--sm-accent); }
+.vtsm-criteria-block > header, .vtsm-table-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
 }
-.vtsm-dialog .vtsm-seconds { display: grid; gap: 8px; grid-template-columns: 4em minmax(0,1fr) 1em; }
-.vtsm-dialog .vtsm-timing .vtsm-seconds { grid-template-columns: 5em 16px minmax(0,1fr) 1em; }
-.vtsm-dialog .vtsm-timing input[type=number] { grid-column: 3; }
-.vtsm-dialog .vtsm-seconds input[type=checkbox], .vtsm-change-fields input[type=checkbox] { margin: 0; }
-.vtsm-rule-cards input[type=number], .vtsm-rule-cards select {
-  width: 100%; height: 34px; font-size: var(--vtsuite-font-form,15px);
+.vtsm-criteria-block > header > span { font-size: 12px; padding: 1px 6px; border-radius: 4px; background: #f3f4f6; color: var(--sm-muted); }
+.vtsm-criteria-block > header select { width: 160px; }
+.vtsm-table-actions { margin-left: auto; gap: 5px; }
+.vtsm-dialog .vtsm-criteria-block .vtsm-table-actions button { padding-inline: 7px; }
+.vtsm-dialog .vtsm-criteria-block button.vtsm-add-criterion {
+  border-color: var(--sm-accent); color: var(--sm-accent); background: color-mix(in srgb,var(--sm-accent) 5%,var(--sm-bg));
 }
-.vtsm-rule-cards input[type=number]:disabled, .vtsm-change-fields input:disabled { color: var(--sm-muted); background: var(--sm-bg); }
-.vtsm-seconds span:last-child { color: var(--sm-muted); }
-@container (max-width: 760px) {
-  .vtsm-rule-cards { grid-template-columns: minmax(0,1fr); }
-  .vtsm-dialog .vtsm-timing .vtsm-seconds { grid-template-columns: 5em 16px minmax(0,156px) 1em; }
+.vtsm-dialog .vtsm-criteria-scroll {
+  height: 156px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px;
+}
+.vtsm-dialog .vtsm-criteria-block :is(table,th) { font-size: 13px; }
+.vtsm-dialog .vtsm-criteria-block th { background: #f8fafc; color: var(--sm-form-label); height: 34px; padding-block: 0; }
+.vtsm-dialog .vtsm-criteria-empty td {
+  height: 120px; text-align: center; color: #8993a2; white-space: normal; border-bottom: 0;
+}
+.vtsm-dialog.boundary .vtsm-criteria-scroll { margin-top: 10px; }
+.vtsm-rule-form > details { margin-top: 0 !important; border-color: var(--sm-divider) !important; }
+.vtsm-rule-form > details > summary { padding-block: 8px !important; color: var(--sm-form-heading); }
+.vtsm-rule-form > details > summary small { font-size: 12px; color: var(--sm-muted); }
+.vtsm-change-fields input[type=checkbox] { margin: 0; }
+.vtsm-change-fields input:disabled { color: var(--sm-muted); background: var(--sm-bg); }
+@container (max-width: 691px) {
+  .vtsm-rule-form .vtsm-profile-row, .vtsm-modes, .vtsm-interval-line, .vtsm-extra-time { column-gap: 10px; }
+  .vtsm-interval-line > label:nth-child(2) { width: 177px; }
+  .vtsm-criteria-block > header { column-gap: 6px; }
+  .vtsm-dialog .vtsm-criteria-block .vtsm-table-actions button { padding-inline: 5px; }
+}
+@container (max-width: 625px) {
+  .vtsm-table-actions { flex-basis: 100%; justify-content: flex-end; }
 }
 @container (max-width: 465px) {
-  .vtsm-interval-line { grid-template-columns:minmax(0,1fr); gap:8px; }
-  .vtsm-dialog .vtsm-interval-line > label:first-child { grid-template-columns: 5em minmax(0,1fr); }
-  .vtsm-dialog .vtsm-interval-line .vtsm-seconds { grid-template-columns: 5em minmax(0,1fr) 1em; }
-  .vtsm-duration-space { height: 34px; }
-  .vtsm-condition-row { grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
-  .vtsm-condition-summary { grid-template-columns: 5em minmax(0,1fr); }
-  .vtsm-dialog .vtsm-condition-row button { margin-inline: 0; padding-inline: 10px; }
+  .vtsm-rule-form .vtsm-profile-row { grid-template-columns: minmax(0,1fr); row-gap: 10px; }
+  .vtsm-modes label, .vtsm-interval-line > label:first-child { max-width: 100%; }
+}
+@media (max-width: 510px) {
+  .vtsm-dialog:is(.profile-dialog,.rule-dialog) > header { gap: 8px; flex-wrap: wrap; }
+  .vtsm-dialog.rule-dialog > .vtsm-dialog-body { padding-inline: 10px; }
 }
 @media (max-width: 665px) {
   .vtsm-dialog .vtsm-editor-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
@@ -622,8 +671,6 @@
 .vtsm-fields select { max-width: 210px; }
 .vtsm-fields input:not([type=checkbox]) { width: 132px; }
 .vtsm-fields label input:not([type=checkbox]) { width: 100px; }
-.vtsm-actions { display: flex; align-items: center; gap: 6px; padding: 6px 8px; flex-wrap: wrap; }
-.vtsm-criteria-scroll { height: 116px; overflow: auto; border: 1px solid var(--sm-border); }
 /* Shared alignment for rule, start and end criteria. */
 .vtsm-dialog.criterion { width: 720px; --label: 4.5em; }
 .vtsm-dialog.criterion > .vtsm-dialog-body { padding: 16px; gap: 14px; }

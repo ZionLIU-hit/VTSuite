@@ -1,3 +1,4 @@
+import { widthTransfer } from '../../vtsuite-library-ui/src/column-width.js';
 import { identity, refKey, type Definition } from './controller.js';
 import { displayFormula } from './protocol-exchange.js';
 // Two-column display fills the left half first, then the right half.
@@ -166,10 +167,10 @@ export function selectedCellMap(rowCount: number, columnCount: number, selection
 }
 export function resizeColumn(widths: Record<string, number>, column: DisplayColumn, delta: number, neighbor?: DisplayColumn) {
   const current = widths[column.key] ?? column.width;
-  if (!neighbor) return { ...widths, [column.key]: Math.max(36, Math.min(8192, current + delta)) };
+  if (!neighbor || column.key === neighbor.key) return widths;
   const adjacent = widths[neighbor.key] ?? neighbor.width;
-  const transfer = Math.max((column.minimumWidth ?? 48) - current,
-    Math.min(adjacent - (neighbor.minimumWidth ?? 48), Math.round(delta)));
+  const transfer = widthTransfer(current, adjacent, delta,
+    column.minimumWidth ?? Math.min(48, column.width), neighbor.minimumWidth ?? Math.min(48, neighbor.width));
   return { ...widths, [column.key]: current + transfer, [neighbor.key]: adjacent - transfer };
 }
 

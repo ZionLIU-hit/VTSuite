@@ -40,6 +40,8 @@ import { asJson, statusLabels, isLive, publicationCommands, publicRef, type Json
 import { Review, type LaunchMode } from './review.js';
 import { RunExplorer } from './run-explorer.js';
 import { saveRunMeta, type RunPurpose } from './run-meta.js';
+import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
+import { IndependentMonitor } from './independent-monitor.js';
 import { ReportController } from './report-controller.js';
 import { ReportPreview } from './report-preview.js';
 import reportStyles from './report-preview.css';
@@ -254,7 +256,7 @@ function mount(ctx: Context) {
     const [newFolderName, setNewFolderName] = useState('');
     const [queueFolderTarget, setQueueFolderTarget] = useState<string>();
     const [batchSendCommands, setBatchSendCommands] = useState(true);
-    const [batchEndMode, setBatchEndMode] = useState<'IMMEDIATE' | 'FIXED_DURATION' | 'MANUAL'>('IMMEDIATE');
+    const [batchEndMode, setBatchEndMode] = useState<'SPEC' | 'IMMEDIATE' | 'FIXED_DURATION' | 'MANUAL'>('SPEC');
     const [batchEndSeconds, setBatchEndSeconds] = useState(60);
     useEffect(() => { setQuery(''); setCreatingFolder(false); }, [state.modelId]);
     const highlight = useSearchHighlight(query);
@@ -306,7 +308,7 @@ function mount(ctx: Context) {
           setQueueFolderTarget(undefined);
           void c.queueFolder(target, {
             sendCommands: batchSendCommands,
-            endStrategy: batchEndMode === 'FIXED_DURATION' ? { mode: 'FIXED_DURATION', durationSeconds: batchEndSeconds } : { mode: batchEndMode },
+            endStrategy: batchEndMode === 'SPEC' ? undefined : batchEndMode === 'FIXED_DURATION' ? { mode: 'FIXED_DURATION', durationSeconds: batchEndSeconds } : { mode: batchEndMode },
           });
         }}>批量加入队列</button>
       </>}>
@@ -316,8 +318,9 @@ function mount(ctx: Context) {
           由本机发送指令{!batchSendCommands && <small style={{ marginLeft: 6, opacity: 0.75 }}>（零发令只判读）</small>}
         </label>
         <label className="vt-test-field" style={{ marginTop: 8 }}>
-          <span>步骤结束后策略</span>
-          <select value={batchEndMode} onChange={e => setBatchEndMode(e.target.value as 'IMMEDIATE' | 'FIXED_DURATION' | 'MANUAL')}>
+          <span>结束方式</span>
+          <select value={batchEndMode} onChange={e => setBatchEndMode(e.target.value as typeof batchEndMode)}>
+            <option value="SPEC">按各细则发布版设置</option>
             <option value="IMMEDIATE">步骤完成即结束</option>
             <option value="FIXED_DURATION">继续监视固定时长</option>
             <option value="MANUAL">保持监视直到人工结束</option>
@@ -630,6 +633,16 @@ function mount(ctx: Context) {
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
     const report = useSyncExternalStore(reports.subscribe,reports.get);
+    const [watchRules, setWatchRules] = useState(false);
+    const judge = useMemo(() => new MonitorController(async (operation, args) => {
+      const service = ctx.get('remote.vtsuiteMonitoring') as { request(op: string, params: Json): Promise<unknown> } | undefined;
+      if (!service) throw new Error('判读插件未启用。');
+      return getResult(await service.request(operation, args));
+    }, (id, runtime) => workbench.monitoring?.observe?.(id, runtime)), [state.modelId]);
+    // Explorer navigation and newly launched runs must always reveal the selected test.
+    useEffect(() => setWatchRules(false), [state.monitorTarget, state.modelId]);
+    const waiting = state.liveRuns.some(run => run.status === 'WAITING_CONFIRMATION');
+    const runningCount = state.liveRuns.filter(run => isLive(run.status)).length;
     const reportTelemetry = report.runs ? workbench.telemetrySelection : undefined;
     const definitions = useSyncExternalStore(reportTelemetry?.subscribe ?? noSelection,
       () => reportTelemetry?.definitions(state.modelId)) ?? [];
@@ -651,13 +664,19 @@ function mount(ctx: Context) {
     return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
       <main className="vt-test-main vt-message-anchor">
         <WorkbenchHeader kind="running" model={model?.name}>
+            {modelId && <div className="vt-console-tabs" role="group" aria-label="运行台视图">
+              <button type="button" aria-pressed={!watchRules} onClick={() => setWatchRules(false)}>细则运行
+                {waiting ? <strong>待确认</strong> : runningCount > 0 && <small>{runningCount}</small>}</button>
+              <button type="button" aria-pressed={watchRules} onClick={() => setWatchRules(true)}>独立判读</button>
+            </div>}
             <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
         <FloatingMessages>
           {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
           <FloatingMessage text={state.notice} timeout={3500} dismiss={() => c.patch({ notice: '' })}/>
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
-          : <Running onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
+          : <div className="vt-console-tests" hidden={watchRules}>
+            <Running onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
             onExportRecord={(runId, format) => c.act(async (id, request) => {
               if (id !== modelId) return;
@@ -675,7 +694,15 @@ function mount(ctx: Context) {
             onHistory={links.history ? event => {
               links.history?.fromEvent({ ...event, modelId });
               ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
-            } : undefined}/>}
+            } : undefined}/>
+          </div>}
+        {modelId && watchRules && <IndependentMonitor key={modelId} controller={judge} modelId={modelId}
+          active={visible} openReport={run => { if (c.getSnapshot().modelId === modelId) reports.open([run]); }}
+          openLibrary={library.windows.config ? undefined : () => {
+            const id = 'vtsuite-monitoring' as MainPanelId;
+            if (library.detachedWindow(id)) void library.openPluginWindow(id, '判读');
+            else ctx.layout.selectPanel(id);
+          }}/>}
         {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
       {report.runs && <ReportPreview key={report.serial} definitions={definitions} runs={report.runs} locations={report.locations}

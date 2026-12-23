@@ -29,20 +29,20 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
     });
   }, [columns, draft, saved, viewportWidth]);
   const fixed = viewportWidth !== undefined || !!draft || columns.some(c => saved[c.key] > 0);
-  const style: React.CSSProperties = { width: widths.reduce((a,b) => a+b, 0), minWidth: fixed ? 0 : '100%', tableLayout: 'fixed' };
+  const style: React.CSSProperties = { width: widths.reduce((a,b) => a+b, 0), minWidth: viewportWidth !== undefined ? 0 : '100%', tableLayout: 'fixed' };
   const commit = (next: Widths) => {
     if (!source) setLocal(next);
     else if (source.controller.getSnapshot().modelId === model) source.controller.display({ [preference]: next });
   };
   function grip(index: number, className = 'vtm-column-resizer') {
     const column = columns[index];
-    const neighbor = viewportWidth !== undefined ? resizeNeighbor(columns, index) : undefined;
-    if (viewportWidth !== undefined && !neighbor) return null;
+    const neighbor = resizeNeighbor(columns, index);
+    if (!neighbor) return null;
     const snapshot = (handle: HTMLElement) => {
       const cells = handle.parentElement!.parentElement!.children;
       const result = { ...saved };
       columns.forEach((c, i) => {
-        if (c.key !== 'gutter') result[c.key] = neighbor ? widths[i] : cells[i]?.getBoundingClientRect().width || widths[i];
+        if (c.key !== 'gutter') result[c.key] = viewportWidth !== undefined ? widths[i] : cells[i]?.getBoundingClientRect().width || widths[i];
       });
       return result;
     };
@@ -59,9 +59,13 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
         window.removeEventListener('pointerup', finish);
         window.removeEventListener('pointercancel', cancel);
         window.removeEventListener('blur', cancel);
+        window.removeEventListener('keydown', escape, true);
         cleanup.current = undefined;
       };
       const cancel = () => { stop(); preview(undefined); };
+      const escape = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+      };
       const finish = (e: PointerEvent) => {
         if (e.pointerId !== pointerId) return;
         cancel();
@@ -72,6 +76,7 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
       window.addEventListener('pointerup', finish);
       window.addEventListener('pointercancel', cancel);
       window.addEventListener('blur', cancel);
+      window.addEventListener('keydown', escape, true);
     };
     return <span className={className} role="separator" aria-orientation="vertical" tabIndex={0}
       aria-label={'调整 ' + (column.label || '操作') + ' 列宽'} aria-valuenow={Math.round(widths[index])}
@@ -79,8 +84,7 @@ export function useColumnSizing(columns: DisplayColumn[], preference: string, ow
       onDoubleClick={e => {
         e.stopPropagation();
         const initial = snapshot(e.currentTarget);
-        commit(neighbor ? resizeColumn(initial, column, column.width - initial[column.key], neighbor)
-          : { ...initial, [column.key]: column.width });
+        commit(resizeColumn(initial, column, column.width - initial[column.key], neighbor));
       }}
       onKeyDown={e => {
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;

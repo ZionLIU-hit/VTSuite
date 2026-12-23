@@ -336,3 +336,7 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
   .vh-figure-trajectory-axes{grid-template-columns:2.5rem minmax(0,1fr) 5rem auto;gap:5px}
   .vh-axis-swaps{flex-direction:column}
 }
+
+/* The query sidebar may not push the result pane outside the host. */
+.vh-layout { overflow: hidden; }
+.vh-layout .vh-conditions { min-width: min(280px, 50%); max-width: min(520px, max(50%, 100% - 180px)); overflow-x: auto; }

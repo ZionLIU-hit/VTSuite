@@ -7,9 +7,9 @@ import React,{useEffect,useRef,useState,useContext} from 'react';
 import { MonitorController,type MonitorState } from './controller.js';
 import {copy,uid,newRule,newCriterion,independent,modes,methods,operations,criteriaSummary,intervalSummary,changeMode,normalizeCriterion,switchOperand,isDiscrete,selectionBasket,type Json} from './model.js';
 export const DialogErrorContext=React.createContext('');
-export function Modal({title,children,footer,onClose,wide=false,variant=''}:{title:string;children:React.ReactNode;footer?:React.ReactNode;onClose():void;wide?:boolean;variant?:'criterion'|''}){
+export function Modal({title,headerAction,children,footer,onClose,wide=false,variant=''}:{title:string;headerAction?:React.ReactNode;children:React.ReactNode;footer?:React.ReactNode;onClose():void;wide?:boolean;variant?:'criterion'|'rule-dialog'|'profile-dialog'|''}){
  const error=useContext(DialogErrorContext);const ref=useRef<HTMLDialogElement>(null);useEffect(()=>{ref.current?.showModal();return()=>ref.current?.close();},[]);
- return <dialog ref={ref} className={'vtsm-dialog '+variant+' '+(wide?'wide':'')+(['容差','高级设置'].includes(title)?' compact':title.includes('条件')?' boundary':'')} aria-label={title} onCancel={e=>{e.preventDefault();onClose();}}><header><strong>{title}</strong><button onClick={onClose} aria-label={'关闭'+title}>×</button></header><div className="vtsm-dialog-body">{error&&<p className="vtsm-error" role="alert">{error}</p>}{children}</div>{footer&&<footer>{footer}</footer>}</dialog>;
+ return <dialog ref={ref} className={'vtsm-dialog '+variant+' '+(wide?'wide':'')+(['容差','高级设置'].includes(title)?' compact':title.includes('条件')?' boundary':'')} aria-label={title} onCancel={e=>{e.preventDefault();onClose();}}><header><strong>{title}</strong>{headerAction}<button onClick={onClose} aria-label={'关闭'+title}>×</button></header><div className="vtsm-dialog-body">{error&&<p className="vtsm-error" role="alert">{error}</p>}{children}</div>{footer&&<footer>{footer}</footer>}</dialog>;
 }
 export function Choice({label,value,items,onChange,disabled=false,disabledItems=[]}:{label:string;value:string;items:string[][];onChange(v:string):void;disabled?:boolean;disabledItems?:string[]}){return <label>{label}<select aria-label={label} value={value} disabled={disabled} onChange={e=>onChange(e.target.value)}>{items.map(([key,text])=><option key={key} value={key} disabled={disabledItems.includes(key)}>{text}</option>)}</select></label>;}
 function Seconds({label,value,onChange,optional=false}:{label:string;value?:number;onChange(v:number|undefined):void;optional?:boolean}){
@@ -19,7 +19,25 @@ function Seconds({label,value,onChange,optional=false}:{label:string;value?:numb
 export function CriteriaTable({title,value,onChange,onEdit,record=false}:{title:string;value:Json;onChange(v:Json):void;onEdit(index:number):void;record?:boolean}){
  const [selected,setSelected]=useState(-1);useEffect(()=>{if(selected>=value.criteria.length)setSelected(-1);},[value.criteria.length,selected]);
  const move=(delta:number)=>{const list=[...value.criteria];if(selected+delta<0||selected+delta>=list.length)return;[list[selected],list[selected+delta]]=[list[selected+delta],list[selected]];onChange({...value,criteria:list});setSelected(selected+delta);};
- return <section className="vtsm-section"><header><strong>{title}</strong><span>{value.criteria.length} 项</span>{!record&&<Choice label="组合逻辑" value={value.logic} items={[["AND","全部满足（AND）"],["OR","任一满足（OR）"]]} onChange={logic=>onChange({...value,logic})}/>}</header><div className="vtsm-criteria-scroll"><table><thead><tr><th>遥测变量</th><th>{record?'变化记录':'判据'}</th></tr></thead><tbody>{value.criteria.map((c:Json,index:number)=><tr key={c.criterion_id} className={selected===index?'selected':''} onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}><td title={c.telemetry_id}>{c.calculation?c.calculation.telemetry_ids.join('、'):c.telemetry_name||c.telemetry_id||'未选择'}</td><td>{record?'记录实际变化':criteriaSummary(c)}</td></tr>)}</tbody></table></div><div className="vtsm-actions"><button onClick={()=>onEdit(-1)}>新增判据</button><button disabled={selected<0||!value.criteria[selected]} onClick={()=>onEdit(selected)}>编辑</button><button disabled={selected<0} onClick={()=>{onChange({...value,criteria:value.criteria.filter((_:Json,i:number)=>i!==selected)});setSelected(-1);}}>删除</button><button disabled={selected<0} onClick={()=>onChange({...value,criteria:[...value.criteria,independent(value.criteria[selected])]})}>复制</button><button disabled={selected<=0} onClick={()=>move(-1)}>上移</button><button disabled={selected<0||selected===value.criteria.length-1} onClick={()=>move(1)}>下移</button></div></section>;
+ return <section className="vtsm-criteria-block">
+  <header>
+   <strong>{title}</strong><span>{value.criteria.length} 项</span>
+   {!record&&<Choice label="组合逻辑" value={value.logic} items={[["AND","全部满足（AND）"],["OR","任一满足（OR）"]]} onChange={logic=>onChange({...value,logic})}/>}
+   <div className="vtsm-table-actions">
+    <button disabled={selected<0||!value.criteria[selected]} onClick={()=>onEdit(selected)}>编辑</button>
+    <button disabled={selected<0} onClick={()=>onChange({...value,criteria:[...value.criteria,independent(value.criteria[selected])]})}>复制</button>
+    <button disabled={selected<=0} onClick={()=>move(-1)}>上移</button>
+    <button disabled={selected<0||selected===value.criteria.length-1} onClick={()=>move(1)}>下移</button>
+    <button disabled={selected<0} onClick={()=>{onChange({...value,criteria:value.criteria.filter((_:Json,i:number)=>i!==selected)});setSelected(-1);}}>删除</button>
+    <button className="vtsm-add-criterion" onClick={()=>onEdit(-1)}>+ 新增判据</button>
+   </div>
+  </header>
+  <div className="vtsm-criteria-scroll">
+   <table><thead><tr><th>遥测变量</th><th>{record?'变化记录':'判据'}</th></tr></thead><tbody>
+    {!value.criteria.length&&<tr className="vtsm-criteria-empty"><td colSpan={2}>暂无判据，点击右上角「+ 新增判据」添加</td></tr>}
+    {value.criteria.map((c:Json,index:number)=><tr key={c.criterion_id} className={selected===index?'selected':''} onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}><td title={c.telemetry_id}>{c.calculation?c.calculation.telemetry_ids.join('、'):c.telemetry_name||c.telemetry_id||'未选择'}</td><td>{record?'记录实际变化':criteriaSummary(c)}</td></tr>)}</tbody></table>
+  </div>
+ </section>;
 }
 export interface Picker {readonly remote?:boolean;definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void,title?:string):void;}
 export interface SingleRuleActions {
@@ -69,7 +87,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  const openBoundary=(which:string)=>c.edit({boundary:{which,value:copy(rule.judgement_interval[which])}});
  const conditionRow=(which:'start'|'end')=>{
   const boundary=rule.judgement_interval[which];
-  // Keep both boundary rows in the grid so changing a condition never moves the next field.
+  // Keep the condition and its editor adjacent to the selected boundary.
   return <div className="vtsm-condition-row" aria-hidden={boundary.type!=='CONDITION'}>
    {boundary.type==='CONDITION'&&<>
     <span className="vtsm-condition-summary">条件<span>{boundary.criteria.length?boundary.criteria.length+' 项 · '+(boundary.logic==='AND'?'全部满足':'任一满足'):'尚未设置'}</span></span>
@@ -78,7 +96,9 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   </div>;
  };
  if(s.browsing)return null;
- return <><Modal wide title={single?.title ?? (e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={single ? <>
+ return <><Modal wide variant={single?'rule-dialog':'profile-dialog'}
+  headerAction={rule&&<label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label>}
+  title={single?.title ?? (e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={single ? <>
    <button onClick={close}>取消</button>
    <button disabled={!!s.busy} onClick={single.apply}>{s.busy || '应用到细则'}</button>
  </> : <><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:current});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
@@ -89,18 +109,28 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  <div className={single?'vtsm-single-rule':'vtsm-editor-grid'}>
  {!single && <RuleTree editor={e} select={patch=>c.edit(patch)} action={treeAction} rename={()=>groupName.current?.select()}/>}
  <div className="vtsm-rule-form" key={e.selected}>{rule?<>
- <section className="vtsm-section"><header><strong>基本信息</strong></header><div className="vtsm-profile-row"><label>规则名称<input value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label><label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label></div><div className="vtsm-fields"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</>}</div></section>
- <div className="vtsm-rule-cards">
-  <section className="vtsm-section vtsm-interval">
-   <header><strong>判读区间</strong></header>
-   <div className="vtsm-card-body">
-    <div className="vtsm-interval-line"><Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>updateRule(r=>r.judgement_interval.start.type=v)}/><Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/></div>
-    {conditionRow('start')}
-    <div className="vtsm-interval-line"><Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>updateRule(r=>r.judgement_interval.end.type=v)}/>{rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :<span className="vtsm-duration-space" aria-hidden="true"/>}</div>
-    {conditionRow('end')}
-   </div>
-  </section>
-  {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<section className="vtsm-section vtsm-timing"><header><strong>时间约束</strong></header><div className="vtsm-card-body">{rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/></div></section>}</div>
+ <section className="vtsm-rule-basics">
+  <strong>基本信息</strong>
+  <div className="vtsm-profile-row"><label>规则名称<input value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label></div>
+  <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</>}</div>
+ </section>
+ <section className="vtsm-schedule">
+  <strong>判读时机与约束</strong>
+  <div className="vtsm-interval-line">
+   <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>updateRule(r=>r.judgement_interval.start.type=v)}/>
+   <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
+   {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
+   {conditionRow('start')}
+  </div>
+  <div className="vtsm-interval-line">
+   <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>updateRule(r=>r.judgement_interval.end.type=v)}/>
+   {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :<span className="vtsm-duration-space" aria-hidden="true"/>}
+   {conditionRow('end')}
+  </div>
+  {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-extra-time">
+   {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}
+  </div>}
+ </section>
  <CriteriaTable title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
  <ReportSettings scope={rule.rule_id} value={rule.report} onChange={value=>updateRule(r=>r.report=value)}
    browse={select=>{

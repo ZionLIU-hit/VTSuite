@@ -53,3 +53,17 @@
   .vt-launch .vt-test-form-grid { grid-template-columns: minmax(0, 1fr); }
   .vt-launch .vt-test-field > input { min-width: 0; }
 }
+
+.vt-launch-end { padding: 8px 0 10px; border-top: 1px solid var(--vt-test-line); }
+.vt-launch-end small { display: block; color: var(--vt-test-muted); margin-top: 6px; }
+.vt-test-author-bar > .vt-end-strategy, .vt-end-strategy {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+}
+.vt-end-strategy > label, .vt-end-strategy .vt-test-field {
+  display: flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.vt-end-strategy > label > select { width: 11.5em; height: 30px; }
+.vt-end-strategy > fieldset { min-width: 0; padding: 0; border: 0; margin: 0; }
+.vt-end-strategy .vt-test-field input { width: 7em; height: 30px; }
+.vt-end-strategy .vt-test-field { flex-direction: row; flex-wrap: wrap; }
+.vt-end-strategy .vt-test-field small { white-space: normal; }

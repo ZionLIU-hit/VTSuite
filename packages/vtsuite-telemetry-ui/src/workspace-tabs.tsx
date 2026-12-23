@@ -41,7 +41,7 @@ function serializedDock(dock: DockState): WorkspaceDockPreference {
 /** Tabs are views of shared model state. Detaching a view never owns Runtime. */
 export function TelemetryDock({ controller, state, renderPage }: { controller: TelemetryController; state: TmState; renderPage(state: TmState, close: () => void): ReactNode }) {
   const [, redraw] = useState(0), [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
-  const paneRoot = useRef<HTMLDivElement>(null), splitDrag = useRef<number>();
+  const paneRoot = useRef<HTMLDivElement>(null), splitDrag = useRef<{pointer:number;x:number;ratio:number}>();
   if (!docks.has(controller)) docks.set(controller, new Map());
   const models = docks.get(controller)!;
   if (!models.has(state.modelId) || models.get(state.modelId)?.revision !== state.dockRevision) models.set(state.modelId, initialDock(state));
@@ -203,10 +203,28 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
       {rightPages.length > 0 && <>
         <div style={{display:split?undefined:'none'}} role="separator" aria-orientation="vertical" aria-label="调整左右工作区宽度" aria-valuemin={25} aria-valuemax={75}
           aria-valuenow={Math.round(dock.splitRatio * 100)} tabIndex={0} className="vtm-dock-splitter"
-          onPointerDown={event => {splitDrag.current=event.pointerId;event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();}}
-          onPointerMove={event => {if(splitDrag.current!==event.pointerId||!paneRoot.current)return;const rect=paneRoot.current.getBoundingClientRect();change({splitRatio:Math.max(.25,Math.min(.75,(event.clientX-rect.left)/Math.max(rect.width,1)))},false);}}
-          onPointerUp={event => {if(splitDrag.current!==event.pointerId)return;splitDrag.current=undefined;controller.saveWorkspaceDock(serializedDock(dock));}}
-          onPointerCancel={event => {if(splitDrag.current===event.pointerId){splitDrag.current=undefined;controller.saveWorkspaceDock(serializedDock(dock));}}}
+          onPointerDown={event => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            splitDrag.current = {pointer:event.pointerId, x:event.clientX, ratio:dock.splitRatio};
+            event.currentTarget.setPointerCapture(event.pointerId);
+            event.preventDefault();
+          }}
+          onPointerMove={event => {
+            const start = splitDrag.current;
+            if (!start || start.pointer !== event.pointerId || !paneRoot.current) return;
+            const ratio = start.ratio + (event.clientX - start.x) / Math.max(1, paneRoot.current.clientWidth);
+            change({splitRatio:Math.max(.25,Math.min(.75,ratio))}, false);
+          }}
+          onPointerUp={event => {
+            if (splitDrag.current?.pointer !== event.pointerId) return;
+            splitDrag.current = undefined;
+            controller.saveWorkspaceDock(serializedDock(dock));
+          }}
+          onLostPointerCapture={event => {
+            if (splitDrag.current?.pointer !== event.pointerId) return;
+            change({splitRatio:splitDrag.current.ratio},false);
+            splitDrag.current = undefined;
+          }}
           onKeyDown={event=>{if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;event.preventDefault();change({splitRatio:Math.max(.25,Math.min(.75,dock.splitRatio+(event.key==='ArrowLeft'?-.025:.025)))});}}/>
         <div className="vtm-dock-right" style={{display:canSplit && maximized!=='left'?'flex':'none',flex:'1 1 0',minWidth:0}}>
           <div className="vtm-pane-header"><div className="vtm-tabs vtm-dock-right-tabs" role="tablist" aria-label="右侧工作区页面" onContextMenu={event=>openMenu(event,'')}

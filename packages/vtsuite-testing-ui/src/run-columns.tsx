@@ -1,3 +1,4 @@
+import { widthTransfer } from '../../vtsuite-library-ui/src/column-width.js';
 import React, { useEffect, useRef } from 'react';
 
 const columns = ['步骤', '耗时', '相对开始', '状态'];
@@ -7,8 +8,8 @@ const storage = 'vtsuite.testing.runColumns.v1';
 // A divider transfers space between its two neighbours. Keep both outer edges fixed.
 export function resizeRunColumns(widths: number[], index: number, delta: number) {
   const next = widths.slice();
-  const shift = Math.max(minimum[index] - widths[index],
-    Math.min(widths[index + 1] - minimum[index + 1], Math.round(delta)));
+  if (index < 0 || index >= widths.length - 1) return next;
+  const shift = widthTransfer(widths[index], widths[index + 1], delta, minimum[index], minimum[index+1]);
   next[index] += shift;
   next[index + 1] -= shift;
   return next;

@@ -155,7 +155,10 @@ function mount(ctx: Context) {
     const background = setInterval(() => {
       if (library.isPanelOwner(PANEL)) void completions.checkBackground(c);
     }, 3000);
-    w.monitoring = { add: definitions => { c.compose(definitions, '遥测显示'); ctx.layout.selectPanel(PANEL); } };
+    w.monitoring = {
+      add: definitions => { c.compose(definitions, '遥测显示'); ctx.layout.selectPanel(PANEL); },
+      observe: (modelId, runtime) => completions.observe(modelId, runtime),
+    };
     const unload = (event: BeforeUnloadEvent) => { if (guard()) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', unload);
     return () => {

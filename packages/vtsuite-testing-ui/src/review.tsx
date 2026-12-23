@@ -1,3 +1,4 @@
+import { describeEnd, specificationEnd } from './end-strategy.js';
 import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
@@ -470,6 +471,7 @@ function VersionReview({
             </button>
           </div>
           <div className="vt-test-check-pills">
+            <span>结束方式　{describeEnd(specificationEnd(document, snapshot))}</span>
             {check && <>
               <span data-tone={errors.length ? 'bad' : 'good'}><b>{errors.length}</b> 阻断</span>
               <span data-tone={warnings.length ? 'warn' : 'neutral'}><b>{warnings.length}</b> 警告</span>

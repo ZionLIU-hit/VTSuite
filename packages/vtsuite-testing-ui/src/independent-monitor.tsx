@@ -1,0 +1,113 @@
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
+import { criteriaSummary, intervalSummary, modes, truthText, type Json } from '../../vtsuite-monitoring/src/model.js';
+import { readMonitorReport } from '../../vtsuite-monitoring/src/report-items.js';
+import type { ReportRun } from '../../vtsuite-library-ui/src/report-types.js';
+import { Dialog, Empty } from './components.js';
+
+const labels: Record<string,string> = {RUNNING:'运行中', PAUSED:'已暂停', STOPPED:'已停止'};
+const elapsed = (ms?: number) => typeof ms === 'number' && ms >= 0 ? (ms / 1000).toFixed(1) + ' s' : '—';
+
+export function IndependentMonitor({controller: c, modelId, active, openReport, openLibrary}: {
+  controller: MonitorController; modelId: string; active: boolean;
+  openReport(run: ReportRun): void; openLibrary?(): void;
+}) {
+  const s = useSyncExternalStore(c.subscribe, c.getSnapshot, c.getSnapshot);
+  const [stop, setStop] = useState<string>();
+  const profile = s.profiles.find(p => p.profile_id === s.selected);
+  const runtime = s.runtime.profileId === s.selected ? s.runtime : profile?.runtime ?? {};
+  const rows = new Map<string, Json>((runtime.rules ?? []).map((row: Json) => [row.ruleId, row]));
+  const live = runtime.state === 'RUNNING' || runtime.state === 'PAUSED';
+  const disabled = !!s.busy;
+  useEffect(() => {
+    if (!active) return;
+    if (c.getSnapshot().modelId === modelId) void c.refresh();
+    else c.selectModel(modelId);
+  }, [c, active, modelId]);
+  useEffect(() => {
+    if (!active || !s.selected || disabled) return;
+    let disposed = false, polling = false;
+    const timer = setInterval(async () => {
+      if (polling || document.hidden || c.getSnapshot().busy) return;
+      polling = true;
+      try {
+        const result = await c.request('status', {profileId:s.selected}, modelId);
+        if (!disposed && c.getSnapshot().selected === s.selected && !c.getSnapshot().busy)
+          c.patch({runtime:result.runtime},modelId);
+      } catch (error) {
+        if (!disposed) c.patch({error: error instanceof Error ? error.message : String(error)},modelId);
+      } finally { polling = false; }
+    }, 900);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [active, c, disabled, modelId, s.selected]);
+
+  return <section className="vt-independent" aria-label="独立判读监视" aria-busy={disabled}>
+    <div className="vt-independent-bar">
+      <label>判读准则
+        <select aria-label="选择判读准则" value={s.selected} disabled={disabled || !s.profiles.length}
+          onChange={e => c.select(e.target.value)}>
+          {!s.profiles.length && <option value="">暂无准则</option>}
+          {s.profiles.map(p => {
+            const state = p.profile_id === s.selected ? runtime.state : p.runtime?.state;
+            return <option key={p.profile_id} value={p.profile_id}>{p.name}{state && state !== 'STOPPED' ? ' · ' + labels[state] : ''}</option>;
+          })}
+        </select>
+      </label>
+      {profile && <span>{labels[runtime.state] || '未运行'}　{elapsed(runtime.elapsedMs)}</span>}
+      <button disabled={disabled} onClick={() => void c.refresh()}>刷新</button>
+      {profile && (live ? <>
+        <button disabled={disabled} onClick={() => void c.control(runtime.state === 'PAUSED' ? 'resume' : 'pause')}>
+          {runtime.state === 'PAUSED' ? '继续判读' : '暂停'}</button>
+        <button disabled={disabled} className="vt-test-danger" onClick={() => setStop(runtime.sessionId)}>停止判读…</button>
+      </> : <>
+        {runtime.sessionId && <button disabled={disabled} onClick={() => void c.run('读取报告', async () => {
+          openReport(await readMonitorReport(c,modelId,s.selected,runtime.sessionId));
+        })}>查看报告</button>}
+        <button className="vt-test-primary" disabled={disabled || profile.validation?.status === 'ERROR'}
+          onClick={() => void c.control('start')}>开始判读</button>
+      </>)}
+    </div>
+    {s.error && <div className="vt-test-inline-alert" role="alert">{s.error}
+      <button aria-label="关闭错误" onClick={() => c.patch({error:''})}>×</button></div>}
+    {!profile ? <Empty title={s.busy || '暂无判读准则'} actions={!disabled && openLibrary && <button onClick={openLibrary}>打开判读库</button>}>
+      请先在判读库保存准则，再刷新列表，即可独立监视遥测。
+    </Empty> : <div className="vt-independent-list">
+      {profile.validation?.errors?.length > 0 && <p className="vt-test-inline-alert">{profile.validation.errors.join('，')}</p>}
+      {runtime.reminders?.length > 0 && <p className="vt-test-inline-alert">遥测未更新　{runtime.reminders.map((r:Json) => r.name || r.telemetryId).join('、')}</p>}
+      <table>
+        <thead><tr><th>分组 / 规则</th><th>判读区间</th><th>判读内容</th><th>区间用时</th><th>状态</th></tr></thead>
+        <tbody>{profile.groups.flatMap((g:Json) => g.rules.map((rule:Json) => {
+          const row = rows.get(rule.rule_id);
+          const mode = modes.find(([key]) => key === rule.judgement_interval.requirement)?.[1];
+          const measured = (row?.evidence?.criteria ?? []).map((sample:Json) => {
+            const value = sample.actual_display ?? sample.actual_value;
+            return value != null ? (sample.telemetry_id || sample.telemetry_name || '') + '=' + value : '';
+          }).filter(Boolean).join('，');
+          return <tr key={rule.rule_id} data-alarm={!!row?.activeAlarm}>
+            <td><small>{g.name}</small>{rule.name}</td>
+            <td><small>{mode}</small>{intervalSummary(rule)}</td>
+            <td>{rule.assertion.criteria.map((criterion:Json) => criteriaSummary(criterion)).join(rule.assertion.logic === 'OR' ? ' 或 ' : ' 且 ')}
+              {measured && <small>{measured}</small>}</td>
+            <td>{elapsed(row?.intervalElapsedMs)}</td>
+            <td>{rule.enabled === false ? '未启用' : row?.stateText || '未运行'}
+              {row && <small>{row.reason || truthText(row.assertionTruth)}</small>}
+              {row?.activeAlarm && !row.acknowledged && row.alarmEventId &&
+                <button disabled={disabled} onClick={() => void c.run('确认告警', async () => {
+                  await c.request('acknowledge',{profileId:s.selected,eventId:row.alarmEventId});
+                  await c.poll();
+                })}>确认告警</button>}
+            </td>
+          </tr>;
+        }))}</tbody>
+      </table>
+    </div>}
+    {stop && live && stop === runtime.sessionId && <Dialog title="停止判读" close={() => setStop(undefined)}
+      actions={<><button onClick={() => setStop(undefined)}>取消</button>
+        <button className="vt-test-danger" disabled={disabled} onClick={() => {
+          setStop(undefined);
+          void c.control('stop');
+        }}>停止判读</button></>}>
+      停止「{profile?.name}」的独立判读？未结束的区间按主动停止记录。
+    </Dialog>}
+  </section>;
+}

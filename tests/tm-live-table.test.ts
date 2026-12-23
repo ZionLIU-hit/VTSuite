@@ -80,11 +80,11 @@ test('description does not repeat enum mappings already written as values and la
     '模式：0=关闭；1=开启；对查值：2=未知');
 });
 
-test('mapping table provides an independent right edge for every column, including actions', () => {
+test('mapping table exposes only internal dividers and fixes the outer edge of actions', () => {
   const html = renderToStaticMarkup(createElement(MappingEditor, {title:'对查', value:{0:'关闭'}, onChange() {}}));
   assert.equal(html.match(/<col /g)?.length, 3);
-  assert.equal(html.match(/role="separator"/g)?.length, 3);
-  assert.match(html,/调整 操作 列宽/);
+  assert.equal(html.match(/role="separator"/g)?.length, 2);
+  assert.doesNotMatch(html,/调整 操作 列宽/);
   assert.doesNotMatch(html,/aria-sort/);
 });
 
@@ -178,10 +178,13 @@ test('telemetry protocol editor keeps adjacent widths and the outer edge fixed a
   assert.equal(sizing.style.width,680);
 });
 
-test('unconstrained settings tables retain independent column sizing', () => {
+test('settings tables transfer pixels only to a visible neighbour, never past the outside edge', () => {
   const column = displayColumns.find(c => c.key==='id')!;
-  assert.deepEqual(resizeColumn({id:120,unit:48},column,28),{id:148,unit:48});
-  assert.deepEqual(resizeColumn({id:120,unit:48},column,-5000),{id:36,unit:48});
+  const unit = {key:'unit',label:'单位',width:80};
+  const initial = {id:120,unit:80};
+  assert.deepEqual(resizeColumn(initial,column,28,unit),{id:148,unit:52});
+  assert.deepEqual(resizeColumn(initial,column,5000,unit),{id:152,unit:48});
+  assert.deepEqual(resizeColumn(initial,unit,-50),initial);
 });
 
 test('clicking packets opens distinct packet tabs with source disambiguation and preserves live tab', () => {

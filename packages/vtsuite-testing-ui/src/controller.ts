@@ -1,3 +1,4 @@
+import { specificationEnd } from './end-strategy.js';
 import { bulkLabels, type LibraryAction } from './spec-selection.js';
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
@@ -382,11 +383,15 @@ export class TestingController {
       for (const item of inFolder) {
         const pub = latestBySpec.get(item.specification_id);
         if (!pub) continue;
-        await call('test.queue.add', {
-          ...publicRef(pub),
-          sendCommands: options.sendCommands,
-          ...(options.endStrategy ? { endStrategy: options.endStrategy } : {}),
-        });
+        const ref = publicRef(pub);
+        const { publication } = await call<{ publication: Publication }>('test.publish.get', ref);
+        if (!publication?.specification || publication.specification_id !== ref.specificationId ||
+            publication.publication_revision !== ref.publicationRevision || !Array.isArray(publication.specification.steps))
+          throw new Error('发布版详情已变化，请重新选择分类。');
+        const spec = publication.specification;
+        const endStrategy = specificationEnd(options.endStrategy ? { ...spec, end_strategy: options.endStrategy } : spec,
+          publication.monitoring_snapshot);
+        await call('test.queue.add', { ...ref, sendCommands: options.sendCommands && spec.steps.length > 0, endStrategy });
         added++;
       }
       if (!added) throw new Error('该分类下没有已发布的细则，请先审核固化后再加入队列。');

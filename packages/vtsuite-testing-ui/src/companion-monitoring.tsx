@@ -83,8 +83,8 @@ export function summarizeCriteriaGroup(group: Json, recordChanges = false): stri
 export function summarizeStart(rule: Json): string {
   const start = asJson(asJson(rule.judgement_interval).start);
   const type = String(start.type || 'IMMEDIATE');
-  const delay = Number(start.entry_window_ms ?? 0) || 0;
-  const suffix = delay > 0 ? `（延时 ${formatSeconds(delay)}s）` : '';
+  const windowMs = Number(start.entry_window_ms ?? 0) || 0;
+  const suffix = windowMs > 0 ? `（进入窗口 ${formatSeconds(windowMs)} s）` : '';
   if (type === 'CONDITION') return `${summarizeCriteriaGroup(start)}${suffix}`;
   return `试验开始${suffix}`;
 }
@@ -218,6 +218,26 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
   </ReportSettings>;
 }
 
+function RuleSummary({rule, mode}: {rule: MonitorRule; mode: string}) {
+  const assertion = asJson(rule.raw.assertion);
+  const criteria = Array.isArray(assertion.criteria) ? assertion.criteria : [];
+  const source = [rule.sourceName, rule.groupName].filter(Boolean).join(' / ');
+  return <dl className="vt-monitor-detail-grid">
+    <div className="vt-monitor-expression">
+      <dt>判读内容</dt>
+      <dd>{criteria.length <= 1 ? rule.summary : criteria.map((criterion, i) =>
+        <span key={i}>{i > 0 && <small>{assertion.logic === 'OR' ? '或' : '且'}</small>}
+          {summarizeCriteriaGroup({criteria:[criterion]}, rule.requirement === 'RECORD_CHANGES')}
+        </span>)}</dd>
+    </div>
+    <div><dt>判读模式</dt><dd>{mode}</dd></div>
+    <div><dt>来源</dt><dd>{source || '判读库'}</dd></div>
+    <div><dt>开始条件</dt><dd>{summarizeStart(rule.raw)}</dd></div>
+    <div><dt>结束条件</dt><dd>{summarizeEnd(rule.raw)}</dd></div>
+    <div className="vt-monitor-timing"><dt>时间约束</dt><dd>{rule.timingText}</dd></div>
+  </dl>;
+}
+
 export function GlobalMonitoring({
   unplaced, busy, monitoring, warning, open, feedback,
   activeRuleId, onOpenPicker, onEditRule, canReference = true, onRemoveRule, updateWarning,
@@ -262,16 +282,10 @@ export function GlobalMonitoring({
     </header>
     <div className="vt-test-inspector-body">
       {activeRule ? (
-        <EditorCard title={activeRule.name} className="vt-test-verdict" resourceKey={`ref-rule-${activeRule.id}`} open
+        <EditorCard title={activeRule.name} className="vt-monitor-detail" resourceKey={`ref-rule-${activeRule.id}`} open
           note={modeAction}
           tools={<button type="button" className="vt-monitor-remove-btn" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除</button>}>
-          <dl className="vt-monitor-detail-grid is-wide">
-            <div><dt>来源</dt><dd>{[activeRule.sourceName, activeRule.groupName].filter(Boolean).join(' / ') || '判读库'}</dd></div>
-            <div><dt>开始条件</dt><dd>{summarizeStart(activeRule.raw)}</dd></div>
-            <div><dt>结束条件</dt><dd>{summarizeEnd(activeRule.raw)}</dd></div>
-            <div><dt>判读内容</dt><dd>{activeRule.summary}</dd></div>
-            <div><dt>时间约束</dt><dd>{activeRule.timingText}</dd></div>
-          </dl>
+          <RuleSummary rule={activeRule} mode={modeAction}/>
           <ReportSettings scope={activeRule.id} browse={browse} value={activeRule.report}
             onChange={report => onReportChange(activeRule.id, report)}/>
         </EditorCard>
