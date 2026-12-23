@@ -1,5 +1,5 @@
 import type { ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
-import { criteriaSummary, modes, type Json } from './model.js';
+import { criteriaSummary, methods, modes, type Json } from './model.js';
 import type { MonitorController } from './controller.js';
 
 function ns(...times: unknown[]): string | undefined {
@@ -70,16 +70,20 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
     required > 0 ? '连续满足 ' + required / 1000 + ' s' : '',
     mode === 'HOLD' && (evidence.alarm_direction ?? rule.alarm_direction) === 'WHEN_TRUE' ? '满足时触发' : '']
     .filter(Boolean).join('，') || '未保存判据';
-  const actualValues = criteria.filter(c => c.actual_display != null || c.actual_value != null)
-    .map(c => [c.telemetry_name || c.telemetry_id, c.actual_display ?? c.actual_value].filter(v => v != null).join(' '));
-  const measured = record ? '记录变化 ' + cycle.changes + ' 次' : actualValues.join('，');
-  const actual = testing ? (record ? cycle.changes + ' 次' : criteria.map(c => {
+  const measured = record ? '变化次数=' + cycle.changes : criteria.map(c => {
     const sample = c.actual_display ?? c.actual_value;
-    if (sample == null || c.has_valid_sample === false || ['—','数据无效','无法判定'].includes(sample)) return '';
-    const unit = c.calculation || c.value_source === 'RAW' ? '' : variablesFor([c])[0]?.unit;
-    return [criteria.length > 1 ? c.telemetry_id || c.telemetry_name || c.criterion_id : '', sample, unit]
-      .filter(v => v || v === 0).join(' ');
-  }).filter(Boolean).join('，') || '—') : [measured,
+    const label = c.calculation?.telemetry_ids?.length
+      ? (methods.find(([method]) => method === c.calculation.method)?.[1] || c.calculation.method || '计算')
+        + '(' + c.calculation.telemetry_ids.join(',') + ')'
+      : c.telemetry_id || c.telemetry_name || c.criterion_id;
+    const counter = c.op === 'counter_increment' || c.op === 'counter_delta';
+    const unit = c.calculation || counter || c.value_source === 'RAW' ? '' : variablesFor([c])[0]?.unit;
+    const valid = sample != null && sample !== '' && c.has_valid_sample !== false && !['—','数据无效','无法判定'].includes(sample);
+    const value = valid ? String(sample) + (unit && !String(sample).endsWith(unit) ? ' ' + unit : '') : '—';
+    if (!valid && criteria.length === 1) return '—';
+    return label ? (counter ? 'Δ' : '') + label + '=' + value : value;
+  }).join('，') || '—';
+  const actual = testing ? measured : [measured,
     elapsed != null ? '连续满足 ' + elapsed / 1000 + ' s' : '',
     result === 'ABNORMAL_ACTIVE' ? '结束时仍有异常' : result === 'ENDED' ? '监视区间结束' : '',
     violation && mode === 'HOLD' ? '区间内触发异常' : '',

@@ -22,12 +22,17 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false}:{title:
  return <section className="vtsm-section"><header><strong>{title}</strong><span>{value.criteria.length} 项</span>{!record&&<Choice label="组合逻辑" value={value.logic} items={[["AND","全部满足（AND）"],["OR","任一满足（OR）"]]} onChange={logic=>onChange({...value,logic})}/>}</header><div className="vtsm-criteria-scroll"><table><thead><tr><th>遥测变量</th><th>{record?'变化记录':'判据'}</th></tr></thead><tbody>{value.criteria.map((c:Json,index:number)=><tr key={c.criterion_id} className={selected===index?'selected':''} onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}><td title={c.telemetry_id}>{c.calculation?c.calculation.telemetry_ids.join('、'):c.telemetry_name||c.telemetry_id||'未选择'}</td><td>{record?'记录实际变化':criteriaSummary(c)}</td></tr>)}</tbody></table></div><div className="vtsm-actions"><button onClick={()=>onEdit(-1)}>新增判据</button><button disabled={selected<0||!value.criteria[selected]} onClick={()=>onEdit(selected)}>编辑</button><button disabled={selected<0} onClick={()=>{onChange({...value,criteria:value.criteria.filter((_:Json,i:number)=>i!==selected)});setSelected(-1);}}>删除</button><button disabled={selected<0} onClick={()=>onChange({...value,criteria:[...value.criteria,independent(value.criteria[selected])]})}>复制</button><button disabled={selected<=0} onClick={()=>move(-1)}>上移</button><button disabled={selected<0||selected===value.criteria.length-1} onClick={()=>move(1)}>下移</button></div></section>;
 }
 export interface Picker {readonly remote?:boolean;definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void,title?:string):void;}
-export function ProfileEditor({controller:c,state:s,picker}:{controller:MonitorController;state:MonitorState;picker:Picker}){
+export interface SingleRuleActions {
+  title:string;
+  apply():void;
+  cancel():void;
+}
+export function ProfileEditor({controller:c,state:s,picker,single}:{controller:MonitorController;state:MonitorState;picker:Picker;single?:SingleRuleActions}){
  const e=s.editor!,p=e.profile;const groupName=useRef<HTMLInputElement>(null);
  const group=p.groups.find((g:Json)=>g.group_id===e.selected||g.rules.some((r:Json)=>r.rule_id===e.selected)),rule=group?.rules.find((r:Json)=>r.rule_id===e.selected);
  const updateRule=(fn:(r:Json)=>void)=>c.modify(profile=>{const r=profile.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===e.selected);if(r)fn(r);});
- const close=()=>e.dirty?c.patch({dialog:{kind:'close-editor'}}):c.patch({editor:undefined});
- useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){if(e.criterion||e.boundary||s.dialog||s.browsing){event.preventDefault();return;}event.preventDefault();void c.save();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[e,s.dialog,s.browsing]);
+ const close=()=>single?single.cancel():e.dirty?c.patch({dialog:{kind:'close-editor'}}):c.patch({editor:undefined});
+ useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){if(e.criterion||e.boundary||s.dialog||s.browsing){event.preventDefault();return;}event.preventDefault();if(single)single.apply();else void c.save();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[e,s.dialog,s.browsing,single]);
  const criterion=(index:number,which='assertion')=>{c.patch({error:''});const table=which==='assertion'?rule.assertion:e.boundary.value;c.edit({criterion:{index,which,value:copy(table.criteria[index]??newCriterion()),ruleId:rule.rule_id}});};
  const treeAction=(action:string,arg?:string,confirmed=false)=>{
   if((action==='rule'||action==='ungroupedRule')&&!picker.remote&&!picker.definitions().length){c.patch({error:'请先加载遥测协议，再新增规则。'});return;}
@@ -64,17 +69,25 @@ export function ProfileEditor({controller:c,state:s,picker}:{controller:MonitorC
  const openBoundary=(which:string)=>c.edit({boundary:{which,value:copy(rule.judgement_interval[which])}});
  const conditionRow=(which:'start'|'end')=>{
   const boundary=rule.judgement_interval[which];
-  if(boundary.type!=='CONDITION')return null;
-  return <div className="vtsm-condition-row">
-   <button aria-label={which==='start'?'编辑开始条件':'编辑结束条件'} onClick={()=>openBoundary(which)}>编辑条件</button>
-   <span>{boundary.criteria.length?boundary.criteria.length+' 项 · '+(boundary.logic==='AND'?'全部满足':'任一满足'):'尚未设置'}</span>
+  // Keep both boundary rows in the grid so changing a condition never moves the next field.
+  return <div className="vtsm-condition-row" aria-hidden={boundary.type!=='CONDITION'}>
+   {boundary.type==='CONDITION'&&<>
+    <span className="vtsm-condition-summary">条件<span>{boundary.criteria.length?boundary.criteria.length+' 项 · '+(boundary.logic==='AND'?'全部满足':'任一满足'):'尚未设置'}</span></span>
+    <button aria-label={which==='start'?'编辑开始条件':'编辑结束条件'} onClick={()=>openBoundary(which)}>编辑条件</button>
+   </>}
   </div>;
  };
  if(s.browsing)return null;
- return <><Modal wide title={(e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={<><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:current});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
+ return <><Modal wide title={single?.title ?? (e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={single ? <>
+   <button onClick={close}>取消</button>
+   <button disabled={!!s.busy} onClick={single.apply}>{s.busy || '应用到细则'}</button>
+ </> : <><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:current});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
+ {!single && <>
  <div className="vtsm-profile-row"><label>{e.template?'监视模板':'监视准则'}<input value={p.name} onChange={event=>c.modify(p=>p.name=event.target.value)}/></label><label>说明<input value={p.description} onChange={event=>c.modify(p=>p.description=event.target.value)}/></label></div>
  <div className="vtsm-reminder"><label><input type="checkbox" checked={p.update_reminder?.enabled??false} onChange={event=>c.modify(p=>p.update_reminder={...p.update_reminder,enabled:event.target.checked})}/>启用无更新提醒</label><label>阈值<input type="number" min={0} value={p.update_reminder?.threshold_seconds??10} disabled={!p.update_reminder?.enabled} onChange={event=>c.modify(p=>p.update_reminder={...p.update_reminder,threshold_seconds:(event.target.value===''?NaN:Number(event.target.value))})}/> s</label><small>只提示遥测未更新，不影响规则判读和告警</small></div>
- <div className="vtsm-editor-grid"><RuleTree editor={e} select={patch=>c.edit(patch)} action={treeAction} rename={()=>groupName.current?.select()}/>
+ </>}
+ <div className={single?'vtsm-single-rule':'vtsm-editor-grid'}>
+ {!single && <RuleTree editor={e} select={patch=>c.edit(patch)} action={treeAction} rename={()=>groupName.current?.select()}/>}
  <div className="vtsm-rule-form" key={e.selected}>{rule?<>
  <section className="vtsm-section"><header><strong>基本信息</strong></header><div className="vtsm-profile-row"><label>规则名称<input value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label><label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label></div><div className="vtsm-fields"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</>}</div></section>
  <div className="vtsm-rule-cards">
@@ -83,7 +96,7 @@ export function ProfileEditor({controller:c,state:s,picker}:{controller:MonitorC
    <div className="vtsm-card-body">
     <div className="vtsm-interval-line"><Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>updateRule(r=>r.judgement_interval.start.type=v)}/><Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/></div>
     {conditionRow('start')}
-    <div className="vtsm-interval-line"><Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>updateRule(r=>r.judgement_interval.end.type=v)}/>{rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :null}</div>
+    <div className="vtsm-interval-line"><Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>updateRule(r=>r.judgement_interval.end.type=v)}/>{rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :<span className="vtsm-duration-space" aria-hidden="true"/>}</div>
     {conditionRow('end')}
    </div>
   </section>
@@ -332,7 +345,6 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
      {tolerance&&<button onClick={()=>setExtra({kind:'tolerance',value:{...copy(v),tolerance_mode:v.tolerance_mode==='percentage'?'percentage':'absolute'}})}>{v.tolerance_mode&&v.tolerance_mode!=='none'?`容差 (${v.tolerance_mode==='percentage'?(v.relative_tolerance??0)*100+'%':v.absolute_tolerance??0})`:'容差…'}</button>}
     </div>
    </div>
-   {increment&&<div className="vtsm-muted">{draft.which==='start'?'从开始等待时':'从进入判读区间时'}的有效原码起算，按位宽回绕。无基线时用首个有效样本，下一帧起比较。</div>}
    {v.op==='counter_delta'&&<div className="vtsm-criterion-pair"><Choice label="增量比较" value={v.delta_operator??'less_equal'} items={operations.slice(0,6)} onChange={delta_operator=>update({delta_operator})}/></div>}
   </>}
  </Modal>{extra&&<Modal title={extra.kind==='tolerance'?'容差':'高级设置'} onClose={()=>setExtra(undefined)} footer={<><button onClick={()=>setExtra(undefined)}>取消</button><button onClick={()=>{const values=extra.value;const nums=extra.kind==='tolerance'?[values.absolute_tolerance??0,values.relative_tolerance??0]:[values.calculation?.maximum_skew_ms??-1,values.counter?.wrap_bits??0];if(nums.some(v=>!Number.isFinite(v))||extra.kind==='tolerance'&&nums.some(v=>v<0)){c.patch({error:'请输入有效的设置数值。'});return;}update(values);c.patch({error:''});setExtra(undefined);}}>确定</button></>}>

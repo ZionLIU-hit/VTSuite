@@ -822,33 +822,3 @@
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
   font-size: 13.5px; color: var(--vt-test-text); cursor: pointer;
 }
-.vt-rule-picker { display: flex; flex-direction: column; gap: 10px; min-height: 300px; max-height: 60vh; }
-.vt-rule-picker-search { width: 100%; padding: 6px 10px; font-size: 13.5px; }
-.vt-rule-picker-empty { padding: 32px 16px; text-align: center; color: var(--vt-test-muted); }
-.vt-rule-picker-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
-.vt-rule-picker-profile { border: 1px solid var(--vt-test-line); border-radius: 6px; overflow: hidden; }
-.vt-rule-picker-profile > header {
-  padding: 7px 12px; background: var(--vt-test-panel); border-bottom: 1px solid var(--vt-test-line);
-  font-size: 13.5px;
-}
-.vt-rule-picker-group-head {
-  display: flex; align-items: center; gap: 8px; padding: 6px 12px; cursor: pointer;
-  background: color-mix(in srgb, var(--vt-test-panel) 55%, var(--vt-test-bg));
-  border-bottom: 1px solid var(--vt-test-line); font-size: 13px; font-weight: 600;
-}
-.vt-rule-picker-group-head small { margin-left: auto; color: var(--vt-test-muted); font-weight: 400; }
-.vt-rule-picker-group ul { list-style: none; margin: 0; padding: 0; }
-.vt-rule-picker-row {
-  display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 26px; cursor: pointer;
-  border-bottom: 1px solid var(--vt-test-line);
-}
-.vt-rule-picker-group li:last-child .vt-rule-picker-row { border-bottom: 0; }
-.vt-rule-picker-row:hover { background: var(--vt-test-selection); }
-.vt-rule-picker-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.vt-rule-picker-main strong { font-size: 13.5px; font-weight: 500; }
-.vt-rule-picker-main small { font-size: 12px; color: var(--vt-test-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vt-rule-picker-meta { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--vt-test-muted); }
-.vt-rule-picker-badge {
-  padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500;
-  color: var(--vt-test-accent); background: var(--vt-test-selection);
-}

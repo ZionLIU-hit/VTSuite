@@ -29,11 +29,11 @@ test('a transient TRUE cannot turn a timed-out stability check into a pass',()=>
 
 test('report result contains only the last reading, including zero, with status in a separate note',()=>{
   const latest = {...step,judgement:{...step.judgement,extrema:[{telemetryId:'x',min:-6,max:8,last:0}]}};
-  assert.equal(stepReportItem(latest,0).actual,'0');
+  assert.equal(stepReportItem(latest,0).actual,'x=0');
   const diagnostics = [7,6].map(value => ({telemetry_id:'x',receive_time_ns:String(100+value),value}));
-  assert.equal(stepReportItem({...step,diagnostics},0).actual,'7');
+  assert.equal(stepReportItem({...step,diagnostics},0).actual,'x=7');
   assert.equal(stepReportItem({...latest,judgement:{...latest.judgement,
-    extrema:[...latest.judgement.extrema,{telemetryId:'y',last:2}]}},0).actual,'x = 0，y = 2');
+    extrema:[...latest.judgement.extrema,{telemetryId:'y',last:2}]}},0).actual,'x=0，y=2');
 });
 
 test('report reads all pages, expands deferred evidence, uses actual receipts and rejects model mismatch',async()=>{

@@ -1,4 +1,5 @@
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
+import { SceneProtocols } from './scene-protocol-entry.js';
 import { TableHead } from './catalog-head.js';
 import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {createSearchMatcher} from '../../vtsuite-library/src/search/matcher.js';
@@ -23,6 +24,7 @@ export function SceneSidebar(props:Props){
   const match=createSearchMatcher(query);
   return <section className="vt-scenes-side">
     <button className="vs-all-protocols" onClick={()=>props.controller.patch({page:'generate',mode:'protocol',protocolTab:'generate'})}>‹ 全部遥控协议</button>
+    <SceneProtocols {...props} current query=""/>
     <header>参数分组 <small>{groups.length}</small></header>
     {d.rows.length>0 && <span className="vs-group-search">
       <input type="search" aria-label="搜索分组" placeholder="搜索分组" value={query} onChange={e=>search(e.target.value)}/>

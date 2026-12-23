@@ -23,7 +23,7 @@ test('one result per session, rule and cycle even when a final true sample and d
   assert.equal(rows[0].plot,true);
   assert.equal(rows[0].variables[0].telemetryId,'T1');
   assert.deepEqual(rows[0].thresholds,[10,12]);
-  assert.match(rows[0].actual,/连续满足 3 s/);
+  assert.match(rows[0].actual,/^T1=11，连续满足 3 s/);
   assert.match(rows[0].requirement,/连续满足 5 s/);
   assert.match(rows[2].actual,/人工停止/);
 });

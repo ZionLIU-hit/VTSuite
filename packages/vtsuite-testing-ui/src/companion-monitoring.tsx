@@ -5,8 +5,8 @@ import type { TelemetryPicker } from './step-editor.js';
 import { EditorCard } from './editor-card.js';
 import { formatSeconds } from './duration.js';
 import { SecondsField } from './seconds-field.js';
-import { Dialog, SelectField } from './components.js';
-import { asJson, newId, type Json, type Specification, type Step } from './model.js';
+import { SelectField } from './components.js';
+import { asJson, type Json, type Specification, type Step } from './model.js';
 
 export type MonitorRule = {
   id: string;
@@ -40,7 +40,7 @@ const OP_SYMBOLS: Record<string, string> = {
   counter_delta: 'Δ =', counter_increment: 'Δ =',
 };
 export const REQ_LABELS: Record<string, string> = {
-  HOLD: '持续监视', REACH: '区间达标', SINGLE: '单次判读', RECORD_CHANGES: '仅记录变化',
+  HOLD: '持续监视', REACH: '区间达标', SINGLE: '单次判读', CHECK_ONCE: '单次判读', RECORD_CHANGES: '仅记录变化',
 };
 export const ACTION_LABELS: Record<string, string> = {
   ALARM: '告警', ABORT_TEST: '急停', PROMPT: '提示', LOG: '条件记录',
@@ -200,142 +200,6 @@ export function companionMonitoring(spec: Specification, profiles: Json[]) {
   };
 }
 
-export type PickedMonitorRule = {
-  rule: Json;
-  sourceProfileId: string;
-  sourceProfileName: string;
-  sourceGroupName: string;
-};
-
-export function MonitorRulePickerDialog({
-  profiles, existingIds, loading, feedback, onConfirm, onClose,
-}: {
-  profiles: Json[];
-  existingIds: Set<string>;
-  loading?: boolean;
-  feedback?: string;
-  onConfirm(picked: PickedMonitorRule[]): void;
-  onClose(): void;
-}) {
-  const [query, setQuery] = React.useState('');
-  const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(() => new Set());
-
-  const q = query.trim().toLowerCase();
-  const catalog = React.useMemo(() => profiles.map(profile => {
-    const profileId = String(profile.profile_id || '');
-    const profileName = String(profile.name || profileId || '未命名准则');
-    const groups = (Array.isArray(profile.groups) ? profile.groups.map(asJson) : []).map(group => {
-      const groupId = String(group.group_id || '');
-      const groupName = String(group.name || '未分组');
-      const rules = (Array.isArray(group.rules) ? group.rules.map(asJson) : [])
-        .filter(rule => typeof rule.rule_id === 'string' && rule.rule_id && rule.enabled !== false)
-        .map(rule => {
-          const id = String(rule.rule_id);
-          const name = String(rule.name || id);
-          const req = String(asJson(rule.judgement_interval).requirement ?? 'HOLD');
-          const action = String(rule.alarm_action ?? 'ALARM');
-          const summary = summarizeCriteriaGroup(asJson(rule.assertion), req === 'RECORD_CHANGES');
-          const key = `${profileId}::${groupId}::${id}`;
-          return { key, id, name, req, action, summary, raw: rule, profileId, profileName, groupName };
-        })
-        .filter(item => !q || [profileName, groupName, item.name, item.summary].some(s => s.toLowerCase().includes(q)));
-      return { groupId, groupName, rules };
-    }).filter(g => g.rules.length > 0);
-    return { profileId, profileName, groups };
-  }).filter(p => p.groups.length > 0), [profiles, q]);
-
-  const flatVisible = catalog.flatMap(p => p.groups.flatMap(g => g.rules));
-  const toggleKey = (key: string) => {
-    setSelectedKeys(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
-  };
-  const toggleGroup = (keys: string[], checked: boolean) => {
-    setSelectedKeys(prev => {
-      const next = new Set(prev);
-      for (const key of keys) {
-        if (checked) next.add(key); else next.delete(key);
-      }
-      return next;
-    });
-  };
-
-  const confirm = () => {
-    const picked: PickedMonitorRule[] = flatVisible
-      .filter(item => selectedKeys.has(item.key))
-      .map(item => {
-        const cloned = structuredClone(item.raw);
-        if (existingIds.has(item.id)) {
-          cloned.rule_id = newId('rule');
-        }
-        return {
-          rule: cloned,
-          sourceProfileId: item.profileId,
-          sourceProfileName: item.profileName,
-          sourceGroupName: item.groupName,
-        };
-      });
-    onConfirm(picked);
-  };
-
-  return <Dialog title="从「判读」库引用规则" wide close={onClose} actions={<>
-    <span className="vt-test-muted" style={{ marginRight: 'auto' }}>已选 {selectedKeys.size} 条规则</span>
-    <button type="button" onClick={onClose}>取消</button>
-    <button type="button" className="vt-test-primary" disabled={!selectedKeys.size} onClick={confirm}>引入所选规则</button>
-  </>}>
-    <div className="vt-rule-picker">
-      <input className="vt-rule-picker-search" type="search" placeholder="搜索准则名、分组名、规则名或遥测…"
-        value={query} onChange={e => setQuery(e.target.value)} autoFocus/>
-      {loading && <p className="vt-test-muted">正在读取「判读」库…</p>}
-      {!loading && feedback && <p className="vt-test-muted">{feedback}</p>}
-      {!loading && !catalog.length && (
-        <div className="vt-rule-picker-empty">
-          {profiles.length ? '没有匹配的判读规则。' : '当前型号的「判读」库暂无准则，请先在左侧「判读」模块创建。'}
-        </div>
-      )}
-      <div className="vt-rule-picker-list">
-        {catalog.map(profile => (
-          <section className="vt-rule-picker-profile" key={profile.profileId}>
-            <header><strong>{profile.profileName}</strong></header>
-            {profile.groups.map(group => {
-              const keys = group.rules.map(r => r.key);
-              const allChecked = keys.length > 0 && keys.every(k => selectedKeys.has(k));
-              return <div className="vt-rule-picker-group" key={`${profile.profileId}-${group.groupId}`}>
-                <label className="vt-rule-picker-group-head">
-                  <input type="checkbox" checked={allChecked} onChange={e => toggleGroup(keys, e.target.checked)}/>
-                  <span>{group.groupName}</span>
-                  <small>{group.rules.length} 条</small>
-                </label>
-                <ul>
-                  {group.rules.map(item => {
-                    const already = existingIds.has(item.id);
-                    return <li key={item.key}>
-                      <label className="vt-rule-picker-row">
-                        <input type="checkbox" checked={selectedKeys.has(item.key)} onChange={() => toggleKey(item.key)}/>
-                        <span className="vt-rule-picker-main">
-                          <strong>{item.name}</strong>
-                          <small>{item.summary}</small>
-                        </span>
-                        <span className="vt-rule-picker-meta">
-                          {already && <b className="vt-rule-picker-badge">已引用</b>}
-                          <small>{REQ_LABELS[item.req] ?? item.req}</small>
-                          {item.req !== 'RECORD_CHANGES' && <small>{ACTION_LABELS[item.action] ?? item.action}</small>}
-                        </span>
-                      </label>
-                    </li>;
-                  })}
-                </ul>
-              </div>;
-            })}
-          </section>
-        ))}
-      </div>
-    </div>
-  </Dialog>;
-}
-
 type Monitoring = ReturnType<typeof companionMonitoring>;
 type ReportProps = {
   browse?: TelemetryPicker;
@@ -356,7 +220,7 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
 
 export function GlobalMonitoring({
   unplaced, busy, monitoring, warning, open, feedback,
-  activeRuleId, onOpenPicker, onRemoveRule, updateWarning,
+  activeRuleId, onOpenPicker, onEditRule, canReference = true, onRemoveRule, updateWarning,
   onClose, children, browse, onReportChange,
 }: ReportProps & {
   unplaced: number;
@@ -367,6 +231,8 @@ export function GlobalMonitoring({
   feedback: string;
   activeRuleId?: string;
   onOpenPicker(): void;
+  onEditRule?(id?: string): void;
+  canReference?: boolean;
   onRemoveRule(ruleId: string): void;
   updateWarning(value: NonNullable<Specification['telemetry_interruption_warning']>): void;
   onClose?(): void;
@@ -390,7 +256,8 @@ export function GlobalMonitoring({
       <strong>过程判读</strong>
       {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
       <span className="vt-test-spacer"/>
-      <button type="button" disabled={busy} onClick={onOpenPicker}>+ 引用判读规则…</button>
+      {activeRule && onEditRule && <button className="vt-test-primary" type="button" disabled={busy}
+        onClick={() => onEditRule(activeRule.id)}>编辑规则</button>}
       {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
     </header>
     <div className="vt-test-inspector-body">
@@ -409,10 +276,13 @@ export function GlobalMonitoring({
             onChange={report => onReportChange(activeRule.id, report)}/>
         </EditorCard>
       ) : (
-        <EditorCard title="尚未引用过程判读规则" className="vt-test-verdict" resourceKey="ref-empty" open
-          note="0 条" tools={<button type="button" className="vt-test-primary" disabled={busy} onClick={onOpenPicker}>+ 引用判读规则…</button>}>
+        <EditorCard title="添加过程判读规则" className="vt-test-verdict" resourceKey="ref-empty" open
+          tools={<>
+            {onEditRule && <button type="button" className="vt-test-primary" disabled={busy} onClick={() => onEditRule()}>新建规则</button>}
+            <button type="button" disabled={busy || !canReference} onClick={onOpenPicker}>从判读库引用…</button>
+          </>}>
           <div className="vt-monitor-empty-row">
-            <span>从「判读」模块选择成熟规则或规则组加入本细则。</span>
+            <span>可直接配置判读条件和时间约束。编辑引用的规则只会修改本细则。</span>
           </div>
         </EditorCard>
       )}

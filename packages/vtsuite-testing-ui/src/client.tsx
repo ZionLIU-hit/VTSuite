@@ -19,6 +19,7 @@ import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.j
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { telecommandRemote } from '../../vtsuite-telecommand-ui/src/remote.js';
+import monitoringStyles from '../../vtsuite-monitoring/src/styles.css';
 import { monitoringRemote } from '../../vtsuite-monitoring/src/remote.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
@@ -42,6 +43,7 @@ import { saveRunMeta, type RunPurpose } from './run-meta.js';
 import { ReportController } from './report-controller.js';
 import { ReportPreview } from './report-preview.js';
 import reportStyles from './report-preview.css';
+import rulePickerStyles from './monitor-rule-picker.css';
 import { Running } from './running.js';
 import styles from './styles.css';
 import editorStyles from './focus-editor.css';
@@ -153,7 +155,7 @@ function mount(ctx: Context) {
   let launchOpen = false;
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -353,6 +355,16 @@ function mount(ctx: Context) {
       const result = getResult(await monitoring.request('list', { modelId }));
       return Array.isArray(result.profiles) ? result.profiles.map(asJson) : [];
     }, [modelId]);
+    const validateProcessRule = async (profile: Json) => {
+      const monitoring = ctx.get('remote.vtsuiteMonitoring') as { request(operation: string, args: Json): Promise<unknown> } | undefined;
+      if (!monitoring) throw new Error('状态监视插件未启用。');
+      const result = getResult(await monitoring.request('validate', rpcArgs({ modelId, profile })));
+      if (!result.validation) throw new Error('未收到判读规则校验结果。');
+      const validation = asJson(result.validation);
+      const errors = validation.errors;
+      if (Array.isArray(errors) && errors.length) throw new Error(errors.join('\n'));
+      if (validation.status === 'ERROR') throw new Error('过程判读规则未通过校验，请核对遥测和判据。');
+    };
     const readCommand = useMemo<TcRead>(() => async (method, args, signal) => {
       const tc = ctx.get('remote.vtsuiteTc') as { request(operation: string, args: Json, signal?: AbortSignal): Promise<unknown> } | undefined;
       if (!tc) throw new Error('遥控界面服务未启用。');
@@ -514,7 +526,7 @@ function mount(ctx: Context) {
           : editing ? <Authoring eventLog={eventLog} key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
-            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles}
+            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} validateProcessRule={validateProcessRule} remoteTelemetry={telemetry?.remote ? telemetry : undefined}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
             target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}
             showMonitor={!!state.showMonitor} onShowMonitor={showMonitor => c.patch({ showMonitor })}/>

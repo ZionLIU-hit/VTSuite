@@ -137,9 +137,9 @@ test('Word report uses landscape test record template with 宋体/Times New Roma
     ...run,
     name: '自主入轨测试',
     items: [
-      { id: 'auto-1', name: '模式切换判读', verdict: 'PASS', requirement: 'mode 等于 3', actual: '3',
+      { id: 'auto-1', name: '模式切换判读', verdict: 'PASS', requirement: 'mode 等于 3', actual: 'mode=3',
         trigger: 'T0 后 10 s', plot: true, selected: true, png, variables: [] },
-      { id: 'auto-2', name: '姿态稳定判读', verdict: 'FAIL', requirement: 'roll 约等于 0', actual: '0.5',
+      { id: 'auto-2', name: '姿态稳定判读', verdict: 'FAIL', requirement: 'roll 约等于 0', actual: 'roll=0.5',
         trigger: '条件：flag 等于 1', warning: '超出容差', plot: false, selected: true, variables: [] },
     ],
   };
@@ -156,12 +156,12 @@ test('Word report uses landscape test record template with 宋体/Times New Roma
   assert.match(body, /用例编号.*应用软件版本.*测试平台.*被测功能.*设置初始状态/s);
   assert.match(body, /序号.*触发条件.*测试步骤.*测试结果.*测试结果说明/s);
   const cells = [...body.matchAll(/<w:tc>([\s\S]*?)<\/w:tc>/g)].map(m => m[1].replace(/<[^>]+>/g,''));
-  assert.equal(cells[cells.indexOf('模式切换判读') + 1], '3');
-  assert.equal(cells[cells.indexOf('姿态稳定判读') + 1], '0.5');
+  assert.equal(cells[cells.indexOf('模式切换判读') + 1], 'mode=3');
+  assert.equal(cells[cells.indexOf('姿态稳定判读') + 1], 'roll=0.5');
   assert.match(body, /T0 后 10 s.*模式切换判读.*正常.*曲线见图 1/s);
   const sheet = strFromU8(unzipSync(await readFile(result.xlsxPath!))['xl/worksheets/sheet2.xml']);
   assert.match(sheet, /判读项.*测试结果.*结论/s);
-  assert.equal(sheet.match(/<c r="E2"[^>]*>(.*?)<\/c>/s)?.[1].replace(/<[^>]+>/g,''), '3');
+  assert.equal(sheet.match(/<c r="E2"[^>]*>(.*?)<\/c>/s)?.[1].replace(/<[^>]+>/g,''), 'mode=3');
   for (const xml of [body,sheet]) assert.doesNotMatch(xml,/预期：|实测：|mode 等于 3|roll 约等于 0|判读采样|>要求<|>实测</);
   assert.match(body, /条件：flag 等于 1.*姿态稳定判读.*异常.*超出容差/s);
   assert.match(body, /测试结论.*异常（通过 1\/2 项，失败 1 项，通过率 50\.00%）.*测试日期.*测试人员/s);

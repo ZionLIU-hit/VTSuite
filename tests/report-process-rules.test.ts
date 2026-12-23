@@ -28,7 +28,7 @@ test('a passed process cycle can be selected in a mixed report and exported with
   }) as Call;
   const run = await readReportRun(call,'m','run');
   const [,row,disabled] = run.items;
-  assert.equal(row.actual,'0 V');
+  assert.equal(row.actual,'T1=0 V');
   assert.equal(row.verdict,'PASS');
   assert.equal(row.plot,true);
   assert.equal(disabled.verdict,'SKIPPED');
@@ -69,6 +69,16 @@ test('event-only legacy archives still expose process cycles and preserve multip
     criteria:[{telemetry_id:'T1',actual_display:'10'},{telemetry_id:'T2',actual_display:'0'}]}};
   const run = await readReportRun((async()=>({...archive,monitorEventTotal:1,monitorEvents:[legacy]})) as Call,'m','run');
   assert.equal(run.items[1].ruleId,'R1');
-  assert.equal(run.items[1].actual,'T1 10，T2 0');
+  assert.equal(run.items[1].actual,'T1=10，T2=0');
   assert.equal(run.items[1].plot,true);
+});
+
+test('reports identify single readings, derived values and actual counter increments',async()=>{
+  const measured = {...event, evidence:{...event.evidence,criteria:[
+    {telemetry_id:'A',actual_value:18.5},
+    {telemetry_id:'B',op:'counter_increment',actual_display:'2'},
+    {calculation:{method:'SUM',telemetry_ids:['C','D']},actual_value:0},
+  ]}};
+  const run = await readReportRun((async()=>({...archive,monitorEventTotal:1,monitorEvents:[measured]})) as Call,'m','run');
+  assert.equal(run.items[1].actual,'A=18.5，ΔB=2，求和(C,D)=0');
 });

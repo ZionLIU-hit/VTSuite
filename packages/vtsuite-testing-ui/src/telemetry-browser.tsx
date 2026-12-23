@@ -36,8 +36,8 @@ export function browserCatalog(definitions: Json[]) {
 }
 
 const pageSize = 120;
-export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, title }: {
-  definitions: Json[]; onSelect(rows: Json[]): void; onClose(): void; limit?: number; title?: string;
+export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, title, initialIds = [] }: {
+  definitions: Json[]; onSelect(rows: Json[]): void; onClose(): void; limit?: number; title?: string; initialIds?: string[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
@@ -47,9 +47,12 @@ export function TelemetryBrowser({ definitions, onSelect, onClose, limit = 30, t
   const table = useRef<HTMLDivElement>(null);
   const resetPage = () => { setCount(pageSize); if (table.current) table.current.scrollTop = 0; };
   const search = (value: string) => { setQuery(value); resetPage(); };
-  const [keys, setKeys] = useState<string[]>([]);
   const [message, setMessage] = useState('');
   const catalog = useMemo(() => browserCatalog(definitions), [definitions]);
+  const [keys, setKeys] = useState<string[]>(() => initialIds.flatMap(id => {
+    const hits = catalog.rows.filter(row => row.id === id);
+    return hits.length === 1 ? [hits[0].key] : [];
+  }));
   const visible = useMemo(() => {
     const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
     if (!terms.length && !group) return catalog.rows;

@@ -100,7 +100,7 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
     if (value == null) notes.push(row.telemetryId + ' 未保存末次读数');
     return {id:row.telemetryId, value:String(value ?? '—')};
   }) : [...values.values()];
-  const actual = readings.map(row => readings.length === 1 ? row.value : row.id + ' = ' + row.value);
+  const actual = readings.map(row => row.value === '—' && readings.length === 1 ? '—' : row.id + '=' + row.value);
   const stepTime = !j?.startNs || !j?.endNs;
   const requirement = describeExpectation(group as Expectation);
   if (group.stable_for_ms > 0) {

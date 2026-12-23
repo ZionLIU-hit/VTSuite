@@ -60,10 +60,13 @@
   .vt-scenes .vs-filter input[type=search]{flex-basis:180px}
 }
 .vt-scenes .vs-top select {min-width:0;max-width:min(20em,100%)}
-.vtc-explorer .vs-protocols {flex:none;border-top:1px solid var(--tc-border);padding:6px 10px 8px;display:grid;gap:2px}
-.vtc-explorer .vs-protocols header {display:flex;align-items:center;justify-content:space-between;padding:2px 4px;font-weight:600}
-.vtc-explorer .vs-protocols button,.vtc-explorer .vs-all-protocols {border:0;background:transparent;text-align:left;padding:5px 6px}
-.vtc-explorer .vs-protocols>button {display:flex;align-items:baseline;gap:8px;min-width:0;justify-content:space-between}
-.vtc-explorer .vs-protocols small {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--tc-muted)}
-.vtc-explorer .vs-protocols header button,.vtc-explorer .vs-all-protocols {color:var(--tc-accent);font-weight:400}
-.vtc-explorer .vs-protocols button:is(:hover,[aria-pressed=true]) {color:var(--tc-accent);background:color-mix(in srgb,var(--tc-accent) 9%,transparent)}
+.vtc-explorer .vs-all-protocols {border:0;background:transparent;text-align:left;padding:5px 6px;color:var(--tc-accent)}
+.vtc-explorer .vs-protocols {--tc-category-depth:0;--tc-tree-indent:14px;flex:none;min-width:0}
+.vtc-command-tree > .vs-protocols[data-matched=true] + .vtc-empty-note {display:none}
+.vtc-explorer .vs-template-heading {display:flex;align-items:center;gap:3px}
+.vtc-explorer .vs-template-heading .vtc-category {flex:1;min-width:0}
+.vtc-explorer .vs-template-import {border:0;background:transparent;color:var(--tc-muted);font-size:13px;min-height:26px;padding:3px 6px}
+.vtc-explorer .vs-template-import:hover:not(:disabled) {color:var(--tc-accent);background:var(--tc-layer2)}
+.vtc-explorer .vs-protocols .vtc-structure-row {font-size:13.5px;min-height:26px;padding:3px 6px;border-radius:4px}
+.vtc-explorer .vs-protocols .vtc-command-name {flex:none}
+.vtc-explorer .vs-protocols small {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--tc-muted);font-size:12px}

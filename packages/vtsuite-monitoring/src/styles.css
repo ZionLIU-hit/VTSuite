@@ -579,8 +579,18 @@
 }
 .vtsm-rule-cards > :only-child { grid-column: 1 / -1; }
 .vtsm-card-body { font-size: var(--vtsuite-font-form,15px); display: grid; gap: 10px; padding: 12px; }
-.vtsm-interval-line { display: grid; grid-template-columns: minmax(220px,1fr) minmax(190px,.91fr); align-items: center; gap: 18px; }
-.vtsm-dialog .vtsm-interval-line > label:first-child { display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 8px; }
+/* VTM keeps a row under each boundary for its condition, including in immediate mode. */
+.vtsm-rule-cards .vtsm-card-body { grid-auto-rows: minmax(36px,auto); row-gap: 4px; }
+.vtsm-interval-line, .vtsm-condition-row {
+  display: grid; grid-template-columns: minmax(220px,1fr) minmax(190px,.91fr); align-items: center; gap: 18px;
+}
+.vtsm-dialog .vtsm-interval-line > label:first-child, .vtsm-condition-summary {
+  display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 8px;
+}
+.vtsm-condition-summary > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--sm-muted); }
+.vtsm-dialog .vtsm-condition-row button {
+  margin-inline: calc(4em + 8px) calc(1em + 8px); min-height: 34px; padding-inline: 5px; font-size: inherit; color: var(--sm-accent);
+}
 .vtsm-dialog .vtsm-seconds { display: grid; gap: 8px; grid-template-columns: 4em minmax(0,1fr) 1em; }
 .vtsm-dialog .vtsm-timing .vtsm-seconds { grid-template-columns: 5em 16px minmax(0,1fr) 1em; }
 .vtsm-dialog .vtsm-timing input[type=number] { grid-column: 3; }
@@ -589,9 +599,7 @@
   width: 100%; height: 34px; font-size: var(--vtsuite-font-form,15px);
 }
 .vtsm-rule-cards input[type=number]:disabled, .vtsm-change-fields input:disabled { color: var(--sm-muted); background: var(--sm-bg); }
-.vtsm-seconds span:last-child, .vtsm-condition-row span { color: var(--sm-muted); }
-.vtsm-condition-row { display: flex; align-items: center; gap: 10px; padding-left: 44px; }
-.vtsm-condition-row button { min-height: 34px; color: var(--sm-accent); }
+.vtsm-seconds span:last-child { color: var(--sm-muted); }
 @container (max-width: 760px) {
   .vtsm-rule-cards { grid-template-columns: minmax(0,1fr); }
   .vtsm-dialog .vtsm-timing .vtsm-seconds { grid-template-columns: 5em 16px minmax(0,156px) 1em; }
@@ -600,7 +608,10 @@
   .vtsm-interval-line { grid-template-columns:minmax(0,1fr); gap:8px; }
   .vtsm-dialog .vtsm-interval-line > label:first-child { grid-template-columns: 5em minmax(0,1fr); }
   .vtsm-dialog .vtsm-interval-line .vtsm-seconds { grid-template-columns: 5em minmax(0,1fr) 1em; }
-  .vtsm-condition-row { padding-left: 0; flex-wrap: wrap; }
+  .vtsm-duration-space { height: 34px; }
+  .vtsm-condition-row { grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+  .vtsm-condition-summary { grid-template-columns: 5em minmax(0,1fr); }
+  .vtsm-dialog .vtsm-condition-row button { margin-inline: 0; padding-inline: 10px; }
 }
 @media (max-width: 665px) {
   .vtsm-dialog .vtsm-editor-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }

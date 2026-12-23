@@ -9,7 +9,9 @@ import { CommandDrawer, drawerProtocol, drawerProtocols } from './command-drawer
 import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
-import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, MonitorRulePickerDialog, REQ_LABELS, type PickedMonitorRule } from './companion-monitoring.js';
+import { ProcessRuleEditor } from './process-rule-editor.js';
+import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, REQ_LABELS } from './companion-monitoring.js';
+import { MonitorRulePickerDialog, type PickedMonitorRule } from './monitor-rule-picker.js';
 import { dropSteps, duplicateSteps, isStepGesture, moveSteps, pickAuthorStep, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
@@ -21,12 +23,14 @@ function readDrawerPin() {
   catch { return false; }
 }
 
-export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, showMonitor: controlledMonitor, onShowMonitor, eventLog }: {
+export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, validateProcessRule, remoteTelemetry, showMonitor: controlledMonitor, onShowMonitor, eventLog }: {
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
   definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
   loadMonitoringProfiles(): Promise<Json[]>;
+  remoteTelemetry?: React.ComponentProps<typeof ProcessRuleEditor>['remoteTelemetry'];
+  validateProcessRule?(profile: Json): Promise<void>;
   showMonitor?: boolean; onShowMonitor?(open: boolean): void;
   eventLog?: React.ReactNode;
 }) {
@@ -182,11 +186,12 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [selectedRuleId, setSelectedRuleId] = useState('');
   const [draggedRuleId, setDraggedRuleId] = useState('');
   const [ruleDropPos, setRuleDropPos] = useState<{ index: number; pos: 'before' | 'after' }>();
+  const [editingRule, setEditingRule] = useState<string>();
   const [rulePickerOpen, setRulePickerOpen] = useState(false);
   const snapshot = asJson(specification?.monitoring_snapshot);
   const loadMonitor = showMonitor || rulePickerOpen || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
-  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); setRulePickerOpen(false); }, [specification?.specification_id]);
+  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); setRulePickerOpen(false); setEditingRule(undefined); }, [specification?.specification_id]);
   useEffect(() => {
     if (!loadMonitor) return;
     let active = true;
@@ -350,6 +355,15 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const activeRuleIndex = Math.max(0, monitoring.rules.findIndex(rule => rule.id === selectedRuleId));
   const activeRule = monitoring.rules[activeRuleIndex];
   const activeRuleId = activeRule?.id ?? '';
+  const missingProfile = !!(snapshot.profile_id ?? snapshot.profileId) && !snapshot.profile &&
+    !monitorProfiles.some(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId));
+  const openRule = (id = '') => {
+    if (missingProfile) {
+      setMonitorFeedback(monitorLoading ? '正在读取原判读准则，请稍后重试。' : '未找到原判读准则，请先恢复引用。');
+      return;
+    }
+    setEditingRule(id);
+  };
   const allRuleIds = new Set(monitoring.rules.map(r => r.id));
 
   const materializeRules = () => {
@@ -367,8 +381,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     };
   };
 
-  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule)) => {
+  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json) => {
     const existing = asJson(snapshot.profile);
+    const ids = new Set(nextGroups.flatMap(g => Array.isArray(g.rules) ? g.rules.map((r: Json) => r.rule_id) : []));
+    const reports = Object.fromEntries(Object.entries(asJson(snapshot.reportByRule)).filter(([id]) => ids.has(id)));
+    if (updatedRule) reports[String(updatedRule.rule_id)] = updatedRule.report ?? {};
     const remaining = nextGroups.some(g => Array.isArray(g.rules) && g.rules.length > 0);
     patch({
       monitoring_snapshot: remaining
@@ -377,8 +394,10 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             profile_id: undefined,
             profileId: undefined,
             sourceByRule: nextSources,
+            reportByRule: reports,
             step_scoped_guards: nextGuards,
             profile: {
+              ...existing,
               document_type: 'vtm.monitoring-profile',
               schema_version: '1.0',
               profile_id: String(existing.profile_id || ('ref-' + spec.specification_id)),
@@ -387,8 +406,24 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               groups: nextGroups,
             },
           }
-        : { ...snapshot, profile_id: undefined, profileId: undefined, profile: undefined, sourceByRule: undefined, step_scoped_guards: [] },
+        : { ...snapshot, profile_id: undefined, profileId: undefined, profile: undefined, sourceByRule: undefined, reportByRule: undefined, step_scoped_guards: [] },
     });
+  };
+
+  const commitRule = (rule: Json) => {
+    if (latest.current !== spec) throw new Error('细则已变化，请重新应用。');
+    const ruleId = String(rule.rule_id);
+    const { groups } = materializeRules();
+    const sources = { ...asJson(snapshot.sourceByRule), [ruleId]: { profileName: '本细则', groupName: '过程判读' } };
+    if (editingRule && !allRuleIds.has(ruleId)) throw new Error('当前规则已移除，请重新选择。');
+    const next = groups.map((group, i) => {
+      const rules: Json[] = Array.isArray(group.rules) ? group.rules : [];
+      return {...group, rules: editingRule ? rules.map(r => r.rule_id === rule.rule_id ? rule : r)
+        : i === 0 ? [...rules, rule] : rules};
+    });
+    writeReferencedGroups(next, monitoring.guardRecords, sources, rule);
+    setSelectedRuleId(ruleId);
+    setEditingRule(undefined);
   };
 
   const addReferencedRules = (picked: PickedMonitorRule[]) => {
@@ -466,7 +501,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
-        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '引用过程判读规则'}
+        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '编制过程判读规则'}
           onClick={() => setShowMonitor(!showMonitor)}>过程判读{monitoring.rules.length > 0 ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -613,7 +648,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
           </fieldset>
         </> : <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
-            <button disabled={busy} onClick={() => setRulePickerOpen(true)}>+ 引用规则…</button>
+            <button disabled={busy} onClick={() => openRule()}>+ 新建</button>
+            <button disabled={busy || missingProfile} onClick={() => setRulePickerOpen(true)}>引用…</button>
             <button disabled={busy || !activeRule} onClick={() => activeRule && removeReferencedRule(activeRule.id)}>移除</button>
             <button disabled={busy || activeRuleIndex < 1} aria-label="上移规则" title="上移规则" onClick={() => activeRule && moveReferencedRule(activeRule.id, -1)}>↑</button>
             <button disabled={busy || !activeRule || activeRuleIndex >= monitoring.rules.length - 1} aria-label="下移规则" title="下移规则" onClick={() => activeRule && moveReferencedRule(activeRule.id, 1)}>↓</button>
@@ -652,7 +688,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                         setDraggedRuleId(rule.id);
                       }}
                       onDragEnd={() => { setDraggedRuleId(''); setRuleDropPos(undefined); }}
-                      onClick={() => setSelectedRuleId(rule.id)}>
+                      onClick={() => setSelectedRuleId(rule.id)} onDoubleClick={() => openRule(rule.id)}>
                       <span className="vt-test-step-index">{index + 1}</span>
                       <span>
                         <strong>{rule.name || '未命名规则'}</strong>
@@ -664,7 +700,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               </ol>
             ) : (
               <div className="vt-test-empty-list" style={{ alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-                <button type="button" disabled={busy} onClick={() => setRulePickerOpen(true)}>+ 引用判读规则…</button>
+                <span>暂无过程判读规则</span>
               </div>
             )}
           </fieldset>
@@ -677,7 +713,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             <GlobalMonitoring unplaced={0} busy={busy} monitoring={monitoring}
               warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
               open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
-              onOpenPicker={() => setRulePickerOpen(true)}
+              onOpenPicker={() => setRulePickerOpen(true)} onEditRule={openRule} canReference={!missingProfile}
               onRemoveRule={removeReferencedRule}
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
               onClose={() => setShowMonitor(false)}/>
@@ -704,6 +740,10 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         {eventLog}
       </div>
     </div>
+    {editingRule !== undefined && showMonitor && validateProcessRule &&
+      <ProcessRuleEditor key={spec.specification_id + '/' + editingRule}
+        existing={monitoring.rules.find(rule => rule.id === editingRule)} definitions={definitions}
+        remoteTelemetry={remoteTelemetry} validate={validateProcessRule} close={() => setEditingRule(undefined)} commit={commitRule}/>}
     {rulePickerOpen && !busy && !adding && (
       <MonitorRulePickerDialog profiles={monitorProfiles} existingIds={allRuleIds}
         loading={monitorLoading} feedback={monitorFeedback}

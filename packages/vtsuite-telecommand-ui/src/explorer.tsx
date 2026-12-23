@@ -367,12 +367,16 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       setFolderCollapsed(current => ({ ...current, [key]: collapsed }));
       controller.scrollPositions.set(key, collapsed ? 1 : 0);
     }} onSelect={selectFolder}/>;
+  const sceneFolder = active && state.modelId && state.page === 'generate' &&
+    <SceneProtocols key={state.modelId + ':' + state.commandQuery} controller={controller}
+      model={state.modelId} current={false} query={state.commandQuery ?? ''}/>;
   const onTreeKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (!protocolPage || grouped) return;
     const target = event.target as HTMLElement;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.closest('[data-resource-context-menu]')) return;
     const commandRow = target.closest<HTMLElement>('.vtc-command-row'), category = target.closest<HTMLButtonElement>('.vtc-category');
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+    const sceneButton = target.closest<HTMLButtonElement>('.vs-protocols button');
+    if (!sceneButton && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       if (protocolPage) controller.patch({ selectedCommandIds: state.commands.map(command => String(command.command_id)) });
       event.preventDefault(); return;
     }
@@ -382,9 +386,9 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       if (shouldCollapse && !collapsed || !shouldCollapse && collapsed) toggleCategory(path);
       event.preventDefault(); return;
     }
-    const current = commandRow ?? category;
+    const current = commandRow ?? category ?? sceneButton;
     if (!current) return;
-    const collection = Array.from(protocolList.current?.querySelectorAll<HTMLElement>('.vtc-category, .vtc-command-row') ?? []).filter(item => item.getClientRects().length);
+    const collection = Array.from(protocolList.current?.querySelectorAll<HTMLElement>('.vtc-category, .vtc-command-row, .vs-protocols button:not(:disabled)') ?? []).filter(item => item.getClientRects().length);
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
     if (step) {
       const at = collection.indexOf(current), next = collection[at + step]; if (!next) return;
@@ -426,6 +430,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
             const next = rows[rows.indexOf(row) + (e.key === 'ArrowUp' ? -1 : 1)];
             if (next instanceof HTMLButtonElement) { e.preventDefault(); next.focus(); }
           }}>
+        {sceneFolder}
         {sections.map(([folder, groups]) => {
           const key = 'template:' + folder;
           const collapsed = !!folder && collapsedCategories.includes(key);
@@ -475,13 +480,12 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
         })}
         {!sections.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
       </div> : <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
+        {sceneFolder}
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
         {!state.commands.length && <p className="vtc-empty-note">{state.commandQuery ? '没有匹配的指令。' : state.protocol ? '当前协议库没有指令。' : '请先打开遥控协议库。'}</p>}
         {state.commandOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.refreshCommands(state.commandOffset)}>继续加载指令（{state.commands.length}/{state.commandTotal}）</button>}
       </div>}
     </div>
-    {active && state.modelId && (state.page === 'generate' || state.page === 'scenes') &&
-      <SceneProtocols controller={controller} model={state.modelId} current={state.page === 'scenes'} query={state.page === 'generate' ? state.commandQuery : ''}/>}
     <div className="vtc-explorer-mode" hidden={!catalog}>
       <div className="vtc-tree-heading vtc-workset-heading">
         <strong>指令工作集</strong>

@@ -21,7 +21,7 @@ test('catalog folds paths into unique navigation folders without BIN file leaves
   assert.equal(tree.get('d:/bench/commands2')?.count, 1);
 });
 
-test('send explorer only shows loaded folders and keeps explicit load actions', async () => {
+test('explorer keeps loaded folders, scene templates and import actions in their respective trees', async () => {
   const result = await build({
     stdin: { contents: `
       import React from 'react';
@@ -33,10 +33,16 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
         return renderToStaticMarkup(<BinCatalog controller={controller} state={{modelId:'m',page:'catalog'}}
           interfaces={{routes,choice:()=>undefined}}/>);
       }
-      export function render(folder) {
+      import { SceneWorkspace } from './packages/vtsuite-telecommand-ui/src/scene-workspace';
+      export function render(folder, query) {
         const state = { modelId: 'm', page: 'catalog', commands: [], catalogFilter: { folder },
           catalogIndex: { total: 11, opened: 8, folders: [{ path: 'D:/commands/loaded', count: 8 }] } };
         const controller = { getSnapshot: () => state, subscribe: () => () => {}, scrollPositions: new Map() };
+        if (query != null) {
+          Object.assign(state, {page:'generate', commandQuery:query, collapsedCategories:[]});
+          controller.scenes = new SceneWorkspace(controller);
+          controller.scenes.patch('m', {dirty:true, baseName:'current.xlsx'}, 'obd');
+        }
         const sources = ['D:/commands', 'D:/unloaded'].map(absolutePath => ({
           absolutePath, type: 'directory', modelId: 'm', resourceKind: 'command_library'
         }));
@@ -69,6 +75,17 @@ test('send explorer only shows loaded folders and keeps explicit load actions', 
   assert.doesNotMatch(table, /全部分类|筛选成品分类|<th>分类/);
   const base = render();
   assert.match(base, /指令工作集/);
+  assert.doesNotMatch(base, /vs-protocols/);
+  const protocols = render(undefined, '');
+  assert.match(protocols, /vtc-command-tree.*vtc-category-node vs-protocols.*aria-expanded="false".*场景模板/s);
+  assert.equal(protocols.match(/aria-label="导入场景协议（XLSX）"/g)?.length, 1);
+  assert.doesNotMatch(protocols, /模拟源|动力学|<small>XLSX<\/small>/);
+  const scenes = render(undefined, 'XLSX');
+  assert.match(scenes, /aria-expanded="true".*动力学.*模拟源 \*/s);
+  assert.doesNotMatch(scenes.replace(/<[^>]+>/g,''), /\bXLSX\b/);
+  assert.match(render(undefined, 'GNSS'), /模拟源.*current\.xlsx/s);
+  assert.doesNotMatch(render(undefined, 'GNSS'), /动力学/);
+  assert.doesNotMatch(render(undefined, 'nomatch'), /vs-protocols/);
   assert.match(base, /加载文件/);
   assert.match(base, /加载目录/);
   assert.match(base, /aria-pressed="true">全部已加载<small>8/);
