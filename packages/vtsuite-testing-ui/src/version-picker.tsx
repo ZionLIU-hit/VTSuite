@@ -11,10 +11,11 @@ export function versionTitle(row: Publication, latest: boolean) {
 export function quickVersions(rows: Publication[], selected?: number) {
   return rows.filter((row, index) => !index || row.versionNote?.pinned || row.publication_revision === selected);
 }
-type Props = { error?: string; rows: Publication[]; selected?: number; draft: boolean; published: boolean; busy: boolean;
+type Props = { name?: string; error?: string; rows: Publication[]; selected?: number; draft: boolean; published: boolean; busy: boolean;
+  remove?(row: Publication): Promise<void>;
   choose(revision?: number): void; save?(row: Publication, note: VersionNote): Promise<void> };
 
-function VersionEntry({ row, latest, busy, choose, save }: Pick<Props, 'busy' | 'choose' | 'save'> & { row: Publication; latest: boolean }) {
+function VersionEntry({ row, latest, busy, choose, save, remove }: Pick<Props, 'busy' | 'choose' | 'save' | 'remove'> & { row: Publication; latest: boolean }) {
   const [edit, setEdit] = useState<VersionNote>();
   const note = row.versionNote ?? { label: '', gitRef: '', pinned: false };
   return <li>
@@ -26,6 +27,8 @@ function VersionEntry({ row, latest, busy, choose, save }: Pick<Props, 'busy' | 
       {save && <button type="button" disabled={busy} aria-pressed={note.pinned} onClick={() => void save(row, { ...note, pinned: !note.pinned })}>
         {note.pinned ? '取消常用' : '设为常用'}
       </button>}
+      {remove && !latest && <button type="button" disabled={busy} className="vt-version-remove"
+        aria-label={'删除第 ' + row.publication_revision + ' 版'} onClick={() => void remove(row)}>删除</button>}
     </div>
     {edit && save && <form onSubmit={event => { event.preventDefault(); void save(row, edit); }}>
       <input aria-label="版本名称" placeholder="版本名称，如联试基线" maxLength={60} disabled={busy}
@@ -36,10 +39,11 @@ function VersionEntry({ row, latest, busy, choose, save }: Pick<Props, 'busy' | 
     </form>}
   </li>;
 }
-export function VersionPicker({ error, rows, selected, draft, published, busy, choose, save }: Props) {
+export function VersionPicker({ name, error, rows, selected, draft, published, busy, choose, save, remove }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const close = () => { setOpen(false); setQuery(''); };
+  const [pending, setPending] = useState<Publication>();
+  const close = () => { setOpen(false); setQuery(''); setPending(undefined); };
   const chooseRow = (value?: number) => { close(); choose(value); };
   const needle = query.trim().toLowerCase();
   return <>
@@ -57,15 +61,24 @@ export function VersionPicker({ error, rows, selected, draft, published, busy, c
     </select>
     {open && <Dialog title="版本管理" close={close} className="vt-versions"
       actions={<button type="button" onClick={close}>关闭</button>}>
-      <p>快捷列表保留最新版、常用版和当前查看的版本。其他版本自动收起，原始发布记录和运行引用保持不变。</p>
+      <p>快捷列表显示最新版、常用版和当前查看的版本。最新版不可删除。</p>
       {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
       <input type="search" aria-label="搜索历史版本" placeholder="搜索名称、版本号、日期或 Git 标识" value={query}
         onChange={event => setQuery(event.target.value)}/>
       <ol>{rows.map((row, index) => versionTitle(row, !index).toLowerCase().includes(needle)
         ? <VersionEntry key={row.publication_revision + JSON.stringify(row.versionNote)} latest={!index} row={row}
-          choose={chooseRow} save={save} busy={busy}/> : null)}</ol>
+          choose={chooseRow} save={save} busy={busy} remove={remove ? async row => setPending(row) : undefined}/> : null)}</ol>
       {needle && !rows.some((row, i) => versionTitle(row, !i).toLowerCase().includes(needle)) && <p>没有匹配的历史版本。</p>}
       <small>备注随型号保存。Git 标识仅供追溯，不会自动提交或推送。</small>
+    </Dialog>}
+    {open && remove && pending && <Dialog title="删除历史版本" close={() => setPending(undefined)}
+      actions={<><button type="button" onClick={() => setPending(undefined)}>取消</button>
+        <button type="button" disabled={busy} className="vt-version-remove" onClick={() => {
+          setPending(undefined);
+          void remove(pending);
+        }}>确认删除</button></>}>
+      <p>确定永久删除{name && '《' + name + '》的'}“{versionTitle(pending, false)}”吗？</p>
+      <p>此操作无法撤销。保留运行记录和其他版本，删除后无法按此版本直接重跑。</p>
     </Dialog>}
   </>;
 }

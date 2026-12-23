@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QLockFile>
 #include <functional>
 #include <memory>
 
@@ -21,6 +22,9 @@ public:
                 PublicationLoader publication, ArchiveWriter archive = {}, ArchiveAcknowledger acknowledgeArchive = {});
   ~TestingRunner();
   bool isExecuting() const;
+  // Retain the queue lock until the snapshot is removed so a new run or queue
+  // item cannot acquire this version between checking and unlinking it.
+  static std::unique_ptr<QLockFile> guardPublicationRemoval(const ResourceScope&, const QString& id, int revision);
   QJsonObject call(const QString& method, const QJsonObject& parameters, const ResourceScope& scope);
 
 private:

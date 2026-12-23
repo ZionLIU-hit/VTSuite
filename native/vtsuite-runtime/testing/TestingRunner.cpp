@@ -98,6 +98,18 @@ QString queuePath(const ResourceScope& scope, bool create) {
     "OUTSIDE_REGISTERED_SCOPE", "测试队列文件已重定向或类型无效。");
   return file.filePath();
 }
+std::unique_ptr<QLockFile> lockQueue(const ResourceScope& scope) {
+  auto lock = std::make_unique<QLockFile>(queuePath(scope, true) + ".lock");
+  require(lock->tryLock(0), "TEST_QUEUE_BUSY", "另一个窗口正在更新测试队列，请刷新后重试。");
+  return lock;
+}
+// Each active run has a separate lease, including concurrent judge sessions.
+QString publicationLease(const QString& id, int revision) {
+  // Keep the lease name short for long Windows model paths. A prefix collision
+  // can only conservatively block deletion, never expose a running version.
+  const auto key = QCryptographicHash::hash(id.toUtf8() + ':' + QByteArray::number(revision), QCryptographicHash::Sha256);
+  return "run-" + QString::fromLatin1(key.left(10).toHex()) + "-";
+}
 QJsonArray readQueue(const ResourceScope& scope) {
   const auto path = queuePath(scope, false);
   if (!QFileInfo::exists(path)) return {};
@@ -316,7 +328,7 @@ struct TestingRunner::Impl {
     QQueue<ObservedCommand> observations;
     ObservedCommand lastMatch;
     QString mirrorKey;
-    std::unique_ptr<QLockFile> executionLock;
+    std::unique_ptr<QLockFile> executionLock, publicationLock;
 
     Run(ResourceScope scope, QJsonObject arguments) : scope(std::move(scope)), nativeScope(std::move(arguments)) {}
     // Phase deadlines are relative to this run's monotonic, pause-adjusted
@@ -502,6 +514,7 @@ struct TestingRunner::Impl {
       try { archive(run.scope, document, run.publication); run.archived = true; }
       catch (const std::exception& e) { run.message += QStringLiteral(" 归档失败：") + QString::fromUtf8(e.what()); }
     }
+    run.publicationLock.reset();
     publishEvent(run, "test.run.finished", run.state, run.message.isEmpty() ? QStringLiteral("测试运行已结束。") : run.message);
   }
   void failStep(Run& run, const QString& code, const QString& message) {
@@ -562,8 +575,7 @@ struct TestingRunner::Impl {
   }
   QJsonObject queueCall(const QString& method, const QJsonObject& params, const ResourceScope& scope) {
     if (method == "test.queue.list") return ok({{"queue", readQueue(scope)}});
-    QLockFile lock(queuePath(scope, true) + ".lock");
-    require(lock.tryLock(0), "TEST_QUEUE_BUSY", "另一个窗口正在更新测试队列，请刷新后重试。");
+    const auto lock = lockQueue(scope);
     auto queue = readQueue(scope);
     const auto id = params.value("queueItemId").toString();
     if (method == "test.queue.add") {
@@ -843,6 +855,11 @@ struct TestingRunner::Impl {
     run->startedAtUtc = utcNow();
     run->publication = publication;
     run->item = item;
+    const auto prefix = publicationLease(item.value("specificationId").toString(), item.value("publicationRevision").toInt());
+    const auto leases = QFileInfo(queuePath(scope, true)).absoluteDir();
+    run->publicationLock = std::make_unique<QLockFile>(leases.filePath(prefix + run->id.left(16) + ".lock"));
+    run->publicationLock->setStaleLockTime(0);
+    require(run->publicationLock->tryLock(0), "TEST_STORAGE_BUSY", "无法锁定运行所需的细则版本。");
     run->eventCursor = eventTail(scope.modelId);
     run->startedAtNs = utcNowNs();
     run->observationFloorNs = run->startedAtNs;
@@ -915,14 +932,12 @@ struct TestingRunner::Impl {
     verifyOperator(scope, secret, grant.binding, params);
     // Consume the authorization before creating any dispatchable run.
     grants.erase(it);
+    const auto queueLock = lockQueue(scope);
     const auto publication = selectedPublication(scope, grant.item);
     require(publication.value("snapshot_sha256") == grant.publication.value("snapshot_sha256"), "PUBLICATION_CHANGED", "审核后已发布版本的指纹改变，请重新审阅。");
     const auto queued = grant.item.value("queueItemId").toString();
     QJsonArray remaining;
-    std::unique_ptr<QLockFile> queueLock;
     if (!queued.isEmpty()) {
-      queueLock = std::make_unique<QLockFile>(queuePath(scope, true) + ".lock");
-      require(queueLock->tryLock(0), "TEST_QUEUE_BUSY", "另一个窗口正在更新测试队列，请重新审阅后重试。");
       remaining = readQueue(scope);
       const auto index = itemIndex(remaining, queued);
       require(remaining.at(index).toObject() == grant.item, "TEST_QUEUE_CHANGED", "审核后队列项或所选步骤已改变，请重新审阅。");
@@ -941,11 +956,9 @@ struct TestingRunner::Impl {
     require(count < MaximumJudgeSessions, "JUDGE_LIMIT", "伴随判读会话已达上限。");
     const auto queued = params.value("queueItemId").toString();
     QJsonArray remaining;
-    std::unique_ptr<QLockFile> queueLock;
+    const auto queueLock = lockQueue(scope);
     QJsonObject item, publication;
     if (!queued.isEmpty()) {
-      queueLock = std::make_unique<QLockFile>(queuePath(scope, true) + ".lock");
-      require(queueLock->tryLock(0), "TEST_QUEUE_BUSY", "另一个窗口正在更新测试队列，请重试。");
       remaining = readQueue(scope);
       const auto index = itemIndex(remaining, queued);
       item = withTiming(remaining.at(index).toObject(), params);
@@ -1803,6 +1816,23 @@ TestingRunner::TestingRunner(TcService& tc, TmService& tm, EventStore& events, Q
     PublicationLoader publication, ArchiveWriter archive, ArchiveAcknowledger acknowledgeArchive)
   : impl_(std::make_unique<Impl>(tc, tm, events, std::move(operatorSecret), std::move(publication), std::move(archive), std::move(acknowledgeArchive))) {}
 TestingRunner::~TestingRunner() = default;
+std::unique_ptr<QLockFile> TestingRunner::guardPublicationRemoval(const ResourceScope& scope, const QString& id, int revision) {
+  auto lock = lockQueue(scope);
+  for (const auto& value : readQueue(scope)) {
+    const auto item = value.toObject();
+    require(!item.value("specificationId").toString().isEmpty() && item.value("publicationRevision").toInt() > 0,
+      "TEST_QUEUE_INVALID", "测试队列记录无效，请先检查队列。");
+    require(item.value("specificationId") != id || item.value("publicationRevision") != revision,
+      "PUBLICATION_QUEUED", "该版本已加入测试序列，请先从序列中移除。");
+  }
+  const auto leases = QFileInfo(queuePath(scope, false)).absoluteDir();
+  for (const auto& file : leases.entryList({publicationLease(id, revision) + "*.lock"}, QDir::Files)) {
+    QLockFile probe(leases.filePath(file));
+    probe.setStaleLockTime(0);
+    require(probe.tryLock(0), "PUBLICATION_RUNNING", "该版本正在执行或伴随判读，请结束运行后再删除。");
+  }
+  return lock;
+}
 bool TestingRunner::isExecuting() const { return impl_->isExecuting(); }
 QJsonObject TestingRunner::call(const QString& method, const QJsonObject& params, const ResourceScope& scope) {
   return impl_->call(method, params, scope);

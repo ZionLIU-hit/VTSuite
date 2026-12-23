@@ -64,7 +64,7 @@ test('idle conditions omit individual controls and preserve exact raw values and
     { ...atom, op: 'enum_equal', value: '开启' },
   ] } });
   assert.match(html, /时限 1.234s · 连续 0.015s/);
-  assert.match(html, /∉.*\[0x00, 0xff\].*≈.*1 ± 0.001.*18446744073709551615.*原码.*Δ =.*枚举.*开启/s);
+  assert.match(html, /∉.*\[0x00, 0xff\].*≈.*1 ± 0.001.*18446744073709551615.*原码.*Δ =.*对查.*开启/s);
   assert.equal(html.match(/data-edit-criterion/g)?.length, 5);
   assert.doesNotMatch(html, /vt-test-criterion-fields|<datalist/);
 });

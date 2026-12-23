@@ -37,7 +37,7 @@ export function preferredRun(runs: Run[], selectedRunId: string) {
 }
 
 export function Running({
-  modelId, call, initialRun, monitorTarget, refreshTick = 0, onMetaChange,
+  modelId, call, initialRun, monitorTarget, refreshTick = 0, onMetaChange, catalog,
   onReport, reportPolicy, onReportPolicy, onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
   modelId: string;
@@ -51,7 +51,8 @@ export function Running({
   onReportPolicy?(policy: ReportPolicy): void;
   onSyncRuntime?(runs: Run[], queue: QueueItem[]): void;
   onLaunchPublication?(mode: LaunchMode, publication: Publication, opts?: { selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose }): void;
-  onReviseSpec?(specificationId: string, publicationRevision: number): void;
+  catalog?: Publication[];
+  onReviseSpec?(specificationId: string, publicationRevision: number, archivedRunId?: string): void;
   onHistory?(entry: Json): void;
   confirmStep(args: Json): Promise<{ run: Run }>;
 }) {
@@ -139,6 +140,13 @@ export function Running({
   const showTriage = displayed && !isLive(displayed.status) && (interrupted.has(displayed.status) || displayedFailedSteps.length > 0);
   const canRevise = !!(displayed?.specificationId && displayed.publicationRevision != null && onReviseSpec);
   const canRerun = !!(displayed?.specificationId && displayed.publicationRevision != null && onLaunchPublication);
+  const archivedOnly = !!(catalog && displayed?.specificationId && displayed.publicationRevision != null &&
+    !isLive(displayed.status) && !catalog.some(item => item.specification_id === displayed.specificationId &&
+      item.publication_revision === displayed.publicationRevision));
+  const revise = () => {
+    if (displayed?.specificationId && displayed.publicationRevision != null)
+      onReviseSpec?.(displayed.specificationId, displayed.publicationRevision, archivedOnly ? displayed.runId : undefined);
+  };
   const incomplete = section === 'record' && record?.nextOffset != null;
   useEffect(() => { setConfirm(!!confirmationKey); }, [confirmationKey]);
   useEffect(() => {
@@ -266,7 +274,7 @@ export function Running({
     setCollapsedSteps(prev => ({ ...prev, [stepId]: !collapsed }));
   };
   const launchRegression = (onlyFailed: boolean) => {
-    if (!showTriage || !displayed?.specificationId || displayed.publicationRevision == null || !onLaunchPublication) return;
+    if (archivedOnly || !showTriage || !displayed?.specificationId || displayed.publicationRevision == null || !onLaunchPublication) return;
     if (onlyFailed && (incomplete || !displayedFailedSteps.length)) return;
     onLaunchPublication(displayed.mode === 'JUDGE' ? 'judge' : 'direct', {
       specification_id: displayed.specificationId,
@@ -346,15 +354,15 @@ export function Running({
     {(canRevise || canRerun) && <select aria-label="后续操作" className="vt-run-next" value="" disabled={busy}
       onChange={event => {
         switch (event.currentTarget.value) {
-          case 'revise': onReviseSpec?.(displayed.specificationId!, displayed.publicationRevision!); break;
+          case 'revise': revise(); break;
           case 'full': launchRegression(false); break;
           case 'failed': launchRegression(true); break;
         }
       }}>
       <option value="" disabled>后续操作</option>
       {canRevise && <option value="revise">修订细则</option>}
-      {canRerun && <option value="full">同版本全量回归</option>}
-      {canRerun && <option value="failed" disabled={incomplete || !displayedFailedSteps.length}>
+      {canRerun && <option value="full" disabled={archivedOnly}>同版本全量回归</option>}
+      {canRerun && <option value="failed" disabled={archivedOnly || incomplete || !displayedFailedSteps.length}>
         仅复测失败步骤{incomplete ? '（请先加载全部步骤）' : displayedFailedSteps.length ? '（' + displayedFailedSteps.length + ' 步）' : '（无失败步骤）'}
       </option>}
     </select>}
@@ -413,6 +421,10 @@ export function Running({
               </select>}
             </div>
           </div>
+          {archivedOnly && <div className="vt-test-inline-alert" role="status">
+            该发布版本已不存在，无法按原版回归或复测。可从运行档案修订细则，重新送审后再执行。
+            {!showTriage && canRevise && <button type="button" disabled={busy} onClick={revise}>修订细则</button>}
+          </div>}
           {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' && (
             <div className="vt-test-positive-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span>

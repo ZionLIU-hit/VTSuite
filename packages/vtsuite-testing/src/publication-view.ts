@@ -122,26 +122,45 @@ export async function withNotes(scope: NativeModelScope, id: string, rows: Row[]
   const notes = await loadNotes(await publicationDir(scope, id));
   return rows.map(row => ({ ...row, versionNote: notes[String(row.snapshot_sha256)] ?? null }));
 }
+async function editNotes(dir: string, change: (notes: Record<string, Note>) => boolean | Promise<boolean>) {
+  const file = path.join(dir, 'version-notes.json');
+  const temp = file + '.' + randomUUID();
+  const lock = file + '.lock';
+  await writeFile(lock, '', { flag: 'wx' }).catch(() => { throw new Error('暂时无法写入版本备注，请检查权限或稍后重试。'); });
+  try {
+    const notes = await loadNotes(dir);
+    if (!await change(notes)) return;
+    await writeFile(temp, JSON.stringify({ schema: 1, notes }, null, 2) + '\n', { flag: 'wx' });
+    await rename(temp, file);
+  } finally {
+    await Promise.all([rm(temp, { force: true }), rm(lock, { force: true })]);
+  }
+}
 export async function saveNote(scope: NativeModelScope, summary: Row, input: Row) {
   const key = String(summary.snapshot_sha256);
   if (!/^[0-9a-f]{64}$/.test(key)) throw new Error('无效的版本指纹。');
   const dir = await publicationDir(scope, summary.specification_id);
-  const file = path.join(dir, 'version-notes.json');
-  const temp = file + '.' + randomUUID();
-  const lock = file + '.lock';
   const note = normalize(input);
-  await writeFile(lock, '', { flag: 'wx' }).catch(() => { throw new Error('暂时无法写入版本备注，请检查权限或稍后重试。'); });
-  try {
-    const notes = await loadNotes(dir);
+  await editNotes(dir, async notes => {
+    // A concurrent delete may have committed since the native list was read.
+    const revision = summary.publication_revision;
+    if (!Number.isSafeInteger(revision) || Number(revision) <= 0 ||
+        !await lstat(path.join(dir, 'rev-' + revision + '.json')).then(s => s.isFile(), () => false))
+      throw new Error('该版本已不可用，请重新打开细则。');
     if (JSON.stringify(notes[key] ?? null) !== JSON.stringify(input.previous ? normalize(input.previous as Row) : null))
       throw new Error('版本备注已由其他窗口修改，请重新打开细则。');
     notes[key] = note;
-    await writeFile(temp, JSON.stringify({ schema: 1, notes }, null, 2) + '\n', { flag: 'wx' });
-    await rename(temp, file);
-    return { status: 'OK', note };
-  } finally {
-    await Promise.all([rm(temp, { force: true }), rm(lock, { force: true })]);
-  }
+    return true;
+  });
+  return { status: 'OK', note };
+}
+export async function removeNote(scope: NativeModelScope, id: unknown, key: unknown) {
+  if (typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key)) throw new Error('无效的版本指纹。');
+  await editNotes(await publicationDir(scope, id), notes => {
+    if (!notes[key]) return false;
+    delete notes[key];
+    return true;
+  });
 }
 
 function commands(snapshot: Row): Row[] {

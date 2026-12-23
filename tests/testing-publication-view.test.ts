@@ -97,6 +97,44 @@ test('version notes survive reload, detect concurrent edits, never mutate or ren
   assert.deepEqual((await withNotes(scope,'case',[summary]))[0].versionNote,{...note,pinned:false});
   assert.deepEqual(JSON.parse(await readFile(path.join(folder,'rev-3.json'),'utf8')),original);
 }));
+test('publication deletion is UI-only, drops just its own note and never retries a committed removal', () => sample(async (scope, folder) => {
+  const note = { label: '旧版', gitRef: 'v1', pinned: true };
+  const other = { ...summary, publication_revision: 4, snapshot_sha256: '7'.repeat(64) };
+  await writeFile(path.join(folder, 'rev-4.json'), JSON.stringify(other));
+  await saveNote(scope, summary, note);
+  await saveNote(scope, other, note);
+  const args = { specificationId: 'case', publicationRevision: 3, expectedSnapshotSha256: summary.snapshot_sha256 };
+  const signal = new AbortController().signal;
+  let attempts = 0;
+  const call = async (method: string, input: object) => {
+    attempts++;
+    assert.equal(method, 'test.publish.delete');
+    assert.deepEqual(input, { ...args, modelId: 'm', scope: { modelId: 'm', rootPath: scope.rootPath,
+      actor: { kind: 'ui' }, sources: [] } });
+    if (attempts === 1) throw new Error('In use');
+    await rm(path.join(folder, 'rev-3.json'));
+    return { status: 'OK', deleted: true };
+  };
+  const runtime = { call, acquire: async () => () => {} };
+  const library = {catalog: {load: async () => ({models:[{id:'m',rootPath:scope.rootPath}], sources:[]})}};
+  const service = new TestingService(runtime as any, library as any);
+  const remove = (): Promise<Record<string, unknown>> => service.forModel('m', 'test.publish.delete',
+    { ...args, scope:{actor:{kind:'agent'}}, modelId:'untrusted' }, signal);
+  await assert.rejects(service.forAgent('test.publish.delete', args, 'agent', signal), {code:'TEST_METHOD_DENIED'});
+  await assert.rejects(remove(), /In use/);
+  assert.deepEqual((await withNotes(scope, 'case', [summary]))[0].versionNote, note);
+  assert.equal((await remove()).deleted, true);
+  assert.deepEqual((await withNotes(scope, 'case', [summary, other])).map(row => row.versionNote), [null, note]);
+  await assert.rejects(saveNote(scope, summary, note), /不可用/);
+  await writeFile(path.join(folder, 'rev-3.json'), JSON.stringify(original));
+  await writeFile(path.join(folder, 'version-notes.json.lock'), '');
+  const committed = await remove();
+  assert.equal(committed.deleted, true);
+  assert.match(String(committed.noteWarning), /备注/);
+  assert.equal(attempts, 3);
+  await service.dispose();
+}));
+
 test('quick versions retain latest, pinned and selected rows, with a readable date and Git label',()=>{
   const rows = [4,3,2,1].map(n=>({...summary, publication_revision:n, published_at_utc:'2026-12-12T03:04:00Z',
     versionNote:{label:'联试',gitRef:'v0.6',pinned:n===2}}));

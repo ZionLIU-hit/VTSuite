@@ -102,3 +102,5 @@
 .vt-versions small, .vt-versions p { color: var(--vt-test-muted); }
 .vt-test-step-select .vt-bin-issue[data-tone=bad] { color: var(--dsw-alias-state-danger-primary, #c64435); }
 .vt-test-step-select .vt-bin-issue[data-tone=warn] { color: var(--dsw-alias-state-warning-primary, #ae6508); }
+
+.vt-test-shell button.vt-version-remove { color: var(--vt-test-danger, #b42318); }

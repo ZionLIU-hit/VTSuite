@@ -544,7 +544,7 @@ QJsonObject TestRecords::call(const QString& method, const QJsonObject& paramete
   if (method == "test.record.exportChunk") return ok(exportChunk(scope, parameters));
   if (method == "test.record.ackAbnormal") return ok(acknowledge(scope, parameters));
   if (method == "test.record.delete") return ok(remove(scope, parameters));
-  require(method == "test.record.get" || method == "test.record.exportCsv" || method == "test.record.exportXlsx"
+  require(method == "test.record.get" || method == "test.record.draft" || method == "test.record.exportCsv" || method == "test.record.exportXlsx"
           || method == "test.record.exportDocx", "METHOD_NOT_FOUND", "未知测试档案操作。");
   const auto runId = checkedRunId(parameters.value("runId").toString());
   const auto directory = recordDirectory(scope, "records", false);
@@ -552,6 +552,23 @@ QJsonObject TestRecords::call(const QString& method, const QJsonObject& paramete
   const auto record = readRecord(recordPath(directory, runId), scope);
   const auto dispositions = readDispositions(directory, runId, record);
   if (method == "test.record.get") return ok(getRecord(record, dispositions, parameters));
+  if (method == "test.record.draft") {
+    // Recover only editable source from the verified archive, never a launchable publication.
+    require(scope.actor.value("kind") == "ui", "OPERATOR_REQUIRED", "请从运行记录中修订细则。");
+    const auto publication = record.value("publication").toObject();
+    const auto id = parameters.value("specificationId").toString();
+    const int revision = parameters.value("publicationRevision").toInt();
+    auto draft = publication.value("source_specification").isObject()
+      ? publication.value("source_specification").toObject() : publication.value("specification").toObject();
+    require(record.value("summary").toObject().value("runId") == runId && !id.isEmpty() && revision > 0
+            && publication.value("specification_id") == id && publication.value("publication_revision").toInt() == revision
+            && draft.value("specification_id") == id && draft.value("steps").isArray()
+            && (!draft.contains("model_id") || draft.value("model_id") == scope.modelId),
+            "TEST_RECORD_MISMATCH", "运行档案与所选细则版本不一致，无法恢复草稿。");
+    draft["review_status"] = "DRAFT";
+    draft.remove("revision");
+    return ok({{"draft", draft}});
+  }
   const auto format = method.mid(QStringLiteral("test.record.export").size()).toLower();
   return ok(exportRecord(scope, runId, record, dispositions, format));
 }

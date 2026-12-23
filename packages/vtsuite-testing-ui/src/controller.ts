@@ -8,7 +8,7 @@ type Specialized = (modelId: string, method: 'approvePublication' | 'startExecut
 export type TestingState = {
   authorEntry?: number;
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; folders: string[]; authorStepId: string;
-  showMonitor?: boolean;
+  showMonitor?: boolean; catalogReady?: boolean;
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
@@ -184,7 +184,7 @@ export class TestingController {
         && !!current.draft && !current.dirty && !!current.draft.revision
         && !listed.some(item => item.specification_id === current.draft!.specification_id);
       this.patch({
-        listed, folders: folderList, catalogPublications,
+        listed, folders: folderList, catalogPublications, catalogReady: true,
         ...(removedOpenDraft ? { draft: undefined, preflight: undefined, diff: undefined, authorStepId: '' } : {}),
       }, modelId);
     }
@@ -499,6 +499,37 @@ export class TestingController {
         ' 个 BIN）至 ' + result.directory }, id);
     });
   }
+  deleteVersion(row: Publication) {
+    return this.act(async (id, call) => {
+      const { publications, publication } = this.snapshot;
+      const matches = (item: Publication) => item.specification_id === row.specification_id &&
+        item.publication_revision === row.publication_revision;
+      const latest = publications[0];
+      if (!latest || latest.specification_id !== row.specification_id || matches(latest) ||
+          !publications.includes(row) || !row.snapshot_sha256) {
+        throw new Error('只能删除当前细则的历史版本，请刷新后重试。');
+      }
+      // Fetch the replacement before deleting so the viewer never keeps a deleted snapshot.
+      const replacement = publication && matches(publication)
+        ? (await call<{ publication: Publication }>('test.publish.get', { ...publicRef(latest), viewOnly: true })).publication
+        : undefined;
+      if (publication && matches(publication) && (!replacement || replacement.specification_id !== latest.specification_id ||
+          replacement.publication_revision !== latest.publication_revision)) throw new Error('无法读取最新版，已取消删除。');
+      if (this.snapshot.modelId !== id || this.snapshot.publications !== publications) return;
+      const result = await call<{ deleted: boolean; noteWarning?: string }>('test.publish.delete', {
+        ...publicRef(row), expectedSnapshotSha256: row.snapshot_sha256,
+      });
+      if (!result.deleted) throw new Error('版本未删除，请刷新后重试。');
+      const state = this.models.get(id)!;
+      this.listing.set(id, (this.listing.get(id) ?? 0) + 1);
+      this.patch({
+        publications: state.publications.filter(item => !matches(item)),
+        catalogPublications: state.catalogPublications.filter(item => !matches(item)),
+        ...(state.publication && matches(state.publication) ? { publication: replacement } : {}),
+        notice: '已删除第 ' + row.publication_revision + ' 版。历史运行记录已保留。' + (result.noteWarning ?? ''),
+      }, id);
+    });
+  }
   saveVersionNote(row: Publication, note: VersionNote) {
     return this.act(async (id, call) => {
       const result = await call<{ note: VersionNote }>('test.publish.note', {
@@ -596,10 +627,21 @@ export class TestingController {
     if (!commandUndo || busy) return;
     this.patch({ ...commandUndo, commandUndo: undefined, notice: '已撤销本次转入。' });
   }
-  async reviseRun(specificationId: string, publicationRevision: number, showEditor: () => void) {
+  async reviseRun(specificationId: string, publicationRevision: number, showEditor: () => void, archivedRunId?: string) {
     const { modelId } = this.snapshot;
     let loaded: Publication | undefined;
+    let archived: Specification | undefined;
     await this.act(async (_, request) => {
+      if (archivedRunId) {
+        const { draft } = await request<{ draft: Specification }>('test.record.draft', {
+          runId: archivedRunId, specificationId, publicationRevision,
+        });
+        if (draft?.specification_id !== specificationId || (draft.model_id && draft.model_id !== modelId) ||
+            draft.review_status !== 'DRAFT' || !Array.isArray(draft.steps))
+          throw new Error('未能读取本次运行的细则草稿。');
+        archived = draft;
+        return;
+      }
       const { publication } = await request<{ publication: Publication }>('test.publish.get', { viewOnly: true, specificationId, publicationRevision });
       if (!publication?.specification || publication.specification_id !== specificationId || publication.publication_revision !== publicationRevision)
         throw new Error('未能读取本次运行的细则版本。');
@@ -607,14 +649,20 @@ export class TestingController {
     });
     // Restore after the fetch releases the busy guard. Show any unsaved-draft
     // prompt in the authoring panel, even when coming from the monitor.
-    if (!loaded || this.snapshot.modelId !== modelId) return;
-    this.restoreFromPublication(loaded);
+    if (this.snapshot.modelId !== modelId) return;
+    if (archived) this.restoreDraft(archived, publicationRevision);
+    else if (loaded) this.restoreFromPublication(loaded);
+    else return;
     showEditor();
   }
   restoreFromPublication(publication: Publication, onReady?: () => void) {
     if (!publication.specification) return;
+    this.restoreDraft((publication.source_specification ?? publication.specification) as Specification,
+      publication.publication_revision, publication, onReady);
+  }
+  private restoreDraft(source: Specification, revision: number, publication?: Publication, onReady?: () => void) {
     this.guarded(() => {
-      const cloned = structuredClone((publication.source_specification ?? publication.specification) as Specification);
+      const cloned = structuredClone(source);
       const revisions = this.snapshot.catalogPublications.filter(item => item.specification_id === cloned.specification_id)
         .sort((a, b) => b.publication_revision - a.publication_revision);
       const existingRevision = this.snapshot.draft?.specification_id === cloned.specification_id
@@ -632,8 +680,8 @@ export class TestingController {
         phase: 'author',
         preflight: undefined,
         diff: undefined,
-        publication, publications: revisions.length ? revisions : [publication],
-        notice: `已从第 ${publication.publication_revision} 版创建草稿，修改后请重新送审。`,
+        publication, publications: revisions.length || !publication ? revisions : [publication],
+        notice: `已从${publication ? '' : '运行档案中的'}第 ${revision} 版创建草稿，修改后请重新送审。`,
       });
       onReady?.();
     });

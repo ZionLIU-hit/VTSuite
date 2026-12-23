@@ -5,6 +5,7 @@
 #include "../core/TelemetryRawComparison.h"
 #include "../history/simple/StateTransitionCore.h"
 #include "../testverdict/VerdictEngine.h"
+#include "../testverdict/RelativeVerdict.h"
 #include "../testverdict/TelemetryCalculation.h"
 #include <cmath>
 #include "MonitoringProfileCodec.h"
@@ -71,8 +72,38 @@ QString resultState(const QJsonObject& result)
     return result.value(QStringLiteral("state")).toString(QStringLiteral("INDETERMINATE"));
 }
 
+quint64 incrementMask(const TelemetryDefinition& definition)
+{
+    if (definition.elementCount > 1 || definition.bitFieldSigned
+        || definition.bitWidth > 64) return 0;
+    switch (definition.dataType) {
+    case TelemetryDataType::UInt8: case TelemetryDataType::UInt16:
+    case TelemetryDataType::UInt32: case TelemetryDataType::UInt64:
+    case TelemetryDataType::BitField: case TelemetryDataType::Enum: break;
+    default: return 0;
+    }
+    if (definition.bitWidth == 64 || (definition.bitWidth == 0 && definition.dataType == TelemetryDataType::UInt64))
+        return std::numeric_limits<quint64>::max();
+    const auto modulus = RelativeVerdictEvaluator::modulusFromDefinition(definition);
+    return modulus ? modulus - 1 : 0;
+}
+
+bool incrementRaw(const TelemetryRuntimeValue& sample, quint64 mask, quint64* raw)
+{
+    if (telemetryLogicalRawBits(sample, raw)) return *raw <= mask;
+    // Some scalar sources only carry numeric rawValue. Never round an ambiguous large integer.
+    if (!sample.rawInteger.isEmpty() || !sample.logicalRawHex.isEmpty()
+        || !sample.rawIntegerArray.isEmpty() || !sample.logicalRawHexArray.isEmpty()
+        || !std::isfinite(sample.rawValue) || sample.rawValue < 0
+        || sample.rawValue > 9007199254740991.0 || std::floor(sample.rawValue) != sample.rawValue)
+        return false;
+    *raw = static_cast<quint64>(sample.rawValue);
+    return *raw <= mask;
+}
+
 QString reasonText(const QString& reason)
 {
+    if (reason == "WAITING_FOR_COUNTER_SAMPLE") return QStringLiteral("等待计数基线之后的新样本");
     if (reason == "WAITING_FOR_SESSION_SAMPLE") return QStringLiteral("等待本次监视开始后的依赖样本");
     if (reason == "OBSERVATION_CONTEXT_MISSING") return QStringLiteral("缺少样本来源和时钟段信息");
     if (reason == "OBSERVATION_CONTEXT_MISMATCH") return QStringLiteral("计算依赖属于不同来源、运行批次或时钟段");
@@ -503,6 +534,11 @@ bool MonitoringRuntime::start(const MonitoringProfile& profile, QString* error,
                         .arg(rule.name, id);
                     return false;
                     }
+                    if (criterion.op == "counter_increment") {
+                        const quint64 mask = incrementMask(telemetry_->definition(index));
+                        if (!mask || static_cast<quint64>(criterion.value) > mask)
+                            return fail(error, QStringLiteral("规则“%1”的计数增加须使用无符号单值遥测，且增加次数不得超出原码位宽：%2").arg(rule.name, id));
+                    }
                     if (criterion.contentType == QStringLiteral("CHANGE_EVENT")
                         || (recordVariable && rule.requirement == QStringLiteral("RECORD_CHANGES"))) {
                         const TelemetryDefinition& definition = telemetry_->definition(index);
@@ -863,6 +899,31 @@ TelemetryCalculationResult MonitoringRuntime::calculationValue(const MonitoringC
     return result;
 }
 
+// Keep a fixed reference per criterion for the whole waiting phase or active interval.
+// This is distinct from counter_delta, which advances its reference on every sample.
+void MonitoringRuntime::captureIncrements(const MonitoringRule& rule, RuleClock* clock,
+    const QVector<MonitoringCriterion>& criteria, qint64 nowUtcMs) const
+{
+    for (const auto& c : criteria) {
+        if (c.op != "counter_increment") continue;
+        const int index = telemetry_->indexForReference(c.telemetryId);
+        if (index < 0) continue;
+        const auto& sample = telemetry_->runtimeValue(index);
+        const auto& obs = sample.observation;
+        const QString context = obs.sourceId + QChar(31) + obs.streamEpoch + QChar(31)
+            + obs.clockDomain + QChar(31) + QString::number(obs.timeSegment);
+        const auto old = clock->increments.constFind(c.criterionId);
+        if (old != clock->increments.cend() && old->context == context
+            && old->sequence <= sample.updateSequence && old->timestampNs <= sample.lastValidSampleTimestampNs)
+            continue;
+        clock->increments.remove(c.criterionId);
+        if (!criteriaAreFresh(rule, {c}, nowUtcMs, nullptr, false, nullptr)) continue;
+        quint64 raw = 0;
+        if (!incrementRaw(sample, incrementMask(telemetry_->definition(index)), &raw)) continue;
+        clock->increments.insert(c.criterionId, {sample.updateSequence, raw, sample.lastValidSampleTimestampNs, context});
+    }
+}
+
 QString MonitoringRuntime::evaluateCriteria(const MonitoringRule& rule,
     const QVector<MonitoringCriterion>& criteria, const QString& logic, qint64 nowUtcMs,
     const RuleClock* clock, bool requirePostStart, QJsonObject* details) const
@@ -882,6 +943,16 @@ QString MonitoringRuntime::evaluateCriteria(const MonitoringRule& rule,
         QString truth = QStringLiteral("INDETERMINATE");
         if (fresh) {
             if (criterion.op == "counter_delta") truth = clock ? clock->counterDetails.value(criterion.criterionId).value("truth").toString("INDETERMINATE") : QStringLiteral("INDETERMINATE");
+            else if (criterion.op == "counter_increment") {
+                const int index = telemetry_->indexForReference(criterion.telemetryId);
+                const auto mask = incrementMask(telemetry_->definition(index));
+                quint64 raw = 0;
+                if (clock && incrementRaw(telemetry_->runtimeValue(index), mask, &raw)) {
+                    const auto baseline = clock->increments.value(criterion.criterionId);
+                    const quint64 delta = (raw - baseline.raw) & mask;
+                    truth = delta == static_cast<quint64>(criterion.value) ? "TRUE" : "FALSE";
+                }
+            }
             else if (criterion.calculation.isEmpty()) truth = expressionState(criterion.expression(), rule);
             else {
                 // Reuse the exact scalar comparator without recomputing unchanged operands.
@@ -966,7 +1037,10 @@ bool MonitoringRuntime::criteriaAreFresh(const MonitoringRule& rule,
         const auto maximumAge = rule.timing.maximumDataAgeMs.has_value() ? rule.timing.maximumDataAgeMs
             : calculated || adjacentCounter ? std::optional<qint64>(10000) : std::nullopt;
         const bool tooOld = maximumAge && (ageMs < 0 || ageMs > *maximumAge);
-        const bool beforeSession = (calculated || rule.requirement == "CHECK_ONCE")
+        const bool increment = std::any_of(criteria.cbegin(), criteria.cend(), [&id](const auto& c) {
+            return c.telemetryId == id && c.op == "counter_increment";
+        });
+        const bool beforeSession = (calculated || increment || rule.requirement == "CHECK_ONCE")
             && value.updateSequence <= sessionStartSequences_.value(telemetry_->definition(index).id);
         const bool beforeInterval = rule.requirement == "CHECK_ONCE" && clock && clock->intervalStarted
             && value.lastValidSampleTimestampNs < QDateTime::fromString(clock->cycleEnteredAtUtc, Qt::ISODateWithMs).toMSecsSinceEpoch() * 1000000LL;
@@ -987,7 +1061,16 @@ bool MonitoringRuntime::criteriaAreFresh(const MonitoringRule& rule,
                 return c.telemetryId == id && c.valueSource == "RAW";
             });
             quint64 rawBits = 0;
-            if (needsRaw && !telemetryLogicalRawBits(value, &rawBits)) sampleReason = QStringLiteral("RAW_UNAVAILABLE");
+            if (increment && !incrementRaw(value, incrementMask(telemetry_->definition(index)), &rawBits))
+                sampleReason = QStringLiteral("RAW_UNAVAILABLE");
+            else if (increment && clock) {
+                for (const auto& c : criteria) if (c.telemetryId == id && c.op == "counter_increment") {
+                    const auto base = clock->increments.constFind(c.criterionId);
+                    if (base == clock->increments.cend() || value.updateSequence <= base->sequence)
+                        sampleReason = QStringLiteral("WAITING_FOR_COUNTER_SAMPLE");
+                }
+            } else if (needsRaw && !increment && !telemetryLogicalRawBits(value, &rawBits))
+                sampleReason = QStringLiteral("RAW_UNAVAILABLE");
         }
         const bool sampleFresh = sampleReason.isEmpty()
             && value.quality == DataQuality::Valid
@@ -1042,7 +1125,7 @@ QJsonObject MonitoringRuntime::evidenceFor(const MonitoringRule& rule, const QSt
     QJsonArray assertionValues;
     QJsonArray startValues;
     QJsonArray endValues;
-    auto appendCriterion = [this, &rule](QJsonArray* values, const MonitoringCriterion& criterion) {
+    auto appendCriterion = [this, &rule, &startValues](QJsonArray* values, const MonitoringCriterion& criterion) {
         const int index = telemetry_->indexForReference(criterion.telemetryId);
         QJsonObject row = criterion.expression();
         row.insert(QStringLiteral("telemetry_name"), criterion.telemetryName);
@@ -1115,7 +1198,31 @@ QJsonObject MonitoringRuntime::evidenceFor(const MonitoringRule& rule, const QSt
                     : QStringLiteral("INDETERMINATE"));
         }
         QJsonObject freshness;
-        if (criterion.contentType != QStringLiteral("CHANGE_EVENT")
+        if (criterion.op == "counter_increment") {
+            const auto it = ruleClocks_.constFind(rule.ruleId);
+            const auto* clock = it == ruleClocks_.cend() ? nullptr : &it.value();
+            const bool postStart = rule.intervalStartType == "CONDITION" && values != &startValues;
+            const auto state = evaluateCriteria(rule, {criterion}, "AND", QDateTime::currentMSecsSinceEpoch(),
+                                                clock, postStart, &freshness);
+            row.insert("child_truth", state);
+            row.insert("actual_display", QStringLiteral("—"));
+            row.insert("actual_value", QJsonValue::Null);
+            if (clock && clock->increments.contains(criterion.criterionId)) {
+                const auto base = clock->increments.value(criterion.criterionId);
+                row.insert("baseline_raw", QString::number(base.raw));
+                row.insert("baseline_sequence", QString::number(base.sequence));
+                if (index >= 0 && state != "INDETERMINATE") {
+                    const auto mask = incrementMask(telemetry_->definition(index));
+                    quint64 current = 0;
+                    if (incrementRaw(telemetry_->runtimeValue(index), mask, &current)) {
+                        const auto actual = QString::number((current - base.raw) & mask);
+                        row.insert("actual_display", actual);
+                        row.insert("actual_value", actual);
+                    }
+                }
+            }
+            if (!freshness.value("reason").toString().isEmpty()) row.insert("reason", freshness.value("reason"));
+        } else if (criterion.contentType != QStringLiteral("CHANGE_EVENT")
             && !(rule.requirement == QStringLiteral("RECORD_CHANGES")
                  && !isChangeEventRule(rule))) {
             row.insert("child_truth", evaluateCriteria(rule, {criterion}, "AND",
@@ -1409,6 +1516,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
     QJsonObject startFreshness;
     bool startFresh = true;
     if (conditionalStart) {
+        captureIncrements(rule, clock, rule.intervalStartCriteria, nowUtcMs);
         clock->startTruth = evaluateCriteria(rule, rule.intervalStartCriteria,
             rule.intervalStartLogic, nowUtcMs, clock, false, &startFreshness);
         startFresh = clock->startTruth != QStringLiteral("INDETERMINATE");
@@ -1428,6 +1536,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
             released = startFresh && clock->startTruth == QStringLiteral("FALSE");
         } else if (rule.intervalEndType == QStringLiteral("CONDITION")) {
             QJsonObject freshness;
+            captureIncrements(rule, clock, rule.intervalEndCriteria, nowUtcMs);
             const QString endTruth = evaluateCriteria(rule, rule.intervalEndCriteria,
                 rule.intervalEndLogic, nowUtcMs, clock, false, &freshness);
             const bool fresh = endTruth != QStringLiteral("INDETERMINATE");
@@ -1451,7 +1560,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
         clock->entrySequences.clear();
         clock->startBoundarySinceMs = -1;
         clock->endBoundarySinceMs = -1;
-        clock->counterBaselines.clear();
+        clock->counterBaselines.clear(); clock->increments.clear();
         clock->enumBaselines.clear();
         clock->changeEventLastRecordedAtNs.clear();
         clock->indeterminateReason.clear();
@@ -1569,6 +1678,9 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
             isoUtc(clock->startConditionObservedAtUtcMs));
     }
 
+    captureIncrements(rule, clock, rule.assertionCriteria, nowUtcMs);
+    if (rule.intervalEndType == "CONDITION")
+        captureIncrements(rule, clock, rule.intervalEndCriteria, nowUtcMs);
     const qint64 intervalElapsedMs = qMax<qint64>(0, nowMs - clock->intervalStartedAtMs);
     const bool requirePostStart = conditionalStart;
     QJsonObject assertionFreshness;
@@ -1686,7 +1798,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
             clock->triggerSequences.clear();
             clock->entrySinceMs = -1;
             clock->entrySequences.clear();
-            clock->counterBaselines.clear();
+            clock->counterBaselines.clear(); clock->increments.clear();
             clock->enumBaselines.clear();
             clock->changeEventLastRecordedAtNs.clear();
             setRuleState(rule.ruleId, clock, MonitoringRuleState::Inactive);

@@ -24,6 +24,7 @@ export type ReviewTarget = {
 type ReviewProps = {
   browsing?: boolean;
   noteError?: string;
+  onDeleteVersion?(row: Publication): Promise<void>;
   onSaveNote?(row: Publication, note: VersionNote): Promise<void>;
   onViewingRelease?(value: boolean): void;
   onLocate?(target: ReviewTarget): void;
@@ -338,7 +339,7 @@ export function Review(props: ReviewProps) {
 
 function VersionReview({
   specification, dirty, preflight, publications, publication, resources, busy, browsing,
-  noteError, onSaveNote, onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication, onExportDelivery,
+  noteError, onSaveNote, onDeleteVersion, onViewingRelease, onAuthor, onCheck, onApprove, onLocate, onSelectPublication, onLaunch, onRestorePublication, onExportDelivery,
 }: ReviewProps) {
   // The controller also loads the latest release while reviewing an unpublished draft.
   // Keep the displayed document, validation results, bytes and executable version together.
@@ -362,9 +363,15 @@ function VersionReview({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const allExpanded = steps.length > 0 && steps.every(step => expanded.has(step.step_id));
   const [onlyProblems, setOnlyProblems] = useState(false);
+  const [showMonitor, setShowMonitor] = useState(false);
+  const tabId = React.useId();
+  const snapshot = release?.monitoring_snapshot ?? document.monitoring_snapshot;
+  const monRules = useMemo(() => summarizeMonitoringRules(asJson(snapshot)), [snapshot]);
+  const warning = document.telemetry_interruption_warning;
   useEffect(() => {
     setExpanded(previous => previous.size ? new Set() : previous);
     setOnlyProblems(false);
+    setShowMonitor(false);
   }, [release?.publication_revision]);
   const frozen = release?.frozen_steps ?? check?.frozen_steps ?? [];
   const frozenByStep = new Map(frozen.map(entry => [entry.step_id, entry]));
@@ -407,8 +414,8 @@ function VersionReview({
         <h2 title={document.name}>{document.name || '未命名细则'}</h2>
         <Status value={release || alreadyPublished ? 'APPROVED' : dirty ? 'DRAFT' : document.review_status}/>
         {browsing && <span className="vt-test-muted">{dirty && !release ? '只读 · 有未保存修改' : '只读'}</span>}
-        {publications.length > 0 && <VersionPicker rows={publications} selected={release?.publication_revision}
-          busy={busy} draft={!!specification} published={alreadyPublished} save={onSaveNote} error={noteError} choose={value => {
+        {publications.length > 0 && <VersionPicker name={document.name} rows={publications} selected={release?.publication_revision}
+          busy={busy} draft={!!specification} published={alreadyPublished} save={onSaveNote} remove={onDeleteVersion} error={noteError} choose={value => {
             if (value === undefined) { setView('draft'); return; }
             setView('release');
             if (value !== publication?.publication_revision) onSelectPublication(value);
@@ -446,7 +453,22 @@ function VersionReview({
     <div className="vt-test-review-content">
       <section className="vt-test-review-section">
         <div className="vt-test-section-head">
-          <h3>{release || browsing ? '步骤总览' : '步骤总览与预检'}</h3>
+          <div className="vt-author-left-tabs" role="tablist" aria-label="审核视图" onKeyDown={event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const monitor = event.key === 'Home' ? false : event.key === 'End' ? true : !showMonitor;
+            setShowMonitor(monitor);
+            event.currentTarget.querySelectorAll('button')[monitor ? 1 : 0]?.focus();
+          }}>
+            <button type="button" role="tab" id={tabId + '-steps'} aria-controls={tabId + '-steps-panel'}
+              aria-selected={!showMonitor} tabIndex={showMonitor ? -1 : 0} onClick={() => setShowMonitor(false)}>
+              执行步骤 <small>{steps.length}</small>
+            </button>
+            <button type="button" role="tab" id={tabId + '-monitor'} aria-controls={tabId + '-monitor-panel'}
+              aria-selected={showMonitor} tabIndex={showMonitor ? 0 : -1} onClick={() => setShowMonitor(true)}>
+              过程判读 <small>{monRules.length}</small>
+            </button>
+          </div>
           <div className="vt-test-check-pills">
             {check && <>
               <span data-tone={errors.length ? 'bad' : 'good'}><b>{errors.length}</b> 阻断</span>
@@ -454,12 +476,12 @@ function VersionReview({
             </>}
             {!!invalidFiles && <span data-tone="bad">{invalidFiles} 处引用异常</span>}
             {!!changedFiles && <span data-tone="warn">{changedFiles} 处变化</span>}
-            {!!affected && <button type="button" aria-pressed={onlyProblems} onClick={() => setOnlyProblems(value => !value)}>
+            {!showMonitor && !!affected && <button type="button" aria-pressed={onlyProblems} onClick={() => setOnlyProblems(value => !value)}>
               {onlyProblems ? '显示全部步骤' : '仅看问题步骤（' + affected + '）'}
             </button>}
-            <span><b>{steps.length}</b> 步</span>
-            {!!commands.length && <span><b>{commands.length}</b> 条指令</span>}
-            {steps.length > 0 && <button type="button" className="vt-review-toggle-all"
+            {warning?.enabled && <span>中断提醒 {formatDuration(warning.timeout_ms ?? 3000)}</span>}
+            {!showMonitor && !!commands.length && <span><b>{commands.length}</b> 条指令</span>}
+            {!showMonitor && steps.length > 0 && <button type="button" className="vt-review-toggle-all"
               onClick={() => setExpanded(allExpanded ? new Set() : new Set(steps.map(step => step.step_id)))}>
               {allExpanded ? '全部收起' : '全部展开'}
             </button>}
@@ -467,70 +489,71 @@ function VersionReview({
         </div>
         {!browsing && !release && !check && <p className="vt-test-muted">{dirty ? '草稿有未保存修改，请返回编制页保存后再预检。' : '请重新预检以核对步骤与指令。'}</p>}
         {issues.has(-1) && <IssueList items={issues.get(-1)!} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>}
-        {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
-          : <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">
-            <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{hasStatus && <th>{release ? '引用检查' : '预检'}</th>}</tr></thead>
-            <ReviewLayouts.Provider value={(release ?? check)?.review_layouts}>
-            <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
-              visibleStep(index) && <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
-                expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
-                  const next = new Set(previous);
-                  if (next.has(step.step_id)) next.delete(step.step_id); else next.add(step.step_id);
-                  return next;
-                })}
-                resources={resources} loader={loader} frozen={frozenByStep.get(step.step_id)} issues={issues.get(index) ?? []}
-                checked={hasStatus} showTargets={true} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>
-            )}</tbody>
-            </ReviewLayouts.Provider>
-          </table></div>}
+        <div role="tabpanel" id={tabId + '-steps-panel'} aria-labelledby={tabId + '-steps'}
+          className="vt-test-table-scroll" hidden={showMonitor} tabIndex={0}>
+          {!steps.length ? <p className="vt-test-muted">当前细则暂无步骤。</p>
+            : <table className="vt-test-table vt-test-review-steps">
+              <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{hasStatus && <th>{release ? '引用检查' : '预检'}</th>}</tr></thead>
+              <ReviewLayouts.Provider value={(release ?? check)?.review_layouts}>
+              <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
+                visibleStep(index) && <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
+                  expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
+                    const next = new Set(previous);
+                    if (next.has(step.step_id)) next.delete(step.step_id); else next.add(step.step_id);
+                    return next;
+                  })}
+                  resources={resources} loader={loader} frozen={frozenByStep.get(step.step_id)} issues={issues.get(index) ?? []}
+                  checked={hasStatus} showTargets={true} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>
+              )}</tbody>
+              </ReviewLayouts.Provider>
+            </table>}
+        </div>
+        <div role="tabpanel" id={tabId + '-monitor-panel'} aria-labelledby={tabId + '-monitor'}
+          className="vt-test-table-scroll" hidden={!showMonitor} tabIndex={0}>
+          <ReviewMonitoring snapshot={asJson(snapshot)} monRules={monRules} steps={steps}/>
+        </div>
       </section>
-      {(() => {
-        const monSnapshot = asJson(release?.monitoring_snapshot ?? document.monitoring_snapshot);
-        const monRules = summarizeMonitoringRules(monSnapshot);
-        const warning = document.telemetry_interruption_warning;
-        if (!monRules.length && !warning?.enabled) return null;
-        const guardMap = new Map<string, Json>();
-        if (Array.isArray(monSnapshot.step_scoped_guards)) {
-          for (const g of monSnapshot.step_scoped_guards.map(asJson)) {
-            const rid = String(g.rule_id ?? '');
-            if (rid && !guardMap.has(rid)) guardMap.set(rid, g);
-          }
-        }
-        const stepIdx = new Map(steps.map((s, i) => [s.step_id, i]));
-        return <section className="vt-test-review-section">
-          <div className="vt-test-section-head">
-            <h3>过程判读</h3>
-            <div className="vt-test-check-pills">
-              <span><b>{monRules.length}</b> 条规则</span>
-              {warning?.enabled && <span>中断提醒 {formatDuration(warning.timeout_ms ?? 3000)}</span>}
-            </div>
-          </div>
-          {monRules.length > 0 && <div className="vt-test-table-scroll"><table className="vt-test-table vt-test-review-steps">
-            <thead><tr><th>#</th><th>规则名称</th><th>模式与动作</th><th>生效区间</th><th>判读内容</th></tr></thead>
-            <tbody>{monRules.map((rule, index) => {
-              const guard = guardMap.get(rule.id);
-              const first = guard ? stepIdx.get(String(guard.start_step_id ?? '')) : undefined;
-              const last = guard ? stepIdx.get(String(guard.end_step_id ?? '')) : undefined;
-              const scope = guard
-                ? (first !== undefined && last !== undefined
-                  ? (first === last ? `第 ${steps[first].sequence} 步` : `第 ${steps[first].sequence}–${steps[last].sequence} 步`)
-                  : '待定位阶段')
-                : rule.intervalText;
-              const modeAction = [
-                REQ_LABELS[rule.requirement] ?? rule.requirement,
-                rule.requirement === 'RECORD_CHANGES' ? '' : (ACTION_LABELS[rule.action] ?? rule.action),
-              ].filter(Boolean).join(' · ');
-              return <tr key={rule.id || index}>
-                <td>{index + 1}</td>
-                <td><strong>{rule.name}</strong>{rule.sourceName && <small style={{ display: 'block' }}>{rule.sourceName}</small>}</td>
-                <td>{modeAction}</td>
-                <td>{scope}</td>
-                <td>{rule.summary}</td>
-              </tr>;
-            })}</tbody>
-          </table></div>}
-        </section>;
-      })()}
     </div>
   </section>;
+}
+
+function ReviewMonitoring({ snapshot, monRules, steps }: {
+  snapshot: Json; monRules: ReturnType<typeof summarizeMonitoringRules>; steps: Step[];
+}) {
+  if (!monRules.length) return <p className="vt-test-muted">当前细则未配置过程判读规则。</p>;
+  const guardMap = new Map<string, Json>();
+  if (Array.isArray(snapshot.step_scoped_guards)) {
+    for (const g of snapshot.step_scoped_guards.map(asJson)) {
+      const rid = String(g.rule_id ?? '');
+      if (rid && !guardMap.has(rid)) guardMap.set(rid, g);
+    }
+  }
+  const stepIdx = new Map(steps.map((s, i) => [s.step_id, i]));
+  return <table className="vt-test-table vt-review-monitoring">
+    <thead><tr><th>#</th><th>规则名称</th><th>模式与动作</th><th>生效区间</th><th>判读内容</th></tr></thead>
+    <tbody>{monRules.map((rule, index) => {
+      const guard = guardMap.get(rule.id);
+      const first = guard ? stepIdx.get(String(guard.start_step_id ?? '')) : undefined;
+      const last = guard ? stepIdx.get(String(guard.end_step_id ?? '')) : undefined;
+      const scope = guard
+        ? (first !== undefined && last !== undefined
+          ? (first === last ? `第 ${steps[first].sequence} 步` : `第 ${steps[first].sequence}–${steps[last].sequence} 步`)
+          : '待定位阶段')
+        : rule.intervalText;
+      const modeAction = [
+        rule.requirement === 'CHECK_ONCE' ? '单次判读' : REQ_LABELS[rule.requirement] ?? rule.requirement,
+        rule.requirement === 'RECORD_CHANGES' ? '' : (ACTION_LABELS[rule.action] ?? rule.action),
+      ].filter(Boolean).join(' · ');
+      return <tr key={rule.id || index}>
+        <td>{index + 1}</td>
+        <td><strong>{rule.name}</strong>{!rule.enabled && '（已禁用）'}
+          {rule.sourceName && <small>{rule.sourceName}</small>}</td>
+        <td>{modeAction}</td>
+        <td>{scope}
+          {guard && rule.intervalText !== '全程' && <small>{rule.intervalText}</small>}
+          {rule.timingText !== '默认' && <small>{rule.timingText}</small>}</td>
+        <td>{rule.summary}</td>
+      </tr>;
+    })}</tbody>
+  </table>;
 }

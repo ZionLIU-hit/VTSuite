@@ -108,6 +108,13 @@ private:
             qint64 timestampNs = 0;
             QString context;
         };
+        struct IncrementBaseline {
+            quint64 sequence;
+            quint64 raw;
+            qint64 timestampNs;
+            QString context;
+        };
+        QHash<QString, IncrementBaseline> increments;
         QHash<QString, SampleBaseline> counterBaselines;
         QHash<QString, QJsonObject> counterDetails;
         QHash<QString, SampleBaseline> enumBaselines;
@@ -138,6 +145,8 @@ private:
     QString expressionState(const QJsonObject& expression,
                             const MonitoringRule& rule) const;
     TelemetryCalculationResult calculationValue(const MonitoringCriterion& criterion) const;
+    void captureIncrements(const MonitoringRule& rule, RuleClock* clock,
+                           const QVector<MonitoringCriterion>& criteria, qint64 nowUtcMs) const;
     QString evaluateCriteria(const MonitoringRule& rule,
                              const QVector<MonitoringCriterion>& criteria,
                              const QString& logic, qint64 nowUtcMs,

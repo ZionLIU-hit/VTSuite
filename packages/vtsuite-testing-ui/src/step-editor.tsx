@@ -25,11 +25,11 @@ export type EditorResources = { binDiagnostics?: BinDiagnostics; commandActions?
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
-  ['approximately_equal', '≈'], ['between', '∈'], ['outside', '∉'], ['enum_equal', '= 枚举'], ['counter_increment', 'Δ ='],
+  ['approximately_equal', '≈'], ['between', '∈'], ['outside', '∉'], ['counter_increment', '计数增加'],
 ];
 const opHints: Record<string, string> = {
   approximately_equal: '约等于', between: '在区间内（含边界）', outside: '在区间外',
-  enum_equal: '枚举等于', counter_increment: '计数增加，按遥测原码位宽回绕',
+  enum_equal: '等于对查码值', counter_increment: '计数增加，按遥测原码位宽回绕',
 };
 const triggerModes: [string, string][] = [['IMMEDIATE', '立即'], ['DELAY', '延时'], ['CONDITION', '遥测条件']];
 function target(value: string) {
@@ -425,15 +425,16 @@ export function RuleSummary({ atom }: { atom: Atom }) {
   const tolerance = atom.tolerance_mode === 'percentage'
     ? (atom.relative_tolerance == null ? '待填写' : Number((atom.relative_tolerance * 100).toPrecision(12)) + '%')
     : displayValue(atom.absolute_tolerance);
-  const value = op === 'counter_increment' ? displayValue(atom.increment ?? atom.counter_increment ?? 1)
+  const value = op === 'enum_equal' && atom.enum_label ? displayValue(atom.value) + ' · ' + atom.enum_label
+    : op === 'counter_increment' ? displayValue(atom.increment ?? atom.counter_increment ?? 1)
     : op === 'between' || op === 'outside'
       ? '[' + displayValue(raw ? atom.raw_lower ?? atom.lower : atom.lower) + ', ' + displayValue(raw ? atom.raw_upper ?? atom.upper : atom.upper) + ']'
       : displayValue(raw ? atom.raw_target ?? atom.value : atom.value);
   return <>
     <span className="vt-rule-name" title={[telemetryIdentity(atom).telemetryId, detail].filter(Boolean).join(" · ")}>{telemetryIdentity(atom).telemetryId || '待选遥测'}
       {detail && <small className="vt-rule-source">{detail}</small>}</span>
-    <small>{op === 'enum_equal' ? '枚举' : raw || op === 'counter_increment' ? '原码' : '工程值'}</small>
-    <span className="vt-rule-op" title={opHints[op]}>{op === 'enum_equal' ? '=' : ops.find(([key]) => key === op)?.[1] || op}</span>
+    <small>{op === 'enum_equal' ? '对查' : raw || op === 'counter_increment' ? '原码' : '工程值'}</small>
+    <span className="vt-rule-op" title={opHints[op]}>{op === 'enum_equal' ? '=' : op === 'counter_increment' ? 'Δ =' : ops.find(([key]) => key === op)?.[1] || op}</span>
     <span title={op === 'approximately_equal' ? value + ' ± ' + tolerance : String(value)}>{value}{op === 'approximately_equal' && ' ± ' + tolerance}</span>
   </>;
 }
@@ -468,6 +469,17 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
       formulaSuggestions: references.map(def => def.sourceId && def.packetId
         ? [def.sourceId, def.packetId, def.telemetryId].join('/') : def.telemetryId) };
   }, [definitions, current >= 0]);
+  const activeAtom = atoms[current];
+  const enumOptions = useMemo(() => {
+    if (!activeAtom || activeAtom.kind === 'FORMULA' || activeAtom.value_source === 'RAW') return [];
+    const ref = telemetryIdentity(activeAtom);
+    const candidates = references.flatMap((item, i) =>
+      item.telemetryId === ref.telemetryId && (!ref.sourceId || item.sourceId === ref.sourceId) &&
+      (!ref.packetId || item.packetId === ref.packetId) ? [i] : []);
+    if (candidates.length !== 1) return [];
+    const definition = telemetryCatalog(definitions)[candidates[0]].definition;
+    return Object.entries(asJson(definition.enumMapping)).filter(([code]) => code.trim() && Number.isSafeInteger(Number(code)));
+  }, [references, definitions, activeAtom]);
   const open = (index: number) => edit({ group: groupKey, index });
   const add = (atom: Atom) => { change([...atoms, atom]); open(atoms.length); };
   const insert = (picked: Json[], mode: 'fill' | 'replace' = 'fill') => {
@@ -529,15 +541,21 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
           {browse && <button type="button" aria-label="浏览选取遥测" title="浏览选取遥测"
             onClick={() => browse(picks => insert(picks, 'replace'), 30, '选择单参遥测')}>浏览…</button>}
         </div>
-        <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
-          onChange={value_source => patch(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>
+        {atom.op === 'counter_increment' ? <label className="vt-test-field"><span>值类型</span>
+          <select disabled aria-label="值类型" title="计数增加按原码和遥测位宽计算"><option>原码</option></select>
+        </label> : <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
+          onChange={value_source => rebind(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>}
         <label className="vt-test-field"><span>运算符</span><select title={opHints[atom.op ?? ''] || '运算符'}
-          value={atom.op ?? 'equal'} onChange={event => { const op = event.currentTarget.value; patch(index, {
-            op, ...(op === 'approximately_equal' && !atom.tolerance_mode ? { tolerance_mode: 'absolute' } : {}),
+          value={atom.op === 'enum_equal' ? 'equal' : atom.op ?? 'equal'} onChange={event => {
+            const op = event.currentTarget.value;
+            const match = op === 'equal' && enumOptions.find(([code]) => code === String(atom.value));
+            patch(index, {
+            op: match ? 'enum_equal' : op, enum_label: match ? String(match[1]) : undefined,
+            ...(op === 'approximately_equal' && !atom.tolerance_mode ? { tolerance_mode: 'absolute' } : {}),
             ...(op === 'counter_increment' && atom.increment == null && atom.counter_increment == null
               ? { increment: 1, counter_increment: 1 } : {}),
         }); }}>
-          {atom.op && !ops.some(([id]) => id === atom.op) && <option value={atom.op}>{atom.op}</option>}
+          {atom.op && atom.op !== 'enum_equal' && !ops.some(([id]) => id === atom.op) && <option value={atom.op}>{atom.op}</option>}
           {ops.map(([id, symbol]) => <option key={id} value={id} title={opHints[id]} aria-label={opHints[id]}>{symbol}</option>)}
         </select></label>
         {atom.op === 'between' || atom.op === 'outside' ? <div className="vt-test-range">
@@ -548,6 +566,19 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
             onChange={upper => patch(index, { upper, ...(atom.value_source === 'RAW' ? { raw_upper: upper } : {}) })} onBlur={value => patch(index, { upper: atom.value_source === 'RAW' ? value : target(value) })}/>
         </div> : atom.op === 'counter_increment' ?
           <NumberField label="增加次数" minimum={1} value={Number(atom.increment ?? atom.counter_increment ?? 1)} onChange={increment => patch(index, { increment, counter_increment: increment })}/> :
+          enumOptions.length > 0 && (atom.op === 'equal' || atom.op === 'enum_equal' || !atom.op) ?
+          <label className="vt-test-field"><span>目标值</span>
+            <select aria-label="目标值" value={String(atom.value ?? '')} onChange={event => {
+              const code = event.currentTarget.value;
+              const selected = enumOptions.find(([key]) => key === code);
+              if (selected) patch(index, { op: 'enum_equal', value: Number(code), enum_label: String(selected[1]) });
+            }}>
+              <option disabled value="">请选择对查值</option>
+              {atom.value != null && atom.value !== '' && !enumOptions.some(([key]) => key === String(atom.value)) &&
+                <option disabled value={String(atom.value)}>{String(atom.value)} · 未匹配</option>}
+              {enumOptions.map(([key, label]) => <option key={key} value={key}>{key} · {String(label)}</option>)}
+            </select>
+          </label> :
           <TextField label="目标值" value={String((atom.value_source === 'RAW' ? atom.raw_target ?? atom.value : atom.value) ?? '')} placeholder={atom.value_source === 'RAW' ? '原码目标值' : '目标值'}
             onChange={value => patch(index, { value, ...(atom.value_source === 'RAW' ? { raw_target: value } : {}) })}
             onBlur={value => { if (atom.value_source !== 'RAW') patch(index, { value: target(value) }); }}/>}

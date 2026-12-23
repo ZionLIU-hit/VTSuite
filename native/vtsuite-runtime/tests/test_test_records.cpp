@@ -1,4 +1,9 @@
 #include "ResourceScope.h"
+#include "TestService.h"
+#include "EventStore.h"
+#include "TcService.h"
+#include "TmService.h"
+#include <QMessageAuthenticationCode>
 #include "RuntimeError.h"
 #include "testing/TestRecords.h"
 
@@ -54,6 +59,86 @@ QString errorFrom(Action&& action) {
 class TestRecordsContract final : public QObject {
   Q_OBJECT
 private slots:
+  void deleteOnlyUnusedOldPublicationsAndKeepEvidence() {
+    try {
+      using namespace vtsuite;
+      QTemporaryDir root;
+      QVERIFY(root.isValid());
+      const QString secret(64, 'x');
+      EventStore events(root.path());
+      int sendAttempts = 0;
+      auto tc = std::make_shared<TcService>(root.path(), events, secret,
+        [&](const QByteArray&, const QString&, quint16, QString*) { ++sendAttempts; return -1; });
+      auto tm = std::make_shared<TmService>(root.path());
+      TestService service(tc, tm, events, secret);
+      auto call = [&](const QString& method, QJsonObject args) {
+        args["modelId"] = "model-one";
+        args["scope"] = QJsonObject{{"modelId", "model-one"}, {"rootPath", root.path()},
+          {"actor", QJsonObject{{"kind", "ui"}}}, {"sources", QJsonArray{}}};
+        return service.call(method, args);
+      };
+      const QJsonObject ref{{"specificationId", "test-spec"}, {"publicationRevision", 1}};
+      auto publish = [&](const QString& name, const QString& expected) {
+        const QJsonObject step{{"step_kind", "TEXT"}, {"step_id", "s1"}, {"step_name", "Text step"}, {"sequence", 1}};
+        const QJsonObject doc{{"specification_id", "test-spec"}, {"name", name}, {"steps", QJsonArray{step}}};
+        auto draft = call("test.spec.saveDraft", {{"specification", doc}, {"expectedRevision", expected}}).value("specification").toObject();
+        QJsonObject args{{"specificationId", "test-spec"}, {"expectedRevision", draft.value("revision")}};
+        draft = call("test.spec.submitReview", args).value("specification").toObject();
+        args["expectedRevision"] = draft.value("revision");
+        args["bindingMessage"] = call("test.publish.review", args).value("bindingMessage");
+        args["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(
+          args.value("bindingMessage").toString().toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+        return call("test.publish.approve", args).value("publication").toObject();
+      };
+      const auto first = publish("First", {});
+      const auto latest = publish("Second", first.value("specification").toObject().value("revision").toString());
+      QCOMPARE(latest.value("publication_revision").toInt(), 2);
+      auto request = ref;
+      request["expectedSnapshotSha256"] = first.value("snapshot_sha256");
+      const auto rejection = [&](QJsonObject args) -> QString {
+        try { call("test.publish.delete", args); } catch (const RuntimeError& e) { return e.code; }
+        return {};
+      };
+      QCOMPARE(rejection(ref), QStringLiteral("INVALID_ARGUMENT"));
+      QCOMPARE(rejection({{"specificationId", "test-spec"}, {"publicationRevision", 1}, {"expectedSnapshotSha256", latest.value("snapshot_sha256")}}), QStringLiteral("VERSION_CONFLICT"));
+      QCOMPARE(rejection({{"specificationId", "test-spec"}, {"publicationRevision", 2},
+        {"expectedSnapshotSha256", latest.value("snapshot_sha256")}}), QStringLiteral("PUBLICATION_LATEST"));
+      const QJsonObject payload{{"call_specification_id", "test-spec"}, {"target_publication_revision", 1}};
+      const QJsonObject step{{"step_kind", "CALL"}, {"payload", payload}};
+      const QJsonObject parent{{"specification_id", "caller"}, {"name", "Caller"}, {"steps", QJsonArray{step}}};
+      const auto saved = call("test.spec.saveDraft", {{"specification", parent}}).value("specification").toObject();
+      QCOMPARE(rejection(request), QStringLiteral("PUBLICATION_REFERENCED"));
+      call("test.spec.delete", {{"specificationId", "caller"}, {"expectedRevision", saved.value("revision")}});
+      call("test.queue.add", ref);
+      QCOMPARE(rejection(request), QStringLiteral("PUBLICATION_QUEUED"));
+      call("test.queue.clear", {});
+      QLockFile queueLock(root.filePath(".vtsuite/testing/queue.json.lock"));
+      QVERIFY(queueLock.tryLock(0));
+      QCOMPARE(rejection(request), QStringLiteral("TEST_QUEUE_BUSY"));
+      queueLock.unlock();
+      const auto run = call("test.judge.start", ref).value("run").toObject();
+      QCOMPARE(rejection(request), QStringLiteral("PUBLICATION_RUNNING"));
+      call("test.judge.stop", {{"runId", run.value("runId")}});
+      const QJsonObject read{{"runId", run.value("runId")}, {"includeStepPlans", true}};
+      const auto original = call("test.record.get", read);
+      QCOMPARE(original.value("steps").toArray().size(), 1);
+      QVERIFY(call("test.publish.delete", request).value("deleted").toBool());
+      QVERIFY(!QFile::exists(root.filePath(".vtsuite/testing/publications/test-spec/rev-1.json")));
+      QCOMPARE(rejection(request), QStringLiteral("PUBLICATION_NOT_FOUND"));
+      QCOMPARE(call("test.record.get", read), original);
+      auto restore = ref;
+      restore["runId"] = run.value("runId");
+      const auto draft = call("test.record.draft", restore).value("draft").toObject();
+      QCOMPARE(draft.value("name").toString(), QStringLiteral("First"));
+      QCOMPARE(draft.value("review_status").toString(), QStringLiteral("DRAFT"));
+      const auto rows = call("test.publish.list", {{"specificationId", "test-spec"}}).value("publications").toArray();
+      QCOMPARE(rows.size(), 1);
+      QCOMPARE(rows.first().toObject().value("snapshot_sha256"), latest.value("snapshot_sha256"));
+      const auto third = publish("Third", latest.value("specification").toObject().value("revision").toString());
+      QCOMPARE(third.value("publication_revision").toInt(), 3);
+      QCOMPARE(sendAttempts, 0);
+    } catch (const vtsuite::RuntimeError& e) { QFAIL(qPrintable(e.code + ": " + e.message)); }
+  }
   void archivesOneImmutableRunAndSeparatesModels() {
     QTemporaryDir root;
     QVERIFY(root.isValid());
@@ -96,6 +181,30 @@ private slots:
     QCOMPARE(file.write(altered), altered.size());
     file.close();
     QCOMPARE(errorFrom([&] { records.call("test.record.get", get, scope); }), "TEST_RECORD_CORRUPT");
+  }
+
+  void draftFromArchiveIsBoundToRunAndVersion() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto scope = scopeFor(root);
+    const vtsuite::TestRecords records;
+    auto publication = examplePublication();
+    publication["source_specification"] = QJsonObject{{"specification_id", "spec-1"}, {"name", "source"}, {"model_id", "model-one"},
+      {"revision", "stale"}, {"review_status", "APPROVED"}, {"steps", QJsonArray{}}};
+    records.archive(scope, exampleRun(), publication);
+    QJsonObject query{{"runId", "abc-run-1"}, {"specificationId", "spec-1"}, {"publicationRevision", 2}};
+    const auto recovered = records.call("test.record.draft", query, scope);
+    const auto draft = recovered.value("draft").toObject();
+    QCOMPARE(draft.value("name").toString(), "source");
+    QCOMPARE(draft.value("review_status").toString(), "DRAFT");
+    QVERIFY(!draft.contains("revision"));
+    QVERIFY(!recovered.contains("publication") && !recovered.contains("frozen_steps"));
+    QVERIFY(!records.call("test.record.get", query, scope).contains("draft"));
+    QCOMPARE(errorFrom([&] { records.call("test.record.draft", query, scopeFor(root, "model-one", "agent")); }), "OPERATOR_REQUIRED");
+    query["publicationRevision"] = 1;
+    QCOMPARE(errorFrom([&] { records.call("test.record.draft", query, scope); }), "TEST_RECORD_MISMATCH");
+    query["runId"] = "../abc-run-1";
+    QCOMPARE(errorFrom([&] { records.call("test.record.draft", query, scope); }), "INVALID_ARGUMENT");
   }
 
   void appendsDispositionWithoutChangingEvidence() {

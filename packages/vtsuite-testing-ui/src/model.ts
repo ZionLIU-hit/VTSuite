@@ -202,6 +202,11 @@ export function rebindTelemetry(atom: Atom, next: TelemetryIdentity): Atom {
   const previous = telemetryIdentity(atom);
   const updated: Atom = { ...atom, ...bindTelemetry(next) };
   if (previous.telemetryId !== next.telemetryId || previous.sourceId !== next.sourceId || previous.packetId !== next.packetId) {
+    if (updated.op === 'enum_equal') {
+      updated.op = 'equal';
+      updated.value = '';
+      delete updated.enum_label;
+    }
     delete updated.wrap_modulus;
     delete updated.telemetry_width_bits;
   }
@@ -300,6 +305,8 @@ export function publicationCommands(frozenSteps: Json[]): FrozenCommand[] {
 }
 export function switchValueSource(atom: Atom, valueSource: 'ENGINEERING' | 'RAW'): Atom {
   const updated: Atom = { ...atom, value_source: valueSource, value: '' };
+  if (updated.op === 'enum_equal') updated.op = 'equal';
+  delete updated.enum_label;
   delete updated.lower;
   delete updated.upper;
   delete updated.raw_target;

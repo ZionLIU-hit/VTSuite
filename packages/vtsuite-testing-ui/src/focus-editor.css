@@ -105,6 +105,11 @@
   min-height: 28px; gap: 6px; min-width: 0; text-align: left; border: 0; padding: 0;
   color: var(--vt-test-text); font-size: 13.5px; font-variant-numeric: tabular-nums;
 }
+@container criterion (min-width: 426px) {
+  .vt-test-inspector-body .vt-test-criterion[data-op=counter_increment] > :is(button.vt-rule-read,.vt-test-criterion-fields) {
+    grid-template-columns: minmax(0,1.45fr) 5.8em 6.8em minmax(0,1fr);
+  }
+}
 .vt-test-inspector-body .vt-test-criterion-fields :is(input,select),
 .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > * {
   height: 28px; min-height: 28px; min-width: 0; box-sizing: border-box; padding-block: 0; padding-inline: 7px;

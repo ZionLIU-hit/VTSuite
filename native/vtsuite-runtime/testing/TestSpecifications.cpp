@@ -1,4 +1,5 @@
 #include "TestSpecifications.h"
+#include "TestingRunner.h"
 #include "RequestGuard.h"
 #include "RuntimeError.h"
 #include "TcService.h"
@@ -1415,6 +1416,35 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
     saveDraftFile(scope, copy, {}, targetFolder);
     if (!targetFolder.isEmpty()) copy["folder"] = targetFolder;
     return {{"status", "OK"}, {"specification", copy}, {"folder", targetFolder}};
+  }
+  if (method == "test.publish.delete") {
+    require(scope.actor.value("kind") == "ui", "HUMAN_APPROVAL_REQUIRED", "请从版本管理中确认删除。");
+    const int revision = p.value("publicationRevision").toInt();
+    const auto fingerprint = p.value("expectedSnapshotSha256").toString();
+    require(revision > 0 && !fingerprint.isEmpty(), "INVALID_ARGUMENT", "请选择要删除的发布版本。");
+    checkedId(id);
+    QLockFile lock(QDir(directory(scope, {}, true)).filePath(".specifications.lock"));
+    lockModel(lock);
+    // Validate the stored snapshot, never a live rendering of linked commands.
+    const auto snapshot = publication(scope, p);
+    require(snapshot.value("snapshot_sha256") == fingerprint, "VERSION_CONFLICT", "该版本已变化，请刷新后重新核对。");
+    require(publicationList(scope, id).at(0).toObject().value("publication_revision").toInt() > revision,
+      "PUBLICATION_LATEST", "最新版不能删除，请先发布新的版本。");
+    // A published caller contains its expanded steps and a completed run archives
+    // its own snapshot. Only drafts with a pinned CALL still resolve this file.
+    for (const auto& entry : draftFiles(scope)) {
+      for (const auto& value : entry.content.value("steps").toArray()) {
+        const auto step = value.toObject();
+        if (step.value("step_kind") != "CALL") continue;
+        const auto [target, version] = callReference(step);
+        require(target != id || version.toInt() != revision, "PUBLICATION_REFERENCED",
+          "细则「" + entry.content.value("name").toString() + "」指定调用该版本，请先修改引用。");
+      }
+    }
+    const auto queueLock = TestingRunner::guardPublicationRemoval(scope, id, revision);
+    RequestGuard::checkpoint();
+    require(QFile::remove(revisionPath(scope, id, revision)), "TEST_STORAGE_FAILED", "无法删除该发布版本，请检查文件权限。");
+    return {{"status", "OK"}, {"deleted", true}, {"specificationId", id}, {"publicationRevision", revision}};
   }
   if (method == "test.publish.get") return {{"status", "OK"}, {"publication", currentPublication(scope, p)}};
   if (method == "test.publish.list") return {{"status", "OK"}, {"publications", publicationList(scope, id)}};

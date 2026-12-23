@@ -522,7 +522,7 @@ function mount(ctx: Context) {
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onLocate={browsing ? undefined : target => c.locate(target)} onApprove={() => void c.publish()}
-            noteError={state.error} onSaveNote={(row, note) => c.saveVersionNote(row, note)} onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
+            noteError={state.error} onDeleteVersion={row => c.deleteVersion(row)} onSaveNote={(row, note) => c.saveVersionNote(row, note)} onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onExportDelivery={exportDelivery}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
         {!editing && eventLog}
@@ -634,8 +634,8 @@ function mount(ctx: Context) {
         close(); c.started(run);
       }
     };
-    const reviseSpec = (specificationId: string, publicationRevision: number) =>
-      void c.reviseRun(specificationId, publicationRevision, select);
+    const reviseSpec = (specificationId: string, publicationRevision: number, archivedRunId?: string) =>
+      void c.reviseRun(specificationId, publicationRevision, select, archivedRunId);
     return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
       <main className="vt-test-main vt-message-anchor">
         <WorkbenchHeader kind="running" model={model?.name}>
@@ -653,7 +653,7 @@ function mount(ctx: Context) {
               kind: 'launch', mode, publication,
               selectedSteps: opts?.selectedSteps, parentRunId: opts?.parentRunId, runPurpose: opts?.runPurpose,
             })}
-            onReviseSpec={reviseSpec}
+            onReviseSpec={reviseSpec} catalog={state.catalogReady ? state.catalogPublications : undefined}
             confirmStep={async args => c.ui(modelId, 'confirmStep', args) as Promise<{ run: Run }>}
             onHistory={links.history ? event => {
               links.history?.fromEvent({ ...event, modelId });

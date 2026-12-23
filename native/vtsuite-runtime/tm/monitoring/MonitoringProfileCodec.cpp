@@ -88,6 +88,10 @@ bool parseCriteria(const QJsonArray& array, QVector<MonitoringCriterion>* criter
         criterion.rawLower = item.value(QStringLiteral("raw_lower")).toString();
         criterion.rawUpper = item.value(QStringLiteral("raw_upper")).toString();
         criterion.value = item.value(QStringLiteral("value")).toDouble();
+        if (criterion.op == "counter_increment") {
+            criterion.value = item.value("increment").toDouble();
+            criterion.valueSource = item.value("value_source").toString("RAW");
+        }
         const QJsonArray enumValues = item.value(QStringLiteral("values")).toArray();
         if (criterion.op == QStringLiteral("enum_in") && !enumValues.isEmpty())
             criterion.value = enumValues.first().toDouble();
@@ -100,6 +104,8 @@ bool parseCriteria(const QJsonArray& array, QVector<MonitoringCriterion>* criter
         criterion.valueLabel = item.value(QStringLiteral("enum_label")).toString();
         if (item.contains(QStringLiteral("target_configured"))) {
             criterion.targetConfigured = item.value(QStringLiteral("target_configured")).toBool();
+        } else if (criterion.op == "counter_increment") {
+            criterion.targetConfigured = item.contains("increment");
         } else if (criterion.valueSource == QStringLiteral("RAW")) {
             criterion.targetConfigured = criterion.op == QStringLiteral("between") || criterion.op == QStringLiteral("outside")
                 ? !criterion.rawLower.isEmpty() && !criterion.rawUpper.isEmpty() : !criterion.rawTarget.isEmpty();
@@ -142,6 +148,14 @@ bool validCriterion(const MonitoringCriterion& criterion, QString* error,
     if (criterion.minimumDelta || criterion.minimumEventIntervalMs)
         if (criterion.contentType != QStringLiteral("CHANGE_EVENT"))
             return fail(error, prefix + QStringLiteral("包含仅适用于变化事件的配置。"));
+    if (criterion.op == "counter_increment") {
+        if (criterion.contentType != "STANDARD" || !criterion.calculation.isEmpty()
+            || criterion.valueSource != "RAW" || !criterion.targetConfigured
+            || !std::isfinite(criterion.value) || criterion.value < 1
+            || criterion.value > 9007199254740991.0 || std::floor(criterion.value) != criterion.value)
+            return fail(error, prefix + QStringLiteral("的计数增加须使用单项原码，增加次数须为正整数。"));
+        return true;
+    }
     if (criterion.contentType == QStringLiteral("CHANGE_EVENT")) {
         if (!operations.contains(criterion.op))
             return fail(error, prefix + QStringLiteral("的变化事件类型无效。"));
@@ -514,6 +528,13 @@ bool MonitoringProfileCodec::validate(const MonitoringProfile& profile, QString*
             for (const auto& c : rule.intervalEndCriteria)
                 if (c.op == "counter_delta" || c.contentType == QStringLiteral("CHANGE_EVENT"))
                     return fail(error, QStringLiteral("变化判据仅用于判读内容。"));
+            QSet<QString> incrementIds;
+            for (const auto& criteria : {rule.intervalStartCriteria, rule.intervalEndCriteria, rule.assertionCriteria})
+                for (const auto& c : criteria) if (c.op == "counter_increment") {
+                    if (incrementIds.contains(c.criterionId))
+                        return fail(error, QStringLiteral("规则“%1”的计数增加判据 ID 重复。").arg(rule.name));
+                    incrementIds.insert(c.criterionId);
+                }
             bool changes = false;
             for (const auto& c : rule.assertionCriteria) changes = changes || c.op == "counter_delta";
             if (changes && (rule.assertionCriteria.size() != 1 || rule.requirement != "HOLD"))

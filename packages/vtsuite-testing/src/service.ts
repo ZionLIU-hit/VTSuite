@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { binState, capturedView, describeLiveChanges, saveNote, withNotes } from './publication-view.js';
+import { binState, capturedView, describeLiveChanges, removeNote, saveNote, withNotes } from './publication-view.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { exportDelivery, type FrozenPublication } from './delivery.js';
 import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
@@ -20,13 +20,13 @@ const uiMethods = new Set([
   'test.spec.list', 'test.spec.get', 'test.spec.saveDraft', 'test.spec.delete',
   'test.spec.folder.create', 'test.spec.folder.rename', 'test.spec.folder.remove', 'test.spec.move', 'test.spec.duplicate',
   'test.spec.submitReview', 'test.spec.preflight', 'test.spec.diff', 'test.spec.validateCriterion', 'test.publish.review',
-  'test.publish.list', 'test.publish.get', 'test.publish.exportDelivery', 'test.publish.binState', 'test.publish.note',
+  'test.publish.list', 'test.publish.get', 'test.publish.delete', 'test.publish.exportDelivery', 'test.publish.binState', 'test.publish.note',
   'test.queue.list', 'test.queue.add', 'test.queue.updateSelection', 'test.queue.reorder', 'test.queue.remove', 'test.queue.clear',
   'test.execute.reviewGrant', 'test.execute.pause', 'test.execute.resume', 'test.execute.stop',
   'test.judge.start', 'test.judge.stop', 'test.judge.list', 'test.judge.state',
   'test.run.snapshot', 'test.run.ackAbnormal', 'test.run.finishMonitoring',
   'test.draft.upsert',
-  'test.record.list', 'test.record.get', 'test.record.ackAbnormal', 'test.record.delete',
+  'test.record.list', 'test.record.get', 'test.record.draft', 'test.record.ackAbnormal', 'test.record.delete',
   'test.record.exportCsv', 'test.record.exportXlsx', 'test.record.exportDocx', 'test.record.exportChunk',
   'test.report.locations', 'test.report.begin', 'test.report.chunk', 'test.report.finish', 'test.report.cancel',
 ]);
@@ -75,7 +75,8 @@ export class TestingService {
   private async request(scope: NativeModelScope, method: string, args: Args, signal: AbortSignal) {
     await this.ready();
     const timeout = method.startsWith('test.record.export') ? 130_000 : method.startsWith('test.import.') ? 60_000 : undefined;
-    const nativeArgs = method.startsWith('test.record.') ? this.access.nativeArguments(scope, args) : await this.nativeArgs(scope, args, signal);
+    const nativeArgs = method.startsWith('test.record.') || method === 'test.publish.delete'
+      ? this.access.nativeArguments(scope, args) : await this.nativeArgs(scope, args, signal);
     let callArgs = nativeArgs;
     let transferFile: string | undefined;
     if ((method === 'test.spec.saveDraft' || method === 'test.import.recheck') && scope.rootPath && args.specification !== undefined) {
@@ -121,6 +122,17 @@ export class TestingService {
     if (!uiMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作没有常规调用入口。');
     const scope = await this.access.forModel(modelId, signal);
     if (method === 'test.publish.binState') return binState(scope, args.ids, signal);
+    if (method === 'test.publish.delete') {
+      const { specificationId, publicationRevision, expectedSnapshotSha256 } = args;
+      const result = await this.request(scope, method, { specificationId, publicationRevision, expectedSnapshotSha256 }, signal);
+      // Native has committed the deletion. A failed sidecar cleanup must not
+      // cause the operator or the caller to retry the destructive operation.
+      if (result.deleted === true && result.status === 'OK') {
+        try { await removeNote(scope, specificationId, expectedSnapshotSha256); }
+        catch { return { ...result, noteWarning: '版本已删除，未能清理其备注。' }; }
+      }
+      return result;
+    }
     if (method === 'test.publish.list' && args.specificationId) {
       const result = await this.request(scope, method, args, signal);
       if (!Array.isArray(result.publications)) return result;

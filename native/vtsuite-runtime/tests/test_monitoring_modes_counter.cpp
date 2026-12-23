@@ -48,6 +48,88 @@ class MonitoringModesCounterTest:public QObject
 {
     Q_OBJECT
 private slots:
+    void incrementWaitsForFreshRawSampleAndWraps()
+    {
+        QString error;
+        TelemetryStore t;
+        TelemetryDefinition d;
+        d.id="VALUE"; d.dataType=TelemetryDataType::UInt8; d.scale=2.0; d.bias=5;
+        QVERIFY2(t.initialize({d}, &error), qPrintable(error));
+        auto p=makeProfile("CHECK_ONCE");
+        auto& c=p.groups[0].rules[0].assertionCriteria[0];
+        c.op="counter_increment"; c.valueSource="RAW"; c.value=2;
+        MonitoringProfile decoded;
+        QVERIFY2(MonitoringProfileCodec::fromJsonObject(MonitoringProfileCodec::toJsonObject(p), &decoded, &error), qPrintable(error));
+        QCOMPARE(decoded.groups.first().rules.first().assertionCriteria.first().value, 2.0);
+        MonitoringRuntime runtime(&t,nullptr);
+        sample(&t,254);
+        QVERIFY2(runtime.start(decoded,&error),qPrintable(error));
+        sample(&t,255); runtime.evaluateNow(); runtime.evaluateNow();
+        QVERIFY(!runtime.allRulesCompleted());
+        QCOMPARE(runtime.snapshots()[0].assertionTruth, QString("INDETERMINATE"));
+        sample(&t,1); runtime.evaluateNow();
+        QCOMPARE(runtime.snapshots()[0].state,MonitoringRuleState::Passed);
+        const auto row=runtime.snapshots()[0].latestEvidence.value("criteria").toArray().first().toObject();
+        QCOMPARE(row.value("baseline_raw").toString(),QString("255"));
+        QCOMPARE(row.value("actual_display").toString(),QString("2"));
+        runtime.stop();
+        c.value=256;
+        QVERIFY(!runtime.start(p,&error));
+        c.value=0;
+        QVERIFY(!MonitoringProfileCodec::validate(p,&error));
+        c.value=1.5;
+        QVERIFY(!MonitoringProfileCodec::validate(p,&error));
+    }
+
+    void incrementComparedWithFixedBaselineNotPreviousObservation()
+    {
+        QString error;
+        TelemetryStore t;
+        TelemetryDefinition d;
+        d.id="VALUE"; d.dataType=TelemetryDataType::UInt16;
+        QVERIFY2(t.initialize({d}, &error), qPrintable(error));
+        auto p=makeProfile("REACH");
+        auto& c=p.groups[0].rules[0].assertionCriteria[0];
+        c.op="counter_increment"; c.valueSource="RAW"; c.value=2;
+        MonitoringRuntime runtime(&t,nullptr);
+        QVERIFY2(runtime.start(p,&error),qPrintable(error));
+        sample(&t,5);runtime.evaluateNow();
+        sample(&t,7,"SECOND");runtime.evaluateNow();
+        QVERIFY(!runtime.allRulesCompleted());
+        sample(&t,8,"SECOND");runtime.evaluateNow();
+        QCOMPARE(runtime.snapshots()[0].assertionTruth,QString("WAITING"));
+        sample(&t,9,"SECOND");runtime.evaluateNow();
+        QCOMPARE(runtime.snapshots()[0].state,MonitoringRuleState::Passed);
+    }
+
+    void incrementSupportsStartEndAndAssertionWithIndependentBaselines()
+    {
+        QString error;
+        TelemetryStore t;
+        TelemetryDefinition d;
+        d.id="VALUE"; d.dataType=TelemetryDataType::UInt8;
+        QVERIFY2(t.initialize({d}, &error), qPrintable(error));
+        auto p=makeProfile("HOLD");
+        auto& rule=p.groups[0].rules[0];
+        auto& c=rule.assertionCriteria[0];
+        c.op="counter_increment"; c.valueSource="RAW"; c.value=1;
+        auto start=c; start.criterionId="START"; start.value=2;
+        auto end=c; end.criterionId="END"; end.value=3;
+        rule.intervalStartType="CONDITION"; rule.intervalStartCriteria={start};
+        rule.intervalEndType="CONDITION"; rule.intervalEndCriteria={end};
+        MonitoringRuntime runtime(&t,nullptr);
+        QVERIFY2(runtime.start(p,&error),qPrintable(error));
+        sample(&t,254); runtime.evaluateNow();
+        sample(&t,255); runtime.evaluateNow();
+        QCOMPARE(count(runtime.events(),"JUDGEMENT_CYCLE_STARTED"),0);
+        sample(&t,0); runtime.evaluateNow();
+        QCOMPARE(count(runtime.events(),"JUDGEMENT_CYCLE_STARTED"),1);
+        sample(&t,1); runtime.evaluateNow();
+        QCOMPARE(runtime.snapshots()[0].assertionTruth,QString("TRUE"));
+        QCOMPARE(count(runtime.events(),"JUDGEMENT_CYCLE_ENDED"),0);
+        sample(&t,3); runtime.evaluateNow();
+        QCOMPARE(count(runtime.events(),"JUDGEMENT_CYCLE_ENDED"),1);
+    }
     void onceFailsImmediatelyAndFreezesResult_data()
     {
         QTest::addColumn<QString>("action");QTest::addColumn<QString>("kind");

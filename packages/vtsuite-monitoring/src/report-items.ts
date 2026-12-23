@@ -30,7 +30,7 @@ function thresholdsFor(criteria: Json[]): number[] {
   if (criteria.length !== 1) return [];
   const c = criteria[0];
   if (c.calculation || c.value_source === 'RAW' || c.content_type === 'CHANGE_EVENT'
-    || c.op === 'counter_delta' || c.target_configured === false) return [];
+    || c.op === 'counter_delta' || c.op === 'counter_increment' || c.target_configured === false) return [];
   if (c.op === 'between' || c.op === 'outside') return [c.lower, c.upper].filter(Number.isFinite);
   if (!Number.isFinite(c.value)) return [];
   const tolerance = Math.max(c.absolute_tolerance ?? 0, Math.abs(c.value) * (c.relative_tolerance ?? 0));

@@ -163,6 +163,12 @@ QJsonObject MonitoringCriterion::expression() const
         object.insert(QStringLiteral("target_configured"), false);
         return object;
     }
+    if (op == QStringLiteral("counter_increment")) {
+        object.insert("value_source", "RAW");
+        if (targetConfigured) object.insert("increment", value);
+        else object.insert("target_configured", false);
+        return object;
+    }
     if (op == QStringLiteral("counter_delta")) {
         object.insert(QStringLiteral("counter"), QJsonObject{{"reset_policy", counterResetPolicy}, {"wrap_bits", counterWrapBits}});
         object.insert(QStringLiteral("delta_operator"), deltaOperator);

@@ -36,7 +36,7 @@ const OP_SYMBOLS: Record<string, string> = {
   between: '∈', in_range: '∈',
   outside: '∉', out_of_range: '∉',
   approximately_equal: '≈', approximately_not_equal: '≉',
-  enum_equal: '= 枚举', enum_in: '∈ 枚举',
+  enum_equal: '=', enum_in: '∈',
   counter_delta: 'Δ =', counter_increment: 'Δ =',
 };
 export const REQ_LABELS: Record<string, string> = {
@@ -64,7 +64,10 @@ export function summarizeCriteriaGroup(group: Json, recordChanges = false): stri
       return `${tm} ${op === 'in_range' || op === 'between' ? '∈' : '∉'} [${lo}, ${hi}]`;
     }
     const val = c.value_source === 'RAW' ? (c.raw_target ?? c.value ?? '待设') : (c.value ?? c.target_value ?? '待设');
+    if (op === 'counter_delta') return `${tm} 相邻计数变化 ${OP_SYMBOLS[String(c.delta_operator ?? 'less_equal')] ?? '≤'} ${val}`;
+    if (op === 'counter_increment') return `${tm} 计数增加 ${c.increment ?? c.counter_increment ?? c.value ?? 1}`;
     let text = `${tm} ${sym} ${val}`;
+    if (op === 'enum_equal' && c.enum_label) text += ' · ' + String(c.enum_label);
     if (op === 'approximately_equal' || op === 'approximately_not_equal') {
       if (c.tolerance_mode === 'percentage' && c.relative_tolerance !== undefined) {
         text += ` (±${Number(c.relative_tolerance) * 100}%)`;
