@@ -218,3 +218,8 @@ add_test(NAME test_records COMMAND test_test_records)
 add_executable(test_testing_runner tests/test_testing_runner.cpp)
 target_link_libraries(test_testing_runner PRIVATE vtsuite_runtime_core Qt6::Test)
 add_test(NAME testing_runner COMMAND test_testing_runner)
+
+add_executable(test_command_review tests/test_command_review.cpp)
+target_link_libraries(test_command_review PRIVATE vtsuite_runtime_core Qt6::Test)
+add_dependencies(test_command_review vtm_qsqlite)
+add_test(NAME command_review COMMAND test_command_review)

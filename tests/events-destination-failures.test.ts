@@ -59,6 +59,10 @@ test('two models export into their own registered data folders and do not mix ev
     await f.manager.call('tc.protocol.open', scopeResolver.nativeArguments(scopeB, { protocolResourceId: resourceId(protocolB.id, '') }));
     const prepared = await f.manager.call('tc.send.prepare', scopeResolver.nativeArguments(scopeB, { protocolResourceId: resourceId(protocolB.id, ''), commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 }, requestId: 'model-b-prepare-only' }));
     assert.equal(prepared.status, 'PENDING_AUTH'); // Prepared for approval; no UDP write is performed.
+    assert.deepEqual((await f.manager.call('event.query', scopeResolver.nativeArguments(scopeB, { category: 'send' }))).events, []);
+    // Only externally submitted requests need an inbox entry for manual review.
+    const external = { ...scopeB, actor: { kind: 'agent' as const } };
+    await f.manager.call('tc.send.prepare', scopeResolver.nativeArguments(external, { protocolResourceId: resourceId(protocolB.id, ''), commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 }, requestId: 'model-b-external' }));
     const defaultA = await events.forModel('export.options', { modelId: a.id }, signal) as unknown as Record<string, any>;
     const defaultB = await events.forModel('export.options', { modelId: b.id }, signal) as unknown as Record<string, any>;
     assert.equal((defaultA.default as any).sourceId, sourceA.id); assert.equal((defaultB.default as any).sourceId, sourceB.id);
@@ -68,7 +72,7 @@ test('two models export into their own registered data folders and do not mix ev
     const rowsA = (await readFile(String(exportedA.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const rowsB = (await readFile(String(exportedB.path), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.ok(rowsA.length > 0 && rowsA.every(row => row.modelId === a.id)); assert.ok(rowsB.length > 0 && rowsB.every(row => row.modelId === b.id));
-    assert.ok(!rowsA.some(row => row.type === 'tc.send.requested')); assert.ok(rowsB.some(row => row.type === 'tc.send.requested'));
+    assert.ok(!rowsA.some(row => row.type === 'tc.send.requested')); assert.deepEqual(rowsB.filter(row => row.type === 'tc.send.requested').map(row => row.requestId), ['model-b-external']);
   } finally { await f.dispose(); }
 });
 

@@ -1,34 +1,13 @@
+import { packetFields, packetHex as normalize } from '../../vtsuite-telecommand-ui/src/packet-fields.js';
+import { PacketHex } from '../../vtsuite-telecommand-ui/src/packet-hex.js';
 import { bCommandContent } from './presentation.js';
 import React, { useMemo, useState } from 'react';
 import type { VTSuiteEvent } from './types.js';
 
-type Layer = { label: string; hex: string; frameSizes?: number[]; note?: string };
-
-function normalize(value: unknown) {
-  const hex = typeof value === 'string' ? value.replace(/\s/g, '').toUpperCase() : '';
-  return hex.length % 2 === 0 && !/[^A-F0-9]/.test(hex) ? hex : '';
-}
+type Layer = { label: string; hex: string; frameSizes?: number[]; fields?: ReturnType<typeof packetFields>['wireFields']; note?: string };
 
 function group(hex: string) {
   return hex.match(/../g)?.join(' ') ?? '';
-}
-
-// Older records contain a concatenated wire image. Only use the historical
-// control format when the archived binding AND each frame header agree.
-function legacyControlSizes(hex: string, count: number, control: unknown): number[] | undefined {
-  if (!control || (control as {split_994?: boolean}).split_994 !== true || count < 2) return;
-  const sizes: number[] = [];
-  const uint32 = (offset: number) => parseInt(hex.slice(offset * 2, offset * 2 + 8).match(/../g)?.reverse().join('') ?? '', 16);
-  let start = 0;
-  for (let i = 1; i <= count; i++) {
-    const length = uint32(start + 4) + 8;
-    if (hex.slice(start * 2, start * 2 + 8) !== 'EB90EB90' ||
-      uint32(start + 12) !== count || uint32(start + 16) !== i ||
-      !(length >= 30 && length <= 1023) || (i < count && length !== 1023)) return;
-    sizes.push(length);
-    start += length;
-  }
-  return start * 2 === hex.length ? sizes : undefined;
 }
 
 export function packetLayers(event: VTSuiteEvent) {
@@ -36,20 +15,13 @@ export function packetLayers(event: VTSuiteEvent) {
   const source = normalize(d.commandHex);
   const wire = normalize(d.hex);
   const layers: Layer[] = [];
+  const { count, frames: frameSizes, combined, wireFields, sourceFields } = packetFields(d, wire, source);
   if (wire) {
-    const count = typeof d.datagramCount === 'number' && Number.isSafeInteger(d.datagramCount) && d.datagramCount > 0
-      ? d.datagramCount : 0;
-    const sizes = d.datagramSizes;
-    const frameSizes = sizes === undefined ? legacyControlSizes(wire, count, d.vtcControl)
-      : Array.isArray(sizes) && (!count || count === sizes.length) &&
-        sizes.every(n => Number.isSafeInteger(n) && n > 0) && sizes.reduce((sum, n) => sum + n, 0) * 2 === wire.length
-        ? sizes : undefined;
     const status = event.status === 'LOCAL_UDP_WRITTEN' ? '本机已写入' : '未证实完整写入';
-    const combined = !frameSizes && (count > 1 || sizes !== undefined);
-    layers.push({ label: wire === source ? 'UDP 报文（直发）' : 'UDP 报文', hex: wire, frameSizes,
+    layers.push({ label: wire === source ? 'UDP 报文（直发）' : 'UDP 报文', hex: wire, frameSizes, fields: wireFields,
       note: status + (combined ? ' · ' + (count > 1 ? count + ' 帧合并' : '分帧信息不符') + '，边界未核实' : '') });
   }
-  if (source && source !== wire) layers.push({ label: d.semantics === 'full_datagram' ? '完整报文 BIN' : '指令源包', hex: source });
+  if (source && source !== wire) layers.push({ label: d.semantics === 'full_datagram' ? '完整报文 BIN' : '指令源包', hex: source, fields: sourceFields });
   const raw = bCommandContent(d, source);
   if (raw) layers.push({ label: 'B 令原码', hex: raw, note: '指令集「内容」列' });
   return layers;
@@ -84,13 +56,13 @@ function PacketContent({ layer }: { layer: Layer }) {
       {multi && <select aria-label="查看 UDP 分帧" value={index} onChange={e => setIndex(Number(e.target.value))}>
         {sizes.map((size, i) => <option key={i} value={i}>第 {i + 1}/{sizes.length} 帧 · {size} B</option>)}
       </select>}
-      <HexContent key={index} label={layer.label} multi={!!multi}
+      <HexContent key={index} label={layer.label} multi={!!multi} offset={offset} fields={layer.fields}
         hex={multi ? layer.hex.slice(offset * 2, (offset + sizes[index]) * 2) : layer.hex}/>
     </div>
   </>;
 }
 
-function HexContent({ hex, label, multi }: { hex: string; label: string; multi: boolean }) {
+function HexContent({ hex, label, multi, offset, fields }: Layer & { multi: boolean; offset: number }) {
   const text = useMemo(() => group(hex), [hex]);
   const [result, setResult] = useState('');
   async function copy() {
@@ -103,6 +75,6 @@ function HexContent({ hex, label, multi }: { hex: string; label: string; multi: 
   }
   return <>
     <button type="button" onClick={copy} aria-live="polite">{result || (multi ? '复制本帧' : '复制 HEX')}</button>
-    <pre aria-label={label + ' HEX'} tabIndex={0}>{text}</pre>
+    <PacketHex label={label + ' HEX'} hex={hex} offset={offset} fields={fields} fallback={text}/>
   </>;
 }

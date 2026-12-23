@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { EventRequest, VTSuiteEvent } from './types.js';
 import styles from './styles.css';
+import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
 import resizeStyles from './event-table.css';
 import { businessValue, rowTimestamp, eventGroups, mergeEventPage, isSend, sendEventRow, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
@@ -103,7 +104,7 @@ function ModelEvents(props: EventPanelProps) {
   }, [active, selected]);
   const sendTable = category === 'send';
   return <section className={'vte-panel ' + (collapsed ? 'is-collapsed' : '')} aria-label="运行记录" style={{ height: collapsed ? 36 : height }}>
-    <style>{styles + resizeStyles}</style>
+    <style>{styles + resizeStyles + hexByteStyles}</style>
     <div className="vte-resize" role="separator" aria-label="调整运行记录高度" aria-orientation="horizontal" tabIndex={0}
       onPointerDown={e => { drag.current = { y: e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
       onPointerMove={e => { if (drag.current) setHeight(Math.max(120, Math.min(420, drag.current.height + drag.current.y - e.clientY))); }} onPointerUp={() => { drag.current = null; }}

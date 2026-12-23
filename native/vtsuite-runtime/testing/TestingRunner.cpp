@@ -1460,7 +1460,12 @@ struct TestingRunner::Impl {
         return;
       }
     }
-    const auto command = run.commandSequence.at(run.commandIndex).toObject();
+    auto command = run.commandSequence.at(run.commandIndex).toObject();
+    // Restore the deduplicated view on this local copy only. The publication
+    // and the compiled commands used for validation remain unchanged.
+    const auto layouts = run.publication.value("review_layouts").toObject();
+    const auto key = layouts.value("byCommand").toObject().value(command.value("physical_step_id").toString()).toString();
+    if (!key.isEmpty()) command["review_layout"] = layouts.value("maps").toObject().value(key);
     const auto receipt = tc.sendFrozenForTesting(run.scope, command, run.id, stepId(run.current()));
     auto sent = run.currentRow().value("sentCommands").toArray();
     sent.append(receipt);

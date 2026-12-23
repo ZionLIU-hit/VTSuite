@@ -161,6 +161,7 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
       details.remove("hex");
       details.remove("commandHex");
       details.remove("parameters");
+      details.remove("review_layout");
       row["details"] = details;
       row["detailsDeferred"] = true;
     }

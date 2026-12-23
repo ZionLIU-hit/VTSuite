@@ -489,6 +489,11 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
     if (match.hasMatch() && info.value("catalogHash") == sourceVersion && info.contains("vtcNode") &&
         info.value("vtcControl").toObject().value("unit_id").toInt(-1) == 0)
       bNumber = info.value("bNumber").toString(match.captured(1));
+    if (fields && !bNumber.isEmpty() && semantics == "command_payload" &&
+        payload.size() > 3 && payload.startsWith(QByteArray::fromHex("001101"))) {
+      fields->append(QJsonObject{{"name", "B 令前缀"}, {"fieldIndex", 0}, {"offset", 0}, {"length", 3}});
+      fields->append(QJsonObject{{"name", "B 令原码"}, {"fieldIndex", 1}, {"offset", 3}, {"length", payload.size()-3}});
+    }
     commandName = info.value("commandName").toString().trimmed();
     if (commandName.isEmpty()) commandName = QFileInfo(sourcePath).fileName();
     commandId = info.value("commandCode").toString();
@@ -533,16 +538,18 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
   for (const auto& frame : frames) require(frame.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "实际封装报文超过 UDP 数据报协议上限，不会截断或发送。");
   return prepared;
 }
+static QJsonObject reviewLayout(const QJsonObject& config, int size, const QJsonArray& sizes,
+                                const QJsonArray& fields);
 QJsonObject TcService::send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto requestId = p.value("requestId").toString(); require(!requestId.isEmpty() && requestId.size() <= 128, "REQUEST_ID_REQUIRED", "发送必须提供稳定且不超过 128 字符的 requestId。");
   auto load = [&]() -> QJsonObject { QSqlQuery q(events_.database()); q.prepare("SELECT modelId,state,body FROM send_requests WHERE requestId=?"); q.addBindValue(requestId); require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); if (!q.next()) return {}; require(q.value(0).toString() == m.id, "MODEL_SCOPE_DENIED", "发送请求不属于当前型号。"); auto record = QJsonDocument::fromJson(q.value(2).toByteArray()).object(); record["state"] = q.value(1).toString(); return record; };
   auto save = [&](QJsonObject record) { QSqlQuery q(events_.database()); q.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,?,?) ON CONFLICT(requestId) DO UPDATE SET state=excluded.state,body=excluded.body WHERE send_requests.modelId=excluded.modelId"); q.addBindValue(requestId); q.addBindValue(m.id); q.addBindValue(record.value("state").toString()); q.addBindValue(compact(record)); require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); };
-  auto visible = [](QJsonObject record) { record.remove("payloadBase64"); record.remove("intent"); record.remove("input"); record.remove("sourcePath"); return record; };
+  auto visible = [](QJsonObject record) { record.remove("localReview"); record.remove("payloadBase64"); record.remove("intent"); record.remove("input"); record.remove("sourcePath"); return record; };
   auto record = load();
   auto sendEvent = [&](const QString& type, const QString& status, const QString& summary, QJsonObject details) {
     auto auditScope = scope; const auto saved = record.value("correlation").toObject(); if (!saved.isEmpty()) auditScope.correlation = saved;
     // Event details are the immutable send-time snapshot, never a reread of a BIN.
-    for (const auto& key : {"commandName", "commandId", "parameters", "datagramCount", "datagramSizes", "bNumber", "vtcControl", "commandHex", "hex", "target", "targetType", "semantics", "deviceResult", "error", "errorCode", "sentAtNs", "sentMonotonicNs"}) if (record.contains(key) && !details.contains(key)) details[key] = record[key];
+    for (const auto& key : {"commandName", "commandId", "parameters", "datagramCount", "datagramSizes", "bNumber", "vtcControl", "commandHex", "hex", "review_layout", "target", "targetType", "semantics", "deviceResult", "error", "errorCode", "sentAtNs", "sentMonotonicNs"}) if (record.contains(key) && !details.contains(key)) details[key] = record[key];
     event(auditScope, type, status, summary, details);
   };
   if (method == "tc.command.status" || method == "tc.send.review") { require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。"); return {{"status", "OK"}, {"request", visible(record)}}; }
@@ -552,7 +559,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
       // Retain the terminal state for idempotency, without a new command-log event.
       record["state"] = "CANCELLED";
       save(record);
-      events_.invalidatePendingSend(m.id);
+      if (!record.value("localReview").toBool()) events_.invalidatePendingSend(m.id);
     }
     return {{"status", "OK"}, {"request", visible(record)}, {"recalled", false}};
   }
@@ -560,7 +567,8 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     require(method == "tc.send.prepare" || method == "tc.command.send" || method == "tc.bin.send" || method == "tc.artifact.send", "METHOD_NOT_FOUND", "未知发送 API。");
     QJsonObject intent{{"modelId", m.id}}; for (const auto& key : {"protocolResourceId", "commandId", "parameters", "resourceId", "artifactId", "targetType", "interfaceId", "interfaceRevision", "expectedVersion", "expectedPayloadHash", "validityMs", "runId", "stepId"}) if (p.contains(key)) intent[key] = p[key];
     if (!record.isEmpty()) { require(record.value("intent").toString() == compact(intent), "REQUEST_ID_CONFLICT", "requestId 已绑定其他报文或参数，不能重复用于新发送。"); return {{"status", "EXISTING_REQUEST"}, {"request", visible(record)}}; }
-    const auto prepared = prepareDatagram(p, scope, m);
+    QJsonArray fields;
+    const auto prepared = prepareDatagram(p, scope, m, &fields);
     const auto& [payload, bytes, target, semantics, sourcePath, sourceVersion, protocolVersion,
       commandName, commandId, input, parameters, config, datagramSizes, bNumber] = prepared;
     require(config.value("enabled").toBool(), "INTERFACE_DISABLED", "发送接口已禁用。");
@@ -569,12 +577,18 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     const auto expires = double(QDateTime::currentMSecsSinceEpoch() + validity);
     QJsonObject binding{{"modelId", m.id}, {"requestId", requestId}, {"payloadHash", sha(bytes)}, {"targetType", target}, {"target", config}, {"action", "udp.writeDatagram"}, {"expiresUtcMs", expires}, {"correlation", scope.correlation}, {"nonce", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
     record = {{"correlation", scope.correlation}, {"requestId", requestId}, {"modelId", m.id}, {"state", "PENDING_AUTH"}, {"intent", compact(intent)}, {"bindingMessage", compact(binding)}, {"binding", binding}, {"payloadHash", sha(bytes)}, {"logicalPayloadHash", logicalHash}, {"payloadBase64", QString::fromLatin1(bytes.toBase64())}, {"hex", vtc::CommandEncoder::hex(bytes)}, {"totalBytes", bytes.size()}, {"input", input}, {"sourcePath", sourcePath}, {"sourceVersion", sourceVersion}, {"protocolResourceVersion", protocolVersion}, {"targetType", target}, {"target", config}, {"semantics", semantics}, {"deviceResult", "UNKNOWN"}};
+    record["review_layout"] = reviewLayout(config, int(payload.size()), datagramSizes, fields);
     record["datagramCount"] = datagramSizes.size();
     record["datagramSizes"] = datagramSizes;
     if (!bNumber.isEmpty()) record["bNumber"] = bNumber;
     if (usesControlEnvelope(config)) record["vtcControl"] = effectiveControl(input.value("binMetadata").toObject(), config);
     record["commandName"] = commandName; record["commandId"] = commandId; record["parameters"] = parameters; record["commandHex"] = vtc::CommandEncoder::hex(payload);
-    save(record); sendEvent("tc.send.requested", "PENDING_AUTH", "发送请求已创建，等待人工授权。", {{"requestId", requestId}, {"payloadHash", sha(bytes)}, {"target", config}, {"bytes", bytes.size()}});
+    // The desktop owns its review dialog. Only external requests need an
+    // approval inbox entry. Persist both for binding checks and retry safety.
+    const bool localReview = scope.actor.value("kind") == "ui";
+    record["localReview"] = localReview;
+    save(record);
+    if (!localReview) sendEvent("tc.send.requested", "PENDING_AUTH", "发送请求已创建，等待人工授权。", {{"requestId", requestId}, {"payloadHash", sha(bytes)}, {"target", config}, {"bytes", bytes.size()}});
     return {{"status", "PENDING_AUTH"}, {"request", visible(record)}};
   }
   require(!record.isEmpty(), "REQUEST_NOT_FOUND", "发送请求不存在。");
@@ -583,7 +597,13 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
   const auto proof = QString::fromLatin1(QMessageAuthenticationCode::hash(binding.toUtf8(), operatorSecret_.toUtf8(), QCryptographicHash::Sha256).toHex());
   require(!operatorSecret_.isEmpty() && p.value("bindingMessage").toString() == binding && p.value("operatorProof").toString() == proof, "HUMAN_APPROVAL_REQUIRED", "发送需要绑定当前请求的人工授权，approved=true 无效。");
   const auto decision = p.value("decision").toString(); require(decision == "approve" || decision == "deny", "INVALID_ARGUMENT", "确认必须为 approve 或 deny。");
-  if (decision == "deny") { record["state"] = "AUTH_REJECTED"; save(record); sendEvent("tc.send.authorization", "AUTH_REJECTED", "人工拒绝发送。", {{"requestId", requestId}}); return {{"status", "AUTH_REJECTED"}, {"request", visible(record)}}; }
+  if (decision == "deny") {
+    record["state"] = "AUTH_REJECTED";
+    save(record);
+    sendEvent(record.value("localReview").toBool() ? "tc.review.rejected" : "tc.send.authorization",
+              "AUTH_REJECTED", "人工拒绝发送。", {{"requestId", requestId}});
+    return {{"status", "AUTH_REJECTED"}, {"request", visible(record)}};
+  }
   require(QDateTime::currentMSecsSinceEpoch() < record.value("binding").toObject().value("expiresUtcMs").toDouble(), "APPROVAL_EXPIRED", "发送请求已过期，请重新预览和创建请求。");
   bool attempted = false;
   try {
@@ -885,6 +905,9 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
     {"hex", frozen.value("wire_hex")}, {"commandHex", frozen.value("command_payload_hex")}, {"deviceResult", "UNKNOWN"}};
   const auto metadata = frozen.value("dependency").toObject().value("bin_metadata").toObject();
   if (!metadata.value("vtcNode").toString().isEmpty()) details["vtcNode"] = true;
+  const auto layout = frozen.value("review_layout").toObject();
+  details["review_layout"] = layout.isEmpty()
+    ? reviewLayout(config, int(payload.size()), frameSizes(frames), {}) : layout;
   details["datagramCount"] = frames.size();
   details["datagramSizes"] = frameSizes(frames);
   details["semantics"] = frozen.value("semantics");
@@ -919,6 +942,8 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
     throw;
   }
   require(sent, "LOCAL_SEND_FAILED", error.isEmpty() ? QStringLiteral("UDP 写入失败。") : error);
+  // Layouts belong to the event snapshot, not every runner status poll.
+  details.remove("review_layout");
   return details;
 }
 }

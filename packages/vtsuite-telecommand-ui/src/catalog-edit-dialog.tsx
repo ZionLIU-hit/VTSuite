@@ -9,6 +9,8 @@ import { routeLabel, type PendingRoute } from './pending.js';
 import { RouteSelectors } from './route-selectors.js';
 import type { RoutePair } from './route-pairs.js';
 import { endpointId } from './route-defaults.js';
+import { PacketHex } from './packet-hex.js';
+import { packetFields } from './packet-fields.js';
 import { suggestBinIdentity } from './bin-identity.js';
 
 type EditProps = { controller: TelecommandController; edit: CatalogEdit };
@@ -28,13 +30,22 @@ function WirePreview({ controller, edit, draft, route }: EditProps & {
     }, 200);
     return () => { clearTimeout(timer); abort.abort(); };
   }, [controller, draft, edit, route]);
+  const packet = useMemo(() => {
+    if (!result?.frames || result.draft !== draft || result.route !== route) return;
+    const wire = result.frames.join('').replaceAll(' ', '');
+    const source = (edit.original.isB ? '001101' : '') + draft.hex;
+    const datagramSizes = result.frames.map(frame => (frame.length + 1) / 3);
+    const layout = packetFields({ target: route, semantics: draft.payloadSemantics, datagramSizes }, wire, source);
+    return { wire, layout };
+  }, [result, draft, route, edit.original.isB]);
   if (result?.draft !== draft || result.route !== route) return <small>正在计算报文…</small>;
-  if (!result.frames) return <div className="vtc-form-error" role="alert">预览失败 · {result.error}</div>;
+  if (!result.frames || !packet) return <div className="vtc-form-error" role="alert">预览失败 · {result.error}</div>;
   const { frames } = result;
   return <>
     <div className="vtc-edit-line"><strong>最终报文 HEX</strong>
       <small>{frames.length} 帧 · {frames.reduce((sum, f) => sum + (f.length + 1) / 3, 0)} B</small></div>
-    <pre aria-label="最终报文 HEX" tabIndex={0}>{frames.join('\n')}</pre>
+    <PacketHex label="最终报文 HEX" hex={packet.wire} fields={packet.layout.wireFields}
+      frames={packet.layout.frames} fallback={frames.join('\n')}/>
   </>;
 }
 

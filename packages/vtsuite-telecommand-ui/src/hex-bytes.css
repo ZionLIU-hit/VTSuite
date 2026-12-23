@@ -7,3 +7,8 @@
 .vtc-byte.field-4{background:var(--tc-layer2)}
 .vtc-byte.field-5{background:color-mix(in srgb,var(--tc-accent) 7%,var(--tc-layer2))}
 .vtc-byte.is-highlighted{outline:1px solid var(--tc-accent);background:color-mix(in srgb,var(--tc-accent) 25%,var(--tc-bg))}
+.vtc-packet-map{min-width:0;max-width:100%}
+.vtc-packet-pages,.vtc-packet-fields>div{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:12px;margin:4px 0}
+.vtc-packet-fields summary{cursor:pointer;font-size:12px}
+.vtc-packet-fields>div{max-height:8em;overflow:auto}
+.vtc-packet-fields .vtc-byte{white-space:normal;overflow-wrap:anywhere;text-align:left;padding:2px 5px}

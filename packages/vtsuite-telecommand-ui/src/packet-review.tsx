@@ -1,8 +1,10 @@
 import { prefixAction, presetLabels } from '../../vtsuite-library-ui/src/control-labels.js';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { packetFields, packetHex } from './packet-fields.js';
+import { PacketHex } from './packet-hex.js';
 
 type Request = {
-  datagramCount?: number;
+  datagramCount?: number; datagramSizes?: number[]; review_layout?: unknown; bNumber?: string;
   vtcControl?: { node?: string; function_id: number; interface_id: number; unit_id: number; split_994?: boolean };
   target?: { controlPrefixHex?: string; controlSuffixHex?: string; controlNode?: string; standardEnvelope?: string; wrapStandard?: boolean; standardPrefix?: string; standardPrefixEncoding?: string };
   targetType?: string; semantics?: string; hex?: string; commandHex?: string;
@@ -22,7 +24,7 @@ export function packetReviewInfo(request: Request) {
   const wire = request.hex?.trim() ?? '';
   const source = complete ? '' : request.commandHex?.trim() ?? '';
   const count = (hex: string) => hex.replace(/\s/g, '').length / 2;
-  return { format, wire, source, total: count(wire), inner: count(source), dual: !!source && source !== wire };
+  return { format, wire, source, total: count(wire), inner: count(source), dual: !!source && packetHex(source) !== packetHex(wire) };
 }
 
 export function PacketReview({ request, onCopy }: { request: Request; onCopy(hex: string): void }) {
@@ -30,6 +32,7 @@ export function PacketReview({ request, onCopy }: { request: Request; onCopy(hex
   const info = packetReviewInfo(request);
   const showSource = info.dual && layer === 'source';
   const hex = showSource ? info.source : info.wire;
+  const layout = useMemo(() => packetFields(request, packetHex(request.hex), packetHex(request.commandHex)), [request]);
   return <section className="vtc-packet-review" aria-label="报文复核">
     <div className="vtc-packet-caption">
       <strong>{request.commandName || request.commandId || 'BIN'}</strong>
@@ -49,7 +52,8 @@ export function PacketReview({ request, onCopy }: { request: Request; onCopy(hex
       </> : <strong>最终 UDP 报文</strong>}
       <button disabled={!hex} onClick={() => onCopy(hex)}>复制 HEX</button>
     </div>
-    <pre key={layer} className="vtc-review-hex" aria-label={showSource ? '源包 HEX' : '最终 UDP 报文字节'}>{hex || '报文字节不可用'}</pre>
+    <PacketHex key={layer} label={showSource ? '源包 HEX' : '最终 UDP 报文字节'} hex={packetHex(hex)}
+      frames={showSource ? undefined : layout.frames} fields={showSource ? layout.sourceFields : layout.wireFields} fallback={hex || '报文字节不可用'}/>
     <details><summary>请求 ID 与校验摘要</summary>
       <dl className="vtc-review-list"><dt>请求 ID</dt><dd>{request.requestId}</dd>
         {info.dual && <><dt>源包 SHA256</dt><dd>{request.logicalPayloadHash}</dd></>}

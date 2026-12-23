@@ -206,7 +206,12 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& incoming) 
     if (method.startsWith("tc.firmware.") || method.startsWith("tc.symbol.") || method.startsWith("tc.memory.")) return memory(method, p, scope, m);
     throw RuntimeError("METHOD_NOT_FOUND", "未知遥控 API。");
   } catch (const RuntimeError& e) {
-    if (method.contains("generate") || method.contains("open") || method.contains("verify") || method.contains("send")) event(scope, method, e.code, e.message, {{"requestId", p.value("requestId")}});
+    // A failed UI preview is a diagnostic, not a send attempt. Confirmed
+    // dispatch failures already have their own immutable tc.send.failed event.
+    if (scope.actor.value("kind") == "ui" && method.startsWith("tc.send."))
+      event(scope, "tc.review.error", e.code, e.message, {{"requestId", p.value("requestId")}, {"method", method}});
+    else if (method.contains("generate") || method.contains("open") || method.contains("verify") || method.contains("send"))
+      event(scope, method, e.code, e.message, {{"requestId", p.value("requestId")}});
     throw;
   }
 }
