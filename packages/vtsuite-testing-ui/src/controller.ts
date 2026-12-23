@@ -116,7 +116,8 @@ export class TestingController {
   private readonly listing = new Map<string, number>();
   private readonly models = new Map<string, TestingState>();
   private readonly listeners = new Set<() => void>();
-  constructor(private readonly request: (modelId: string, method: string, args: Json) => Promise<object>, readonly ui: Specialized) {}
+  constructor(private readonly request: (modelId: string, method: string, args: Json) => Promise<object>, readonly ui: Specialized,
+    private readonly validateDraftRules?: (modelId: string, snapshot: Json) => Promise<void>) {}
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   private emit() { for (const listener of this.listeners) listener(); }
@@ -418,6 +419,10 @@ export class TestingController {
     const draft = state?.draft && normalizeDraftTolerances(state.draft);
     if (!draft) throw new Error('请先选择或新建细则。');
     if (!state?.dirty && draft === state?.draft && draft.revision) return draft;
+    if (draft.monitoring_snapshot && this.validateDraftRules) {
+      await this.validateDraftRules(id, draft.monitoring_snapshot);
+      if (this.snapshot.modelId !== id || this.snapshot.draft !== state?.draft) throw new Error('细则已变化，请重新保存。');
+    }
     const { specification } = await call<{ specification: Specification }>('test.spec.saveDraft', {
       specification: { ...draft, name: draft.name.trim() }, ...this.idArgs(draft),
     });

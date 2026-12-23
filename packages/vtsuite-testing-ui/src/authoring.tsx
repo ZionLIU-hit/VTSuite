@@ -192,12 +192,12 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const [selectedRuleId, setSelectedRuleId] = useState('');
   const [draggedRuleId, setDraggedRuleId] = useState('');
   const [ruleDropPos, setRuleDropPos] = useState<{ index: number; pos: 'before' | 'after' }>();
-  const [editingRule, setEditingRule] = useState<string>();
+  const [creatingRule, setCreatingRule] = useState(false);
   const [rulePickerOpen, setRulePickerOpen] = useState(false);
   const snapshot = asJson(specification?.monitoring_snapshot);
   const loadMonitor = showMonitor || rulePickerOpen || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
-  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); setRulePickerOpen(false); setEditingRule(undefined); }, [specification?.specification_id]);
+  useEffect(() => { setFallbackId(''); setSelectedRuleId(''); setRulePickerOpen(false); setCreatingRule(false); }, [specification?.specification_id]);
   useEffect(() => {
     if (!loadMonitor) return;
     let active = true;
@@ -363,12 +363,12 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const activeRuleId = activeRule?.id ?? '';
   const missingProfile = !!(snapshot.profile_id ?? snapshot.profileId) && !snapshot.profile &&
     !monitorProfiles.some(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId));
-  const openRule = (id = '') => {
+  const openRule = () => {
     if (missingProfile) {
       setMonitorFeedback(monitorLoading ? '正在读取原判读准则，请稍后重试。' : '未找到原判读准则，请先恢复引用。');
       return;
     }
-    setEditingRule(id);
+    setCreatingRule(true);
   };
   const end = specificationEnd(spec, snapshot.profile ? snapshot : {
     profile: monitorProfiles.find(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId)),
@@ -385,6 +385,10 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         groups: existingProfile.groups.map(asJson),
       };
     }
+    // Keep the original grouping when a library reference becomes a local snapshot.
+    const linked = monitorProfiles.find(profile => profile.profile_id === (snapshot.profile_id ?? snapshot.profileId));
+    if (linked && Array.isArray(linked.groups) && linked.groups.length)
+      return {profile: linked, groups: linked.groups.map(asJson)};
     const baseRules = monitoring.rules.map(r => structuredClone(r.raw));
     return {
       profile: existingProfile,
@@ -395,6 +399,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json) => {
     const existing = asJson(snapshot.profile);
     const ids = new Set(nextGroups.flatMap(g => Array.isArray(g.rules) ? g.rules.map((r: Json) => r.rule_id) : []));
+    if (!snapshot.profile && (snapshot.profile_id || snapshot.profileId)) {
+      nextSources = {...nextSources};
+      for (const rule of monitoring.rules) {
+        if (nextSources[rule.id] || !ids.has(rule.id)) continue;
+        nextSources[rule.id] = {profileId:snapshot.profile_id ?? snapshot.profileId, profileName:rule.sourceName, groupName:rule.groupName};
+      }
+    }
     const reports = Object.fromEntries(Object.entries(asJson(snapshot.reportByRule)).filter(([id]) => ids.has(id)));
     if (updatedRule) reports[String(updatedRule.rule_id)] = updatedRule.report ?? {};
     const remaining = nextGroups.some(g => Array.isArray(g.rules) && g.rules.length > 0);
@@ -421,20 +432,21 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     });
   };
 
-  const commitRule = (rule: Json) => {
+  const commitRule = (rule: Json, replace = false) => {
     if (latest.current !== spec) throw new Error('细则已变化，请重新应用。');
     const ruleId = String(rule.rule_id);
     const { groups } = materializeRules();
-    const sources = { ...asJson(snapshot.sourceByRule), [ruleId]: { profileName: '本细则', groupName: '过程判读' } };
-    if (editingRule && !allRuleIds.has(ruleId)) throw new Error('当前规则已移除，请重新选择。');
+    const sources = { ...asJson(snapshot.sourceByRule) };
+    if (!replace) sources[ruleId] = {profileName: '本细则', groupName: '过程判读'};
+    if (replace && !allRuleIds.has(ruleId)) throw new Error('当前规则已移除，请重新选择。');
     const next = groups.map((group, i) => {
       const rules: Json[] = Array.isArray(group.rules) ? group.rules : [];
-      return {...group, rules: editingRule ? rules.map(r => r.rule_id === rule.rule_id ? rule : r)
+      return {...group, rules: replace ? rules.map(r => r.rule_id === rule.rule_id ? rule : r)
         : i === 0 ? [...rules, rule] : rules};
     });
     writeReferencedGroups(next, monitoring.guardRecords, sources, rule);
     setSelectedRuleId(ruleId);
-    setEditingRule(undefined);
+    if (!replace) setCreatingRule(false);
   };
 
   const addReferencedRules = (picked: PickedMonitorRule[]) => {
@@ -711,7 +723,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                         setDraggedRuleId(rule.id);
                       }}
                       onDragEnd={() => { setDraggedRuleId(''); setRuleDropPos(undefined); }}
-                      onClick={() => setSelectedRuleId(rule.id)} onDoubleClick={() => openRule(rule.id)}>
+                      onClick={() => setSelectedRuleId(rule.id)}>
                       <span className="vt-test-step-index">{index + 1}</span>
                       <span>
                         <strong>{rule.name || '未命名规则'}</strong>
@@ -740,7 +752,13 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               onOpenPicker={() => setRulePickerOpen(true)} onEditRule={openRule} canReference={!missingProfile}
               onRemoveRule={removeReferencedRule}
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
-              onClose={() => setShowMonitor(false)}/>
+              onClose={() => setShowMonitor(false)}>
+              {activeRule && validateProcessRule && <ProcessRuleEditor
+                key={spec.specification_id + '/' + activeRule.id}
+                existing={activeRule} definitions={definitions} remoteTelemetry={remoteTelemetry}
+                validate={validateProcessRule} onSaveDraft={onSave}
+                close={() => setShowMonitor(false)} commit={rule => commitRule(rule, true)}/>}
+            </GlobalMonitoring>
             </ResourceFocus.Provider>
           </fieldset>
         ) : atEnd ? (
@@ -771,10 +789,9 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         {eventLog}
       </div>
     </div>
-    {editingRule !== undefined && showMonitor && validateProcessRule &&
-      <ProcessRuleEditor key={spec.specification_id + '/' + editingRule}
-        existing={monitoring.rules.find(rule => rule.id === editingRule)} definitions={definitions}
-        remoteTelemetry={remoteTelemetry} validate={validateProcessRule} close={() => setEditingRule(undefined)} commit={commitRule}/>}
+    {creatingRule && showMonitor && validateProcessRule &&
+      <ProcessRuleEditor key={spec.specification_id} definitions={definitions}
+        remoteTelemetry={remoteTelemetry} validate={validateProcessRule} close={() => setCreatingRule(false)} commit={commitRule}/>}
     {rulePickerOpen && !busy && !adding && (
       <MonitorRulePickerDialog profiles={monitorProfiles} existingIds={allRuleIds}
         loading={monitorLoading} feedback={monitorFeedback}

@@ -34,23 +34,19 @@ export function EndStep({value, update, pure, definitions, browse, validate}:{
             <option value="FIXED_DURATION">延时结束</option>
             <option value="MANUAL">手动结束</option>
           </select></label>
-          {condition && <>
-            <GroupOptions value={group} update={changeGroup} timing={false}/>
-            <SecondsField key="timeout" label="等待上限" value={timeout} minimumMs={0} maximumMs={604800000}
+          {condition && <div className="vt-end-timeout">
+            <SecondsField key="timeout" label="等待上限" unitAfter value={timeout} minimumMs={0} maximumMs={604800000}
               onChange={timeoutMs => update({...value, timeoutSeconds:undefined, timeoutMs})}/>
-          </>}
-          {value.mode === 'FIXED_DURATION' && <SecondsField key="delay" label="延时" value={Math.round(durationSeconds(value)*1000)}
+            <small>0 表示不限时</small>
+          </div>}
+          {value.mode === 'FIXED_DURATION' && <SecondsField key="delay" label="延时" unitAfter value={Math.round(durationSeconds(value)*1000)}
             minimumMs={1} maximumMs={604800000} onChange={ms => update({mode:'FIXED_DURATION',durationSeconds:ms/1000})}/>}
         </div>
         {condition && <div className="vt-end-conditions" data-criterion-group="trigger">
-          <h4>结束条件</h4>
           <ExpectationEditor criteriaOnly expectation={group} groupKey={id} definitions={definitions}
+            heading={<><h4>结束条件</h4><GroupOptions value={group} update={changeGroup} timing={false}/></>}
             browse={browse} validate={validate} update={changeGroup}/>
         </div>}
-        <div className="vt-test-hint">{condition
-          ? '条件满足时结束测试。' + (timeout ? '超时未满足则测试失败。' : '等待上限为 0 时不限时。')
-          : value.mode === 'MANUAL' ? '在运行台点击「结束监视并完成」结束测试。'
-          : value.mode === 'FIXED_DURATION' ? '延时期间继续执行过程判读。' : '最后一个执行步骤完成时结束测试。'}</div>
       </div>
     </section>
   </RowEditor.Provider>;

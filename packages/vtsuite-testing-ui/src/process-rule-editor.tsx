@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { DialogErrorContext, ProfileEditor, type Picker } from '../../vtsuite-monitoring/src/editor.js';
 import { newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
-import type { MonitorRule } from './companion-monitoring.js';
+import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { TelemetryBrowser } from './telemetry-browser.js';
@@ -40,20 +40,53 @@ export function checkedProcessProfile(profile: Json) {
   return value;
 }
 
+// Only modified copies need the validation previously done by the modal's Apply button.
+// Keep this bookkeeping outside the serialized draft and never write to the rule library.
+const editedCopies = new WeakSet<Json>();
+export function inlineRuleCopy(profile: Json) {
+  const rule = {...profile.groups[0].rules[0]};
+  delete rule._comparison;
+  delete rule._changes;
+  editedCopies.add(rule);
+  return rule;
+}
+
+export async function validateInlineRules(snapshot: Json, validate:(profile:Json)=>Promise<void>) {
+  const edited = summarizeMonitoringRules(snapshot).filter(item => editedCopies.has(item.raw));
+  if (!edited.length) return;
+  const profile = newProfile();
+  profile.groups[0].rules = edited.map(item => {
+    try {
+      return checkedProcessProfile(processDraft(item)).groups[0].rules[0];
+    } catch (e) {
+      throw new Error('过程判读「' + (String(item.raw.name || '').trim() || '未命名规则') + '」' + (e instanceof Error ? e.message : String(e)));
+    }
+  });
+  await validate(profile);
+}
+
 type Selection = { limit: number; ids: string[]; done(rows: Json[] | null): void; title?: string };
 
-export function ProcessRuleEditor({existing, definitions, validate, commit, close, remoteTelemetry}: {
+export function ProcessRuleEditor({existing, definitions, validate, commit, close, remoteTelemetry, onSaveDraft}: {
+  onSaveDraft?():void;
   remoteTelemetry?: VTSuiteWorkbench['telemetrySelection'];
   existing?: MonitorRule; definitions: Json[]; validate(profile: Json): Promise<void>;
   commit(rule: Json): void; close(): void;
 }) {
-  // Detached from the monitoring library. Only a validated copy can leave this editor.
+  // Both presentations edit an isolated copy. Nested condition dialogs keep their own drafts.
   const [controller] = useState(() => {
     const local = new MonitorController(async () => { throw new Error('请在细则中应用当前规则。'); });
     local.open(processDraft(existing));
     return local;
   });
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const profile = state.editor!.profile;
+  const last = useRef(profile);
+  React.useLayoutEffect(() => {
+    if (!onSaveDraft || last.current === profile) return;
+    last.current = profile;
+    commit(inlineRuleCopy(profile));
+  }, [profile, onSaveDraft, commit]);
   const [selection, setSelection] = useState<Selection>();
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -89,7 +122,7 @@ export function ProcessRuleEditor({existing, definitions, validate, commit, clos
   };
   return <DialogErrorContext.Provider value={state.error}>
     <ProfileEditor controller={controller} state={state} picker={picker}
-      single={{title: existing ? '编辑过程判读规则' : '新建过程判读规则', apply, cancel}}/>
+      single={{title: existing ? '编辑过程判读规则' : '新建过程判读规则', inline:!!onSaveDraft, apply:onSaveDraft ?? apply, cancel}}/>
     {selection && <TelemetryBrowser definitions={definitions} limit={selection.limit} title={selection.title}
       initialIds={selection.ids} onSelect={finish} onClose={() => finish(null)}/>}
   </DialogErrorContext.Provider>;

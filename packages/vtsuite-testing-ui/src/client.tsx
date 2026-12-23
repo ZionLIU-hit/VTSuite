@@ -1,3 +1,4 @@
+import { validateInlineRules } from './process-rule-editor.js';
 import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
@@ -132,8 +133,19 @@ function mount(ctx: Context) {
   const links = workbench.links ?? workbench;
   const remote = (ctx.remote as unknown as { vtsuiteTesting: Remote }).vtsuiteTesting;
   const rpcArgs = (args: Json) => JSON.parse(JSON.stringify(args)) as Json;
+  const validateProfile = async (modelId: string, profile: Json) => {
+    const monitoring = ctx.get('remote.vtsuiteMonitoring') as { request(operation: string, args: Json): Promise<unknown> } | undefined;
+    if (!monitoring) throw new Error('状态监视插件未启用。');
+    const result = getResult(await monitoring.request('validate', rpcArgs({ modelId, profile })));
+    if (!result.validation) throw new Error('未收到判读规则校验结果。');
+    const validation = asJson(result.validation);
+    const errors = validation.errors;
+    if (Array.isArray(errors) && errors.length) throw new Error(errors.join('\n'));
+    if (validation.status === 'ERROR') throw new Error('过程判读规则未通过校验，请核对遥测和判据。');
+  };
   const c = new TestingController(async (id, method, args) => getResult(await remote.request(id, method, rpcArgs(args))),
-    async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))));
+    async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))),
+    (id, snapshot) => validateInlineRules(snapshot, profile => validateProfile(id, profile)));
   const select = () => library.windows.config ? library.showOwnedPanel(PANEL) : ctx.layout.selectPanel(PANEL);
   const selectMonitor = () => library.windows.config ? library.showOwnedPanel(MONITOR_PANEL) : ctx.layout.selectPanel(MONITOR_PANEL);
   const reports = new ReportController({
@@ -359,16 +371,7 @@ function mount(ctx: Context) {
       const result = getResult(await monitoring.request('list', { modelId }));
       return Array.isArray(result.profiles) ? result.profiles.map(asJson) : [];
     }, [modelId]);
-    const validateProcessRule = async (profile: Json) => {
-      const monitoring = ctx.get('remote.vtsuiteMonitoring') as { request(operation: string, args: Json): Promise<unknown> } | undefined;
-      if (!monitoring) throw new Error('状态监视插件未启用。');
-      const result = getResult(await monitoring.request('validate', rpcArgs({ modelId, profile })));
-      if (!result.validation) throw new Error('未收到判读规则校验结果。');
-      const validation = asJson(result.validation);
-      const errors = validation.errors;
-      if (Array.isArray(errors) && errors.length) throw new Error(errors.join('\n'));
-      if (validation.status === 'ERROR') throw new Error('过程判读规则未通过校验，请核对遥测和判据。');
-    };
+    const validateProcessRule = (profile: Json) => validateProfile(modelId, profile);
     const readCommand = useMemo<TcRead>(() => async (method, args, signal) => {
       const tc = ctx.get('remote.vtsuiteTc') as { request(operation: string, args: Json, signal?: AbortSignal): Promise<unknown> } | undefined;
       if (!tc) throw new Error('遥控界面服务未启用。');

@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { formatSeconds, parseSeconds } from './duration.js';
 
-type Props = { label: string; value?: number; minimumMs: number; maximumMs?: number; onChange(valueMs: number): void };
+type Props = { label: string; unitAfter?: boolean; value?: number; minimumMs: number; maximumMs?: number; onChange(valueMs: number): void };
 
-export function SecondsField({ value = 0, minimumMs, maximumMs = 2_147_483_647, label, onChange }: Props) {
-  return <SecondsInput label={label} value={formatSeconds(value)} minimumMs={minimumMs} maximumMs={maximumMs}
+export function SecondsField({ value = 0, minimumMs, maximumMs = 2_147_483_647, label, unitAfter, onChange }: Props) {
+  return <SecondsInput label={label} unitAfter={unitAfter} value={formatSeconds(value)} minimumMs={minimumMs} maximumMs={maximumMs}
     onChange={ms => { if (ms != null) onChange(ms); }}/>;
 }
 
@@ -17,8 +17,8 @@ export function PresetSecondsField({ label, value, onChange }: {
     minimumMs={-weekMs} maximumMs={weekMs} onChange={ms => onChange(ms == null ? undefined : ms / 1000)}/>;
 }
 
-function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional }: {
-  label: string; value: string; minimumMs: number; maximumMs: number; optional?: boolean;
+function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional, unitAfter }: {
+  label: string; value: string; minimumMs: number; maximumMs: number; optional?: boolean; unitAfter?: boolean;
   onChange(value: number | undefined): void;
 }) {
   // Preserve partial decimal typing. Invalid drafts never zero the stored value.
@@ -29,7 +29,7 @@ function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional }
   };
   const invalid = draft != null && !(optional && draft === '') && parse(draft) == null;
   const messageId = React.useId();
-  return <label className="vt-test-field"><span>{label}（s）</span>
+  return <label className="vt-test-field"><span>{label}{!unitAfter && '（s）'}</span>
     <input inputMode="decimal" value={draft ?? value} aria-invalid={invalid}
       aria-describedby={invalid ? messageId : undefined}
       onChange={event => {
@@ -40,6 +40,7 @@ function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional }
       }}
       onBlur={() => setDraft(undefined)}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
+    {unitAfter && <span>s</span>}
     {invalid && <small id={messageId} style={{ color: 'var(--vt-test-bad)' }}>
       请输入 {formatSeconds(minimumMs)} 至 {formatSeconds(maximumMs)} 秒，最多三位小数
     </small>}

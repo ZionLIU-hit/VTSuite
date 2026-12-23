@@ -449,8 +449,8 @@ function criterionColumns(atoms: Atom[]) {
   return columns;
 }
 
-export function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, allowFormula = true, groupKey }: RuleProps & {
-  expectation: Expectation; update(value: Expectation): void; criteriaOnly?: boolean; allowFormula?: boolean; groupKey: string;
+export function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, allowFormula = true, groupKey, heading }: RuleProps & {
+  expectation: Expectation; update(value: Expectation): void; criteriaOnly?: boolean; allowFormula?: boolean; groupKey: string; heading?: React.ReactNode;
 }) {
   const { editing, edit } = React.useContext(RowEditor);
   const current = editing?.group === groupKey ? editing.index : -1;
@@ -502,6 +502,11 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
     edit(undefined);
     requestAnimationFrame(() => root.current?.querySelectorAll<HTMLButtonElement>('[data-edit-criterion]')[index]?.focus());
   };
+  const actions = <div className="vt-test-actions vt-rule-add">
+      <button onClick={() => add(telemetryAtom({}))}>＋ 单参</button>
+      {allowFormula && <button onClick={() => add({ kind: 'FORMULA', expression: '', partial_logic: true })}>＋ 公式</button>}
+      {browse && <button className="vt-browse-criteria" onClick={() => browse(insert, 30, '选择判据遥测')}>浏览遥测…</button>}
+    </div>;
   return <div className="vt-test-expectation" ref={root}
     onDragOver={event => {
       if (modelId && event.dataTransfer.types.includes(telemetryDragType)) {
@@ -514,6 +519,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
       const def = readTelemetryDrop(event.dataTransfer, definitions, modelId);
       if (def) insert([def]);
     }}>
+    {heading && <header className="vt-criteria-heading">{heading}{actions}</header>}
     {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} data-column={columns[index]}
       data-kind={atom.kind} data-op={atom.op} key={index} role="group"
       data-editing={current === index || undefined} onKeyDown={event => {
@@ -534,7 +540,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
         <label className="vt-test-check"><input type="checkbox" checked={!!atom.partial_logic} onChange={event => patch(index, { partial_logic: event.target.checked })}/>允许部分逻辑短路</label>
       </div> : <div className="vt-test-criterion-fields" data-op={atom.op}>
         <div className="vt-criterion-source">
-          <TextField label="遥测标识" placeholder="遥测标识" value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
+          <TextField label="遥测标识" placeholder={heading ? '待选遥测' : '遥测标识'} value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
             const matches = references.filter(reference => reference.telemetryId === telemetryId);
             rebind(index, rebindTelemetry(atom, matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
           }}/>
@@ -579,7 +585,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
               {enumOptions.map(([key, label]) => <option key={key} value={key}>{key} · {String(label)}</option>)}
             </select>
           </label> :
-          <TextField label="目标值" value={String((atom.value_source === 'RAW' ? atom.raw_target ?? atom.value : atom.value) ?? '')} placeholder={atom.value_source === 'RAW' ? '原码目标值' : '目标值'}
+          <TextField label="目标值" value={String((atom.value_source === 'RAW' ? atom.raw_target ?? atom.value : atom.value) ?? '')} placeholder={heading ? '待填写' : atom.value_source === 'RAW' ? '原码目标值' : '目标值'}
             onChange={value => patch(index, { value, ...(atom.value_source === 'RAW' ? { raw_target: value } : {}) })}
             onBlur={value => { if (atom.value_source !== 'RAW') patch(index, { value: target(value) }); }}/>}
         {atom.op === 'approximately_equal' && <div className="vt-test-tolerance">
@@ -605,11 +611,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
         edit(undefined); change(atoms.filter((_, n) => n !== index));
       }}>×</button>
     </div>)}
-    <div className="vt-test-actions vt-rule-add">
-      <button onClick={() => add(telemetryAtom({}))}>＋ 单参</button>
-      {allowFormula && <button onClick={() => add({ kind: 'FORMULA', expression: '', partial_logic: true })}>＋ 公式</button>}
-      {browse && <button onClick={() => browse(insert, 30, '选择判据遥测')}>浏览遥测…</button>}
-    </div>
+    {!heading && actions}
     {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse && (apply => browse(apply, 30, '选择对比曲线'))}
       onChange={report => update({ ...expectation, report })}/>}
   </div>;

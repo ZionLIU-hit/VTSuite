@@ -854,3 +854,9 @@
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
   font-size: 13.5px; color: var(--vt-test-text); cursor: pointer;
 }
+
+.vt-test-inspector > header .vt-monitor-origin {
+  min-width: 0; max-width: 56%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--vt-test-muted); font-size: 13px;
+}
+.vt-test-inspector > header:has(.vt-monitor-origin) > :is(strong,button) { white-space: nowrap; }

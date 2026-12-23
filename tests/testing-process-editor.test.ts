@@ -1,8 +1,10 @@
+import {TestingController} from '../packages/vtsuite-testing-ui/src/controller.js';
+import {makeSpecification} from '../packages/vtsuite-testing-ui/src/model.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ProcessRuleEditor, checkedProcessProfile, processDraft} from '../packages/vtsuite-testing-ui/src/process-rule-editor.js';
+import {ProcessRuleEditor, checkedProcessProfile, processDraft, inlineRuleCopy, validateInlineRules} from '../packages/vtsuite-testing-ui/src/process-rule-editor.js';
 import {summarizeMonitoringRules} from '../packages/vtsuite-testing-ui/src/companion-monitoring.js';
 
 test('a direct process rule uses the common editor without library save or group controls', () => {
@@ -36,4 +38,56 @@ test('editing a reference preserves rule identity and report options without tou
   assert.equal(edited.assertion.criteria[0].value,2);
   assert.equal(rule.assertion.criteria[0].value,1);
   assert.equal(rule.report,undefined);
+});
+
+test('an existing process rule opens in the pane with no modal or second apply action', () => {
+  const profile = processDraft();
+  const existing = summarizeMonitoringRules({profile})[0];
+  const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor,{
+    existing, definitions:[],validate:async()=>{},commit(){},close(){},onSaveDraft(){},
+  }));
+  assert.match(html,/vtsm-inline-rule.*启用此规则.*规则名称.*判读模式.*判读时机与约束.*判读内容.*报告设置/s);
+  assert.doesNotMatch(html,/<dialog|应用到细则|编辑规则|另存为/);
+});
+
+test('inline validation protects draft saves, leaves library originals intact, and ignores removed rules',async()=>{
+  const source = processDraft();
+  const original = summarizeMonitoringRules({profile:source})[0];
+  const edited = processDraft(original);
+  const rule = edited.groups[0].rules[0];
+  rule.name = '状态确认';
+  rule._comparison = [];
+  const profile = processDraft();
+  const copy = inlineRuleCopy(edited);
+  profile.groups[0].rules.push(copy);
+  const draft = {...makeSpecification('demo'),monitoring_snapshot:{profile}};
+  let saved = 0, validated = 0;
+  const c = new TestingController(async (_,method,args)=>{
+    if (method==='test.spec.list') return {specifications:[]};
+    if (method==='test.publish.list') return {publications:[]};
+    assert.equal(method,'test.spec.saveDraft');
+    saved++;
+    return {specification:args.specification};
+  },async()=>{throw Error('unexpected action')},(_,snapshot)=>validateInlineRules(snapshot,async p=>{
+    validated++;
+    assert.equal(p.groups[0].rules.length,1);
+    assert.equal(p.groups[0].rules[0].name,'状态确认');
+    if(validated===1) throw Error('遥测绑定不完整');
+  }));
+  c.selectModel('demo');
+  c.patch({draft, dirty:true});
+  await c.save();
+  assert.match(c.getSnapshot().error,/状态确认.*新增判据/s);
+  assert.equal(saved,0);
+  rule.assertion.criteria.push({telemetry_id:'A',op:'greater',value:2});
+  profile.groups[0].rules[1] = inlineRuleCopy(edited);
+  await c.save();
+  assert.match(c.getSnapshot().error,/遥测绑定不完整/);
+  assert.equal(saved,0);
+  await c.save();
+  assert.equal(saved,1);
+  assert.equal(copy._comparison,undefined);
+  assert.equal(original.raw.name,'新监视规则');
+  profile.groups[0].rules.pop();
+  await validateInlineRules({profile},async()=>{throw Error('removed rule')});
 });

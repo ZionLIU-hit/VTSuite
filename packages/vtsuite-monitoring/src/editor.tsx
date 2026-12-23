@@ -42,16 +42,18 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false}:{title:
 }
 export interface Picker {readonly remote?:boolean;definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void,title?:string):void;}
 export interface SingleRuleActions {
+  inline?:boolean;
   title:string;
   apply():void;
   cancel():void;
 }
 export function ProfileEditor({controller:c,state:s,picker,single}:{controller:MonitorController;state:MonitorState;picker:Picker;single?:SingleRuleActions}){
+ const root=useRef<HTMLDivElement>(null);
  const e=s.editor!,p=e.profile;const groupName=useRef<HTMLInputElement>(null);
  const group=p.groups.find((g:Json)=>g.group_id===e.selected||g.rules.some((r:Json)=>r.rule_id===e.selected)),rule=group?.rules.find((r:Json)=>r.rule_id===e.selected);
  const updateRule=(fn:(r:Json)=>void)=>c.modify(profile=>{const r=profile.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===e.selected);if(r)fn(r);});
  const close=()=>single?single.cancel():e.dirty?c.patch({dialog:{kind:'close-editor'}}):c.patch({editor:undefined});
- useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){if(e.criterion||e.boundary||s.dialog||s.browsing){event.preventDefault();return;}event.preventDefault();if(single)single.apply();else void c.save();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[e,s.dialog,s.browsing,single]);
+ useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){if(single?.inline&&(!root.current?.contains(event.target as Node)||document.querySelector('dialog[open]')))return;if(e.criterion||e.boundary||s.dialog||s.browsing){event.preventDefault();return;}event.preventDefault();if(single)single.apply();else void c.save();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[e,s.dialog,s.browsing,single]);
  const criterion=(index:number,which='assertion')=>{c.patch({error:''});const table=which==='assertion'?rule.assertion:e.boundary.value;c.edit({criterion:{index,which,value:copy(table.criteria[index]??newCriterion()),ruleId:rule.rule_id}});};
  const treeAction=(action:string,arg?:string,confirmed=false)=>{
   if((action==='rule'||action==='ungroupedRule')&&!picker.remote&&!picker.definitions().length){c.patch({error:'请先加载遥测协议，再新增规则。'});return;}
@@ -97,13 +99,8 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   </div>;
  };
  if(s.browsing)return null;
- return <><Modal wide variant={single?'rule-dialog':'profile-dialog'}
-  headerAction={rule&&<label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label>}
-  title={single?.title ?? (e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={single ? <>
-   <button onClick={close}>取消</button>
-   <button disabled={!!s.busy} onClick={single.apply}>{s.busy || '应用到细则'}</button>
- </> : <><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:current});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
- {!single && <>
+ const enabled=rule&&<label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label>;
+ const form=<>{!single && <>
  <div className="vtsm-profile-row"><label>{e.template?'监视模板':'监视准则'}<input value={p.name} onChange={event=>c.modify(p=>p.name=event.target.value)}/></label><label>说明<input value={p.description} onChange={event=>c.modify(p=>p.description=event.target.value)}/></label></div>
  <div className="vtsm-reminder"><label><input type="checkbox" checked={p.update_reminder?.enabled??false} onChange={event=>c.modify(p=>p.update_reminder={...p.update_reminder,enabled:event.target.checked})}/>启用无更新提醒</label><label>阈值<input type="number" min={0} value={p.update_reminder?.threshold_seconds??10} disabled={!p.update_reminder?.enabled} onChange={event=>c.modify(p=>p.update_reminder={...p.update_reminder,threshold_seconds:(event.target.value===''?NaN:Number(event.target.value))})}/> s</label><small>只提示遥测未更新，不影响规则判读和告警</small></div>
  </>}
@@ -111,7 +108,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  {!single && <RuleTree editor={e} select={patch=>c.edit(patch)} action={treeAction} rename={()=>groupName.current?.select()}/>}
  <div className="vtsm-rule-form" key={e.selected}>{rule?<>
  <section className="vtsm-rule-basics">
-  <strong>基本信息</strong>
+  {single?.inline ? <div className="vtsm-inline-title"><strong>基本信息</strong>{enabled}</div> : <strong>基本信息</strong>}
   <div className="vtsm-info-grid">
   <div className="vtsm-profile-row"><label>规则名称<input value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label></div>
   <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
@@ -152,8 +149,18 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
        if(rows?.length && live.modelId===modelId && live.editor && live.editor.selected===e.selected && live.editor.profile===e.profile) select(rows);
      },'选择对比曲线');
    }}/>
- </>:group?<><label className="vtsm-group-name">规则分组名称<input ref={groupName} readOnly={group.group_id===ungroupedId} value={group.name} onChange={event=>c.modify(p=>p.groups.find((g:Json)=>g.group_id===group.group_id).name=event.target.value)}/></label><p>分组用于组织规则。每条规则可设置判读区间、时间约束、判读内容和告警动作。</p></>:<p>选择分组或新增规则。</p>}</div></div>
- </Modal>
+ </>:group?<><label className="vtsm-group-name">规则分组名称<input ref={groupName} readOnly={group.group_id===ungroupedId} value={group.name} onChange={event=>c.modify(p=>p.groups.find((g:Json)=>g.group_id===group.group_id).name=event.target.value)}/></label><p>分组用于组织规则。每条规则可设置判读区间、时间约束、判读内容和告警动作。</p></>:<p>选择分组或新增规则。</p>}</div></div></>;
+ return <>{single?.inline ? <div ref={root} className="vtsm-dialog rule-dialog vtsm-inline-rule">
+  {s.error && !e.criterion && !e.boundary && <p className="vtsm-error" role="alert">{s.error}</p>}
+  {form}
+ </div> : <Modal wide variant={single?'rule-dialog':'profile-dialog'}
+  headerAction={enabled}
+  title={single?.title ?? (e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={single ? <>
+   <button onClick={close}>取消</button>
+   <button disabled={!!s.busy} onClick={single.apply}>{s.busy || '应用到细则'}</button>
+ </> : <><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:current});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
+ {form}
+ </Modal>}
  {e.boundary&&<Modal title={e.boundary.which==='start'?'编辑开始条件':'编辑结束条件'} onClose={()=>{c.edit({boundary:undefined});c.patch({error:''});}} footer={<><button onClick={()=>{c.edit({boundary:undefined});c.patch({error:''});}}>取消</button><button onClick={()=>{if(!e.boundary.value.criteria.length){c.patch({error:'请至少配置一条条件判据。'});return;}c.patch({error:''});updateRule(r=>r.judgement_interval[e.boundary.which]=e.boundary.value);c.edit({boundary:undefined});}}>保存条件</button></>}><CriteriaTable title={e.boundary.which==='start'?'开始条件':'结束条件'} value={e.boundary.value} onChange={value=>c.edit({boundary:{...e.boundary,value}})} onEdit={index=>criterion(index,e.boundary.which)}/></Modal>}
  {e.criterion&&<CriterionEditor controller={c} state={s} picker={picker}/>}
  </>;

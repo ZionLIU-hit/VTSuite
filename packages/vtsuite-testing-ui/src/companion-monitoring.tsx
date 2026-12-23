@@ -275,13 +275,13 @@ export function GlobalMonitoring({
       <span className="vt-test-step-index">{activeRule ? activeIndex + 1 : '◎'}</span>
       <strong>过程判读</strong>
       {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
-      <span className="vt-test-spacer"/>
-      {activeRule && onEditRule && <button className="vt-test-primary" type="button" disabled={busy}
-        onClick={() => onEditRule(activeRule.id)}>编辑规则</button>}
+      {activeRule && children && <span className="vt-monitor-origin" title="编辑仅影响本细则">
+        {[activeRule.sourceName, activeRule.groupName].filter(Boolean).join(' / ') || '本细则'}
+      </span>}
       {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
     </header>
     <div className="vt-test-inspector-body">
-      {activeRule ? (
+      {activeRule ? children ?? (
         <EditorCard title={activeRule.name} className="vt-monitor-detail" resourceKey={`ref-rule-${activeRule.id}`} open
           note={modeAction}
           tools={<button type="button" className="vt-monitor-remove-btn" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除</button>}>
@@ -313,7 +313,6 @@ export function GlobalMonitoring({
         )}
         {feedback && <span className="vt-test-muted" role="status">{feedback}</span>}
       </div>
-      {children}
     </div>
   </section>;
 }
