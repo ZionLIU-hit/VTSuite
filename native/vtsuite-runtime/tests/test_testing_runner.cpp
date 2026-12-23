@@ -233,7 +233,10 @@ private slots:
     const auto pass = rows.at(1).toObject().value("judgement").toObject();
     QCOMPARE(pass.value("verdict").toString(), QStringLiteral("PASS"));
     QCOMPARE(pass.value("criteria").toObject().value("report").toObject(), report);
-    QCOMPARE(pass.value("extrema").toArray().at(0).toObject().value("max").toInt(), 42);
+    const auto sample = pass.value("extrema").toArray().at(0).toObject();
+    QCOMPARE(sample.value("max").toInt(), 42);
+    QCOMPARE(sample.value("last").toInt(), 42);
+    QVERIFY(!sample.value("lastNs").isUndefined());
     QVERIFY(pass.value("startNs").toString().toLongLong() > 0);
     QVERIFY(pass.value("startNs").toString() <= pass.value("firstMatchedNs").toString());
     QCOMPARE(pass.value("firstMatchedNs"), pass.value("stableStartNs"));

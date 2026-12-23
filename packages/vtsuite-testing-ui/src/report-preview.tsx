@@ -53,7 +53,7 @@ function figuresFor(run: ReportRun): Figure[] {
     const thresholds = opts.showThresholds === false ? [] : item.thresholds ?? [];
     const group = opts.group?.trim();
     const key = JSON.stringify([
-      group ? ['group', group] : ['auto', variables.map(identity), opts.title?.trim()],
+      group ? ['group', group] : ['auto', item.ruleId, variables.map(identity), opts.title?.trim()],
       item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
       opts.showWindow !== false, opts.showCommands !== false, opts.showThresholds !== false,
       thresholds, thresholds.length && variables.length ? identity(variables[0]) : null,
@@ -195,7 +195,8 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const [runs, setRuns] = useState(() => initial.map(run => ({...run,
     items: run.items.map(row => plotAction(run, row) ? {...row, plot: false} : row)})));
   const [runIndex, setRunIndex] = useState(0);
-  const [index, setIndex] = useState(() => Math.max(0, runs[0]?.items.findIndex(isPlotted) ?? 0));
+  const [indices, setIndices] = useState(() => runs.map(entry => Math.max(0, entry.items.findIndex(isPlotted))));
+  const index = indices[runIndex] ?? 0;
   const [title, setTitle] = useState(runs.length > 1 ? '合并测试报告' : displayName(runs[0]?.name ?? '', '测试报告'));
   const [filename, setFilename] = useState('');
   const [notes, setNotes] = useState('');
@@ -218,6 +219,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const meta = useMemo(() => runs.map(runInfo), [runs]);
   const info = meta[runIndex];
   const stepTime = item && 'stepTime' in item && item.stepTime === true;
+  const windowName = stepTime ? '步骤' : item?.runTime ? '运行' : '判读';
   const interval = item && range(dateNs(item.startNs), dateNs(item.endNs), info.date);
   const flat = useMemo(() => runs.flatMap(r => r.items), [runs]);
   const [choices, setChoices] = useState<Json[]>();
@@ -274,7 +276,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   }
   const options = item?.options ?? {};
   const option = (changes: ReportItem['options']) => updateItem(runIndex, index, {...item, options: {...options, ...changes}});
-  const show = (r: number, i: number) => {setRunIndex(r); setIndex(i);};
+  const show = (r: number, i: number) => {setRunIndex(r); setIndices(current => current.map((old, k) => k === r ? i : old));};
   async function save() {
     if (busy) return;
     const name = append ? target.trim() : filename.trim() || fileStem(runs[0], title);
@@ -313,52 +315,65 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
     <fieldset disabled={!!busy} className="vtr-main">
       <aside>
         <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span title="预览曲线并加入报告">出图</span></div>
-        {runs.map((entry, r) => <section key={entry.runId + r}>
-          <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, 0)}>
-            <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
-            <small>{[meta[r].status,entry.version,entry.mode].filter(Boolean).join('　')}</small>
-            {meta[r].period && <small>北京时间　{meta[r].period}</small>}
-          </button>
-          {entry.items.map((row, i) => <div className="vtr-row" key={row.id + i} data-active={r === runIndex && i === index}>
-            <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
-              onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>
-            <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
-              <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{verdictLabels[row.verdict]}</small>
+        {runs.map((entry, r) => {
+          const rules = entry.items.filter(row => row.ruleId);
+          const steps = entry.items.length - rules.length;
+          const onRules = !!entry.items[indices[r]]?.ruleId;
+          return <section key={entry.runId + r}>
+            <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, indices[r])}>
+              <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
+              <small>{[meta[r].status,entry.version,entry.mode].filter(Boolean).join('　')}</small>
+              {meta[r].period && <small>北京时间　{meta[r].period}</small>}
             </button>
-            <input type="checkbox" checked={isPlotted(row)} disabled={!!plotAction(entry, row)}
-              aria-label={'出图 ' + displayName(row.name, String(i+1))}
-              title={plotAction(entry, row) || (isPlotted(row) ? '取消曲线，保留文字结果' : '预览曲线并加入报告')}
-              onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked});}}/>
-          </div>)}
-        </section>)}
+            {!!steps && !!rules.length && <div className="vtr-tabs" role="group" aria-label="报告条目">
+              <button aria-pressed={!onRules} onClick={() => show(r, entry.items.findIndex(row => !row.ruleId))}>执行步骤 {steps}</button>
+              <button aria-pressed={onRules} onClick={() => show(r, entry.items.findIndex(row => row.ruleId))}>过程判读 {rules.length}</button>
+            </div>}
+            {entry.items.map((row, i) => onRules === !!row.ruleId && <React.Fragment key={row.id + i}>
+              {onRules && row.ruleGroup !== entry.items[i-1]?.ruleGroup && row.ruleGroup &&
+                <div className="vtr-rule-group" title={row.ruleGroup}>{displayName(row.ruleGroup, '过程判读')}</div>}
+              <div className="vtr-row" data-active={r === runIndex && i === index}>
+                <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
+                  onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>
+                <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
+                  <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{verdictLabels[row.verdict]}</small>
+                </button>
+                <input type="checkbox" checked={isPlotted(row)} disabled={!!plotAction(entry, row)}
+                  aria-label={'出图 ' + displayName(row.name, String(i+1))}
+                  title={plotAction(entry, row) || (isPlotted(row) ? '取消曲线，保留文字结果' : '预览曲线并加入报告')}
+                  onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked});}}/>
+              </div>
+            </React.Fragment>)}
+          </section>;
+        })}
       </aside>
       <main ref={main}>
         {run && <>
           {item ? <>
             <h3><span data-verdict={item.verdict}>{verdictLabels[item.verdict]}</span>
               {displayName(item.name, '第 ' + (index+1) + ' 项')}</h3>
-            <dl>
-              <dt>{['INCOMPLETE', 'NOT_RUN', 'SKIPPED_BY_SELECTION', 'SKIPPED'].includes(item.verdict) ? '执行情况' : '实测结果'}</dt>
-              <dd>{telemetryLabel(item.actual) || '暂无实测记录'}</dd>
-              {item.requirement && <><dt>判读要求</dt><dd>{telemetryLabel(item.requirement)}</dd></>}
-              {interval && <><dt>{stepTime ? '步骤时段' : '判读时段'}</dt><dd>{interval}</dd></>}
-            </dl>
+            <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>
+            {interval && <dl><dt>{stepTime ? '步骤时段' : '判读时段'}</dt><dd>{interval}</dd></dl>}
             {info.database && <small>遥测记录　{info.database}</small>}
             {item.warning && <p className="vtr-warning">{item.warning}</p>}
             {figure ? <>
-              <div className="vtr-tools">
+              <div className="vtr-tools vtr-plot-controls">
+                <div className="vtr-margins">
                 {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
                   <input type="number" value={options[field] ?? 5} min={0} max={86400} step="any"
                     onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> 秒</label>)}
-                {([['showThresholds','阈值'], ['showWindow',stepTime ? '步骤区间' : '判读区间'], ['showCommands','发令']] as const).map(([field, label]) =>
+                </div>
+                <div className="vtr-flags">
+                {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
                   <label key={field}><input type="checkbox" checked={options[field] !== false}
                     onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
+                </div>
                 {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
               </div>
               <figure aria-busy={!image}>
-                {!image ? <p role="status">正在读取{stepTime ? '步骤' : '判读'}时段的遥测数据…</p> :
+                {!image ? <p role="status">正在读取{windowName}时段的遥测数据…</p> :
                   image.png ? <>
-                    <img alt={displayName(item.name,'') + (stepTime ? ' 步骤时段曲线' : ' 判读曲线')} src={'data:image/png;base64,' + image.png}/>
+                    <img alt={displayName(item.name,'') + ' ' + windowName + '时段曲线'} src={'data:image/png;base64,' + image.png}/>
                     {image.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
                     <figcaption>{image.caption || '曲线将随结果一起导出'}</figcaption>
                   </> : <div className="vtr-plot-error" role="status">
@@ -369,7 +384,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
               <ReferencePicker key={runIndex + '-' + index} item={item}
                 browse={() => setChoices(comparisonChoices(definitions, [...run.items.flatMap(plotVariables), ...variables], item))}
                 update={data => updateItem(runIndex, index, data)}/>
-              <div className="vtr-tools">
+              <div className="vtr-plot-labels">
                 <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
                 <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
                   onChange={e => option({group: e.target.value})}/></label>
@@ -386,19 +401,19 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <label className="vtr-wide">结论与备注<textarea rows={2} placeholder="可选" maxLength={4000} value={notes}
         onChange={e => setNotes(e.target.value)}/></label>
       {settings && <div className="vtr-settings">
-        <label className="vtr-wide">报告标题<input value={title} maxLength={150} onChange={e => setTitle(e.target.value)}/></label>
-        <div className="vtr-tools">
-          <label>保存位置{locations?.sources.length ? <select title={source?.path} value={source?.id || ''}
-            onChange={e => setSourceId(e.target.value)}>
-            {locations.sources.map(loc => <option key={loc.id} value={loc.id}>{loc.displayName}</option>)}
-          </select> : <span title={locations?.defaultRoot}>默认目录</span>}</label>
-          <label>子目录<input placeholder="根目录" value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>
+        <label>报告标题<input value={title} maxLength={150} onChange={e => setTitle(e.target.value)}/></label>
+        <label>{append ? '已有文档' : '文件名称'}<input key={String(append)}
+          value={append ? target : filename} onChange={e => (append ? setTarget : setFilename)(e.target.value)}
+          placeholder={append ? '当前目录中的已有文件名，例如 测试报告.docx' : '留空自动命名'}/></label>
+        <label>保存位置{locations?.sources.length ? <select title={source?.path} value={source?.id || ''}
+          onChange={e => setSourceId(e.target.value)}>
+          {locations.sources.map(loc => <option key={loc.id} value={loc.id}>{loc.displayName}</option>)}
+        </select> : <span className="vtr-default-root" title={locations?.defaultRoot}>默认目录</span>}</label>
+        <label>子目录<input placeholder="根目录" value={relativePath} onChange={e => setRelativePath(e.target.value)}/></label>
+        <div className="vtr-flags">
           <label><input type="checkbox" checked={xlsx} onChange={e => setXlsx(e.target.checked)}/>附带 Excel</label>
           <label><input type="checkbox" checked={images} onChange={e => setImages(e.target.checked)}/>另存图片</label>
         </div>
-        <label className="vtr-wide">{append ? '已有文档' : '文件名称'}<input key={String(append)}
-          value={append ? target : filename} onChange={e => (append ? setTarget : setFilename)(e.target.value)}
-          placeholder={append ? '当前目录中的已有文件名，例如 测试报告.docx' : '留空自动命名'}/></label>
         {(source || locations?.defaultRoot) && <small>{[source?.path || locations?.defaultRoot, relativePath].filter(Boolean).join('\\')}</small>}
       </div>}
     </fieldset>

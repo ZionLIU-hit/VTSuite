@@ -214,3 +214,70 @@ test('reopening the same protocol resource preserves its explorer and scroll sta
     assert.equal(state.protocolScroll, 0);
   } finally { await f.instance.dispose(); f.restore(); }
 });
+
+test('adding a category only changes the local category list until explicit protocol save', async () => {
+  const calls: Record<string, any>[] = [];
+  const f = controllerFixture(async (operation, args) => {
+    calls.push({operation, ...args});
+    return {status:'OK', version:'v2'};
+  });
+  try {
+    const c = f.instance;
+    const draft = createProtocolDraft({resourceId:'p', version:'v1',
+      commands: [{command_id:'C1', name:'指令', category:'已有分类'}]});
+    c.patch({ page:'generate', protocol:{status:'OK',resourceId:'p',version:'v1'}, protocolDraft:draft,
+      commandQuery:'原搜索', modal:{kind:'create-category'} });
+    c.stageNewCategory('已有分类');
+    assert.equal(c.getSnapshot().protocolDraft, draft);
+    assert.equal(c.getSnapshot().modal?.kind, 'create-category');
+    assert.match(c.getSnapshot().error,/已经存在/);
+    let updates = 0;
+    const unsubscribe = c.subscribe(() => updates++);
+    c.stageNewCategory('  联试 A01  ');
+    unsubscribe();
+    const s = c.getSnapshot();
+    assert.equal(updates, 1);
+    assert.equal(s.protocolDraft!.commands, draft.commands);
+    assert.equal(s.protocolDraft!.originalCommands, draft.originalCommands);
+    assert.deepEqual(draft.categories, ['已有分类']);
+    assert.deepEqual(s.protocolDraft!.categories, ['已有分类','联试 A01']);
+    assert.equal(s.revealCategory,'联试 A01');
+    assert.equal(s.commandQuery,'');
+    assert.equal(s.modal,null);
+    assert.equal(s.error,'');
+    assert.ok(s.dirty && s.protocolDraft!.dirty);
+    assert.equal(calls.length,0);
+    assert.ok(await c.saveProtocol());
+    assert.deepEqual(calls.map(call => call.method),['tc.protocol.update']);
+    assert.deepEqual(calls[0].categories,['已有分类','联试 A01']);
+    assert.deepEqual(calls[0].commandChanges,[]);
+    assert.equal(c.getSnapshot().protocolDraft!.dirty,false);
+  } finally { await f.instance.dispose(); f.restore(); }
+});
+
+test('category editing leaves health reporting live without refreshing firmware on each status poll', async () => {
+  const calls: string[] = [];
+  let health = 'BUSY';
+  const f = controllerFixture(async (operation, args) => {
+    calls.push(args.method ?? operation);
+    return { status:'OK', health:{state:health} };
+  });
+  try {
+    const c = f.instance;
+    c.patch({page:'generate', modal:{kind:'create-category'}});
+    let renders = 0;
+    c.subscribe(() => renders++);
+    await c.refreshStatus();
+    assert.equal(c.runtime.health?.state,'BUSY');
+    await c.refreshStatus();
+    assert.equal(renders,1);
+    health = 'READY';
+    await c.refreshStatus();
+    assert.equal(c.runtime.health?.state,'READY');
+    assert.equal(renders,2);
+    assert.deepEqual(calls,['status','status','status']);
+    c.patch({modal:null});
+    await c.refreshStatus();
+    assert.equal(calls.at(-1),'tc.firmware.status');
+  } finally { await f.instance.dispose(); f.restore(); }
+});

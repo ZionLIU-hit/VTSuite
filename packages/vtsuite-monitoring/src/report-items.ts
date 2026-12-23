@@ -17,7 +17,7 @@ function variablesFor(criteria: Json[]): ReportVariable[] {
     for (const telemetryId of ids) {
       const fields = c.telemetry_definition_snapshot?.dependencies?.find((d: Json) => d.telemetry_id === telemetryId)?.fields;
       const binding = fields?.packetBindings?.[0];
-      const sourceId = binding?.sourceId || fields?.sourceIds?.[0] || undefined;
+      const sourceId = binding?.sourceId || fields?.sourceIds?.[0] || (!c.calculation && c.source_id) || undefined;
       const packetId = binding?.packetId || undefined;
       found.set(JSON.stringify([sourceId, packetId, telemetryId]), {telemetryId,
         name: c.calculation ? telemetryId : c.telemetry_name || telemetryId, sourceId, packetId, unit: fields?.unit});
@@ -41,11 +41,17 @@ type Cycle = {ruleId: string; started?: Json; ended?: Json; violation?: Json; ch
 const reasons: Json = {USER_ABORTED: '人工停止', SESSION_STOPPED: '监视停止', NO_VALID_JUDGEMENT: '无有效样本',
   SESSION_END_UNSATISFIED: '结束前未达标', DURATION_EXPIRED: '判读时间已到', END_CONDITION_REACHED: '已满足结束条件'};
 
-function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string): ReportItem {
+function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, testing = false): ReportItem {
   const {started, ended, violation} = cycle;
-  const event = ended ?? started ?? {};
+  const event = ended ?? started ?? violation ?? {};
   const evidence = event.evidence ?? {};
-  const criteria: Json[] = evidence.criteria?.length ? evidence.criteria : rule.assertion?.criteria ?? started?.evidence?.criteria ?? [];
+  // Event rows contain the samples, but their packet bindings can be present only in the frozen rule.
+  const frozen: Json[] = rule.assertion?.criteria ?? [];
+  const samples: Json[] = evidence.criteria?.length ? evidence.criteria : started?.evidence?.criteria ?? [];
+  const criteria: Json[] = samples.length ? samples.map(c => {
+    const definition = frozen.find(d => c.criterion_id ? d.criterion_id === c.criterion_id : c.telemetry_id && d.telemetry_id === c.telemetry_id);
+    return {...definition, ...c, telemetry_definition_snapshot: c.telemetry_definition_snapshot ?? definition?.telemetry_definition_snapshot};
+  }) : frozen;
   const mode = evidence.requirement || rule.judgement_interval?.requirement;
   const record = mode === 'RECORD_CHANGES' || evidence.content_type === 'CHANGE_EVENT' || evidence.record_mode === 'RECORD_CHANGES';
   const result = evidence.result || (record && ended ? 'RECORDED' : '');
@@ -66,7 +72,14 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string): R
     .filter(Boolean).join('，') || '未保存判据';
   const actualValues = criteria.filter(c => c.actual_display != null || c.actual_value != null)
     .map(c => [c.telemetry_name || c.telemetry_id, c.actual_display ?? c.actual_value].filter(v => v != null).join(' '));
-  const actual = [record ? '记录变化 ' + cycle.changes + ' 次' : actualValues.join('，'),
+  const measured = record ? '记录变化 ' + cycle.changes + ' 次' : actualValues.join('，');
+  const actual = testing ? (record ? cycle.changes + ' 次' : criteria.map(c => {
+    const sample = c.actual_display ?? c.actual_value;
+    if (sample == null || c.has_valid_sample === false || ['—','数据无效','无法判定'].includes(sample)) return '';
+    const unit = c.calculation || c.value_source === 'RAW' ? '' : variablesFor([c])[0]?.unit;
+    return [criteria.length > 1 ? c.telemetry_id || c.telemetry_name || c.criterion_id : '', sample, unit]
+      .filter(v => v || v === 0).join(' ');
+  }).filter(Boolean).join('，') || '—') : [measured,
     elapsed != null ? '连续满足 ' + elapsed / 1000 + ' s' : '',
     result === 'ABNORMAL_ACTIVE' ? '结束时仍有异常' : result === 'ENDED' ? '监视区间结束' : '',
     violation && mode === 'HOLD' ? '区间内触发异常' : '',
@@ -77,6 +90,7 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string): R
   const plot = selected && (options?.plot === 'always' || (options?.plot !== 'never' &&
     (verdict === 'FAIL' || !!violation || result === 'ABNORMAL_ACTIVE')));
   return {id, name: (event.rule_name || rule.name || cycle.ruleId) + (index > 1 ? '（第 ' + index + ' 次）' : ''),
+    ...(testing ? {ruleId:cycle.ruleId, ruleGroup:[rule.sourceName || event.profile_name, rule.groupName].filter(Boolean).join(' / ')} : {}),
     verdict, startNs, endNs, variables, requirement, actual, options, selected, plot,
     thresholds: record ? [] : thresholdsFor(criteria),
     violationNs: ns(violation?.observed_at_utc, violation?.occurred_at_utc)};
@@ -100,7 +114,7 @@ class MonitorSummary {
     this.databasePath ||= event.recording_context?.databasePath;
     const ruleId = event.rule_id || event.monitor_id || event.evidence?.rule_id;
     if (!ruleId) return;
-    const key = [event.session_id || event.test_monitor_id, ruleId,
+    const key = [event.session_id || event.test_monitor_id || event.vtp_context?.test_monitor_id, ruleId,
       event.cycle_id || event.evidence?.cycle_id || event.cycle_index || event.evidence?.cycle_index || 0].join('/');
     const cycle: Cycle = this.cycles.get(key) ?? {ruleId, changes: 0};
     switch (event.kind) {
@@ -125,26 +139,37 @@ class MonitorSummary {
 
   items() {
     const result: ReportItem[] = [];
+    const testing = this.session?.testing === true;
     for (const [key, cycle] of this.cycles) {
-      if (!cycle.started && !cycle.ended) continue;
+      if (!cycle.started && !cycle.ended && !(testing && cycle.violation)) continue;
       this.encountered.add(cycle.ruleId);
-      result.push(cycleItem(key, cycle, this.rules.get(cycle.ruleId) ?? {}, this.session?.ended_at));
+      result.push(cycleItem(key, cycle, this.rules.get(cycle.ruleId) ?? {}, this.session?.ended_at, testing));
     }
     for (const [id, rule] of this.rules) {
       if (this.encountered.has(id)) continue;
-      const item = cycleItem(id, {ruleId:id, changes:0}, rule);
+      const item = cycleItem(id, {ruleId:id, changes:0}, rule, undefined, testing);
       result.push({...item, name: rule.name || rule.rule_name || id, plot: false,
         verdict: rule.enabled === false ? 'SKIPPED' : 'INCOMPLETE',
-        actual: rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录'});
+        actual: testing ? '—' : rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录',
+        ...(testing ? {warning: rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录'} : {})});
     }
     return result;
   }
 }
 
-export function monitorReportItems(events: Json[]): ReportItem[] {
-  const summary = new MonitorSummary();
+export function monitorReportItems(events: Json[], archive?: {rules: Json[]; startedAtUtc?: string; finishedAtUtc?: string}): ReportItem[] {
+  const summary = new MonitorSummary(archive && {testing:true, rules:archive.rules, ended_at:archive.finishedAtUtc});
   events.forEach(event => summary.add(event));
-  return summary.items();
+  const items = summary.items();
+  if (!archive) return items;
+  const order = new Map(archive.rules.map((rule, index) => [rule.rule_id, index]));
+  const startNs = ns(archive.startedAtUtc), endNs = ns(archive.finishedAtUtc);
+  for (const item of items) {
+    if (item.verdict === 'SKIPPED' || item.startNs && item.endNs || !startNs || !endNs) continue;
+    // Never report the run's time range as an observed judgement cycle.
+    Object.assign(item, {startNs, endNs, runTime:true, plot:false, warning:'无完整判读时段，曲线仅供参考，采用整次运行时段。'});
+  }
+  return items.sort((a,b) => (order.get(a.ruleId) ?? order.size) - (order.get(b.ruleId) ?? order.size));
 }
 
 /** Read the archive sequentially, retaining only cycle boundaries and first violations. */

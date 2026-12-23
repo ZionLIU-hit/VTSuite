@@ -77,10 +77,10 @@ export function ReportSettings({ value, onChange, browse, children, scope }: Pro
           {Object.entries(modes).map(([mode, text]) => <option key={mode} value={mode}>{text}</option>)}
         </select>}
         {!included ? <small>仍计入报告汇总，不写入明细表。</small> :
-          plot === 'never' && <small>保留判读项、判读要求、实测结果和结论。</small>}
+          plot === 'never' && <small>保留判读项、测试结果和结论。</small>}
       </div>
       {included && plot !== 'never' && <>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,130px),1fr))', maxWidth: 680, gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', maxWidth: 680, alignItems: 'start', gap: '8px 14px' }}>
           <Margin label="前置时间" value={settings.beforeSec} onChange={beforeSec => update({ beforeSec })}/>
           <Margin label="后置时间" value={settings.afterSec} onChange={afterSec => update({ afterSec })}/>
           <label style={field}>图表标题<input value={settings.title ?? ''} placeholder="自动生成" maxLength={128}

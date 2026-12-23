@@ -12,6 +12,7 @@ export const reportVerdictLabels = {
 } as const;
 export interface ReportItem {
   id: string; name: string; verdict: keyof typeof reportVerdictLabels;
+  ruleId?: string; ruleGroup?: string; runTime?: boolean;
   requirement: string; actual: string; startNs?: string; endNs?: string;
   variables: ReportVariable[]; thresholds?: number[]; violationNs?: string;
   options?: ReportOptions; selected: boolean; plot: boolean;

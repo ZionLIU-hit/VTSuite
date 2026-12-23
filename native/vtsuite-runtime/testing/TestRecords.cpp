@@ -290,7 +290,7 @@ QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions,
   const auto offset = intParameter(parameters, "offset", 0, 0, INT_MAX);
   const auto limit = intParameter(parameters, "limit", 30, 1, 200);
   const auto section = parameters.value("section").toString("steps");
-  require(section == "steps" || section == "abnormalities" || section == "acknowledgements" || section == "monitorEvents",
+  require(section == "steps" || section == "abnormalities" || section == "acknowledgements" || section == "monitorEvents" || section == "monitorRules",
           "INVALID_ARGUMENT", "测试档案分页分区无效。");
   auto run = record.value("run").toObject();
   const auto publication = record.value("publication").toObject();
@@ -304,23 +304,37 @@ QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions,
   QJsonObject result{{"summary", record.value("summary")}, {"run", run}, {"evidenceSha256", record.value("evidenceSha256")},
                      {"stepTotal", steps.size()}, {"abnormalTotal", abnormalities.size()},
                      {"acknowledgementTotal", dispositions.size()}, {"monitorEventTotal", monitors.size()}};
-  auto settings = publication.value("monitoring_snapshot").toObject().value("reportByRule");
-  if (!settings.isObject())
-    settings = publication.value("specification").toObject().value("monitoring_snapshot").toObject().value("reportByRule");
-  auto reports = settings.toObject();
-  const auto profile = publication.value("monitoring_snapshot").toObject().value("profile").toObject();
+  // Use the run's frozen definitions even if the live profile or publication has been removed.
+  const auto frozen = publication.value("monitoring_snapshot").toObject();
+  const auto original = publication.value("specification").toObject().value("monitoring_snapshot").toObject();
+  const auto profile = frozen.value("profile").toObject(original.value("profile").toObject());
+  const auto sources = frozen.value("sourceByRule").toObject(original.value("sourceByRule").toObject());
+  auto reports = frozen.value("reportByRule").toObject(original.value("reportByRule").toObject());
+  QJsonArray rules;
+  int ruleCount = 0;
   for (const auto& group : profile.value("groups").toArray()) {
     for (const auto& entry : group.toObject().value("rules").toArray()) {
       const auto rule = entry.toObject();
       const auto id = rule.value("rule_id").toString(rule.value("ruleId").toString());
-      if (!id.isEmpty() && !reports.contains(id) && rule.value("report").isObject()) reports[id] = rule.value("report");
+      if (id.isEmpty()) continue;
+      if (!reports.contains(id) && rule.value("report").isObject()) reports[id] = rule.value("report");
+      ++ruleCount;
+      if (section != "monitorRules") continue;
+      const auto source = sources.value(id).toObject();
+      QJsonObject row{{"rule_id", id}, {"name", rule.value("name")},
+                      {"sourceName", source.value("profileName").toString(profile.value("name").toString())},
+                      {"groupName", source.value("groupName").toString(group.toObject().value("name").toString())}};
+      for (const auto* key : {"enabled", "assertion", "judgement_interval", "timing", "alarm_direction"})
+        if (rule.contains(key)) row.insert(key, rule.value(key));
+      rules.append(row);
     }
   }
+  result["monitorRuleTotal"] = ruleCount;
   if (!reports.isEmpty()) result["reportByRule"] = reports;
   RpcPageBudget budget(result, 730 * 1024);
   RpcPageBudget supportingBudget({}, 120 * 1024);
   for (const auto& [key, values] : {std::pair{section, section == "steps" ? steps : section == "abnormalities" ? abnormalities :
-      section == "acknowledgements" ? dispositions : monitors},
+      section == "acknowledgements" ? dispositions : section == "monitorRules" ? rules : monitors},
       std::pair{QStringLiteral("steps"), steps}, std::pair{QStringLiteral("abnormalities"), abnormalities},
       std::pair{QStringLiteral("acknowledgements"), dispositions}, std::pair{QStringLiteral("monitorEvents"), monitors}}) {
     if (result.contains(key)) continue;

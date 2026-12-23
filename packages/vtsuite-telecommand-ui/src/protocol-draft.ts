@@ -131,7 +131,8 @@ export function addCategory(draft: ProtocolDraft, category: string): ProtocolDra
   const name = category.trim();
   if (!name) throw new Error('分类名称不能为空。');
   if (draft.categories.includes(name)) throw new Error(`分类“${name}”已经存在。`);
-  return { ...structuredClone(draft), categories: [...draft.categories, name], dirty: true };
+  // An empty category does not change command definitions or their cached structure groups.
+  return { ...draft, categories: [...draft.categories, name], dirty: true };
 }
 
 export function commandChanges(draft: ProtocolDraft) {

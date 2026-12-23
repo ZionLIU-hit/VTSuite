@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { Call } from '../packages/vtsuite-testing-ui/src/model.js';
+import { readReportRun } from '../packages/vtsuite-testing-ui/src/report-run.js';
+import { prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
+
+const startedAtUtc = '2026-12-22T01:00:00.000Z', finishedAtUtc = '2026-12-22T01:01:00.000Z';
+const archive = {summary:{modelId:'m',runId:'run',status:'PASS',startedAtUtc,finishedAtUtc},
+  run:{recordingContext:{databasePath:'test.sqlite'}}, evidenceSha256:'b'.repeat(64),
+  steps:[{name:'准备',stepId:'step',status:'PASS'}],stepTotal:1,abnormalTotal:0,abnormalities:[],
+  monitorEventTotal:0, monitorEvents:[]};
+const rule = {rule_id:'R1',name:'电压',sourceName:'分系统',groupName:'供电',assertion:{criteria:[{
+  criterion_id:'c',telemetry_id:'T1',op:'less_equal',value:30,
+  telemetry_definition_snapshot:{dependencies:[{telemetry_id:'T1',fields:{unit:'V',packetBindings:[{sourceId:'src',packetId:'packet'}]}}]},
+}]}};
+const event = {kind:'JUDGEMENT_CYCLE_ENDED',rule_id:'R1',rule_name:'电压',cycle_id:'c1', evidence:{result:'PASS',
+  cycle_entered_at_utc:'2026-12-22T01:00:01.000Z',cycle_ended_at_utc:'2026-12-22T01:00:05.000Z',
+  criteria:[{criterion_id:'c',telemetry_id:'T1',actual_value:0}]}};
+
+test('a passed process cycle can be selected in a mixed report and exported with frozen telemetry bindings',async()=>{
+  const call = (async (_:string,args:Record<string,any>)=>{
+    if (args.section==='monitorRules') return args.offset
+      ? {...archive,monitorRules:[{...rule,rule_id:'other',name:'备用',enabled:false}]}
+      : {...archive,monitorRules:[rule],nextOffset:1};
+    return {...archive,monitorEventTotal:1,monitorEvents:[event],monitorRuleTotal:2,reportByRule:{R1:{plot:'always',beforeSec:2}}};
+  }) as Call;
+  const run = await readReportRun(call,'m','run');
+  const [,row,disabled] = run.items;
+  assert.equal(row.actual,'0 V');
+  assert.equal(row.verdict,'PASS');
+  assert.equal(row.plot,true);
+  assert.equal(disabled.verdict,'SKIPPED');
+  assert.equal(disabled.plot,false);
+  const html = renderToStaticMarkup(React.createElement(ReportPreview,{
+    runs:[run],renderPlot:async()=>({png:''}),onClose(){},onExport:async()=>({path:''})}));
+  assert.match(html,/执行步骤 1/);
+  assert.match(html,/过程判读 2/);
+  assert.match(html,/分系统 \/ 供电/);
+  assert.match(html,/aria-label="出图 电压"/);
+  const prepared = await prepareReport({runs:[run],filename:'demo'},async (r,i)=>{
+    assert.equal(r.databasePath,'test.sqlite');
+    assert.equal(i.startNs,String(BigInt(Date.parse(event.evidence.cycle_entered_at_utc))*1000000n));
+    assert.equal(i.options?.beforeSec,2);
+    assert.deepEqual(i.thresholds,[30]);
+    assert.deepEqual(i.variables,[{telemetryId:'T1',name:'T1',unit:'V',sourceId:'src',packetId:'packet'}]);
+    return {png:'png'};
+  });
+  assert.equal(prepared.runs[0].items[1].png,'png');
+  assert.equal(prepared.runs[0].items[0].png,undefined);
+});
+
+test('no cycle leaves manual plotting over the run clearly identified and never fabricates a pass',async()=>{
+  const run = await readReportRun((async()=>({...archive,monitorRuleTotal:1,monitorRules:[rule]})) as Call,'m','run');
+  const item = run.items[1];
+  assert.equal(item.verdict,'INCOMPLETE');
+  assert.equal(item.actual,'—');
+  assert.equal(item.plot,false);
+  assert.equal(item.runTime,true);
+  assert.match(item.warning!,/整次运行时段/);
+  item.plot=true;
+  const prepared=await prepareReport({runs:[run],filename:'demo'},async()=>({png:'manual'}));
+  assert.equal(prepared.runs[0].items[1].png,'manual');
+});
+
+test('event-only legacy archives still expose process cycles and preserve multiple telemetry identifiers',async()=>{
+  const legacy = {...event,evidence:{...event.evidence,result:'FAIL',
+    criteria:[{telemetry_id:'T1',actual_display:'10'},{telemetry_id:'T2',actual_display:'0'}]}};
+  const run = await readReportRun((async()=>({...archive,monitorEventTotal:1,monitorEvents:[legacy]})) as Call,'m','run');
+  assert.equal(run.items[1].ruleId,'R1');
+  assert.equal(run.items[1].actual,'T1 10，T2 0');
+  assert.equal(run.items[1].plot,true);
+});

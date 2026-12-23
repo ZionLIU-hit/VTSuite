@@ -198,6 +198,10 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     if (ids.length) schedule(() => controller.enqueueBins(ids, state.modelId));
   };
   const invokeMenu = async (menu: MenuState, id: string) => {
+    if (id === 'category-new') {
+      controller.patch({ modal: { kind: 'create-category' }, error: '' });
+      return;
+    }
     controller.patch({ modal: null });
     if (id === 'protocol-refresh') { await controller.reloadProtocol(); return; }
     if (id === 'category-copy' || id === 'category-move') { controller.patch({ modal: { kind: id, category: menu.category ?? '', targetParent: '' } }); return; }
@@ -213,7 +217,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       toggleCategory(grouped ? 'template:' + value : value); return;
     }
     if (id === 'command-new') { controller.patch({ modal: newProtocolModal(state.protocolDraft?.commands ?? state.commands, menu.category) }); return; }
-    if (id === 'category-new') { controller.patch({ modal: { kind: 'create-category', name: '' } }); return; }
     if (id === 'category-rename') { controller.patch({ modal: { kind: 'category', category: menu.category ?? '', newCategory: menu.category ?? '', operation: 'rename' } }); return; }
     if (id === 'category-remove') { controller.patch({ modal: { kind: 'category', category: menu.category ?? '', newCategory: '', operation: 'remove' } }); return; }
     if (id === 'command-edit' && menu.commandId) { await controller.selectCommand(menu.commandId, true, 'edit'); return; }

@@ -4,7 +4,7 @@ import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identit
 import type { ReportPolicy } from '../../vtsuite-library-ui/src/report-types.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CommandBytes, Dialog, downloadRecord, Empty, evidenceRows, reasonText, Status, TextField, timestampFromNs,
+  CommandBytes, Dialog, Empty, evidenceRows, reasonText, Status, TextField, timestampFromNs,
 } from './components.js';
 import {
   asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
@@ -38,7 +38,7 @@ export function preferredRun(runs: Run[], selectedRunId: string) {
 
 export function Running({
   modelId, call, initialRun, monitorTarget, refreshTick = 0, onMetaChange, catalog,
-  onReport, reportPolicy, onReportPolicy, onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
+  onExportRecord, onReport, reportPolicy, onReportPolicy, onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
   modelId: string;
   call: Call;
@@ -46,6 +46,7 @@ export function Running({
   monitorTarget?: MonitorTarget;
   refreshTick?: number;
   onMetaChange?(): void;
+  onExportRecord?(id: string, format: 'Csv' | 'Xlsx' | 'Docx'): Promise<void>;
   onReport?(ids: string[]): Promise<void>;
   reportPolicy?: ReportPolicy;
   onReportPolicy?(policy: ReportPolicy): void;
@@ -72,7 +73,6 @@ export function Running({
   const stepsArea = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [stopRun, setStopRun] = useState<Run>();
   const [ackTarget, setAckTarget] = useState<{ runId: string; section: 'live' | 'record'; ids: string[] }>();
@@ -150,7 +150,7 @@ export function Running({
   const incomplete = section === 'record' && record?.nextOffset != null;
   useEffect(() => { setConfirm(!!confirmationKey); }, [confirmationKey]);
   useEffect(() => {
-    setCollapsedSteps({}); setNotice(''); setAttributionModal(undefined);
+    setCollapsedSteps({}); setAttributionModal(undefined);
     setAbnormalOpen(false);
     if (stepsArea.current) stepsArea.current.scrollTop = 0;
   }, [displayed?.runId]);
@@ -218,7 +218,7 @@ export function Running({
   }, [visible, syncing, section, displayed, deadline]);
   const act = async (action: () => Promise<void>) => {
     if (busy) return;
-    setBusy(true); setError(''); setNotice(''); errorSource.current = '';
+    setBusy(true); setError(''); errorSource.current = '';
     try { await action(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); errorSource.current = 'action'; }
     finally { setBusy(false); }
@@ -307,7 +307,6 @@ export function Running({
     onMetaChange?.();
     setAttributionModal(undefined);
     setAttributionReason('');
-    setNotice('');
   };
 
   const editAttribution = (kind: FailureAttributionKind) => {
@@ -370,7 +369,6 @@ export function Running({
   </>;
   return <section className="vt-test-stage vt-test-runtime" aria-label="运行监视" aria-busy={busy}>
     {error && <div role="alert" className="vt-test-inline-alert">{error}<button className="vt-test-icon" aria-label="关闭错误" onClick={() => { setError(''); errorSource.current = ''; }}>×</button></div>}
-    {notice && <p role="status" className="vt-test-positive-note">{notice}</p>}
 
     <div className={'vt-monitor-workspace' + (abnormalOpen ? ' has-drawer' : '')}>
       <div className="vt-monitor-main">
@@ -408,13 +406,10 @@ export function Running({
                 <button className="vt-test-primary" disabled={busy} onClick={() => void act(() => onReport([displayed.runId]))}>查看报告</button>}
               {!isLive(displayed.status) && baselineId &&
                 <button disabled={busy} onClick={openRunCompare}>对比前次运行</button>}
-              {section === 'record' && <select aria-label="导出记录" value="" disabled={busy} onChange={event => {
+              {section === 'record' && onExportRecord && <select aria-label="导出记录" value="" disabled={busy} onChange={event => {
                 const format = event.currentTarget.value;
                 if (format !== 'Csv' && format !== 'Xlsx' && format !== 'Docx') return;
-                void act(async () => {
-                  await downloadRecord(call, displayed.runId, format);
-                  setNotice('已导出历史记录。');
-                });
+                void act(() => onExportRecord(displayed.runId, format));
               }}>
                 <option value="" disabled>导出记录</option>
                 <option value="Csv">CSV</option><option value="Xlsx">XLSX</option><option value="Docx">Word</option>

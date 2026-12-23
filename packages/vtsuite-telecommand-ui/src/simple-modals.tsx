@@ -54,12 +54,46 @@ function CopyProtocolModal({ controller, library }: ModalProps) {
     <label>副本文件名<ProtocolFilenameInput aria-label="复制遥控协议库文件名" value={filename} disabled={!!state.busy} onChange={event => { setFilename(event.target.value); if (state.error) controller.patch({ error:'' }); }}/></label>
   </Frame>;
 }
+function NewCategoryDialog({ controller }: Pick<ModalProps, 'controller'>) {
+  const { busy, protocolDraft } = useTc(controller);
+  // Keep IME composition and typing local. Publishing each keystroke would
+  // re-render the command tree, generation form and all subscribed panels.
+  const [name, setName] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const trimmed = name.trim();
+  const duplicate = protocolDraft?.categories.includes(trimmed);
+  const disabled = !trimmed || !protocolDraft || !!busy;
+  const submit = () => {
+    if (disabled) return;
+    if (duplicate) { setAttempted(true); return; }
+    controller.stageNewCategory(trimmed);
+  };
+  return <Frame title="新建分类" controller={controller} footer={<>
+    <Cancel controller={controller}/>
+    <button type="button" className="vtc-primary" disabled={disabled} onClick={submit}>创建分类</button>
+  </>}>
+    <label>分类名称<input autoFocus autoComplete="off" value={name} aria-invalid={attempted && !!duplicate}
+      onChange={event => { setName(event.target.value); setAttempted(false); }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
+        if (event.key === 'Escape') return;
+        event.stopPropagation();
+        if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) submit(); }
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') event.preventDefault();
+      }}/></label>
+    {attempted && duplicate && <p className="vtc-form-error" role="alert">分类“{trimmed}”已经存在。</p>}
+    {!protocolDraft && <p className="vtc-form-error" role="alert">请先加载遥控协议库。</p>}
+    <p className="vtc-help">只修改当前协议库草稿，保存协议库后写入 JSON。</p>
+  </Frame>;
+}
+
 export function SimpleModal({ controller, library, pickDirectory }: ModalProps) {
   const state = useTc(controller), modal = state.modal!;
   const execute = (label: string, action: (id: string) => Promise<void>) => void controller.work(label, action);
   if (modal.kind === 'copy-protocol') return <CopyProtocolModal controller={controller} library={library} pickDirectory={pickDirectory}/>;
   if (modal.kind === 'reload-changed') return <Frame title="重新加载协议文件" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-danger" onClick={() => void controller.reloadProtocol(true)}>放弃本地修改并重载</button></>}><p>文件有更新，本地仍有未保存修改。取消可保留本地草稿。</p></Frame>;
-  if (modal.kind === 'create-category') return <Frame title="新建分类" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!modal.name?.trim()} onClick={() => { controller.stageNewCategory(modal.name); if (controller.getSnapshot().modal?.kind !== 'unsaved') controller.patch({ modal: null }); }}>创建分类</button></>}><label>分类名称<input autoFocus value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label><p className="vtc-help">只修改当前协议库草稿；保存协议库后写入 JSON。</p></Frame>;
+  if (modal.kind === 'create-category') return <NewCategoryDialog
+    key={JSON.stringify([state.modelId, state.protocol?.resourceId])} controller={controller}/>;
   if (modal.kind === 'move-category') return <Frame title="移动指令分类" controller={controller} footer={<><Cancel controller={controller}/><button className="vtc-primary" disabled={!modal.category?.trim()} onClick={() => { controller.stageMoveCommands(modal.commandIds ?? [], modal.category); if (controller.getSnapshot().modal?.kind !== 'unsaved') controller.patch({ modal: null }); }}>移动到分类</button></>}><label>目标分类<select value={modal.category ?? ''} onChange={e => controller.modal({ category: e.target.value })}><option value="">选择分类</option>{state.protocolDraft?.categories.map(category => <option key={category}>{category}</option>)}</select></label><label>或新建分类<input value={modal.newCategory ?? ''} onChange={e => controller.modal({ newCategory: e.target.value, category: e.target.value })}/></label></Frame>;
   if (modal.kind === 'save-as' || modal.kind === 'save-as-overwrite') return <SaveAsModal {...{ controller, library, pickDirectory }} modal={modal}/>;
   if (modal.kind === 'unsaved') return <Frame title="协议修改尚未保存" controller={controller} footer={<><Cancel controller={controller}/><button onClick={() => void controller.afterUnsaved(modal.next)}>放弃修改并继续</button><button className="vtc-primary" onClick={() => void controller.saveProtocol(false, modal.next)}>保存后继续</button></>}><p>关闭当前文档或切换到另一条指令将离开当前编辑内容。选择保存、明确放弃，或取消。</p><p className="vtc-help">切换型号、DSH 或协议/BIN 页面本身会保留当前草稿。</p></Frame>;

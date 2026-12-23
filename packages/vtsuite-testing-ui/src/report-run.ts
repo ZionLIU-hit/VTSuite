@@ -28,7 +28,7 @@ function thresholds(atoms: Row[]) {
 
 function samples(atoms: Row[], diagnostics: unknown) {
   const variables = new Map<string,ReportVariable>();
-  const values = new Map<string,string>();
+  const values = new Map<string,{id:string; value:string; time:bigint}>();
   const collect = (entry: any) => {
     if (!entry || typeof entry !== 'object') return;
     if (Array.isArray(entry)) { entry.forEach(collect); return; }
@@ -38,8 +38,10 @@ function samples(atoms: Row[], diagnostics: unknown) {
     if (fields.telemetryId) {
       const key = JSON.stringify([fields.sourceId,fields.packetId,fields.telemetryId]);
       variables.set(key, { ...fields, telemetryId: fields.telemetryId });
-      if (entry.receive_time_ns && entry.value != null && typeof entry.value !== 'object')
-        values.set(key, fields.telemetryId + ' = ' + entry.value);
+      if (/^[1-9]\d*$/.test(String(entry.receive_time_ns)) && entry.value != null && typeof entry.value !== 'object') {
+        const time = BigInt(entry.receive_time_ns);
+        if (time >= (values.get(key)?.time ?? 0n)) values.set(key, {id: fields.telemetryId, value: String(entry.value), time});
+      }
     }
     for (const [key, child] of Object.entries(entry)) if (!['report','telemetry_ref','identity'].includes(key)) collect(child);
   };
@@ -47,7 +49,7 @@ function samples(atoms: Row[], diagnostics: unknown) {
   collect(normalizeHistoryEvidence(diagnostics));
   const all = [...variables.values()];
   return { variables: all.filter(v => v.packetId || v.sourceId || !all.some(other => other.telemetryId === v.telemetryId && (other.packetId || other.sourceId))),
-    values: [...values.values()] };
+    values };
 }
 
 function describeTrigger(dispatch?: Dispatch, branches?: Row[]) {
@@ -89,33 +91,42 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
   const verdict: ReportItem['verdict'] = unstarted ?? j?.verdict ?? (!atoms.length ? 'INFO'
     : step.status === 'PASS' ? 'PASS' : 'INCOMPLETE');
   const raw = atoms.some((a:Row) => a.value_source === 'RAW');
-  const actual = array(j?.extrema).map(row => row.telemetryId + ' ' +
-    (row.min === row.max ? row.min : row.min + ' ～ ' + row.max));
-  if (actual.length) actual[0] = (raw ? '判读采样（工程值） ' : '判读采样 ') + actual[0];
-  else actual.push(...values);
+  const notes: string[] = [];
+  const ranges = array(j?.extrema);
+  const readings = ranges.length ? ranges.map(row => {
+    const key = JSON.stringify([row.sourceId,row.packetId,row.telemetryId]);
+    // Older runs may have a diagnostic sample but no archived final value.
+    const value = row.last ?? values.get(key)?.value ?? (row.min === row.max ? row.min : undefined);
+    if (value == null) notes.push(row.telemetryId + ' 未保存末次读数');
+    return {id:row.telemetryId, value:String(value ?? '—')};
+  }) : [...values.values()];
+  const actual = readings.map(row => readings.length === 1 ? row.value : row.id + ' = ' + row.value);
   const stepTime = !j?.startNs || !j?.endNs;
   const requirement = describeExpectation(group as Expectation);
   if (group.stable_for_ms > 0) {
     requirement.push('连续满足 ' + seconds(group.stable_for_ms));
-    if (j && step.stableElapsedMs != null) actual.push('连续满足 ' + seconds(step.stableElapsedMs));
+    if (j && step.stableElapsedMs != null) notes.push('连续满足 ' + seconds(step.stableElapsedMs));
   }
   if (group.timeout_ms > 0) requirement.push('限时 ' + seconds(group.timeout_ms));
-  if (j?.reason === 'EXPECTATION_TIMEOUT') actual.push('判读超时');
-  else if (j?.reason) actual.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));
+  if (j?.reason === 'EXPECTATION_TIMEOUT') notes.push('判读超时');
+  else if (j?.reason) notes.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));
   if (unstarted) {
     actual.length = 0;
-    actual.push(unstarted === 'SKIPPED_BY_SELECTION' ? '本次未勾选该步骤'
+    notes.push(unstarted === 'SKIPPED_BY_SELECTION' ? '本次未勾选该步骤'
       : unstarted === 'NOT_RUN' ? '运行结束前未进入该步骤'
       : step.status === 'SKIPPED_BY_FLOW' ? '流程跳转越过该步骤' : '已跳过');
-  } else if (!j || !actual.length) actual.push(stepOutcome(step, stopped));
+  } else if (!actual.length && verdict === 'INCOMPLETE' && !notes.length) {
+    notes.push(stepOutcome(step, stopped));
+  }
+  if (raw) notes.push('原码判据，曲线显示工程值。');
   const plan = step.stepPlan as (Row & { dispatch?: Dispatch; branches?: Row[] }) | undefined;
   const trigger = plan?.dispatch || plan?.branches?.length ? describeTrigger(plan.dispatch, plan.branches) : undefined;
   const selected = options.include !== false;
   return {id:'step-' + index, name:step.name || step.stepName || '步骤 ' + (index + 1),
     verdict, requirement:requirement.join('，') || (variables.length ? '原档案未保存判据' : '步骤记录'),
-    actual:actual.join('，'), variables, options, selected, thresholds:thresholds(atoms),
+    actual:actual.join('，') || '—', variables, options, selected, thresholds:thresholds(atoms),
     ...(trigger ? {trigger} : {}),
-    ...(raw ? {warning:'原码判据，曲线显示工程值。'} : {}),
+    ...(notes.length ? {warning:notes.join('，')} : {}),
     ...(stepTime ? {stepTime:true} : {}),
     startNs:j?.startNs ?? ns(step.startedAtUtc),endNs:j?.endNs ?? ns(step.finishedAtUtc),
     violationNs:j?.firstViolationNs, plot:selected && !unstarted && !!j && (options.plot === 'always' ||
@@ -145,9 +156,13 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
   };
   const steps = await pages('steps', first.stepTotal);
   const events = await pages('monitorEvents', first.monitorEventTotal);
+  const rules = first.monitorRuleTotal ? await pages('monitorRules', first.monitorRuleTotal) : [];
   const abnormalities = await pages('abnormalities', first.abnormalTotal);
   const items = steps.map((step,i) => stepReportItem(step,i,['STOPPED', 'ABORTED'].includes(summary.status)));
-  items.push(...monitorReportItems(events.map(e => ({...e,report:first.reportByRule?.[e.rule_id] ?? e.report}))));
+  const withOptions = (row: Row) => ({...row, report:first.reportByRule?.[row.rule_id || row.monitor_id || row.evidence?.rule_id] ?? row.report});
+  items.push(...monitorReportItems(events.map(withOptions), {
+    rules:rules.map(withOptions), startedAtUtc:summary.startedAtUtc ?? run.startedAtUtc, finishedAtUtc:summary.finishedAtUtc ?? run.finishedAtUtc,
+  }));
   const commands = steps.flatMap(step => [...array(step.sentCommands),...array(step.observedCommands)]
     .map(c => ({timeNs:String(c.sentAtNs ?? c.receiveTimeNs ?? ''), name:String(c.commandId ?? c.command_id ?? step.name ?? step.stepId)}))
     .filter(c => /^\d+$/.test(c.timeNs)));

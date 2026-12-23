@@ -6,6 +6,7 @@
 #include <QMessageAuthenticationCode>
 #include "RuntimeError.h"
 #include "testing/TestRecords.h"
+#include "testing/TestingRunner.h"
 
 #include <QDirIterator>
 #include <QJsonArray>
@@ -138,6 +139,102 @@ private slots:
       QCOMPARE(third.value("publication_revision").toInt(), 3);
       QCOMPARE(sendAttempts, 0);
     } catch (const vtsuite::RuntimeError& e) { QFAIL(qPrintable(e.code + ": " + e.message)); }
+  }
+  void archiveMeasuredTelemetry() {
+    using namespace vtsuite;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile tmFile(directory.filePath("tm.json"));
+    QVERIFY(tmFile.open(QIODevice::WriteOnly));
+    const QJsonObject tmProtocol{
+      {"schemaVersion", "2.0"}, {"protocolId", "test-tm"}, {"protocolName", "Test TM"},
+      {"telemetry", QJsonArray{QJsonObject{{"id", "A"}, {"name", "A"}, {"dataType", "UInt8"}, {"streamPosition", 0}, {"declaredLength", 1}}}}
+    };
+    const auto tmBytes = QJsonDocument(tmProtocol).toJson();
+    QCOMPARE(tmFile.write(tmBytes), tmBytes.size());
+    tmFile.close();
+    const QJsonObject tmSource{{"id", "tm-src"}, {"modelId", "test-model"}, {"resourceKind", "tm_protocol"},
+      {"type", "file"}, {"absolutePath", directory.filePath("tm.json")}};
+    const QJsonObject scope{{"modelId", "test-model"}, {"rootPath", directory.path()},
+        {"actor", QJsonObject{{"kind", "ui"}}}, {"sources", QJsonArray{tmSource}}};
+    const QJsonObject args{{"modelId", "test-model"}, {"scope", scope}};
+    const ResourceScope resources(args);
+    const auto secret = QString(64, 'x');
+    EventStore events(directory.path());
+    TcService tc(directory.path(), events, secret, [](const QByteArray&, const QString&, quint16, QString*) { return -1; });
+    TmService tm(directory.path());
+    const TestRecords records;
+    const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "equal"}, {"value", 42}};
+    const QJsonObject expectation{{"atoms", QJsonArray{atom}}, {"timeout_ms", 3000}, {"stable_for_ms", 200}, {"max_age_ms", 60000}};
+    const QJsonObject step{{"step_id", "check"}, {"step_kind", "VERDICT"}, {"step_name", "Check"}, {"expectation", expectation}};
+    const QJsonObject publication{{"specification_id", "test-spec"}, {"publication_revision", 1}, {"snapshot_sha256", "test-fixture-fixture"},
+      {"frozen_steps", QJsonArray{}}, {"specification", QJsonObject{{"name", "Runner fixture"}, {"steps", QJsonArray{step}}}}};
+    QJsonObject summary;
+    TestingRunner runner(tc, tm, events, secret,
+      [&](const ResourceScope&, const QJsonObject&) { return publication; },
+      [&](const ResourceScope& model, const QJsonObject& run, const QJsonObject& version) {
+        return summary = records.archive(model, run, version);
+      });
+    auto sample = args;
+    sample["resourceId"] = ResourceScope::id("tm-src", "");
+    tm.call("tm.protocol.open", sample);
+    sample["hex"] = "2A";
+    sample["apply"] = true;
+    tm.call("tm.decode", sample);
+    auto request = args;
+    request["specificationId"] = "test-spec";
+    request["publicationRevision"] = 1;
+    runner.call("test.judge.start", request, resources);
+    QTRY_VERIFY_WITH_TIMEOUT(!summary.isEmpty(), 4000);
+    const auto record = records.call("test.record.get", {{"runId", summary.value("runId")}}, resources);
+    const auto judgement = record.value("steps").toArray().first().toObject().value("judgement").toObject();
+    QCOMPARE(judgement.value("verdict").toString(), "PASS");
+    const auto value = judgement.value("extrema").toArray().first().toObject();
+    QCOMPARE(value.value("last").toInt(), 42);
+    QVERIFY(value.value("lastNs").toVariant().toLongLong() > 0);
+  }
+  void archivedMonitorRulesWithAndWithoutAlarm() {
+    for (const auto alarm : {false, true}) {
+      QTemporaryDir root;
+      QVERIFY(root.isValid());
+      const auto scope = scopeFor(root);
+      const vtsuite::TestRecords records;
+      auto run = exampleRun(), publication = examplePublication();
+      const QJsonObject assertion{{"criteria", QJsonArray{QJsonObject{{"telemetry_id", "BusVoltage"}}}}};
+      const QJsonArray rules{QJsonObject{{"rule_id", "a"}, {"name", "Ceiling"}, {"assertion", assertion}},
+                             QJsonObject{{"rule_id", "b"}, {"name", "Backup"}, {"enabled", false}}};
+      const QJsonObject group{{"name", "Voltage"}, {"rules", rules}};
+      const QJsonObject profile{{"name", "Power"}, {"groups", QJsonArray{group}}};
+      publication["monitoring_snapshot"] = QJsonObject{{"profile", profile}};
+      auto specification = publication.value("specification").toObject();
+      specification["monitoring_snapshot"] = QJsonObject{
+          {"reportByRule", QJsonObject{{"a", QJsonObject{{"plot", "always"}}}}},
+          {"sourceByRule", QJsonObject{{"a", QJsonObject{{"profileName", "Original"}}}}}};
+      publication["specification"] = specification;
+      QJsonArray events;
+      if (alarm) events.append(QJsonObject{{"kind", "ALARM_STARTED"}, {"rule_id", "a"}});
+      run["monitorEvents"] = events;
+      run["abnormalities"] = QJsonArray{};
+      run["status"] = alarm ? "FAIL" : "PASS";
+      records.archive(scope, run, publication);
+      QJsonObject query{{"runId", run.value("runId")}, {"limit", 1}};
+      const auto first = records.call("test.record.get", query, scope);
+      QCOMPARE(first.value("monitorRuleTotal").toInt(), 2);
+      QCOMPARE(first.value("monitorEventTotal").toInt(), alarm ? 1 : 0);
+      QCOMPARE(first.value("reportByRule").toObject().value("a").toObject().value("plot").toString(), "always");
+      query["section"] = "monitorRules";
+      const auto page = records.call("test.record.get", query, scope);
+      QCOMPARE(page.value("evidenceSha256"), first.value("evidenceSha256"));
+      QCOMPARE(page.value("nextOffset").toInt(), 1);
+      const auto rule = page.value("monitorRules").toArray().first().toObject();
+      QCOMPARE(rule.value("assertion").toObject(), assertion);
+      QCOMPARE(rule.value("sourceName").toString(), "Original");
+      QCOMPARE(rule.value("groupName").toString(), "Voltage");
+      query["offset"] = 1;
+      const auto last = records.call("test.record.get", query, scope);
+      QVERIFY(last.value("nextOffset").isNull());
+      QCOMPARE(last.value("monitorRules").toArray().first().toObject().value("rule_id").toString(), "b");
+    }
   }
   void archivesOneImmutableRunAndSeparatesModels() {
     QTemporaryDir root;

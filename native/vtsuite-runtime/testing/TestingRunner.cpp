@@ -252,7 +252,7 @@ struct TestingRunner::Impl {
     QString action;
     QJsonObject guard;
   };
-  // Retain only transitions and extrema seen by the evaluator. Full-rate
+  // Retain transitions, extrema and the final sample seen by the evaluator. Full-rate
   // samples belong to telemetry recording, never to a test step archive.
   struct JudgementEvidence {
     QJsonObject timing;
@@ -294,6 +294,9 @@ struct TestingRunner::Impl {
           range["max"] = value;
           range["maxNs"] = received;
         }
+        // Keep the final evaluated reading separately from the range for reports.
+        range["last"] = value;
+        range["lastNs"] = received;
       }
     }
   };

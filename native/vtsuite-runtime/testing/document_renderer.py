@@ -468,18 +468,18 @@ def result_counts(items):
 def report_xlsx(runs, path):
     summary = [(r["name"], r["runId"], r["status"], *result_counts(r["items"]),
                 r.get("startedAtUtc"), r.get("finishedAtUtc"), r.get("databasePath"), r.get("evidenceSha256")) for r in runs]
-    details = ((r["name"], r["runId"], i["id"], i["name"], i["requirement"], i["actual"], REPORT_VERDICTS[i["verdict"]],
+    details = ((r["name"], r["runId"], i["id"], i["name"], i["actual"], REPORT_VERDICTS[i["verdict"]],
                 i.get("startNs"), i.get("endNs"), i.get("warning"), "是" if i["selected"] else "否")
                for r in runs for i in r["items"])
     anomalies = ((r["name"], r["runId"], note) for r in runs for note in r.get("anomalies", []))
     write_workbook([
         ("运行汇总", ("名称", "运行编号", "状态", *REPORT_VERDICTS.values(), "通过率",
                     "开始时间 UTC", "结束时间 UTC", "数据库", "证据 SHA-256"), summary),
-        ("判读明细", ("名称", "运行编号", "判读编号", "判读项", "要求", "实测", "结论",
+        ("判读明细", ("名称", "运行编号", "判读编号", "判读项", "测试结果", "结论",
                     "起始时间 ns", "结束时间 ns", "数据提示", "纳入报告"), details),
         ("异常记录", ("名称", "运行编号", "异常内容"), anomalies)
     ], ((28, 36, 16, 10, 10, 10, 10, 10, 10, 10, 12, 28, 28, 60, 68),
-        (26, 36, 26, 30, 52, 52, 17, 25, 25, 45, 12), (26, 36, 72)), path)
+        (26, 36, 26, 30, 52, 17, 25, 25, 45, 12), (26, 36, 72)), path)
 
 
 def check_package(path):
@@ -770,19 +770,15 @@ def render_report(report, inputs, destination):
                 write_cell(prepare_cell(row, 1, 2, col_twips, row_shade), [item.get("trigger") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
                 write_cell(prepare_cell(row, 3, 4, col_twips, row_shade), [item["name"]], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
-                actual_text = item.get("actual") or "—"
-                if item.get("png"):
-                    actual_text += f'（曲线见图 {item["png"]}）'
-                result_lines = []
-                if item.get("requirement"):
-                    result_lines.append([("预期：", 9.5, "193652", True), (item["requirement"], 9.5, "000000", False)])
-                result_lines.append([("实测：", 9.5, "193652", True), (actual_text, 9.5, "000000", False)])
-                write_cell(prepare_cell(row, 5, 7, col_twips, row_shade), result_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                write_cell(prepare_cell(row, 5, 7, col_twips, row_shade),
+                           [item.get("actual") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
                 status_text, status_color, status_bold = verdict_display.get(
                     item["verdict"], (labels.get(item["verdict"], str(item["verdict"])), "000000", False)
                 )
                 note_parts = []
+                if item.get("png"):
+                    note_parts.append(f'曲线见图 {item["png"]}')
                 if item.get("warning"):
                     note_parts.append(item["warning"])
                 if item.get("caption") and not item.get("png"):
@@ -857,7 +853,7 @@ def render_report(report, inputs, destination):
             if 0 < max_height < shape.height:
                 shape.width = round(shape.width * max_height / shape.height)
                 shape.height = max_height
-            caption = item.get("caption") or f'{item["requirement"]} · {item["actual"]} · {verdict_display.get(item["verdict"], (labels.get(item["verdict"], ""),))[0]}'
+            caption = item.get("caption") or f'{item["actual"]} · {verdict_display.get(item["verdict"], (labels.get(item["verdict"], ""),))[0]}'
             add_line(caption, size=9.5, color="4B6275", align=WD_ALIGN_PARAGRAPH.CENTER, after=6)
 
     if appending:

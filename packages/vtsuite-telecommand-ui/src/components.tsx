@@ -59,7 +59,8 @@ export function scheduleGenerationPreview(controller: TelecommandController, sta
   const key = inputKey(state);
   const current = () => {
     const live = controller.getSnapshot();
-    return !abort.signal.aborted && live.page === 'generate' && !live.dirty && !live.protocolDraft?.dirty
+    return !abort.signal.aborted && live.page === 'generate' && live.modal?.kind !== 'create-category'
+      && !live.dirty && !live.protocolDraft?.dirty
       && !live.externalChange && live.communicationRevision === state.communicationRevision && key === inputKey(live);
   };
   const timer = setTimeout(async () => {
@@ -213,11 +214,13 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
   const preview = !blocked && !state.previewStale && review?.id === id && review.result === state.preview
     ? review.result : undefined;
   const error = !blocked && review?.id === id && review.revision === state.communicationRevision ? review.error : undefined;
+  const creatingCategory = state.modal?.kind === 'create-category';
   useEffect(() => {
     if (blocked) { setReview(undefined); return; }
+    if (creatingCategory) return;
     if (preview || error || state.busy) return;
     return scheduleGenerationPreview(controller, state, offset, (result, error) => setReview({ id, result, error, revision: state.communicationRevision }));
-  }, [controller, id, blocked, preview, error, state.busy, state.communicationRevision]);
+  }, [controller, id, blocked, preview, error, state.busy, state.communicationRevision, creatingCategory]);
   const sendability = nativePreviewSendability(state.definition?.packet_format ?? state.definition?.format?.packet_format, preview);
   const disabled = !!state.busy || !preview || sendability.blocked || !!(preview.checksumKnown && !preview.checksumValid);
   const node = preview?.vtcNode ?? state.definition?.metadata?.sunwise_control?.node;

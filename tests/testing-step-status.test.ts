@@ -36,5 +36,6 @@ test('unstarted steps have distinct report verdicts even without a criterion and
   assert.doesNotMatch(html, /未完成 3/);
   const interrupted = stepReportItem({...steps[0], phase:'DISPATCH', startedAtUtc:'2026-01-01T00:00:00Z'}, 0, true);
   assert.notEqual(interrupted.verdict, 'NOT_RUN');
-  assert.match(interrupted.actual, /等待触发时停止/);
+  assert.equal(interrupted.actual, '—');
+  assert.match(interrupted.warning ?? '', /等待触发时停止/);
 });

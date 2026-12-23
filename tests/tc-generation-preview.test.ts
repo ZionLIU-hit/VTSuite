@@ -42,7 +42,7 @@ test('debounce edits into one silent preview with no generation or send RPC', as
 });
 test('ignore late native replies after editing, switching model, page, protocol or interface', async () => {
   for (const change of [{ valuesRevision: 4 }, { modelId: 'other' }, { commandId: 'C2' }, { page: 'catalog' as const },
-    { dirty: true }, { externalChange: true }, { communicationRevision: 'i2' },
+    { dirty: true }, { modal: { kind: 'create-category' } }, { externalChange: true }, { communicationRevision: 'i2' },
     { protocol: { status: 'OK', resourceId: 'source', version: 'v2' } }]) {
     let finish!: (value: TcResult) => void;
     const api = setup(() => new Promise(resolve => { finish = resolve; }));
@@ -67,4 +67,16 @@ test('source HEX panel remains mounted with no copyable bytes during edits', () 
   assert.equal(stale.type, 'section');
   assert.equal(stale.props['aria-label'], '实际编码 HEX');
   assert.equal(stale.props.children[1].props.children, '—');
+});
+
+test('opening the category editor suspends queued generation previews', async () => {
+  const api = setup();
+  api.run(4096);
+  api.change({ modal:{kind:'create-category'} });
+  await sleep(15);
+  assert.deepEqual(api.requests,[]);
+  api.change({ modal:null });
+  api.run(4096);
+  await sleep(15);
+  assert.deepEqual(api.requests,['tc.command.preview']);
 });

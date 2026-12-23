@@ -69,7 +69,7 @@ test('report settings distinguish a text-only detail row from summary-only inclu
   const settings = (include: boolean) => renderToStaticMarkup(React.createElement(ReportSettings, {
     value: { include, plot: 'never' }, onChange() {}, browse() {},
   }));
-  assert.match(settings(true), /写入判读明细表.*只入表，不出图.*判读项、判读要求、实测结果和结论/);
+  assert.match(settings(true), /写入判读明细表.*只入表，不出图.*判读项、测试结果和结论/);
   assert.doesNotMatch(settings(true), /前置时间|浏览选取对比曲线/);
   assert.match(settings(false), /仅计入汇总.*仍计入报告汇总，不写入明细表/);
   assert.doesNotMatch(settings(false), /自动出图|前置时间|浏览选取对比曲线/);

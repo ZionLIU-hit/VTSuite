@@ -471,7 +471,14 @@ export class TelecommandController {
     return promise;
   }
   private async updateStatus() {
+    const previous = this.runtime;
     try { this.runtime = await this.call('status', {}); } catch (error) { this.runtime = { status: 'RUNTIME_UNAVAILABLE', message: String(error) }; }
+    if (this.getSnapshot().modal?.kind === 'create-category') {
+      // Keep real transitions visible without polling firmware and routes behind a local draft.
+      if (previous.status !== this.runtime.status || previous.message !== this.runtime.message ||
+          previous.health?.state !== this.runtime.health?.state) this.patch({});
+      return;
+    }
     this.patch({});
     const id = this.activeId;
     if (!id) { this.patch({ firmwareId: '', firmwareInfo: undefined }, id); return; }
@@ -1064,7 +1071,7 @@ export class TelecommandController {
       const name = category.trim();
       const protocolDraft = addCategory(s.protocolDraft, name);
       this.patch({
-        protocolDraft, dirty: true, commandQuery: '', revealCategory: name,
+        protocolDraft, dirty: true, commandQuery: '', revealCategory: name, modal: null, error: '',
         collapsedCategories: s.collapsedCategories.filter(path => path !== name && !name.startsWith(path + '/') && path !== 'template:' + name),
         protocol: { ...s.protocol!, status: s.protocol?.status ?? 'OK', categories: protocolDraft.categories },
         notice: `已创建分类“${name}”，保存协议库后写入文件。`,

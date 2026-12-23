@@ -28,7 +28,7 @@ import { useBinDiagnostics } from './bin-diagnostics.js';
 import { Authoring } from './authoring.js';
 import { SpecGroups } from './spec-groups.js';
 import { useSpecMenu } from './spec-menu.js';
-import { Dialog, Empty } from './components.js';
+import { Dialog, downloadRecord, Empty } from './components.js';
 import type { TcRead } from './command-fields.js';
 import type { CriterionValidator } from './step-editor.js';
 import { bindTestingAgent } from './agent-context.js';
@@ -647,6 +647,11 @@ function mount(ctx: Context) {
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
           : <Running onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
+            onExportRecord={(runId, format) => c.act(async (id, request) => {
+              if (id !== modelId) return;
+              await downloadRecord(request, runId, format);
+              return { notice: '已导出历史记录（' + ({ Csv: 'CSV', Xlsx: 'XLSX', Docx: 'Word' })[format] + '）。' };
+            })}
             refreshTick={state.monitorRefreshTick}
             onSyncRuntime={(liveRuns, queue) => { lastRuntimeUpdate = Date.now(); c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); }}
             onLaunchPublication={(mode, publication, opts) => setMonitorModal({
