@@ -26,6 +26,6 @@ export async function apply(ctx: Context, config: { tcEnabled?: boolean; tmEnabl
   if (!bundle || bundle.manifest.name !== '@vtsuite/all' || !path.isAbsolute(bundle.dir)) throw new Error('VTSuite Runtime must be installed through the complete @vtsuite/all Bundle.');
   const manager = new RuntimeManager({ executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey, tcEnabled: config.tcEnabled, tmEnabled: config.tmEnabled });
   ctx.provide('vtsuiteRuntime', manager);
-  ctx.effect(() => () => manager.stop());
+  ctx.effect(() => () => manager.dispose());
 }
 declare module '@deepseek-ai/cordis' { interface Context { vtsuiteRuntime: RuntimeManager } }

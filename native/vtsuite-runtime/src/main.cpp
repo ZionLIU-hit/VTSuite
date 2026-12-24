@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     vtsuite::require(QDir().mkpath(stateDirectory), "STATE_DIRECTORY_ERROR", "无法创建状态目录。");
     QLockFile lock(QDir(stateDirectory).filePath("runtime.lock")); lock.setStaleLockTime(0);
     vtsuite::require(lock.tryLock(0), "RUNTIME_ALREADY_RUNNING", "同一 Profile 已有 Runtime。");
-    vtsuite::RuntimeLog log(stateDirectory);
+    vtsuite::RuntimeLog log(stateDirectory, b.value("parentPid").toInteger());
     std::weak_ptr<vtsuite::TcService> sharedTc;
     std::weak_ptr<vtsuite::TmService> sharedTm;
     vtsuite::RpcServer server(b);
@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
     HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, DWORD(b.value("parentPid").toDouble()));
     vtsuite::require(parent != nullptr, "PARENT_PROCESS_UNAVAILABLE", "无法监视 Runtime Host 生命周期。");
     QTimer parentWatch;
-    QObject::connect(&parentWatch, &QTimer::timeout, &app, [&] { if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) server.requestShutdown(); });
+    QObject::connect(&parentWatch, &QTimer::timeout, &app, [&] { if (WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) server.requestShutdown("parent-exited"); });
     parentWatch.start(1000);
 #endif
     std::cout << "{\"state\":\"READY\",\"protocolVersion\":1}" << std::endl;

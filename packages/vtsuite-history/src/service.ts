@@ -345,7 +345,8 @@ export class HistoryService {
 
   private async initialize() {
     if (this.release && this.runtime.status().state === 'READY') return;
-    this.starting ??= this.runtime.acquire('vtsuite-history', ['tm']).then(release => { this.release = release; })
+    this.starting ??= (this.release ? this.runtime.start()
+      : this.runtime.acquire('vtsuite-history', ['tm']).then(release => { this.release = release; }))
       .finally(() => { this.starting = undefined; });
     await this.starting;
   }

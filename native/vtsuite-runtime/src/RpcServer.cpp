@@ -69,9 +69,10 @@ RpcServer::~RpcServer() {
 void RpcServer::appendEvent(QJsonObject event) {
   QMetaObject::invokeMethod(executor_, [this,event]{try{if(events_)events_->append(event);}catch(const std::exception& e){qCritical() << "Monitoring event publication failed:" << e.what();}}, Qt::QueuedConnection);
 }
-void RpcServer::requestShutdown() {
+void RpcServer::requestShutdown(const char* reason) {
   if (stopping_) return;
   stopping_ = true;
+  qInfo().noquote() << "Runtime shutdown requested:" << reason << "pid=" << QCoreApplication::applicationPid() << "active=" << busy_.load();
   for (const auto& token : activeTokens_) token->store(true);
   QTimer::singleShot(20, qApp, &QCoreApplication::quit);
 }
@@ -91,7 +92,7 @@ void RpcServer::listen() {
       auto state = std::make_shared<State>();
       connect(socket, &QLocalSocket::disconnected, socket, [this, socket, state] {
         for (const auto& token : state->pending) token->store(true);
-        if (state->authenticated) requestShutdown();
+        if (state->authenticated) requestShutdown("host-disconnected");
         socket->deleteLater();
       });
       connect(socket, &QLocalSocket::readyRead, socket, [this, socket, state] {
@@ -128,7 +129,7 @@ void RpcServer::listen() {
             try {
               RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble()));
               RequestGuard::checkpoint();
-              requestShutdown();
+              requestShutdown("host-request");
               reply({{"jsonrpc", "2.0"}, {"id", id}, {"result", QJsonObject{{"status", "STOPPING"}}}});
               socket->flush();
             } catch (const RuntimeError& e) { reject(e); }
