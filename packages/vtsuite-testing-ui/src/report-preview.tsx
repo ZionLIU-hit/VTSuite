@@ -227,7 +227,7 @@ function ReferencePicker({item, browse, update}: {
     {!!chips.length && <div className="vtr-chips">
       <strong>{selectable ? '对比曲线' : item.calculations?.length ? '输入与对比遥测' : '图中遥测'}</strong>
       {chips.map(v => <span key={identity(v)} className="vtr-chip"
-        title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
+        title={[v.name && v.name !== v.telemetryId && telemetryLabel(v.name), telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
         <span>{telemetryLabel(v.name || v.telemetryId)}
           {v.name && v.name !== v.telemetryId && <small> · {telemetryLabel(v.telemetryId)}</small>}
         </span>
@@ -403,20 +403,22 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
           const steps = entry.items.length - rules.length;
           const onRules = !!entry.items[indices[r]]?.ruleId;
           return <section key={entry.runId + r}>
-            <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, indices[r])}>
-              <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
-              <small>{[meta[r].status,entry.version,entry.mode].filter(Boolean).join('　')}</small>
-              {meta[r].period && <small>北京时间　{meta[r].period}</small>}
-            </button>
-            {!!steps && !!rules.length && <div className="vtr-tabs" role="group" aria-label="报告条目">
-              <button aria-pressed={!onRules} onClick={() => show(r, entry.items.findIndex(row => !row.ruleId))}>执行步骤 {steps}</button>
-              <button aria-pressed={onRules} onClick={() => show(r, entry.items.findIndex(row => row.ruleId))}>过程判读 {rules.length}</button>
-            </div>}
-            {onRules && rules.some(row=>!row.plotOnly) && <div className="vtr-select-rules" role="group" aria-label="过程判读入表范围">
-              <button title="包括发生过异常及未完成的判读，保留仅绘图项" onClick={()=>selectRules(r,'issues')}>异常及未完成</button>
-              <button onClick={()=>selectRules(r,'all')}>全部入表</button>
-              <button title="清空勾选后可逐项选择，保留仅绘图项" onClick={()=>selectRules(r,'none')}>清空入表</button>
-            </div>}
+            <div className="vtr-run-heading">
+              <button className="vtr-run" aria-pressed={runIndex === r} onClick={() => show(r, indices[r])}>
+                <strong>{displayName(entry.name, '运行 ' + (r+1))}</strong>
+                <small>{[meta[r].status,entry.version,entry.mode].filter(Boolean).join('　')}</small>
+                {meta[r].period && <small>北京时间　{meta[r].period}</small>}
+              </button>
+              {!!steps && !!rules.length && <div className="vtr-tabs" role="group" aria-label="报告条目">
+                <button aria-pressed={!onRules} onClick={() => show(r, entry.items.findIndex(row => !row.ruleId))}>执行步骤 {steps}</button>
+                <button aria-pressed={onRules} onClick={() => show(r, entry.items.findIndex(row => row.ruleId))}>过程判读 {rules.length}</button>
+              </div>}
+              {onRules && rules.some(row=>!row.plotOnly) && <div className="vtr-select-rules" role="group" aria-label="过程判读入表范围">
+                <button title="包括发生过异常及未完成的判读，保留仅绘图项" onClick={()=>selectRules(r,'issues')}>异常及未完成</button>
+                <button onClick={()=>selectRules(r,'all')}>全部入表</button>
+                <button title="清空勾选后可逐项选择，保留仅绘图项" onClick={()=>selectRules(r,'none')}>清空入表</button>
+              </div>}
+            </div>
             {entry.items.map((row, i) => onRules === !!row.ruleId && <React.Fragment key={row.id + i}>
               {onRules && row.ruleGroup !== entry.items[i-1]?.ruleGroup && row.ruleGroup &&
                 <div className="vtr-rule-group" title={row.ruleGroup}>{displayName(row.ruleGroup, '过程判读')}</div>}
@@ -469,16 +471,18 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
           {item ? <>
             <div className="vtr-summary">
               <div className="vtr-summary-line">
-                <h3><span data-verdict={item.verdict}>{item.plotOnly ? '仅绘图' : verdictLabels[item.verdict]}</span>
-                  <strong title={displayName(item.name, '第 ' + (index+1) + ' 项')}>{displayName(item.name, '第 ' + (index+1) + ' 项')}</strong>
-                </h3>
+                <div className="vtr-summary-text">
+                  <h3><span data-verdict={item.verdict}>{item.plotOnly ? '仅绘图' : verdictLabels[item.verdict]}</span>
+                    <strong title={displayName(item.name, '第 ' + (index+1) + ' 项')}>{displayName(item.name, '第 ' + (index+1) + ' 项')}</strong>
+                  </h3>
+                  {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
+                </div>
                 <div className="vtr-meta">
-                  {interval && <span>{windowName}时段　{interval}</span>}
+                  {interval && <span title={windowName + '时段　' + interval}>{windowName}时段　{interval}</span>}
                   {info.database && <span title={'遥测记录　'+info.database}>{info.database}</span>}
                   {image?.png && <button type="button" className="vtr-enlarge" {...{popovertarget: id + '-large'}}>放大查看</button>}
                 </div>
               </div>
-              {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
               {item.warning && <p className="vtr-warning">{item.warning}</p>}
             </div>
             {figure ? <>
@@ -509,7 +513,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                         <img alt={displayName(item.name,'') + ' ' + windowName + '时段曲线大图'} src={'data:image/png;base64,' + image.png}/>
                       </div>
                     </div>
-                    <figcaption>{image.caption || (item.plotOnly ? '曲线将加入报告' : '曲线将随结果一起导出')}</figcaption>
+                    {image.caption && <figcaption>{image.caption}</figcaption>}
                   </> : <div className="vtr-plot-error" role="status">
                     <strong>未生成曲线</strong><span>{image.warning}</span>
                     {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
@@ -524,7 +528,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       </main>
     </fieldset>
     <fieldset disabled={!!busy} className="vtr-output" onChange={() => {setReceipt(undefined); setError(''); setConfirmAppend(false);}}>
-      <label className="vtr-wide">结论与备注<textarea rows={2} placeholder={runs.length > 1 ? '写入本次导出的各项测试结论' : '写入测试结论，保留自动判定'} maxLength={4000} value={notes}
+      <label className="vtr-wide">结论与备注<textarea rows={1} placeholder={runs.length > 1 ? '写入本次导出的各项测试结论' : '写入测试结论，保留自动判定'} maxLength={4000} value={notes}
         onChange={e => setNotes(e.target.value)}/></label>
       {settings && <div className="vtr-settings">
         <label>报告标题<input value={title} maxLength={150} onChange={e => setTitle(e.target.value)}/></label>

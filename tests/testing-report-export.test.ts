@@ -4,7 +4,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { unzipSync, strFromU8 } from 'fflate';
+import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import type { ReportExport, ReportRun } from '../packages/vtsuite-library-ui/src/report-types.js';
 import { ReportService } from '../packages/vtsuite-testing/src/report-service.js';
 import { exportReport } from '../packages/vtsuite-testing-ui/src/report-upload.js';
@@ -177,6 +177,47 @@ test('one step with several figures has one row, full-width plots, attached titl
     const data = await readFile(path.join(result.imagesPath!, '图' + i + '.png'));
     assert.equal(data.toString('base64'), i === 4 ? png : widePng);
   }
+});
+
+test('multi-panel plots use whole landscape pages without changing portrait source or later record tables', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f = await fixture(t);
+  // Same aspect ratios as the two- and four-axis telemetry canvases.
+  const two = 'iVBORw0KGgoAAAANSUhEUgAAAUYAAADFAQAAAAAA/2afAAAAH0lEQVR4nO3BMQEAAADCoPVP7W8GoAAAAAAAAAAA3gAgUgABhDHpEQAAAABJRU5ErkJggg==';
+  const four = 'iVBORw0KGgoAAAANSUhEUgAABeYAAANnAQAAAAB8QrW0AAAAt0lEQVR4nO3BMQEAAADCoPVPbQsvoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD4GoaQAAGAmNc2AAAAAElFTkSuQmCC';
+  const item = {...run.items[0], png:two, caption:'双子图说明',
+    extraFigures:[{png:four, title:'四个子图', caption:'四子图说明'}]};
+  const entry = {...run, items:[item]};
+  const first = await f.render({runs:[entry]});
+  const parts = unzipSync(await readFile(first.path));
+  const body = strFromU8(parts['word/document.xml']);
+  const extents = [...body.matchAll(/<wp:extent cx="(\d+)" cy="(\d+)"/g)];
+  assert.equal(extents.length, 2);
+  const last = body.slice(body.lastIndexOf('<w:sectPr'));
+  const paper = Number(last.match(/w:pgSz w:w="(\d+)"/)?.[1]);
+  const margins = ['left','right'].map(side => Number(last.match(new RegExp('w:' + side + '="([0-9]+)"'))?.[1]));
+  const usable = (paper - margins[0] - margins[1]) * 635;
+  assert.ok(usable > 27 * 360000);
+  for (const [i, [,width,height]] of extents.entries()) {
+    assert.ok(Math.abs(+width-usable) <= 635);
+    assert.ok(Math.abs(+height - +width * [197/326, 871/1510][i]) <= 1);
+    assert.equal(Buffer.from(parts['word/media/image'+(i+1)+'.png']).toString('base64'), i ? four : two);
+  }
+  assert.match(body, /<w:pageBreakBefore\/>.*图 2  四个子图/s);
+
+  const original = await f.render({filename:'纵向.docx', runs:[{...run,items:[]}]});
+  const base = unzipSync(await readFile(original.path));
+  base['word/document.xml'] = strToU8(strFromU8(base['word/document.xml'])
+    .replace(/<w:pgSz [^>]+\/>/, '<w:pgSz w:w="11906" w:h="16838" w:orient="portrait"/>'));
+  const portrait = zipSync(base);
+  await writeFile(original.path, portrait);
+  const appended = await f.render({filename:'纵向.docx', append:true, runs:[entry,entry]});
+  assert.deepEqual(await readFile(appended.backupPath!), Buffer.from(portrait));
+  const xml = strFromU8(unzipSync(await readFile(appended.path))['word/document.xml']);
+  assert.deepEqual([...xml.matchAll(/<w:pgSz [^>]*w:orient="(\w+)"/g)].map(m=>m[1]),
+    ['portrait','landscape','portrait','landscape']);
+  assert.equal(xml.match(/<w:drawing>/g)?.length, 4);
 });
 
 test('combined report, sidecars, append, refusal and rollback with private Python', {

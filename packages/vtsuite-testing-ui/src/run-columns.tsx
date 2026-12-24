@@ -15,7 +15,7 @@ export function resizeRunColumns(widths: number[], index: number, delta: number)
   return next;
 }
 
-export function RunColumns() {
+export function RunColumns({ history }: { history?: boolean }) {
   const header = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const head = header.current!;
@@ -97,7 +97,8 @@ export function RunColumns() {
   }, []);
   return <div ref={header} className="vt-run-columns">
     {columns.map((label, i) => <span key={label} title={i === 2 ? '从用例启动到本步开始的时间' : undefined}>
-      {label}{i < columns.length - 1 && <i role="separator" tabIndex={0}
+      {i === columns.length - 1 ? <><span>{label}</span>{history && <span>操作</span>}</> : label}
+      {i < columns.length - 1 && <i role="separator" tabIndex={0}
         aria-label={'调整' + label + '与' + columns[i + 1] + '列宽'} aria-orientation="vertical"
         aria-valuemin={minimum[i]} title="拖动调整相邻两列，双击恢复默认布局"/>}
     </span>)}

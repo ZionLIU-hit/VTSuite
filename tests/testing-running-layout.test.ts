@@ -71,14 +71,14 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /步骤<.*>耗时<.*>相对开始<.*状态/s);
+  assert.match(html, /步骤<.*>耗时<.*>相对开始<.*状态<.*>操作</s);
   assert.match(html, /执行失败 · 第 2 步「状态检查」等待触发判据超时/);
   assert.doesNotMatch(html, /data-split|data-lane|步骤 · 时间|vt-run-scale|耗时 \/ 时序/);
   const rows = html.split('data-run-step=').slice(1);
   assert.equal(rows.length, 4);
   assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 = 0.*2\.300 s/s);
   assert.doesNotMatch(rows[0], /<time |vt-run-times|T\+/);
-  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*触发 1.*test1.*触发 2.*test1/s);
+  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*<td>1<\/td>.*test1.*<td>2<\/td>.*test1/s);
   assert.match(rows[2], /"2".*单选分支.*选择通道/s);
   assert.match(rows[3], /"3".*说明/s);
   assert.doesNotMatch(rows[2] + rows[3], /T\+|>0 ms</);
@@ -93,7 +93,7 @@ test('failed command verdicts stay with the command row', () => {
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo',
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /切换模式.*判读 2.*test1.*>0<.*未满足/s);
+  assert.match(html, /切换模式.*<td>2<\/td>.*test1.*>0<.*未满足/s);
   assert.doesNotMatch(html, /纯判读|vt-run-axis/);
 });
 
@@ -120,7 +120,7 @@ test('duration and relative start use the run start, independently of the T0 anc
   assert.doesNotMatch(visibleText(summary), /\d\d:\d\d:\d\d|步骤起止|本机发令|判读起止/);
   assert.doesNotMatch(html, /vt-run-scale/);
   const [business, timing] = details.split('vt-run-times');
-  assert.match(visibleText(business), /触发 1.*test1 = 1.*结束前未收到遥测.*触发 2.*test1 = 1.*结束前未收到遥测/);
+  assert.match(visibleText(business), /触发结果.*1 .*test1 = 1.*结束前未收到遥测.*2 .*test1 = 1.*结束前未收到遥测/);
   assert.doesNotMatch(business, /步骤起止|本机发令|判读起止/);
   assert.match(visibleText(timing), /步骤起止/);
   assert.doesNotMatch(visibleText(timing), /本机发令|判读起止|—/);
@@ -210,9 +210,35 @@ test('readings omit the redundant write summary but keep command timing and samp
   const timing = times.join('');
   assert.match(timing, /<details[^>]*><summary>样本明细/);
   assert.doesNotMatch(business, /vt-run-evidence|TC_004|本机已写入/);
-  assert.match(visibleText(business), /判读 1.*当前值 1/);
+  assert.match(visibleText(business), /判读状态 1.*当前值 1/);
   assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
-  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*样本 1.*第 103 帧 时龄 24 ms/);
+  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*样本明细（1）.*帧 103 · 时龄 24 ms.*# 时间 帧 时龄 1.*103 24 ms/);
+});
+
+test('sample overview shows actual bounds without changing criterion order or losing frame precision', () => {
+  const at = (ms: number) => new Date(2026, 11, 13, 9, 42, 16, ms).toISOString();
+  const diagnostics = [965, 900, 902].map((ms, criterionIndex) => ({
+    criterionIndex, timestampUtc: at(ms), ageMs: [15, 28, 19][criterionIndex],
+    frame_sequence: ['9007199254740993', '9007199254740992', '0'][criterionIndex],
+  }));
+  const html = timeline({stepId:'s', status:'PASS', startedAtUtc:at(0), diagnostics});
+  assert.match(html, /<details class="vt-run-more vt-run-sample-details"><summary>样本明细（3）/);
+  assert.match(html, /09:42:16\.900–\.965 · 帧 9007199254740992–9007199254740993 · 时龄 15–28 ms/);
+  const body = visibleText(html.split(/<table class="vt-run-samples"[^>]*>/)[1]);
+  assert.equal(body, '# 时间 帧 时龄 1 09:42:16.965 9007199254740993 15 ms 2 09:42:16.900 9007199254740992 28 ms 3 09:42:16.902 — 19 ms');
+});
+
+test('missing sample fields and midnight crossings are explicit in the expanded four-column table', () => {
+  const start = new Date(2026, 11, 13, 23, 59, 59, 900);
+  const html = timeline({stepId:'s', status:'PASS', startedAtUtc:start.toISOString(), diagnostics:[
+    {criterionIndex:0, timestampUtc:start.toISOString()},
+    {criterionIndex:1, reason:'NOT_RECEIVED', frame_sequence:'304'},
+    {criterionIndex:2, ageMs:0},
+    {criterionIndex:3, timestampUtc:new Date(start.getTime()+150).toISOString(), frame_sequence:'303'},
+  ]});
+  assert.match(html, /23:59:59\.900–2026-12-14 00:00:00\.050 · 帧 303 · 时龄 0 ms/);
+  const body = visibleText(html.split(/<table class="vt-run-samples"[^>]*>/)[1]);
+  assert.equal(body, '# 时间 帧 时龄 1 23:59:59.900 — — 3 — — 0 ms 4 2026-12-14 00:00:00.050 303 —');
 });
 
 test('commands without readings, missing receipts and failure reasons retain their detail', () => {
@@ -317,7 +343,7 @@ test('step results compare the frozen value labels, preserve codes and never gue
   const html = timeline({stepId:'s',phase:'EXPECTATION',status:'FAIL',diagnostics:[row,
     {...row,criterionIndex:1,actualDisplay:undefined,value:0,reason:'READY',criterionState:'TRUE'}]});
   assert.match(visibleText(html),/已满足 1 \/ 2.*只看未满足.*遥测名称.*预期.*实测.*总线模式 test1 = 主用（0）.*备用（1）.*未满足/);
-  assert.match(visibleText(html),/判读 2.*当前值 主用（0）/);
+  assert.match(visibleText(html),/未满足 2 总线模式 test1.*当前值 主用（0）/);
   const legacy = render('FAIL','FAIL',{...row,actualDisplay:undefined});
   assert.doesNotMatch(visibleText(legacy), /主用（1）/);
 });

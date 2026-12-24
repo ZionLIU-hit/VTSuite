@@ -537,6 +537,9 @@ def preserve_original(original, rendered, destination):
 
 def render_report(report, inputs, destination):
     from collections import Counter
+    from copy import deepcopy
+    from math import ceil
+    import unicodedata
     from datetime import datetime, timezone, timedelta
     from docx import Document
     from docx.enum.section import WD_ORIENT
@@ -595,9 +598,62 @@ def render_report(report, inputs, destination):
         apply_fonts(footer.add_run(" 页"), 9, "595959")
 
     content_width = (section.page_width or Cm(29.7)) - (section.left_margin or Cm(1.8)) - (section.right_margin or Cm(1.8))
-    page_height = section.page_height or Cm(21.0)
-    top_margin = section.top_margin or Cm(1.8)
-    bottom_margin = section.bottom_margin or Cm(1.8)
+    # Each plot page uses the paper size of the document, with its long side
+    # horizontal. Keep the record table and pre-existing sections unchanged.
+    paper = sorted((section.page_width or Cm(29.7), section.page_height or Cm(21)))
+    table_layout = deepcopy(section._sectPr)
+
+    def next_section():
+        target = doc.add_section()
+        # Word puts the section break in an extra paragraph after a table.
+        # Don't let the template's paragraph spacing create a blank page.
+        fmt = doc.paragraphs[-1].paragraph_format
+        fmt.space_before = fmt.space_after = Pt(0)
+        fmt.line_spacing = Pt(1)
+        fmt.keep_with_next = fmt.page_break_before = False
+        return target
+
+    def use_plot_page(target):
+        target.orientation = WD_ORIENT.LANDSCAPE
+        target.page_height, target.page_width = paper
+        target.left_margin = target.right_margin = Cm(1.2)
+        target.top_margin = target.bottom_margin = Cm(1.25)
+        target.header_distance = target.footer_distance = Cm(0.6)
+        target.gutter = 0
+        # Column layout, a fixed text grid and chapter numbering restarts
+        # from an appended document must not constrain the new figures.
+        for tag in ("cols", "docGrid", "pgNumType", "titlePg"):
+            node = target._sectPr.find(qn("w:" + tag))
+            if node is not None:
+                target._sectPr.remove(node)
+
+    def restore_table_page():
+        target = next_section()
+        # Headers and footers stay linked through the new sections.
+        props = target._sectPr
+        props.clear()
+        for node in table_layout:
+            if node.tag not in {qn("w:" + tag) for tag in
+                                ("type", "headerReference", "footerReference", "pgNumType")}:
+                props.append(deepcopy(node))
+
+    plot_width = paper[1] - Cm(2.4)
+    plot_height = paper[0] - Cm(2.5)
+
+    def text_lines(value, size):
+        # Reserve extra lines only for labels and captions that can wrap.
+        capacity = max(1, plot_width / Pt(size) - 4)
+        return sum(max(1, ceil(sum(1 if unicodedata.east_asian_width(c) in "WF" else .58
+                                   for c in line) / capacity)) for line in value.split("\n"))
+
+    def plot_paragraph(value, heading=False, new_page=False):
+        line = add_line(value, size=10.5 if heading else 9.5,
+                        color="000000" if heading else "4B6275", bold=heading,
+                        new_page=new_page, keep=heading, align=WD_ALIGN_PARAGRAPH.CENTER, after=0)
+        fmt = line.paragraph_format
+        fmt.keep_together = True
+        fmt.left_indent = fmt.right_indent = fmt.first_line_indent = Pt(0)
+        fmt.line_spacing = Pt(16 if heading else 14)
 
     def stamp(value):
         if not value:
@@ -873,13 +929,25 @@ def render_report(report, inputs, destination):
         write_cell(prepare_cell(tbl.rows[footer_base + 2], 0, 1, col_twips, "D9D9D9"), ["测试人员"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
         write_cell(prepare_cell(tbl.rows[footer_base + 2], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
+    on_plot_page = False
     for chapter, run in enumerate(runs, 1):
         heading = f'{chapter}.  {run["name"]}' if len(runs) > 1 else run["name"]
-        add_line(heading, size=14, color="000000", bold=True, new_page=(chapter > 1 or appending), keep=True, before=2, after=4)
         notes = chapter_notes(report, run)
         selected_items = [item for item in run["items"] if item["selected"]]
         detail_items = [item for item in selected_items if not item.get("plotOnly")]
-        if not run["items"] or any(not item.get("plotOnly") for item in run["items"]):
+        with_table = not run["items"] or any(not item.get("plotOnly") for item in run["items"])
+        plotted = [(item, figure) for item in selected_items for figure in report_figures(item)]
+        plots_only = bool(plotted) and not with_table
+        new_page = chapter > 1 or appending
+        if plots_only and not on_plot_page:
+            use_plot_page(next_section() if new_page else section)
+            new_page = False
+        elif on_plot_page and not plots_only:
+            restore_table_page()
+            new_page = False
+        on_plot_page = plots_only
+        add_line(heading, size=14, color="000000", bold=True, new_page=new_page, keep=True, before=2, after=4)
+        if with_table:
             record_table(run, detail_items, notes)
         else:
             if run.get("status") in ("STOPPED", "ABORTED", "ERROR", "FAIL"):
@@ -893,10 +961,9 @@ def render_report(report, inputs, destination):
                 warning = item.get("warning") or "未获取曲线，请检查区间内的历史数据。"
                 add_line(item["name"] + "  " + warning, size=10, color="915F0B", after=4)
 
-        # Option A: full-width telemetry plots immediately below the table
-        plotted = [(item, figure) for item in selected_items for figure in report_figures(item)]
-        if plotted:
-            add_line("附图（遥测实测曲线）", size=11.5, color="000000", bold=True, keep=True, before=8, after=4)
+        if plotted and not on_plot_page:
+            use_plot_page(next_section())
+            on_plot_page = True
         for position, (item, (index, label, caption)) in enumerate(plotted):
             image = inputs / f"{index}.png"
             with image.open("rb") as stream:
@@ -904,26 +971,36 @@ def render_report(report, inputs, destination):
                     raise ValueError("曲线图像格式无效。")
             if not caption and not item.get("plotOnly"):
                 caption = f'{item["actual"]} · {verdict_display.get(item["verdict"], (labels.get(item["verdict"], ""),))[0]}'
-            heading = add_line(f"图 {index}  {label}", size=10.5, color="000000", bold=True, keep=True,
-                               align=WD_ALIGN_PARAGRAPH.CENTER, before=4, after=3)
-            heading.paragraph_format.keep_together = True
+            title_line = f"图 {index}  {label}"
+            if position == 0:
+                title_line = "附图（遥测实测曲线）    " + title_line
+            plot_paragraph(title_line, heading=True, new_page=position > 0)
             p = doc.add_paragraph()
             p.paragraph_format.keep_with_next = bool(caption)
             p.paragraph_format.keep_together = True
-            p.paragraph_format.line_spacing = 1.0
-            p.paragraph_format.space_before = Pt(0)
-            p.paragraph_format.space_after = Pt(3)
+            fmt = p.paragraph_format
+            fmt.left_indent = fmt.right_indent = fmt.first_line_indent = Pt(0)
+            fmt.line_spacing = 1.0
+            fmt.space_before = fmt.space_after = Pt(2)
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            shape = p.add_run().add_picture(str(image), width=content_width)
-            # Reserve the section heading only on the first figure. Size each
-            # independent plot to page width unless its height would overflow.
-            reserved = 25 + (20 if caption else 0) + (28 if position == 0 else 0)
-            max_height = page_height - top_margin - bottom_margin - Pt(reserved)
-            if 0 < max_height < shape.height:
+            picture = p.add_run()
+            picture.font.size = Pt(1)
+            shape = picture.add_picture(str(image), width=plot_width)
+            # Keep the original PNG and aspect ratio. All standard 1–4 panel
+            # pictures fit at full width with a normal title and caption.
+            reserved = 11 + 16 * text_lines(title_line, 10.5)
+            if caption:
+                reserved += 14 * text_lines(caption, 9.5)
+            if plots_only and position == 0:
+                reserved += 28 * text_lines(heading, 14)
+                if notes:
+                    reserved += 18 * text_lines(notes, 10)
+            max_height = max(plot_height // 2, plot_height - Pt(reserved))
+            if shape.height > max_height:
                 shape.width = round(shape.width * max_height / shape.height)
                 shape.height = max_height
             if caption:
-                add_line(caption, size=9.5, color="4B6275", align=WD_ALIGN_PARAGRAPH.CENTER, after=6)
+                plot_paragraph(caption)
 
     if appending:
         rendered = destination.with_name("appended.docx")

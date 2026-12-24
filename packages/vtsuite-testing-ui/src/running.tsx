@@ -473,7 +473,7 @@ export function Running({
 
           <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline"
             style={processView || !displayed.steps?.length ? {display:'none'} : undefined}>
-            {!!displayed.steps?.length && <RunColumns/>}
+            {!!displayed.steps?.length && <RunColumns history={!!onHistory}/>}
             {(displayed.steps ?? []).map((step, index) => {
               const tone = statusTone(stepState(displayed, step));
               const kind = step.kind === 'BRANCH' ? '分支发令'
@@ -761,29 +761,59 @@ function readingSummary(step: RunStep, rows: Json[], ended: boolean) {
   return (name || '当前值') + (useRaw ? ' 原码' : '') + ' = ' + value + suffix;
 }
 
+function sampleOverview(samples: { at: Instant; frame: string; age?: number }[], day?: string) {
+  // Criterion order need not be chronological, and frame IDs can exceed Number.MAX_SAFE_INTEGER.
+  let first: Instant, last: Instant;
+  let firstFrame: bigint | undefined, lastFrame: bigint | undefined;
+  let youngest = Infinity, oldest = -Infinity;
+  for (const {at, frame, age} of samples) {
+    if (at && (!first || at.ms < first.ms)) first = at;
+    if (at && (!last || at.ms > last.ms)) last = at;
+    if (/^\d+$/.test(frame)) {
+      const n = BigInt(frame);
+      if (firstFrame == null || n < firstFrame) firstFrame = n;
+      if (lastFrame == null || n > lastFrame) lastFrame = n;
+    }
+    if (age != null) {
+      youngest = Math.min(youngest, age);
+      oldest = Math.max(oldest, age);
+    }
+  }
+  const range = (a: number | bigint, b: number | bigint) => a === b ? String(a) : a + '–' + b;
+  const parts: string[] = [];
+  if (first && last) {
+    const start = first.day === day ? first.clock : first.day + ' ' + first.clock;
+    const end = last.day !== first.day ? last.day + ' ' + last.clock
+      : Math.floor(first.ms / 1000) === Math.floor(last.ms / 1000) ? last.clock.slice(-4) : last.clock;
+    parts.push(first.ms === last.ms ? start : start + '–' + end);
+  }
+  if (firstFrame != null && lastFrame != null) parts.push('帧 ' + range(firstFrame, lastFrame));
+  if (youngest <= oldest) parts.push('时龄 ' + range(youngest, oldest) + ' ms');
+  return parts.join(' · ');
+}
+
 function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
-  const samples = rows.map((entry, index) => {
-    if (entry.reason === 'NOT_RECEIVED') return null;
+  const samples = rows.flatMap((entry, index) => {
+    if (entry.reason === 'NOT_RECEIVED') return [];
     const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
     const stamp = entry.timestampUtc ?? entry.receiveTimeUtc ?? sample.timestampUtc ?? timestampFromNs(sample.receive_time_ns ?? entry.receive_time_ns);
     const seq = readable(sample.frame_sequence ?? entry.frameSequence ?? entry.frame_sequence ?? entry.frameSeq ?? entry.sequence ?? entry.seq ?? sample.sequence ?? sample.seq);
-    const age = sample.age_ms ?? entry.ageMs ?? entry.age_ms ?? sample.ageMs;
+    const ageValue = sample.age_ms ?? entry.ageMs ?? entry.age_ms ?? sample.ageMs;
+    const age = typeof ageValue === 'number' && Number.isFinite(ageValue) ? ageValue : undefined;
     const at = instant(stamp);
-    const frame = seq && seq !== '0' ? '第 ' + seq + ' 帧' : '';
-    const latency = typeof age === 'number' && Number.isFinite(age)
-      ? '时龄 ' + (age < 1000 ? age + ' ms' : formatDuration(age)) : '';
-    if (!at && !frame && !latency) return null;
-    return <div key={index}>
-      <dt>样本 {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</dt>
-      <dd className="vt-run-sample">
-        {at && <Clock value={at} day={day}/>}
-        {frame && <small>{frame}</small>}
-        {latency && <small>{latency}</small>}
-      </dd>
-    </div>;
-  }).filter(Boolean);
-  return samples.length ? <details className="vt-run-more">
-    <summary>样本明细（{samples.length}）</summary><dl className="vt-run-times vt-run-samples">{samples}</dl>
+    const frame = seq === '0' ? '' : seq;
+    if (!at && !frame && age == null) return [];
+    return [{ index, number: (typeof entry.criterionIndex === 'number' ? entry.criterionIndex : index) + 1, at, frame, age }];
+  });
+  return samples.length ? <details className="vt-run-more vt-run-sample-details">
+    <summary>样本明细（{samples.length}）<span>{sampleOverview(samples, day)}</span></summary>
+    <table className="vt-run-samples" aria-label="样本明细">
+      <thead><tr><th>#</th><th>时间</th><th>帧</th><th>时龄</th></tr></thead>
+      <tbody>{samples.map(({index, number, at, frame, age}) => <tr key={index} className="vt-run-sample">
+        <td>{number}</td><td>{at ? <Clock value={at} day={day}/> : '—'}</td>
+        <td>{frame || '—'}</td><td>{age == null ? '—' : age < 1000 ? age + ' ms' : formatDuration(age)}</td>
+      </tr>)}</tbody>
+    </table>
   </details> : null;
 }
 
@@ -834,8 +864,9 @@ function RunEvidence({ run, step, rows, brief, history }: {
         {!!unresolved.length && <label><input type="checkbox" checked={filtered} onChange={e=>setOnlyIssues(e.target.checked)}/>只看未满足和待确认</label>}
       </div>}
       <div className="vt-reading-scroll"><table aria-label={phase + '明细'}>
-        <colgroup><col/><col/><col/><col/><col/></colgroup>
-        <thead><tr><th>序号</th><th>遥测名称 / ID</th><th>预期</th><th>实测</th><th>判读状态</th></tr></thead>
+        <colgroup><col/><col/><col/>{history && <col className="vt-reading-history"/>}<col/><col/><col/></colgroup>
+        <thead><tr><th>序号</th><th>遥测名称</th><th>ID</th>{history && <th className="vt-reading-history">操作</th>}
+          <th>预期</th><th>实测</th><th>判读状态</th></tr></thead>
         <tbody>{criteria.map((entry, index) => {
           if (filtered && entry.criterionState === 'TRUE') return null;
           const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
@@ -852,13 +883,13 @@ function RunEvidence({ run, step, rows, brief, history }: {
           const state = missing || invalid ? undefined : entry.criterionState;
           const delta = entry.delta != null && criterion.op === 'counter_increment';
           return <tr key={index} data-match={state} aria-label={[name,rule].filter(Boolean).join(' ')}>
-            <td>{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
-            <td><div className="vt-reading-name"><span>
-              <strong>{name || (expression ? '公式' : '—')}</strong>{id && id !== name && <small className="vt-criterion-id">{id}</small>}
-            </span>{history && variable && <button type="button" className="vt-lookup-history"
+            <td>{typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
+            <td className="vt-reading-name">{name && name !== id ? name : expression ? '公式' : '—'}</td>
+            <td className="vt-criterion-id">{id || '—'}</td>
+            {history && <td className="vt-reading-history">{variable && <button type="button" className="vt-lookup-history"
               aria-label={'单项查历史 · '+(variable.name || variable.telemetryId)}
               title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
-              onClick={()=>history(stepHistory(run,step,variable))}>历史</button>}</div></td>
+              onClick={()=>history(stepHistory(run,step,variable))}>历史</button>}</td>}
             <td>{rule || '—'}</td>
             <td>{missing || invalid || (!value && !delta) ? '—' : <>
               {delta && <b>实测增量 {textOf(entry.delta)}</b>}
