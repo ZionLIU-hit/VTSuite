@@ -1,3 +1,4 @@
+import { fieldMovePatch, type FieldEdge } from './field-order.js';
 import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
 import { bitDefinitionsIssue, resolvedEditorType, resolvedWireType } from './field-rules.js';
@@ -64,6 +65,7 @@ export interface TcState {
   presetSession?: boolean;
   presetInputsDirty?: boolean;
   canSyncPresetFields?: boolean;
+  fieldOrigins?: ReadonlyMap<string, number>;
   syncPresetFields?: boolean;
   catalogFilter?: import('./catalog-folders.js').CatalogFilter;
   catalogIndex?: import('./catalog-folders.js').CatalogIndex;
@@ -210,6 +212,12 @@ export class TelecommandController {
     [ids[first], ids[second]] = [ids[second], ids[first]];
     this.patch({ fieldIdsByCommand: { ...state.fieldIdsByCommand, [state.commandId]: ids } });
   }
+  moveField(source: string, target: string, edge: FieldEdge) {
+    const patch = fieldMovePatch(this.getSnapshot(), source, target, edge);
+    if (!patch) return false;
+    this.patch(patch);
+    return true;
+  }
   patch(patch: Partial<TcState>, modelId = this.activeId) {
     if (!modelId) { this.empty = { ...this.empty, ...patch }; this.emit(); return; }
     const prior = this.states.get(modelId) ?? initial(modelId), pageChanged = patch.page !== undefined && patch.page !== prior.page, modeChanged = patch.mode !== undefined && patch.mode !== prior.mode;
@@ -237,6 +245,8 @@ export class TelecommandController {
       next.presetSession = patch.presetSession ?? false;
       next.presetInputsDirty = false;
     }
+    if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || !Object.keys(next.edits).length)
+      next.fieldOrigins = undefined;
     if (next.commandId !== prior.commandId || next.protocolDraft !== prior.protocolDraft || !next.dirty ||
         next.added.length || next.removed.length || !Object.keys(next.edits).length) {
       next.canSyncPresetFields = next.syncPresetFields = false;
@@ -246,7 +256,8 @@ export class TelecommandController {
       const shared = next.protocolDraft && isControlProtocol(next.definition)
         && protocolStructures(next.protocolDraft.commands).find(group => !group.scene && group.preset
           && group.members.length > 1 && group.members.some(c => c.command_id === next.commandId));
-      next.canSyncPresetFields = !!shared && Object.entries(next.edits)
+      const knownFields = !next.fieldOrigins || next.fieldIdsByCommand[next.commandId]?.every(id => next.fieldOrigins!.has(id));
+      next.canSyncPresetFields = !!shared && knownFields && Object.entries(next.edits)
         .some(([index, field]) => structuralFieldChange(next.definition?.parameters?.[Number(index)], field));
       if (!next.canSyncPresetFields) next.syncPresetFields = false;
       else if (!prior.canSyncPresetFields) next.syncPresetFields = true;
@@ -1160,8 +1171,12 @@ export class TelecommandController {
       const targets = new Set(group.members.map(row => row.command_id));
       for (const member of draft.commands) {
         if (member.command_id === selectedId || !targets.has(member.command_id)) continue;
+        // Each preset owns its values. Follow the source field through every
+        // pending move, including swaps between a fixed and an editable value.
+        const previous = member.parameters.slice();
         for (const { index } of payloadUpdates) {
-          const prior = member.parameters[index];
+          const fieldId = state.fieldIdsByCommand[selectedId]?.[index];
+          const prior = previous[state.fieldOrigins?.get(fieldId) ?? index];
           if (prior?.packet_role) continue;
           const replacement = structuredClone(parameters[index]);
           if ((prior.input_mode === 'fixed') !== (replacement.input_mode === 'fixed'))

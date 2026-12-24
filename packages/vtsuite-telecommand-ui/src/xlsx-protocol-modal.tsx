@@ -148,7 +148,7 @@ export function XlsxProtocolModal({ controller }: { controller: TelecommandContr
         {roleNames.map(role => {
           const field = fields.find(f => f.packet_role === role);
           return field && <div key={role}><span>{packetRoleLabel(field)}</span>
-            <ZlqHeaderInput field={field} value={changes[role] ?? headerInitial(field)} commands={library.commands}
+            <ZlqHeaderInput editDefinition field={field} value={changes[role] ?? headerInitial(field)} commands={library.commands}
               label={packetRoleLabel(field)} onChange={value => setChanges(prev => ({ ...prev, [role]: value }))}/>
           </div>;
         })}

@@ -215,7 +215,7 @@ function TableHeader({ schema, catalog, storageKey: key, selection, onResizeStar
     // during the same resize delivery. Redraw those tables on the next frame.
     let frame: number | undefined;
     const deferLayout = schema === columns.picker || table.classList.contains('vte-send-table') ||
-      pane.matches('.vtc-pt-scroll, .vtc-pt-grid, .vtc-replace-scroll');
+      pane.matches('.vtc-pt-scroll, .vtc-pt-grid, .vtc-replace-scroll, .vtc-original-editor-table-scroll');
     const observer = new ResizeObserver(deferLayout ? () => {
       if (frame === undefined) frame = requestAnimationFrame(() => { frame = undefined; layout(); });
     } : layout);

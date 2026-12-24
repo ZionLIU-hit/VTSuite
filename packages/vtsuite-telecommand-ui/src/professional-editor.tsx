@@ -7,6 +7,9 @@ import { ProtocolInterface } from './protocol-interface.js';
 import React, { useEffect, useRef, useState } from 'react';
 import type { TelecommandController, TcState } from './controller.js';
 import editorCss from './professional-editor.css';
+import dragCss from './field-drag.css';
+import { fieldOrder, payloadRows, type FieldEdge, type FieldOrder } from './field-order.js';
+import { useFieldDrag } from './field-drag.js';
 import { generatorPayload, isZlqGenerator, mergeNativePacketHeaders, packetPosition, reusePacketLayout, vtcPacketDefaults, type PacketParameter } from './packet-format.js';
 import { ZlqCommonInputs, ZlqFixedInputs } from './zlq-header-editor.js';
 import { packetRoleLabel } from './workspace-actions.js';
@@ -28,7 +31,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [rowMenu, setRowMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const table = useRef<HTMLDivElement>(null), drag = useRef<{ y: number; height: number } | null>(null);
-  useEffect(() => { const style = document.createElement('style'); style.dataset.vtsuiteProfessionalEditor = 'true'; style.textContent = editorCss; document.head.append(style); return () => style.remove(); }, []);
+  useEffect(() => { const style = document.createElement('style'); style.dataset.vtsuiteProfessionalEditor = 'true'; style.textContent = editorCss + '\n' + dragCss; document.head.append(style); return () => style.remove(); }, []);
   useEffect(() => {
     setCopySource(''); setConfirmGenerator(''); setRowMenu(null); setMetaOpen(true);
     setMetaHeight(controller.scrollPositions.get(`${state.modelId}:${state.commandId}:meta-height`));
@@ -46,7 +49,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
   const dedicated = isZlqGenerator(generator);
   const templateFields = dedicated || generator.startsWith('memory_');
   const blockLayout = generator === 'memory_write' && metadata.zlq_memory_layout === true && packetFormat === 'zlq';
-  const rows = [...state.fields.filter(row => !state.removed.includes(row.index) && !row.field.packet_role), ...state.added.map((field, i) => ({ index: state.fieldCount + i, fieldId: state.addedFieldIds[i] ?? `added-${i}`, field }))];
+  const rows = payloadRows(state);
   const packetFormatParameters: Record<string, any>[] = commandPatch.parameters ?? state.protocolDraft?.commands.find(command => command.command_id === state.commandId)?.parameters ?? definition.parameters ?? [];
   const zlqFields = packetFormat === 'zlq' ? packetFormatParameters.map((field, index) => ({ index, fieldId: state.fieldIdsByCommand[state.commandId]?.[index] ?? `packet-${index}`, field })) : [];
   const zlqRoleRows = zlqFields.filter(row => !!row.field.packet_role && !state.removed.includes(row.index));
@@ -169,15 +172,22 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     setRowMenu(null);
   };
   const removeField = (row: { index: number; fieldId: string; field: Record<string, any> }) => { controller.removeField(row.index); setRowMenu(null); };
-  const swapRows = (from: number, to: number) => {
-    if (from < 0 || to < 0 || from >= rows.length || to >= rows.length || state.fieldQuery || templateFields) return;
-    const first = rows[from], second = rows[to], nextAdded = [...state.added], nextEdits = { ...state.edits }, nextAddedIds = [...state.addedFieldIds], nextFields = [...state.fields], fieldIds = { ...state.fieldIdsByCommand, [state.commandId]: [...(state.fieldIdsByCommand[state.commandId] ?? [])] };
-    if (packetFormat === 'zlq' && (controller.currentField(first).packet_role || controller.currentField(second).packet_role)) return;
-    const place = (index: number, value: Record<string, any>) => { if (index >= state.fieldCount) nextAdded[index - state.fieldCount] = structuredClone(value); else nextEdits[index] = structuredClone(value); };
-    const idAt = (index: number) => index >= state.fieldCount ? nextAddedIds[index - state.fieldCount] : nextFields.find(row => row.index === index)?.fieldId;
-    const setId = (index: number, id: string | undefined) => { const nextId = id ?? crypto.randomUUID(); if (index >= state.fieldCount) nextAddedIds[index - state.fieldCount] = nextId; else { fieldIds[state.commandId][index] = nextId; const at = nextFields.findIndex(row => row.index === index); if (at >= 0) nextFields[at] = { ...nextFields[at], fieldId: nextId }; } };
-    place(first.index, controller.currentField(second)); place(second.index, controller.currentField(first)); const firstId = idAt(first.index), secondId = idAt(second.index); setId(first.index, secondId); setId(second.index, firstId);
-    controller.patch({ added: nextAdded, addedFieldIds: nextAddedIds, fields: nextFields, fieldIdsByCommand: fieldIds, edits: nextEdits, highlightedField: second.index, dirty: true, previewStale: !!state.preview });
+  const order:FieldOrder = templateFields || fixedLayout ? new Map() : fieldOrder(state, rows);
+  const moveField = (source:string, target:string, edge:FieldEdge) => {
+    if (!controller.moveField(source, target, edge)) return;
+    setRowMenu(null);
+    const index = controller.getSnapshot().highlightedField;
+    requestAnimationFrame(() => table.current?.querySelector('tr[data-field-index="' + index + '"]')?.scrollIntoView({block:'nearest'}));
+  };
+  const fieldDrag = useFieldDrag(order, JSON.stringify([state.modelId, state.protocol?.resourceId,
+    state.protocol?.version, state.commandId, state.fieldQuery, !!state.busy, !!state.modal]), moveField);
+  const neighbor = (row: typeof selected, direction: -1 | 1) => {
+    const slot = row && order.get(row.fieldId);
+    return slot?.group[slot.at + direction];
+  };
+  const moveRelative = (row: typeof selected, direction: -1 | 1) => {
+    const target = neighbor(row, direction);
+    if (row && target) moveField(row.fieldId, target.fieldId, direction < 0 ? 'before' : 'after');
   };
   const openFieldEditor = (row: typeof rows[number], editor: FieldDialogState['editor']) => {
     const fields = [...packetFormatParameters.map((field, index) => ({ field, index })), ...state.added.map((field, offset) => ({ field, index: state.fieldCount + offset }))];
@@ -185,7 +195,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     const range = editor === 'checksum' || editor === 'length'
       ? wireFieldOptions(free || blockLayout ? '' : packetFormat, format.include_header !== false,
           fields.filter(item => !state.removed.includes(item.index)).map(item => ({
-            ...item, field: { ...item.field, ...state.edits[item.index] },
+            ...item, field: state.edits[item.index] ?? item.field,
           })), editor === 'checksum' ? row.index : Infinity, editor === 'checksum' ? field.checksum : field.computed_length)
       : {};
     controller.patch({ modal: { kind: 'field-editor', editor, index: row.index, field, ...range } });
@@ -205,7 +215,6 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     controller.patch({ error: '' });
     changeRow(row, { output_type: type });
   };
-  const moveSelected = (direction: -1 | 1) => { if (state.highlightedField === undefined) return; const index = rows.findIndex(row => row.index === state.highlightedField); swapRows(index, index + direction); };
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { y: event.clientY, height: meta.current?.getBoundingClientRect().height ?? metaHeight ?? 272 }; };
   const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => { if (!drag.current) return; const height = Math.max(90, Math.min(465, drag.current.height + event.clientY - drag.current.y)); setMetaHeight(height); controller.scrollPositions.set(`${state.modelId}:${state.commandId}:meta-height`, height); };
   const basicChanged = (key: string, value: any) => commonPatch({ [key]: value }, ['name', 'command_id', 'generator_type'].includes(key));
@@ -213,8 +222,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     if (action === 'new' && !templateFields) addField();
     else if (selected && !selectedProtected && action === 'copy') addField(controller.currentField(selected));
     else if (selected && !selectedProtected && action === 'delete') removeField(selected);
-    else if (action === 'up') moveSelected(-1);
-    else if (action === 'down') moveSelected(1);
+    else if (action === 'up') moveRelative(selected, -1);
+    else if (action === 'down') moveRelative(selected, 1);
     setRowMenu(null);
   };
   const shareFixed = (position?: 'prefix' | 'suffix') => {
@@ -286,6 +295,13 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               {!templateFields && <option value="custom">自定义协议</option>}
               <option value="tw2">TW2 标准模板</option><option value="zlq">ZLQ 标准模板</option>
             </select></label>
+            {packetFormat === 'sunwise_control' && control && <>
+              <div className="vtc-help">仅编码业务字段，外层封装由发送配置生成。</div>
+              <label>终端<output>{control.node} · {control.split_994 ? '994 字节分帧' : '不分帧'}</output></label>
+              <label>功能号<output>{control.function_id}</output></label>
+              <label title="报文中的接口号，发送接口在基本信息中另选">接口号<output>{control.interface_id}</output></label>
+              <label>部件号<output>{control.unit_id}</output></label>
+            </>}
             {!free && <div className="vtc-layout-controls" role="group" aria-label="报文编辑">
               <button type="button" aria-pressed={section === 'header'} onClick={() => setSection('header')}>帧头{missingHeader ? ' · 待填 ' + missingHeader : ''}</button>
               <button type="button" aria-pressed={section === 'checksum'} onClick={() => setSection('checksum')}>校验和</button>
@@ -363,7 +379,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
         : '在指令生成页从参数总表选择条目，按选择顺序写入参数编码和值。'}</div>
     </div> : <div className="vtc-original-editor-table-shell">
       <div className="vtc-original-editor-table-tools"><strong>业务参数（{payloadCount}）</strong><div role="toolbar" aria-label="参数操作"><button disabled={!!state.busy || templateFields} onClick={() => addField()}>添加参数</button><button disabled={!!state.busy || !selected || selectedProtected} onClick={() => selected && addField(controller.currentField(selected))}>复制参数</button><button disabled={!!state.busy || !selected || selectedProtected} onClick={() => selected && removeField(selected)}>删除参数</button></div></div>
-      <div className="vtc-original-editor-table-scroll" ref={table} onCopyCapture={event => {
+      <div className="vtc-original-editor-table-scroll" ref={table} {...fieldDrag.events} onCopyCapture={event => {
         const target = event.target as HTMLElement;
         if (target instanceof HTMLInputElement && target.selectionStart !== target.selectionEnd) return;
         const cell = target.closest('td'); if (!cell || !event.clipboardData) return;
@@ -373,11 +389,16 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
         event.preventDefault(); event.clipboardData.setData('text/plain', value);
       }} onScroll={event => { const element = event.currentTarget; controller.scrollPositions.set(`${state.modelId}:${state.commandId}:edit`, element.scrollTop); if (element.scrollHeight - element.scrollTop - element.clientHeight < 120 && state.nextFieldOffset !== undefined) void controller.loadFields(); }}>
         <table className="vtc-original-editor-table"><TableHead name="protocol-fields" titles={['参数名称 *', '数据类型', control ? '预设初值' : '输入数据', '字节序', '输出值／工程值', '单位', '必填', '备注']}
-          bases={[150,110,145,92,145,72,54,200]} minimum={[100,86,106,74,95,54,48,100]} grow={[2,0,1,0,1,0,0,3]}/>
+          bases={[174,110,145,92,145,72,54,200]} minimum={[122,86,106,74,95,54,48,100]} grow={[2,0,1,0,1,0,0,3]}/>
           <tbody>{rows.map(row => { const field = controller.currentField(row), fieldType = resolvedEditorType(field), editor = specialKind(fieldType), fixed = String(field.input_mode ?? field.inputMode ?? 'parameter').toLowerCase() === 'fixed', memoryTemplate = templateFields, index = row.index, packetRole = String(field.packet_role ?? ''), reservedPacketField = packetFormat === 'zlq' && !!packetRole;
             const automaticPacketField = reservedPacketField && field.packet_field_automatic === true;
-            return <tr key={row.fieldId} data-field-index={index} className={state.highlightedField === index ? 'is-selected' : ''} onClick={() => controller.patch({ highlightedField: index })} onContextMenu={event => { event.preventDefault(); controller.patch({ highlightedField: index }); setRowMenu({ index, x: event.clientX, y: event.clientY }); }} onKeyDown={event => { if (event.ctrlKey && event.key === 'ArrowUp') { event.preventDefault(); swapRows(rows.findIndex(item => item.index === index), rows.findIndex(item => item.index === index) - 1); } if (event.ctrlKey && event.key === 'ArrowDown') { event.preventDefault(); swapRows(rows.findIndex(item => item.index === index), rows.findIndex(item => item.index === index) + 1); } }}>
-              <td className="vtc-payload-name">{packetPosition(field) && <span title="复用头尾时一并复制">{packetPosition(field) === 'prefix' ? '前缀' : '后缀'}</span>}{reservedPacketField ? <span className="vtc-packet-role-label" title={`Native role: ${packetRole}`}>{packetRoleLabel(field)}</span> : <input aria-label={`参数名称 ${index + 1}`} value={field.name ?? ''} disabled={!!state.busy || memoryTemplate} onChange={event => changeRow(row, { name: event.target.value })}/>}</td>
+            return <tr key={row.fieldId} data-field-id={row.fieldId} data-field-index={index} className={state.highlightedField === index ? 'is-selected' : ''} onClick={() => controller.patch({ highlightedField: index })} onContextMenu={event => { event.preventDefault(); controller.patch({ highlightedField: index }); setRowMenu({ index, x: event.clientX, y: event.clientY }); }} onKeyDown={event => {
+              if (event.ctrlKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                event.preventDefault();
+                moveRelative(row, event.key === 'ArrowUp' ? -1 : 1);
+              }
+             }}>
+              <td className="vtc-payload-name">{fieldDrag.grip(row, field.name || String(index + 1))}{packetPosition(field) && <span title="复用头尾时一并复制">{packetPosition(field) === 'prefix' ? '前缀' : '后缀'}</span>}{reservedPacketField ? <span className="vtc-packet-role-label" title={`Native role: ${packetRole}`}>{packetRoleLabel(field)}</span> : <input aria-label={`参数名称 ${index + 1}`} value={field.name ?? ''} disabled={!!state.busy || memoryTemplate} onChange={event => changeRow(row, { name: event.target.value })}/>}</td>
               <td><select aria-label={`数据类型 ${index + 1}`} value={fieldType} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => selectFieldType(row, event.target.value)}>{!inputTypes.includes(fieldType) && <option value={fieldType}>{fieldType}</option>}{inputTypes.map(type => <option value={type} key={type}>{type}</option>)}</select></td>
               <td>{automaticPacketField ? <span className="vtc-original-editor-input-placeholder">自动计算</span> : editor ? <button type="button" title={editor === 'bits' ? field.bit_items?.map(bitLabel).join('，') || '尚未配置位域' : undefined} disabled={!!state.busy || memoryTemplate || reservedPacketField} onClick={() => openFieldEditor(row, editor)}>{{ lookup: '编辑对查值…', combination: '编辑指令组合…', bits: '编辑位定义…', checksum: '配置校验和…', length: '配置自动长度…' }[editor]}</button> : fixed ? <input aria-label={`固定值 ${index + 1}`} value={displayValue(fixedValue(field))} disabled={!!state.busy || memoryTemplate} onChange={event => event.target.value === '' ? controller.editField(index, {}, ['fixed_value', 'fixedValue']) : changeRow(row, { fixed_value: event.target.value })}/> : control && field.metadata?.xlsx_initial_value != null && field.default_value == null ?
                 <input aria-label={`预设初值 ${index + 1}`} value={field.metadata.xlsx_initial_value} disabled={!!state.busy}
@@ -392,7 +413,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
           })}</tbody></table>
         {state.nextFieldOffset !== undefined && <button className="vtc-original-editor-more" onClick={() => void controller.loadFields()}>继续加载字段</button>}
         {!rows.length && <div className="vtc-original-editor-empty">当前指令没有参数。</div>}
-        {rowMenu && <div className="vtc-original-editor-context" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseLeave={() => setRowMenu(null)}><button role="menuitem" disabled={templateFields} onClick={() => contextAction('new')}>新增参数</button><button role="menuitem" disabled={!selected || selectedProtected} onClick={() => contextAction('copy')}>复制参数</button><button role="menuitem" disabled={!selected || selectedProtected || !!state.fieldQuery || rows.findIndex(row => row.index === rowMenu.index) <= 0} onClick={() => contextAction('up')}>上移</button><button role="menuitem" disabled={!selected || selectedProtected || !!state.fieldQuery || rows.findIndex(row => row.index === rowMenu.index) >= rows.length - 1} onClick={() => contextAction('down')}>下移</button>{selected && !templateFields && controller.currentField(selected).input_mode === 'fixed' && <>
+        {rowMenu && <div className="vtc-original-editor-context" role="menu" style={{ left: rowMenu.x, top: rowMenu.y }} onMouseLeave={() => setRowMenu(null)}><button role="menuitem" disabled={templateFields} onClick={() => contextAction('new')}>新增参数</button><button role="menuitem" disabled={!selected || selectedProtected} onClick={() => contextAction('copy')}>复制参数</button><button role="menuitem" disabled={!neighbor(selected, -1)} onClick={() => contextAction('up')}>上移</button><button role="menuitem" disabled={!neighbor(selected, 1)} onClick={() => contextAction('down')}>下移</button>{selected && !templateFields && controller.currentField(selected).input_mode === 'fixed' && <>
           {packetPosition(controller.currentField(selected)) ? <button role="menuitem" onClick={() => shareFixed()}>取消共享</button> : <>
             <button role="menuitem" onClick={() => shareFixed('prefix')}>复用为固定前缀</button>
             <button role="menuitem" onClick={() => shareFixed('suffix')}>复用为固定后缀</button>

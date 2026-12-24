@@ -3,10 +3,18 @@ import { injectionField } from './parameter-table.js';
 import { replacementField } from './telemetry-replacement.js';
 
 export const protocolPresets = [
-  ['custom', '空白协议'], ['tw2', 'TW2 标准模板'], ['zlq', 'ZLQ 标准模板'], ['scene', '动力学场景模板'],
+  ['custom', '空白协议'], ['tw2', 'TW2 标准模板'], ['zlq', 'ZLQ 标准模板'], ['sunwise_control', '主控源包'], ['scene', '动力学场景模板'],
 ] as const;
 
-export function templateRequest(preset: string, generator: string, layout = 'scene') {
+export type SourceBinding = { node: string; function_id: number; interface_id: number; unit_id: number; split_994: boolean };
+
+export function templateRequest(preset: string, generator: string, layout = 'scene', binding?: SourceBinding) {
+  if (preset === 'sunwise_control') {
+    if (!binding || generator !== 'normal') throw new Error('主控源包需要普通指令及完整的主控参数。');
+    const { node, function_id, interface_id, unit_id, split_994 } = binding;
+    return { generatorType: 'normal', packetFormat: preset, controlLayout: 'custom',
+      sunwiseControl: { node, function_id, interface_id, unit_id, split_994 } };
+  }
   if (preset === 'scene') return { generatorType: 'normal', packetFormat: 'custom', controlLayout: layout };
   if (isZlqGenerator(generator)) return { generatorType: 'normal', packetFormat: 'zlq' };
   return { generatorType: generator, packetFormat: generator !== 'normal' && preset === 'custom' ? 'tw2' : preset };

@@ -1,0 +1,16 @@
+.vtc-original-editor .vtc-payload-name:has(> .vtc-field-grip) { padding-left:28px; }
+.vtc-original-editor .vtc-payload-name > .vtc-field-grip {
+  position:absolute; left:3px; top:50%; transform:translateY(-50%);
+  display:grid; place-items:center; width:22px; min-height:28px;
+  padding:0; background:transparent; border:0; border-radius:4px;
+  color:var(--tc-muted); cursor:grab; user-select:none;
+}
+.vtc-original-editor .vtc-field-grip:is(:hover,:focus-visible) {
+  color:var(--tc-accent); background:var(--tc-layer2);
+}
+.vtc-field-grip svg { pointer-events:none; }
+.vtc-original-editor tr[data-field-moving] .vtc-field-grip { cursor:grabbing; color:var(--tc-accent); }
+.vtc-original-editor tr[data-field-moving] > td { background:color-mix(in srgb,var(--tc-accent) 10%,transparent); }
+.vtc-original-editor tr[data-field-insert=before] > td { box-shadow:inset 0 3px var(--tc-accent); }
+.vtc-original-editor tr[data-field-insert=after] > td { box-shadow:inset 0 -3px var(--tc-accent); }
+.vtc-original-editor-table-scroll { scroll-padding-top:40px; }

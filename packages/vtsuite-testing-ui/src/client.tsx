@@ -5,6 +5,7 @@ import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highligh
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
+import headerStyles from '../../vtsuite-telecommand-ui/src/zlq-header.css';
 import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
 import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -172,7 +173,7 @@ function mount(ctx: Context) {
   let launchOpen = false;
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = headerStyles + '\n' + hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;

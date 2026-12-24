@@ -97,7 +97,7 @@ export function ZlqCommonInputs({ rows, state, controller }: Props) {
       const label = packetRoleLabel(field);
       return <div className="vtc-header-choice" key={field.packet_role}>
         <span>{label}</span>
-        <ZlqHeaderInput rejectInvalid field={field} commands={state.protocolDraft?.commands} label={label} disabled={!!state.busy}
+        <ZlqHeaderInput editDefinition field={field} commands={state.protocolDraft?.commands} label={label} disabled={!!state.busy}
           value={fixed ? field.fixed_value : field.initial_value} onChange={assign}/>
         <button type="button" disabled={!!state.busy} aria-label={label + '对查值'} onClick={() => setEditing(row.index)}>对查值</button>
         {editing === row.index && <LookupDialog field={field} state={state} close={() => setEditing(undefined)}

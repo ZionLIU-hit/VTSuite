@@ -44,6 +44,7 @@ test('header, checksum and padding share the packet editor without a separate se
   assert.match(render('tw2'), /包识别.*TW2 包尾校验/s);
   assert.doesNotMatch(render('tw2'), /高级设置/);
   assert.match(render('sunwise_control'), /协议模板<select[^>]*>.*主控源包.*自定义协议.*TW2 标准模板.*ZLQ 标准模板/s);
+  assert.match(render('sunwise_control'), /仅编码业务字段.*VXWORK.*功能号.*接口号.*部件号/s);
   assert.match(render('sunwise_control'), /vtc-packet-section" hidden=""/);
   assert.match(render('custom'), /自定义协议.*填充规则/s);
   assert.doesNotMatch(render('custom'), /主控源包|TW2 包尾校验|zlq校验算法/);

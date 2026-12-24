@@ -43,3 +43,34 @@ export function CommandControl({ draft, inherited, defaults, defaultsLabel, disa
     </div>}
   </>;
 }
+
+const sourceNodes = ['VXWORK', 'VXWORKB', 'VXWORKBB', 'VXWORKC'] as const;
+type SourceDraft = ControlDraft & { node: string; split_994: boolean };
+export const emptySourceDraft: SourceDraft = { node: '', function_id: '', interface_id: '', unit_id: '', split_994: false };
+
+export function sourceBinding(draft: SourceDraft) {
+  const { control } = commandControl(draft);
+  if (!control || !sourceNodes.some(node => node === draft.node) || typeof draft.split_994 !== 'boolean') return;
+  return { ...control, node: draft.node, split_994: draft.split_994 };
+}
+
+export function SourcePacketFields({ draft, change }: { draft: SourceDraft; change(value: SourceDraft): void }) {
+  const invalid = fields.find(([key, , max]) => draft[key] && (!/^\d+$/.test(draft[key]) || Number(draft[key]) > max));
+  return <>
+    <p className="vtc-help">源包只含业务字段。接口号是报文参数，发送接口和封装另选。</p>
+    <div className="vtc-form-grid">
+      <label>终端<select aria-label="主控终端" value={draft.node} required
+        onChange={event => change({ ...draft, node: event.target.value })}>
+        <option value="">请选择终端</option>
+        {sourceNodes.map(node => <option key={node}>{node}</option>)}
+      </select></label>
+      {fields.map(([key, name, max]) => <label key={key}>{name}
+        <input aria-label={name} inputMode="numeric" required placeholder={'0–' + max + '，十进制'} value={draft[key]}
+          aria-invalid={invalid?.[0] === key} onChange={event => change({ ...draft, [key]: event.target.value })}/>
+      </label>)}
+    </div>
+    {invalid && <div className="vtc-form-error" role="alert">{invalid[1]}应为 0–{invalid[2]} 的整数。</div>}
+    <label className="vtc-checkbox"><input type="checkbox" checked={draft.split_994}
+      onChange={event => change({ ...draft, split_994: event.target.checked })}/>按 994 字节分帧（封装有明确设置时以封装为准）</label>
+  </>;
+}

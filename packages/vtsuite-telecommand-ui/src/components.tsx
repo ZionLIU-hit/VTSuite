@@ -230,13 +230,14 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
   const node = preview?.vtcNode ?? state.definition?.metadata?.sunwise_control?.node;
   const editValue = ({ field, index }: typeof editable[number]) => {
     const value = generationValues[field.name];
+    const lookupValidity = (valid: boolean) => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name]);
     if (isHeaderRole(field.packet_role)) {
       if (field.input_mode === 'fixed') return <code className="vtc-fixed-value">{formatHeaderHex(field.fixed_value, field.packet_role === 'destination_address' ? 16 : 8)}</code>;
-      return <ZlqHeaderInput key={resetKey} field={field} value={value} label={packetRoleLabel(field)}
+      return <ZlqHeaderInput key={resetKey} onLookupValidity={lookupValidity} field={field} value={value} label={packetRoleLabel(field)}
         commands={state.protocolDraft?.commands} disabled={!!state.busy}
         onChange={next => controller.setValue(field.name, next)} onBlur={() => void controller.flushValues()}/>;
     }
-    return <ValueEditor key={resetKey} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={valid => setInvalidLookupFields(current => valid ? current.filter(name => name !== field.name) : current.includes(field.name) ? current : [...current, field.name])} onBits={() => controller.patch({ modal: { kind: 'bits', field, initial: value } })}/>;
+    return <ValueEditor key={resetKey} disabled={!!state.busy} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={lookupValidity} onBits={() => controller.patch({ modal: { kind: 'bits', field, initial: value } })}/>;
   };
   return <div className="vtc-command-view vtc-generation-view" data-special={special || undefined}>
     <div className="vtc-command-heading"><div title={state.definition?.name}>{picker ? <div className="vtc-preset-choice"><strong>{state.definition?.name}</strong>{picker}</div>
