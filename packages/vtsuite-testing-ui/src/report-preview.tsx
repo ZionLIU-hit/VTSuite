@@ -221,25 +221,28 @@ function ReferencePicker({item, browse, update}: {
   const linked = new Set(item.variables.map(identity));
   const selectable = stepSelection(item);
   const chips = selectable ? unique(references).filter(v => !linked.has(identity(v))) : allPlotVariables(item);
-  return <div className="vtr-variables">
+  return <div className="vtr-variables" data-repeat-labels={selectable && new Set(item.variables.map(v => v.name || v.telemetryId)).size < item.variables.length}>
     {selectable && <ReportVariableChoices variables={item.variables} options={item.options}
       update={plotVariableKeys => update({...item, options:{...item.options, plotVariableKeys}})}/>}
-    {!!chips.length && <span>{selectable ? '对比曲线' : item.calculations?.length ? '输入与对比遥测' : '图中遥测'}</span>}
-    {chips.map(v => <span key={identity(v)} className="vtr-chip"
-      title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
-      {telemetryLabel(v.name || v.telemetryId)}
-      {v.name && v.name !== v.telemetryId && <small> · {telemetryLabel(v.telemetryId)}</small>}
-      {item.plotOnly && <label><input type="checkbox" aria-label={telemetryLabel(v.name || v.telemetryId) + '阶梯线'}
-        checked={item.options?.stepIds?.includes(v.telemetryId) ?? false} onChange={e => {
-          const ids = new Set(item.options?.stepIds);
-          if (e.target.checked) ids.add(v.telemetryId); else ids.delete(v.telemetryId);
-          update({...item, options:{...item.options, stepIds:[...ids]}});
-        }}/>阶梯线</label>}
-      {!linked.has(identity(v)) && <button type="button" aria-label={'移除 ' + telemetryLabel(v.telemetryId)}
-        onClick={() => update({...item, options: {...item.options, variables: references.filter(other => identity(v) !== identity(other))}})}>×</button>}
-    </span>)}
-    <button type="button" onClick={browse}>浏览选取对比曲线…</button>
-    {!item.plotOnly && <small>对比曲线不参与判读。</small>}
+    {!!chips.length && <div className="vtr-chips">
+      <strong>{selectable ? '对比曲线' : item.calculations?.length ? '输入与对比遥测' : '图中遥测'}</strong>
+      {chips.map(v => <span key={identity(v)} className="vtr-chip"
+        title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
+        <span>{telemetryLabel(v.name || v.telemetryId)}
+          {v.name && v.name !== v.telemetryId && <small> · {telemetryLabel(v.telemetryId)}</small>}
+        </span>
+        {item.plotOnly && <label><input type="checkbox" aria-label={telemetryLabel(v.name || v.telemetryId) + '阶梯线'}
+          checked={item.options?.stepIds?.includes(v.telemetryId) ?? false} onChange={e => {
+            const ids = new Set(item.options?.stepIds);
+            if (e.target.checked) ids.add(v.telemetryId); else ids.delete(v.telemetryId);
+            update({...item, options:{...item.options, stepIds:[...ids]}});
+          }}/>阶梯线</label>}
+        {!linked.has(identity(v)) && <button type="button" aria-label={'移除 ' + telemetryLabel(v.telemetryId)}
+          onClick={() => update({...item, options: {...item.options, variables: references.filter(other => identity(v) !== identity(other))}})}>×</button>}
+      </span>)}
+    </div>}
+    <button type="button" className="vtr-browse" onClick={browse}
+      title={item.plotOnly ? undefined : '浏览选取对比曲线。对比曲线不参与判读。'}>浏览选取对比曲线…</button>
   </div>;
 }
 
@@ -435,35 +438,44 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <main ref={main}>
         {run && <>
           {item ? <>
-            <h3><span data-verdict={item.verdict}>{item.plotOnly ? '仅绘图' : verdictLabels[item.verdict]}</span>
-              {displayName(item.name, '第 ' + (index+1) + ' 项')}</h3>
-            {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
-            {interval && <dl><dt>{windowName}时段</dt><dd>{interval}</dd></dl>}
-            {info.database && <small>遥测记录　{info.database}</small>}
-            {item.warning && <p className="vtr-warning">{item.warning}</p>}
-            {figure ? <>
-              <div className="vtr-tools vtr-plot-controls">
-                <div className="vtr-margins">
-                {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
-                  <input type="number" value={options[field] ?? (item.plotOnly ? 0 : 5)} min={0} max={86400} step="any"
-                    onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> 秒</label>)}
+            <div className="vtr-summary">
+              <div className="vtr-summary-line">
+                <h3><span data-verdict={item.verdict}>{item.plotOnly ? '仅绘图' : verdictLabels[item.verdict]}</span>
+                  <strong title={displayName(item.name, '第 ' + (index+1) + ' 项')}>{displayName(item.name, '第 ' + (index+1) + ' 项')}</strong>
+                </h3>
+                <div className="vtr-meta">
+                  {interval && <span>{windowName}时段　{interval}</span>}
+                  {info.database && <span title={'遥测记录　'+info.database}>{info.database}</span>}
                 </div>
-                {item.plotOnly && <label>曲线布局<select aria-label="曲线布局" value={options.plotLayout ?? 'separate'}
-                  onChange={e => option({plotLayout:e.target.value === 'overlay' ? 'overlay' : 'separate'})}>
-                  <option value="separate">上下分图</option><option value="overlay">同图叠加</option>
-                </select></label>}
-                {!item.plotOnly && !!item.calculations?.length && <CurveModeSelect value={options.curveMode}
-                  onChange={curveMode => option({curveMode})}/>}
-                <div className="vtr-flags">
-                {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
-                  !(item.plotOnly && field === 'showThresholds') && <label key={field}><input type="checkbox" checked={options[field] !== false}
-                    onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
-                </div>
-                {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
               </div>
-              <ReferencePicker key={runIndex + '-' + index} item={item}
-                browse={browseComparison}
-                update={data => updateItem(runIndex, index, data)}/>
+              {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
+              {item.warning && <p className="vtr-warning">{item.warning}</p>}
+            </div>
+            {figure ? <>
+              <div className="vtr-control-panel">
+                <div className="vtr-tools vtr-plot-controls">
+                  <div className="vtr-margins">
+                    {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
+                      <input type="number" value={options[field] ?? (item.plotOnly ? 0 : 5)} min={0} max={86400} step="any"
+                        onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> s</label>)}
+                  </div>
+                  {item.plotOnly && <label>曲线布局<select aria-label="曲线布局" value={options.plotLayout ?? 'separate'}
+                    onChange={e => option({plotLayout:e.target.value === 'overlay' ? 'overlay' : 'separate'})}>
+                    <option value="separate">上下分图</option><option value="overlay">同图叠加</option>
+                  </select></label>}
+                  {!item.plotOnly && !!item.calculations?.length && <CurveModeSelect value={options.curveMode}
+                    onChange={curveMode => option({curveMode})}/>}
+                  <div className="vtr-flags">
+                    {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
+                      !(item.plotOnly && field === 'showThresholds') && <label key={field}><input type="checkbox" checked={options[field] !== false}
+                        onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
+                  </div>
+                  {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
+                </div>
+                <ReferencePicker key={runIndex + '-' + index} item={item}
+                  browse={browseComparison}
+                  update={data => updateItem(runIndex, index, data)}/>
+              </div>
               {figure.pages.length > 1 && <div className="vtr-pages">
                 <button type="button" disabled={!page} onClick={()=>setPageIndex(page-1)}>上一张</button>
                 <span>第 {page+1} / {figure.pages.length} 张　{shown?.variables.length} 个变量</span>
@@ -472,7 +484,14 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
               <figure aria-busy={!image}>
                 {!image ? <p role="status">正在读取{windowName}时段的遥测数据…</p> :
                   image.png ? <>
-                    <img alt={displayName(item.name,'') + ' ' + windowName + '时段曲线'} src={'data:image/png;base64,' + image.png}/>
+                    <div className="vtr-canvas">
+                      <div className="vtr-picture">
+                        <img alt={displayName(item.name,'') + ' ' + windowName + '时段曲线'} src={'data:image/png;base64,' + image.png}/>
+                        {!item.options?.title && figure.indices.length === 1 && shown && shown.variables.length <= 4 && !shown.calculations?.length &&
+                          <span className="vtr-title-slot" aria-hidden="true"
+                            data-window={options.showWindow === false ? undefined : item.plotOnly ? '绘图区间' : '判读区间'}/>}
+                      </div>
+                    </div>
                     {image.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
                     <figcaption>{image.caption || (item.plotOnly ? '曲线将加入报告' : '曲线将随结果一起导出')}</figcaption>
                   </> : <div className="vtr-plot-error" role="status">

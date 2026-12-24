@@ -1,3 +1,4 @@
+import { CommandMenu } from './history-command-menu.js';
 import { retainedPanel } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
@@ -876,26 +877,6 @@ function mount(root: Context) {
     </>;
   }
 
-  function CommandList({markers, pending}: {markers: NonNullable<HistoryQueryTab['commandMarkers']>; pending:boolean}) {
-    const [search, setSearch] = useState('');
-    const first = formatReceiveTime(markers[0]!.timeNs, 3);
-    const last = formatReceiveTime(markers.at(-1)!.timeNs, 3);
-    const crossDay = first.slice(0,10) !== last.slice(0,10);
-    const needle = search.trim().toLowerCase();
-    return <details className="vh-commands">
-      <summary>{pending ? '所选区间' : '当前结果'} · 发令 {markers.length} 条</summary>
-      {markers.length > 8 && <input type="search" aria-label="筛选区间发令" value={search}
-        placeholder="筛选指令名或时刻" onChange={e => setSearch(e.target.value)}/>}
-      <ol>{markers.map(({timeNs,name},i) => {
-        const time = formatReceiveTime(timeNs, 3).slice(crossDay ? 5 : 11);
-        if (needle && !time.includes(needle) && !name.toLowerCase().includes(needle)) return null;
-        return <li key={i} title={formatReceiveTime(timeNs,9) + ' · ' + name}>
-          <b>{i+1}</b><time>{time}</time><span>{name}</span>
-        </li>;
-      })}</ol>
-    </details>;
-  }
-
   function Workspace(props: PanelProps) {
     const state = useHistory(controller);
     const modelLibrary = useSyncExternalStore(library.subscribe, library.getSnapshot);
@@ -905,8 +886,8 @@ function mount(root: Context) {
       try { return localStorage.getItem('vtsuite.history.conditionsCollapsed') === 'true'; } catch { return false; }
     });
     const link = state.eventLink;
-    const commands = link ? link.selection.commandMarkers : activeTab ? activeTab.commandMarkers : state.commandDraft?.markers;
-    const pendingCommands = !!link || !activeTab;
+    const pendingCommands = !link?.busy && !link?.issue && link?.selection.multiRecord
+      ? link.selection.commandMarkers : !activeTab ? state.commandDraft?.markers : undefined;
     const commandsBusy = !!link?.selection.multiRecord && !!(link.busy || link.issue);
     useEffect(() => {
       if (link && !link.busy) setConditionsCollapsed(false);
@@ -1166,12 +1147,18 @@ function mount(root: Context) {
     const renderPane = (pane: 'left' | 'right', tabs: HistoryQueryTab[]) => {
       const selected = activePane === pane ? state.activeTabId : paneSelection[pane];
       const tab = tabs.find(item => historyTabKey(item) === selected) ?? tabs.at(-1);
+      const pending = !!pendingCommands?.length && (pane === 'left' || !leftTabs.length);
+      const markers = pending ? pendingCommands : tab?.commandMarkers;
       return <section className="vh-result-pane" key={pane} aria-label={pane === 'left' ? '左侧查询结果' : '右侧查询结果'}
         style={pane === 'left' && rightTabs.length ? { flex: '0 0 ' + splitPercent + '%' } : undefined}>
-        <HistoryResultTabs tabs={tabs} pane={pane} activeTabId={tab ? historyTabKey(tab) : ''} onActivate={activateResult}
+        <div className="vh-result-heading">
+          <HistoryResultTabs tabs={tabs} pane={pane} activeTabId={tab ? historyTabKey(tab) : ''} onActivate={activateResult}
           onClose={id => controller.closeTab(id)} onMove={id => moveTab(id, pane === 'left' ? 'right' : 'left')}
           onFloat={id => moveTab(id, pane === 'left' ? 'float-left' : 'float-right')}
           onRename={item => setRenameTab({ id: historyTabKey(item), title: item.title })} onDetails={setDetailsTabId}/>
+          {!!markers?.length && <CommandMenu key={pending ? 'pending' : historyTabKey(tab!)} markers={markers}
+            pending={pending} onDismiss={pending ? () => controller.dismissEvent() : undefined}/>}
+        </div>
         {tab ? renderResult(tab) : <div className="vh-empty"><strong>暂无查询结果</strong></div>}
       </section>;
     };
@@ -1181,7 +1168,7 @@ function mount(root: Context) {
         <aside className="vh-conditions" style={{ flexBasis: conditionsCollapsed ? 22 : conditionsWidth }}>
           <div className="vh-conditions-head"><Mark/><h2>查询条件</h2><button className="vh-btn small" aria-label={conditionsCollapsed ? '展开查询条件' : '折叠查询条件'} onClick={() => setConditionsCollapsed(value => !value)}>{conditionsCollapsed ? '›' : '‹'}</button></div>
           <div className="vh-conditions-body">
-            {link && <section className="vh-record-link" role="status">
+            {link && !pendingCommands?.length && <section className="vh-record-link" role="status">
               <div><strong title={link.selection.label}>{link.selection.label}</strong>
                 <button className="vh-btn small" aria-label="关闭记录定位" onClick={() => controller.dismissEvent()}>×</button></div>
               {link.selection.multiRecord ? <span>{formatReceiveTime(link.selection.fromNs,3).slice(5)} ～ {formatReceiveTime(String(BigInt(link.selection.toNs)-1n),3).slice(5)}</span>
@@ -1203,7 +1190,6 @@ function mount(root: Context) {
                 </div>
               </>}
             </section>}
-            {!!commands?.length && <CommandList key={pendingCommands ? 'pending' : state.activeTabId} markers={commands} pending={pendingCommands}/>}
             <section className="vh-section">
               <div className="vh-form-grid vh-time-grid">
                 <label>开始时间<input aria-label="开始时间" title={state.commandDraft && formatReceiveTime(state.commandDraft.fromNs,9)} type="datetime-local" step="1" value={state.queryFrom} onChange={event => controller.patch({ queryFrom: event.target.value, exactFromNs: undefined })}/></label>
@@ -1352,7 +1338,9 @@ function mount(root: Context) {
         const returnToPane = () => moveTab(id, tab.historyPane === 'float-left' ? 'left' : 'right');
         return <HistoryDialog key={id} title={tab.title} modal={false} onClose={returnToPane}
           className={'vh-floating-result' + (state.activeTabId === id ? ' is-active' : '')} onActivate={() => activateResult(id)}>
-          <header><strong>{tab.title}</strong><button className="vh-btn" onClick={returnToPane}>移回标签</button>
+          <header><strong>{tab.title}</strong>
+            {!!tab.commandMarkers?.length && <CommandMenu markers={tab.commandMarkers}/>}
+            <button className="vh-btn" onClick={returnToPane}>移回标签</button>
             <button className="vh-btn" onClick={() => void controller.closeTab(id)}>关闭页面</button></header>
           {renderResult(tab)}
         </HistoryDialog>;
