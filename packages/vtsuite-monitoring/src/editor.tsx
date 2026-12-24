@@ -1,5 +1,6 @@
 import {RuleTree} from './rule-tree.js';
-import {moveRules,ungrouped,ungroupedId} from './model.js';
+import {PlotEditor} from './plot-editor.js';
+import {moveRules,ungrouped,ungroupedId,plotVariables,plotReport,persistableProfile} from './model.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
@@ -50,14 +51,42 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  const e=s.editor!,p=e.profile;const groupName=useRef<HTMLInputElement>(null);
  const group=p.groups.find((g:Json)=>g.group_id===e.selected||g.rules.some((r:Json)=>r.rule_id===e.selected)),rule=group?.rules.find((r:Json)=>r.rule_id===e.selected);
  const updateRule=(fn:(r:Json)=>void)=>c.modify(profile=>{const r=profile.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===e.selected);if(r)fn(r);});
+ const plot = rule?.judgement_interval?.requirement === 'PLOT_ONLY';
+ const compare = !plot && rule?.judgement_interval?.requirement !== 'RECORD_CHANGES';
+ const setMode = (mode:string, ids:string[] = [e.selected]) => {
+  try {
+   c.modify(profile => {
+    for (const g of profile.groups) for (const r of g.rules)
+     if (ids.includes(r.rule_id)) Object.assign(r,changeMode(r,mode));
+   });
+   c.patch({error:''});
+  } catch (error) { c.patch({error:error instanceof Error ? error.message : String(error)}); }
+ };
+ const browsePlots = () => {
+  const modelId = s.modelId;
+  c.patch({browsing:true,error:''});
+  picker.browse(0,rule.assertion.criteria.map((item:Json)=>item.telemetry_id),defs=>{
+   c.patch({browsing:false},modelId);
+   const live = c.getSnapshot();
+   if (!defs || live.modelId !== modelId || !live.editor || live.editor.selected !== e.selected || live.editor.profile !== e.profile) return;
+   try {
+    const criteria = plotVariables(defs,rule.assertion.criteria);
+    updateRule(r => { r.assertion.criteria = criteria; r.report = plotReport(r.report,criteria); });
+   } catch (error) { c.patch({error:error instanceof Error ? error.message : String(error)}); }
+  },'选择绘图变量');
+ };
  const close=()=>e.dirty?c.patch({dialog:{kind:'close-editor'}}):c.patch({editor:undefined});
  useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){if(single&&(!root.current?.contains(event.target as Node)||document.querySelector('dialog[open]')))return;if(e.criterion||e.boundary||s.dialog||s.browsing){event.preventDefault();return;}event.preventDefault();if(single)single.onSaveDraft();else void c.save();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[e,s.dialog,s.browsing,single]);
  const criterion=(index:number,which='assertion')=>{c.patch({error:''});const table=which==='assertion'?rule.assertion:e.boundary.value;c.edit({criterion:{index,which,value:copy(table.criteria[index]??newCriterion()),ruleId:rule.rule_id}});};
  const treeAction=(action:string,arg?:string,confirmed=false)=>{
   if((action==='rule'||action==='ungroupedRule')&&!picker.remote&&!picker.definitions().length){c.patch({error:'请先加载遥测协议，再新增规则。'});return;}
   if((action==='mode'||action==='interval')&&!confirmed){c.patch({dialog:{kind:'confirm',title:'批量设置规则',message:'将所选规则的'+(action==='mode'?'判读模式':'判读区间')+'统一修改，继续吗？',action:()=>treeAction(action,arg,true)}});return;}
+  if(action==='mode')return setMode(arg!,e.selection?.length ? e.selection : [e.selected]);
   if(action==='merge'){
     const selected=p.groups.flatMap((g:Json)=>g.rules.filter((r:Json)=>(e.selection??[]).includes(r.rule_id)).map((r:Json)=>({group:g.group_id,rule:r})));
+    if(selected.some((item:Json)=>item.rule.judgement_interval.requirement==='PLOT_ONLY')){
+      c.patch({error:'仅绘图规则请通过“浏览选取绘图变量”添加多项遥测。'});return;
+    }
     if(new Set(selected.map((v:Json)=>v.group)).size>1){c.patch({error:'只能合并同一规则分组中的规则。请先把规则移到同一分组。'});return;}
     const settings=(r:Json)=>JSON.stringify([r.enabled,r.severity,r.alarm_action,r.alarm_direction,r.judgement_interval,r.timing]);
     if(!confirmed&&selected.some((v:Json)=>settings(v.rule)!==settings(selected[0].rule))){c.patch({dialog:{kind:'confirm',title:'合并规则',message:'所选规则的模式、区间或告警设置不同。合并后保留第一条规则的设置，其余规则只追加判读内容。继续吗？',action:()=>treeAction(action,arg,true)}});return;}
@@ -81,7 +110,6 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   if((action==='up'||action==='down')&&g){const list=r?g.rules:profile.groups,index=list.indexOf(r??g),next=index+(action==='up'?-1:1);if(next>=0&&next<list.length)[list[index],list[next]]=[list[next],list[index]];}
   if(action==='move'&&r&&arg)moveRules(profile,e.selection?.length?e.selection:[r.rule_id],arg);
   const selected=profile.groups.flatMap((g:Json)=>g.rules).filter((r:Json)=>(e.selection?.length?e.selection:[e.selected]).includes(r.rule_id));
-  if(action==='mode')for(const r of selected)Object.assign(r,changeMode(r,arg!));
   if(action==='interval')for(const r of selected){if(arg==='COPY_FIRST'){const mode=r.judgement_interval.requirement;r.judgement_interval=copy(selected[0].judgement_interval);r.judgement_interval.requirement=mode;}else{r.judgement_interval.start.type=arg==='FULL'?'IMMEDIATE':'CONDITION';r.judgement_interval.end.type=arg==='FULL'?'SESSION_END':'START_FALSE';}}
   if(action==='merge'&&selected.length>1){selected[0].assertion.criteria=selected.flatMap((r:Json)=>r.assertion.criteria.map(independent));selected[0].assertion.logic='AND';for(const g of profile.groups)g.rules=g.rules.filter((r:Json)=>!selected.slice(1).includes(r));c.edit({selected:selected[0].rule_id,selection:[]});}
  });};
@@ -109,11 +137,11 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   {single ? <div className="vtsm-inline-title"><strong>基本信息</strong>{enabled}</div> : <strong>基本信息</strong>}
   <div className="vtsm-info-grid">
   <div className="vtsm-profile-row"><label>规则名称<input ref={single?.nameRef} value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label></div>
-  <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={mode=>updateRule(r=>Object.assign(r,changeMode(r,mode)))}/>{rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
+  <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={setMode}/>{compare&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
   </div>
  </section>
  <section className="vtsm-schedule">
-  <strong>判读时机与约束</strong>
+  <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
   <div className="vtsm-interval-line">
    <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>updateRule(r=>r.judgement_interval.start.type=v)}/>
    <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
@@ -129,13 +157,14 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
    <span>时间约束</span>
    <div className="vtsm-time-fields">
    <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
-   {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
-   {rule.judgement_interval.requirement!=='RECORD_CHANGES'&&<div className="vtsm-extra-time">
+   {compare&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
+   {compare&&<div className="vtsm-extra-time">
    {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}
    </div>}
    </div>
   </div>
  </section>
+ {plot ? <PlotEditor rule={rule} update={updateRule} browse={browsePlots}/> : <>
  <CriteriaTable title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
  <ReportSettings scope={rule.rule_id} value={rule.report}
    calculated={rule.assertion.criteria.some((item:Json)=>item.calculation?.telemetry_ids?.length)} onChange={value=>updateRule(r=>r.report=value)}
@@ -148,13 +177,14 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
        if(rows?.length && live.modelId===modelId && live.editor && live.editor.selected===e.selected && live.editor.profile===e.profile) select(rows);
      },'选择对比曲线');
    }}/>
+ </>}
  </>:group?<><label className="vtsm-group-name">规则分组名称<input ref={groupName} readOnly={group.group_id===ungroupedId} value={group.name} onChange={event=>c.modify(p=>p.groups.find((g:Json)=>g.group_id===group.group_id).name=event.target.value)}/></label><p>分组用于组织规则。每条规则可设置判读区间、时间约束、判读内容和告警动作。</p></>:<p>选择分组或新增规则。</p>}</div></div></>;
  return <>{single ? <div ref={root} className="vtsm-dialog rule-dialog vtsm-inline-rule">
   {s.error && !e.criterion && !e.boundary && <p className="vtsm-error" role="alert">{s.error}</p>}
   {form}
  </div> : <Modal wide variant="profile-dialog"
   headerAction={enabled}
-  title={(e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={<><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:current});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
+  title={(e.template?'监视模板编辑器':'监视准则编辑器')+(e.dirty?' *':'')} onClose={close} footer={<><button onClick={()=>treeAction('group')}>新增分组</button><button onClick={()=>treeAction('rule')}>新增规则</button><button onClick={()=>c.patch({dialog:{kind:'insert-templates',ids:[]}})}>插入模板…</button><button onClick={()=>void c.run('应用当前规则',async()=>{if(!rule)return;const current={...p,name:p.name.trim()||'准则草稿',groups:[{...group,rules:[rule]}]};const result=await c.request('validate',{profile:persistableProfile(current)});if(result.validation.errors?.length)throw new Error(result.validation.errors.join('\n'));c.patch({error:''});})}>应用当前规则</button><span className="vtsm-flex"/><button onClick={close}>取消</button><button onClick={()=>c.patch({dialog:{kind:'profile-save-as',profile:copy(p),template:e.template,name:p.name+' 副本'}})}>另存为</button><button disabled={!!s.busy} onClick={()=>void c.save(true)}>保存</button></>}>
  {form}
  </Modal>}
  {e.boundary&&<Modal title={e.boundary.which==='start'?'编辑开始条件':'编辑结束条件'} onClose={()=>{c.edit({boundary:undefined});c.patch({error:''});}} footer={<><button onClick={()=>{c.edit({boundary:undefined});c.patch({error:''});}}>取消</button><button onClick={()=>{if(!e.boundary.value.criteria.length){c.patch({error:'请至少配置一条条件判据。'});return;}c.patch({error:''});updateRule(r=>r.judgement_interval[e.boundary.which]=e.boundary.value);c.edit({boundary:undefined});}}>保存条件</button></>}><CriteriaTable title={e.boundary.which==='start'?'开始条件':'结束条件'} value={e.boundary.value} onChange={value=>c.edit({boundary:{...e.boundary,value}})} onEdit={index=>criterion(index,e.boundary.which)}/></Modal>}

@@ -13,7 +13,7 @@ import { expandResourceGroup, ResourceFocus } from './resource-focus.js';
 import { inheritDraftRoutes, loadCommands } from './command-options.js';
 import { Empty, Status } from './components.js';
 import { insertProcessRule, ProcessRuleEditor } from './process-rule-editor.js';
-import { ACTION_LABELS, companionMonitoring, GlobalMonitoring, REQ_LABELS } from './companion-monitoring.js';
+import { hasVerdict, ACTION_LABELS, companionMonitoring, GlobalMonitoring, REQ_LABELS } from './companion-monitoring.js';
 import { MonitorRulePickerDialog, type PickedMonitorRule } from './monitor-rule-picker.js';
 import { changeProcessRules, type RuleAction } from './rule-selection.js';
 import { AuthorGroupDialog, GroupHeader, type AuthorGroup, type GroupAction } from './author-groups.js';
@@ -777,7 +777,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
                       <span className="vt-test-step-index">{index + 1}</span>
                       <span>
                         <strong>{rule.name || '未命名规则'}</strong>
-                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}{rule.requirement !== 'RECORD_CHANGES' ? ` · ${ACTION_LABELS[rule.action] ?? rule.action}` : ''}</small>
+                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}{hasVerdict(rule.requirement) ? ` · ${ACTION_LABELS[rule.action] ?? rule.action}` : ''}</small>
                       </span>
                     </button>
                   );

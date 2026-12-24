@@ -31,8 +31,9 @@ function EventDetail({row}:{row:ProcessRow}) {
       const time = new Date(e.observed_at_utc || e.occurred_at_utc);
       return <div key={e.event_id || i} className="vt-pr-event">
         <time title={e.observed_at_utc || e.occurred_at_utc}>{timeText(time.getTime())}{Number.isFinite(time.getTime()) && '.'+String(time.getMilliseconds()).padStart(3,'0')}</time>
-        <span>{names[e.kind] || e.message || e.kind}</span>
-        <span>{v.previous_value != null || v.previous_display != null ? changeText(e) :
+        <span>{row.plotOnly && e.kind.endsWith('_STARTED') ? '绘图区间开始' :
+          row.plotOnly && e.kind.endsWith('_ENDED') ? '绘图区间结束' : names[e.kind] || e.message || e.kind}</span>
+        <span>{row.plotOnly ? '' : v.previous_value != null || v.previous_display != null ? changeText(e) :
           (v.criteria ?? []).map((c:Json)=>c.actual_display != null || c.actual_value != null ?
             (c.telemetry_id || c.telemetry_name || '计算值')+'='+(c.actual_display ?? c.actual_value) : '').filter(Boolean).join('，')
           || v.indeterminate_reason_text || e.message || ''}</span>
@@ -111,6 +112,7 @@ function useTraces(rows:ProcessRow[], data:RuleSet|undefined, sampleCall:SampleC
 }
 
 function actual(row:ProcessRow,traces?:Trace[]) {
+  if (row.plotOnly) return row.variables.length<2 ? '单条曲线' : row.rule.report.plotLayout==='overlay' ? '同图显示' : '分图显示 · 共用时间轴';
   if (row.recording) return row.changes+' 次变化'+(row.measured ? ' · '+row.measured : '');
   const values = traces?.map(t=>{
     const p = t.points.at(-1);
@@ -159,20 +161,21 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
   const mode = chosen ? modes[chosen.rule.id] ?? chosen.rule.report.curveMode ?? 'inputs' : 'inputs';
   const curves = useMemo(()=>chosen ? selectCurves(chosen,byRule.get(chosen.rule.id) ?? [],mode) : [],[chosen,byRule,mode]);
   const records = rows.filter(row=>row.recording).length;
-  const filtered = rows.filter(r=>filter==='all' || (filter==='records' ? r.recording : filter==='active' ? r.active : r.alarm));
+  const plotCount = rows.filter(row=>row.plotOnly).length;
+  const filtered = rows.filter(r=>filter==='all' || (filter==='plots' ? r.plotOnly : filter==='records' ? r.recording : filter==='active' ? r.active : r.alarm));
   if (!expanded && !chosen) return null;
   return <section className={'vt-pr'+(expanded?' expanded':'')} aria-label="细则过程判读">
     {expanded && <>
       <div className="vt-pr-tools" role="group" aria-label="筛选过程判读">
         {([['all','全部',rows.length],['active','进行中',rows.filter(r=>r.active).length],['records','变化记录',records],
-          ['alarms','异常',rows.filter(r=>r.alarm).length]] as const).map(([key,label,n])=>
+          ...(plotCount ? [['plots','仅绘图',plotCount] as const] : []),['alarms','异常',rows.filter(r=>r.alarm).length]] as const).map(([key,label,n])=>
           <button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label} <span>{n}</span></button>)}
         <span>{archived ? '本次运行档案' : live ? '随细则运行' : '本次运行结果'}</span>
       </div>
       {error && <div role="alert" className="vt-test-inline-alert">{error}<button onClick={()=>setRetry(n=>n+1)}>重新读取</button></div>}
       <div className="vt-pr-list">
         {!filtered.length ? <p>{!data && !error ? '正在读取过程判读…' : rows.length ? '没有符合筛选条件的规则' : '本次运行没有过程判读规则。'}</p>
-          : <table><thead><tr><th>规则 / 模式</th><th>判读区间</th><th>判读内容 / 实测</th><th>状态</th>
+          : <table><thead><tr><th>规则 / 模式</th><th>生效区间</th><th>内容 / 实测</th><th>状态</th>
             {!archived && <th>曲线</th>}</tr></thead>
             <tbody>{filtered.map(row=>{
               const r = row.rule;

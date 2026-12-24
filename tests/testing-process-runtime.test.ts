@@ -104,3 +104,30 @@ test('curve mode is offered for calculated rules only and preserves report optio
   assert.match(render(true),/原始变量同图.*仅计算结果.*selected=""[^>]*>原始变量和计算结果/);
   assert.doesNotMatch(render(false),/曲线内容/);
 });
+
+test('landing has two aligned lanes, a stepped phase and no judgement or change count',()=>{
+  const plot=rawRule([{content_type:'PLOT_ONLY',telemetry_id:'a',telemetry_name:'高度'},
+    {content_type:'PLOT_ONLY',telemetry_id:'b',telemetry_name:'飞行阶段标志'}],'always','PLOT_ONLY');
+  const rules=set(plot);
+  rules[0].report.stepIds=['b'];
+  assert.equal(rules[0].summary,'高度 ， 飞行阶段标志');
+  const row=processRows(rules,[start],'RUNNING')[0];
+  assert.equal(row.recording,false);
+  assert.equal(row.automatic,true);
+  assert.equal(row.state,'绘图中');
+  assert.deepEqual(row.thresholds,[]);
+  const samples=new SampleWindow();
+  samples.append({items:[frame(0,100,16),frame(1000,50,17),frame(2000,0,18)]});
+  const traces=samples.read(row.variables,t);
+  const render=()=>renderToStaticMarkup(React.createElement(ProcessChart,{row,traces,error:''}));
+  const html=render();
+  assert.equal(html.match(/<svg/g)?.length,2);
+  assert.match(html,/高度遥测曲线.*<path d="M[^"]+L.*飞行阶段标志遥测曲线.*<path d="M[^"]+H500\.00V/s);
+  assert.doesNotMatch(html,/变化次数|阈值|判读开始后|15\.8|18\.2/);
+  rules[0].report.plotLayout='overlay';
+  assert.equal(render().match(/<svg/g)?.length,1);
+  const ended=processRows(rules,[start,{...start,kind:'JUDGEMENT_CYCLE_ENDED',evidence:{result:'ENDED'}}],'PASS')[0];
+  assert.equal(ended.state,'区间结束');
+  assert.equal(ended.alarm,false);
+  assert.equal(ended.measured,'');
+});

@@ -26,6 +26,19 @@ function ticksFor(low: number, high: number, preferred: number) {
   return ticks;
 }
 
+// For integer flight phases prefer actual recorded codes, skipping crowded labels.
+export function phaseTicks(points: Point[], low: number, high: number, height: number) {
+  if (!Number.isInteger(low) || !Number.isInteger(high) || points.some(p => !Number.isInteger(p.value)))
+    return ticksFor(low, high, 4);
+  const ticks = [low];
+  if (low === high) return ticks;
+  const minGap = (high - low) / Math.min(5, Math.max(1, Math.floor(height / 22)));
+  for (const value of [...new Set(points.map(p => p.value))].sort((a,b) => a-b)) {
+    if (value - ticks[ticks.length - 1] >= minGap && high - value >= minGap) ticks.push(value);
+  }
+  return [...ticks, high];
+}
+
 export function reportDate(ns: bigint) {
   // Match the Word report and preview even on a workstation configured for UTC.
   const d = new Date(Number(ns / 1_000_000n) + 8 * 3600_000);
@@ -88,7 +101,7 @@ export function reportSamples(series: Series, {from, to, start, end}: Data['wind
     }
   }
   if (!points.length) warnings.add(series.name + ' 无有效样本');
-  else if (!inside) warnings.add(series.name + ' 仅在判读区间外有样本');
+  else if (!inside) warnings.add(series.name + ' 仅在指定区间外有样本');
   return {points, low, high, states};
 }
 
@@ -99,7 +112,8 @@ export function reportAxes(data:Data, item:ReportItem) {
   data.series.forEach((s, index) => {
     const samples = reportSamples(s, data.window, data.warnings);
     // A small residual must remain legible beside large, same-unit inputs.
-    const key = item.directVariables && !s.isState && !s.rawOnly
+    const key = item.plotOnly ? (item.options?.plotLayout === 'overlay' ? 'overlay' : 'single:' + index)
+      : item.directVariables && !s.isState && !s.rawOnly
       ? (s.computed ? 'result:' : 'input:') + (s.unit ?? '').trim() : 'single:' + index;
     const rows = axes.get(key) ?? [];
     rows.push({series:s, ...samples, color:colors[index % colors.length]});
@@ -138,15 +152,15 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   };
   const x = (ns: bigint) => left + plotWidth * Number(ns - from) / Number(to - from);
   const options = item.options ?? {};
-  const levels = options.showThresholds === false ? [] : [...new Set(item.thresholds?.filter(Number.isFinite) ?? [])];
-  const problem = item.violationNs && /^\d+$/.test(item.violationNs) ? BigInt(item.violationNs) : undefined;
+  const levels = item.plotOnly || options.showThresholds === false ? [] : [...new Set(item.thresholds?.filter(Number.isFinite) ?? [])];
+  const problem = !item.plotOnly && item.violationNs && /^\d+$/.test(item.violationNs) ? BigInt(item.violationNs) : undefined;
   const commands = options.showCommands === false ? [] : run.commands
     .filter(c => /^\d+$/.test(c.timeNs) && BigInt(c.timeNs) >= from && BigInt(c.timeNs) < to)
     .sort((a, b) => Number(BigInt(a.timeNs) - BigInt(b.timeNs)));
   text(options.title || item.name, 18, 24, ink, 21, 'left', 535, true);
   if (options.showWindow !== false) {
     ctx.fillStyle = '#d4e9ff'; ctx.fillRect(568, 17, 18, 14);
-    text('判读区间', 591, 24);
+    text(item.plotOnly ? '绘图区间' : '判读区间', 591, 24);
   }
   if (levels.length) { line(675, 24, 702, 24, threshold, [6, 3]); text('阈值', 707, 24); }
   if (problem != null) { line(765, 24, 792, 24, violation, [3, 2]); text('越界', 797, 24); }
@@ -190,9 +204,10 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
       line(cx, top, cx, bottom, '#d9e2ec');
     }
     const stateTicks = [...states.keys()].sort((a,b) => a - b);
-    const useStates = stateTicks.length > 0 && stateTicks.length <= 6 &&
+    const useStates = rows.length === 1 && !rows[0].series.stepped && stateTicks.length > 0 && stateTicks.length <= 6 &&
       stateTicks.every((v, j) => !j || y(stateTicks[j-1]) - y(v) >= 17);
-    const ticks = useStates ? stateTicks : ticksFor(lo, hi, 4);
+    const ticks = useStates ? stateTicks : rows.length === 1 && (rows[0].series.stepped || rows[0].series.isState)
+      ? phaseTicks(rows[0].points, lo, hi, bottom - top) : ticksFor(lo, hi, 4);
     for (const tick of ticks) {
       const py = y(tick);
       line(left, py, right, py, '#d9e2ec');
@@ -214,7 +229,7 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
       points.forEach((p, n) => {
         const px = x(p.time), py = y(p.value);
         if (!n || p.cut) ctx.moveTo(px, py);
-        else if (s.isState) ctx.lineTo(px, lastY);
+        else if (s.isState || s.stepped) ctx.lineTo(px, lastY);
         ctx.lineTo(px, py);
         if (p.range) {ctx.moveTo(px, y(p.range[0])); ctx.lineTo(px, y(p.range[1]));}
         if ((!n || p.cut) && (n === points.length - 1 || points[n+1].cut)) {
@@ -229,7 +244,7 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
     const cx = tickX(tick);
     text(label(tick), cx, height - 33, muted, 15, cx > right - 32 ? 'right' : 'center', 106);
   }
-  text('相对判读开始时间 (s)', (left + right) / 2, height - 12, ink, 15, 'center');
+  text(item.plotOnly ? '相对绘图开始时间 (s)' : '相对判读开始时间 (s)', (left + right) / 2, height - 12, ink, 15, 'center');
   const result = canvas.toDataURL('image/png');
   if (!result.startsWith('data:image/png;base64,')) throw new Error('生成 PNG 失败，请减少单张图中的变量数。');
   return result.slice('data:image/png;base64,'.length);

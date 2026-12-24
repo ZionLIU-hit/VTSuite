@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Dialog } from './components.js';
-import { ACTION_LABELS, REQ_LABELS, summarizeCriteriaGroup } from './companion-monitoring.js';
+import { hasVerdict, ACTION_LABELS, REQ_LABELS, summarizeCriteriaGroup } from './companion-monitoring.js';
 import { asJson, newId, type Json } from './model.js';
 
 export type PickedMonitorRule = {
@@ -28,8 +28,8 @@ export function ruleCatalog(profiles: Json[]) {
         const requirement = String(interval.requirement ?? 'HOLD');
         const mode = REQ_LABELS[requirement] ?? requirement;
         const action = String(rule.alarm_action ?? 'ALARM');
-        const handling = requirement === 'RECORD_CHANGES' ? '—' : ACTION_LABELS[action] ?? action;
-        const summary = summarizeCriteriaGroup(asJson(rule.assertion), requirement === 'RECORD_CHANGES');
+        const handling = !hasVerdict(requirement) ? '—' : ACTION_LABELS[action] ?? action;
+        const summary = summarizeCriteriaGroup(asJson(rule.assertion), !hasVerdict(requirement));
         const telemetry = [rule.assertion, interval.start, interval.end].flatMap(group =>
           rows(asJson(group).criteria).flatMap(c => [c.telemetry_id, c.telemetry_name, asJson(c.calculation).telemetry_ids]));
         const search = [profileName, groupName, name, summary, mode, handling, ...telemetry].join(' ').toLowerCase();

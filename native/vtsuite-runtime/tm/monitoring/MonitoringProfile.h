@@ -36,7 +36,7 @@ struct MonitoringCriterion
     QString deltaOperator = QStringLiteral("less_equal");
 
     // STANDARD retains the existing comparison semantics. CHANGE_EVENT observes
-    // adjacent valid samples and is deliberately not a verdict expression.
+    // adjacent valid samples. PLOT_ONLY only binds a stream for charting.
     QString contentType = QStringLiteral("STANDARD");
     std::optional<double> minimumDelta;
     std::optional<qint64> minimumEventIntervalMs;
@@ -88,6 +88,7 @@ struct MonitoringRule
     QString intervalEndLogic = QStringLiteral("AND");
     QVector<MonitoringCriterion> intervalEndCriteria;
     QString requirement = QStringLiteral("REACH");
+    bool plotOnly() const { return requirement == QStringLiteral("PLOT_ONLY"); }
     // Read-only compatibility input. New profiles leave this empty; runtime mode
     // is always derived from requirement after codec migration.
     QString usage;

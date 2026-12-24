@@ -18,6 +18,17 @@ MonitoringProfile makeProfile(const QString& mode = "HOLD", const QString& id = 
     MonitoringCriterion c; c.criterionId=id+"-CRITERION"; c.telemetryId="VALUE"; c.op="equal"; c.value=0;
     r.assertionCriteria.append(c); g.rules.append(r); p.groups.append(g); return p;
 }
+MonitoringProfile plotProfile()
+{
+    auto p = makeProfile("PLOT_ONLY", "PROFILE_PLOT");
+    auto& r = p.groups[0].rules[0];
+    r.alarmAction = "ABORT_TEST"; // Even a stale action must not produce a verdict.
+    auto& c = r.assertionCriteria[0];
+    c.op.clear();
+    c.contentType = "PLOT_ONLY";
+    c.targetConfigured = false;
+    return p;
+}
 void initialize(TelemetryStore* store)
 {
     TelemetryDefinition d; d.id="VALUE"; d.name=QStringLiteral("测试值"); d.dataType=TelemetryDataType::Float64;
@@ -239,6 +250,155 @@ private slots:
         QCOMPARE(lastEvent(smallDelta.events(),"ALARM_OCCURRED").value("evidence").toObject()
             .value("delta").toDouble(),1.0e-10);
     }
+    void plotOnlyRoundTripsMultipleBindingsAndArchivesNeutralCycles()
+    {
+        QTemporaryDir dir;
+        MonitoringProfileStore store(dir.path());
+        QString error;
+        TelemetryStore t;
+        TelemetryDefinition a; a.id = "VALUE"; a.dataType = TelemetryDataType::Float64;
+        auto b = a; b.id = "OTHER";
+        QVERIFY2(t.initialize({a, b}, &error), qPrintable(error));
+        auto p = plotProfile();
+        auto& rule = p.groups[0].rules[0];
+        auto second = rule.assertionCriteria.first();
+        second.telemetryId = "OTHER";
+        second.criterionId = "SECOND";
+        second.telemetryName = "Other";
+        second.telemetryDefinitionSnapshot = {{"id", "OTHER"}};
+        rule.assertionCriteria.append(second);
+        rule.report = {{"enabled", true}};
+        p.updateReminder.enabled = true;
+        p.updateReminder.thresholdSeconds = 0.01;
+        QVERIFY2(store.save(p, &error), qPrintable(error));
+        MonitoringProfile loaded;
+        QVERIFY2(store.load(p.profileId, &loaded, &error), qPrintable(error));
+        const auto& decoded = loaded.groups.first().rules.first();
+        QVERIFY(decoded.plotOnly());
+        QVERIFY(!monitoringRuleRecordsChanges(decoded));
+        QCOMPARE(decoded.assertionCriteria.size(), 2);
+        QCOMPARE(decoded.assertionCriteria.last().telemetryDefinitionSnapshot, second.telemetryDefinitionSnapshot);
+
+        MonitoringRuntime runtime(&t, &store);
+        runtime.setEmbeddedTestSession(true);
+        QVERIFY2(runtime.start(loaded, &error), qPrintable(error));
+        QCOMPARE(runtime.snapshots().first().mode, QString("PLOT_ONLY"));
+        QVERIFY(runtime.updateReminderTelemetryIndices().isEmpty());
+        sample(&t, 1); runtime.evaluateNow();
+        sample(&t, 2); runtime.evaluateNow();
+        QVERIFY(runtime.stop(&error));
+        QVERIFY(runtime.allRulesCompleted());
+        QCOMPARE(runtime.activeAlarmCount(), 0);
+        QCOMPARE(runtime.snapshots().first().cycleResult, QString("ENDED"));
+        MonitoringProfileStore reopened(dir.path());
+        QCOMPARE(reopened.historicalPendingAlarmCount(), 0);
+        const auto events = reopened.events(p.profileId);
+        QCOMPARE(events.size(), 4); // session and cycle boundaries only
+        const auto start = lastEvent(events, "JUDGEMENT_CYCLE_STARTED");
+        const auto end = lastEvent(events, "JUDGEMENT_CYCLE_ENDED");
+        QVERIFY(!start.value("cycle_id").toString().isEmpty());
+        QCOMPARE(end.value("cycle_id"), start.value("cycle_id"));
+        QCOMPARE(end.value("related_event_id"), start.value("event_id"));
+        QCOMPARE(end.value("report").toObject(), rule.report);
+        QVERIFY(!monitoringEventIsNewAlarm(end));
+        const auto evidence = end.value("evidence").toObject();
+        QCOMPARE(evidence.value("requirement").toString(), QString("PLOT_ONLY"));
+        QCOMPARE(evidence.value("result").toString(), QString("ENDED"));
+        QCOMPARE(evidence.value("abnormal_truth").toString(), QString("NOT_APPLICABLE"));
+        QVERIFY(!evidence.contains("record_mode"));
+        const auto bindings = evidence.value("criteria").toArray();
+        QCOMPARE(bindings.size(), 2);
+        QCOMPARE(bindings.last().toObject().value("telemetry_id").toString(), QString("OTHER"));
+        for (const auto& binding : bindings) {
+            const auto ref = binding.toObject();
+            QVERIFY(!ref.contains("op") && !ref.contains("value"));
+            QVERIFY(!ref.contains("actual_value") && !ref.contains("child_truth"));
+        }
+    }
+
+    void plotOnlyValidatesReferencesAndRejectsJudgements()
+    {
+        QString error;
+        auto p = plotProfile();
+        auto& r = p.groups[0].rules[0];
+        auto& c = r.assertionCriteria[0];
+        c.minimumDelta = 1;
+        QVERIFY(!MonitoringProfileCodec::validate(p, &error));
+        c.minimumDelta.reset();
+        c.op = "equal";
+        QVERIFY(!MonitoringProfileCodec::validate(p, &error));
+        c.op.clear();
+        c.contentType = "CHANGE_EVENT";
+        QVERIFY(!MonitoringProfileCodec::validate(p, &error));
+        c.contentType = "PLOT_ONLY";
+        r.requirement = "HOLD";
+        QVERIFY(!MonitoringProfileCodec::validate(p, &error));
+        r.requirement = "PLOT_ONLY";
+        auto duplicate = c;
+        duplicate.criterionId = "SECOND";
+        c.telemetryId = "MISSING";
+        TelemetryStore t; initialize(&t);
+        MonitoringRuntime runtime(&t, nullptr);
+        QVERIFY(!runtime.start(p, &error));
+        c.telemetryId = "VALUE";
+        r.assertionCriteria.append(duplicate);
+        QVERIFY(!MonitoringProfileCodec::validate(p, &error));
+        r.assertionCriteria.clear();
+        QVERIFY(!MonitoringProfileCodec::validate(p, &error));
+    }
+
+    void plotOnlyConditionalIntervalsCanRepeatInTest()
+    {
+        TelemetryStore t; initialize(&t);
+        QString error;
+        auto p = plotProfile();
+        auto& r = p.groups[0].rules[0];
+        r.intervalStartType = "CONDITION";
+        r.intervalStartCriteria = makeProfile().groups.first().rules.first().assertionCriteria;
+        r.intervalEndType = "START_FALSE";
+        MonitoringRuntime runtime(&t, nullptr);
+        runtime.setEmbeddedTestSession(true);
+        QVERIFY2(runtime.start(p, &error), qPrintable(error));
+        QCOMPARE(count(runtime.events(), "JUDGEMENT_CYCLE_STARTED"), 0);
+        for (int i = 1; i <= 2; ++i) {
+            sample(&t, 0); runtime.evaluateNow();
+            QCOMPARE(count(runtime.events(), "JUDGEMENT_CYCLE_STARTED"), i);
+            sample(&t, 1); runtime.evaluateNow();
+            QCOMPARE(count(runtime.events(), "JUDGEMENT_CYCLE_ENDED"), i);
+            QCOMPARE(runtime.snapshots().first().cycleResult, QString("ENDED"));
+        }
+        QVERIFY(runtime.stop(&error));
+        QCOMPARE(count(runtime.events(), "JUDGEMENT_CYCLE_ENDED"), 2);
+        QCOMPARE(runtime.events().size(), 6);
+    }
+
+    void plotOnlyDurationAndNormalCompletionNeedNoSamples()
+    {
+        TelemetryStore t; initialize(&t);
+        QString error;
+        auto p = plotProfile();
+        auto& r = p.groups[0].rules[0];
+        r.intervalEndType = "DURATION";
+        r.intervalDurationMs = 10;
+        MonitoringRuntime runtime(&t, nullptr);
+        runtime.setEmbeddedTestSession(true);
+        QVERIFY2(runtime.start(p, &error), qPrintable(error));
+        QTest::qWait(20);
+        runtime.evaluateNow();
+        QCOMPARE(runtime.snapshots().first().cycleEndReason, QString("DURATION_EXPIRED"));
+        QVERIFY(runtime.stop(&error));
+        QCOMPARE(count(runtime.events(), "JUDGEMENT_CYCLE_ENDED"), 1);
+        r.intervalEndType = "SESSION_END";
+        QVERIFY2(runtime.start(p, &error, {{"mode", "MANUAL"}}), qPrintable(error));
+        QVERIFY(runtime.signalStepsCompleted(&error));
+        QVERIFY(runtime.complete("MANUAL", &error));
+        QVERIFY(runtime.allRulesCompleted());
+        QCOMPARE(runtime.snapshots().first().cycleResult, QString("ENDED"));
+        QCOMPARE(count(runtime.events(), "JUDGEMENT_CYCLE_ENDED"), 1);
+        QCOMPARE(lastEvent(runtime.events(), "SESSION_COMPLETED").value("evidence").toObject()
+            .value("unresolved_rule_count").toInt(-1), 0);
+    }
+
     void ruleLevelRecordChangesRoundTripsAndNeverCreatesVerdictOrAcknowledgement()
     {
         QTemporaryDir dir;TelemetryStore t;initialize(&t);MonitoringProfileStore store(dir.path());

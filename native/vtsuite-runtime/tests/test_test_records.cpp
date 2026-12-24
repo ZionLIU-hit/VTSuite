@@ -60,6 +60,88 @@ QString errorFrom(Action&& action) {
 class TestRecordsContract final : public QObject {
   Q_OBJECT
 private slots:
+  void landingPlotIsArchivedWithoutJudgement() {
+    using namespace vtsuite;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const QString secret(64,'x');
+    EventStore events(root.path());
+    int commands=0;
+    auto tc=std::make_shared<TcService>(root.path(),events,secret,
+      [&](const QByteArray&,const QString&,quint16,QString*) { ++commands; return -1; });
+    auto tm=std::make_shared<TmService>(root.path());
+    TestService service(tc,tm,events,secret);
+    QFile protocol(root.filePath("landing.json"));
+    QVERIFY(protocol.open(QIODevice::WriteOnly));
+    protocol.write(R"({"schemaVersion":"2.0","protocolId":"landing","protocolName":"Landing","telemetry":[
+      {"id":"H","name":"Height","dataType":"UInt8","streamPosition":0,"declaredLength":1},
+      {"id":"F","name":"Phase","dataType":"UInt8","streamPosition":1,"declaredLength":1}]})");
+    protocol.close();
+    const QJsonObject source{{"id","tm-src"},{"modelId","model-one"},{"resourceKind","tm_protocol"},
+        {"type","file"},{"absolutePath",protocol.fileName()}};
+    auto call=[&](const QString& method,QJsonObject args) {
+      args["modelId"]="model-one";
+      args["scope"]=QJsonObject{{"modelId","model-one"},{"rootPath",root.path()},
+        {"actor",QJsonObject{{"kind","ui"}}},{"sources",QJsonArray{source}}};
+      return method.startsWith("tm.") ? tm->call(method,args) : service.call(method,args);
+    };
+    try {
+      call("tm.protocol.open",{{"resourceId",ResourceScope::id("tm-src","")}});
+      const QJsonObject report{{"plot","always"},{"plotLayout","separate"},{"stepIds",QJsonArray{"F"}}};
+      QJsonArray variables;
+      for (const auto& id:QStringList{"H","F"})
+        variables.append(QJsonObject{{"criterion_id","c-"+id},{"content_type","PLOT_ONLY"},
+          {"telemetry_id",id},{"value_source","ENGINEERING"}});
+      const QJsonObject rule{{"rule_id","chart"},{"name","Landing"},{"enabled",true},{"report",report},
+        {"judgement_interval",QJsonObject{{"requirement","PLOT_ONLY"},
+          {"start",QJsonObject{{"type","IMMEDIATE"}}},{"end",QJsonObject{{"type","SESSION_END"}}}}},
+        {"assertion",QJsonObject{{"logic","AND"},{"criteria",variables}}}};
+      const QJsonObject profile{{"document_type","vtm.monitoring-profile"},{"schema_version","1.0"},
+        {"profile_id","landing"},{"name","Landing"},{"version","1.0"},
+        {"groups",QJsonArray{QJsonObject{{"group_id","g1"},{"name","Flight"},{"rules",QJsonArray{rule}}}}}};
+      const QJsonObject group{{"id","landing"},{"name","Landing"}};
+      const QJsonArray steps{QJsonObject{{"step_id","note"},{"step_kind","TEXT"},{"step_name","Observe"},
+        {"step_group",group},{"sequence",1}}};
+      const QJsonObject spec{{"specification_id","plot"},{"name","Landing"},{"steps",steps},
+        {"monitoring_snapshot",QJsonObject{{"profile",profile},{"reportByRule",QJsonObject{{"chart",report}}}}}};
+      auto draft=call("test.spec.saveDraft",{{"specification",spec}}).value("specification").toObject();
+      QJsonObject args{{"specificationId","plot"},{"expectedRevision",draft.value("revision")}};
+      draft=call("test.spec.submitReview",args).value("specification").toObject();
+      args["expectedRevision"]=draft.value("revision");
+      args["bindingMessage"]=call("test.publish.review",args).value("bindingMessage");
+      args["operatorProof"]=QString::fromLatin1(QMessageAuthenticationCode::hash(
+        args.value("bindingMessage").toString().toUtf8(),secret.toUtf8(),QCryptographicHash::Sha256).toHex());
+      const auto pub=call("test.publish.approve",args).value("publication").toObject();
+      QCOMPARE(pub.value("specification").toObject().value("steps").toArray().first().toObject().value("step_group").toObject(),group);
+      const auto queued=call("test.queue.add",{{"specificationId","plot"},{"publicationRevision",1},
+        {"sendCommands",false},{"endStrategy",QJsonObject{{"mode","MANUAL"}}}}).value("item").toObject();
+      const auto id=call("test.judge.start",{{"queueItemId",queued.value("queueItemId")}}).value("run").toObject().value("runId");
+      QVERIFY(!id.toString().isEmpty());
+      const auto phase=[&](){return call("test.run.snapshot",{{"runId",id}}).value("run").toObject().value("activePhase").toString();};
+      QTRY_COMPARE_WITH_TIMEOUT(phase(),QStringLiteral("POST_MONITOR"),3000);
+      call("test.run.finishMonitoring",{{"runId",id}});
+      QCOMPARE(commands,0);
+      const auto record=call("test.record.get",{{"runId",id},{"section","monitorRules"}});
+      QCOMPARE(record.value("reportByRule").toObject().value("chart").toObject(),report);
+      const auto rules=record.value("monitorRules").toArray();
+      QCOMPARE(rules.size(),1);
+      QCOMPARE(rules.first().toObject().value("judgement_interval").toObject().value("requirement").toString(),QStringLiteral("PLOT_ONLY"));
+      const auto archive=call("test.record.get",{{"runId",id},{"section","monitorEvents"}});
+      QCOMPARE(archive.value("summary").toObject().value("status").toString(),QStringLiteral("PASS"));
+      QStringList kinds;
+      for (const auto& value:archive.value("monitorEvents").toArray()) {
+        const auto event=value.toObject();
+        if (event.value("rule_id")!="chart" && event.value("monitor_id")!="chart") continue;
+        kinds.append(event.value("kind").toString());
+        if (kinds.last()=="JUDGEMENT_CYCLE_ENDED") {
+          const auto evidence=event.value("evidence").toObject();
+          QCOMPARE(evidence.value("result").toString(),QStringLiteral("ENDED"));
+          QCOMPARE(evidence.value("requirement").toString(),QStringLiteral("PLOT_ONLY"));
+        }
+      }
+      QCOMPARE(kinds,(QStringList{"JUDGEMENT_CYCLE_STARTED","JUDGEMENT_CYCLE_ENDED"}));
+    } catch (const RuntimeError& e) { QFAIL(qPrintable(e.code+" "+e.message)); }
+  }
   void deleteOnlyUnusedOldPublicationsAndKeepEvidence() {
     try {
       using namespace vtsuite;

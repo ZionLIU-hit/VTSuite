@@ -4,6 +4,7 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {ReportRun, ReportItem} from '../packages/vtsuite-library-ui/src/report-types.js';
 import {prepareReport, ReportPreview} from '../packages/vtsuite-testing-ui/src/report-preview.js';
+import {exportReport} from '../packages/vtsuite-testing-ui/src/report-upload.js';
 
 const item: ReportItem = {
   id: '1', name: '温度', verdict: 'FAIL', actual: '35', requirement: '≤ 30', selected: true, plot: true,
@@ -50,4 +51,36 @@ test('preview counts completed judgements only, independent of export choices', 
   assert.match(html, /追加到已有 Word/);
   assert.match(html, /未完成 1/);
   assert.match(html, /A.sqlite/);
+});
+
+test('plot-only in monitoring and testing remains independent, without verdict, table or lost error on upload',async()=>{
+  const only:ReportItem={...item, id:'plot', plotOnly:true, verdict:'INFO', actual:'旧结论',
+    options:{group:'总图',plotLayout:'overlay',stepIds:['TEMP']}};
+  const monitoring:ReportRun={...run,kind:'monitoring',items:[only]};
+  const testing:ReportRun={...run,items:[{...only,ruleId:'R'},item]};
+  const html=renderToStaticMarkup(React.createElement(ReportPreview,{
+    runs:[monitoring],onClose(){},renderPlot:async()=>({png:''}),onExport:async()=>({path:''}),
+  }));
+  assert.match(html,/入表 0 项 · 计划出图 1 张/);
+  assert.match(html,/仅绘图/);
+  assert.match(html,/温度阶梯线|TEMP阶梯线/);
+  assert.match(html,/同图叠加/);
+  assert.doesNotMatch(html,/旧结论|暂无实测记录|阈值|判读时段|纳入结果表 温度/);
+  let draws=0;
+  const input=await prepareReport({filename:'a.docx',runs:[monitoring,testing,
+    {...monitoring,databasePath:undefined},{...monitoring,items:[{...only,plot:false,warning:'未进入绘图区间'}]}]},
+    async()=>({png:String(++draws),caption:'接收时间'}));
+  assert.equal(draws,3);
+  assert.equal(input.runs[0].items[0].caption,'接收时间');
+  assert.equal(input.runs[1].items[0].caption,'接收时间');
+  assert.match(input.runs[1].items[1].caption!,/失败/);
+  assert.match(input.runs[2].items[0].warning!,/未关联遥测记录/);
+  assert.equal(input.runs[3].items[0].warning,'未进入绘图区间');
+  let metadata='';
+  await exportReport(async(method,args)=>{
+    if(method==='test.report.chunk' && args.file===0) metadata+=args.data;
+    return {uploadId:'U',path:''};
+  },input);
+  assert.deepEqual(JSON.parse(metadata).runs.map((r:ReportRun)=>r.items[0].plotOnly),[true,true,true,true]);
+  assert.equal(JSON.parse(metadata).runs[0].items[0].png,1);
 });

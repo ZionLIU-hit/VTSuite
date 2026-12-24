@@ -41,15 +41,22 @@ export type SimpleStepInput = {
 export type SimpleMonitorInput = {
   ruleId?: string;
   name: string;
+  enabled?: boolean;
+  plot?: boolean | 'always' | 'on_fail' | 'never';
+} & ({
+  requirement?: 'HOLD' | 'REACH' | 'SINGLE' | 'RECORD_CHANGES';
   telemetry: string;
   op?: string;
   value?: number | string | [number, number];
   tolerance?: number;
-  requirement?: 'HOLD' | 'REACH' | 'SINGLE' | 'RECORD_CHANGES';
   onFail?: 'ALARM' | 'ABORT_TEST';
-  enabled?: boolean;
-  plot?: boolean | 'always' | 'on_fail' | 'never';
-};
+} | {
+  requirement: 'PLOT_ONLY';
+  telemetry: string | string[];
+  title?: string;
+  plotLayout?: 'separate' | 'overlay';
+  stepIds?: string[];
+});
 
 export type SimpleDraftInput = {
   specificationId?: string;
@@ -120,6 +127,28 @@ function toCriteriaList(input?: SimpleCriterionInput | SimpleCriterionInput[]): 
 
 function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; report?: Json } {
   const ruleId = input.ruleId?.trim() || `rule-${index + 1}-${randomUUID().slice(0, 8)}`;
+  const interval = {
+    requirement: input.requirement ?? 'HOLD',
+    start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
+    end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
+  };
+  if (input.requirement === 'PLOT_ONLY') {
+    const variables = Array.isArray(input.telemetry) ? input.telemetry : [input.telemetry];
+    const ids = new Set(variables.map(id => String(id ?? '').trim()));
+    if (!ids.size || ids.has('')) throw new Error('仅绘图需要有效的遥测变量。');
+    const criteria = [...ids].map(telemetry_id => ({
+      criterion_id: randomUUID(), telemetry_id, content_type: 'PLOT_ONLY', value_source: 'ENGINEERING',
+    }));
+    const report = {
+      plot: 'always', include: true, plotLayout: input.plotLayout === 'overlay' ? 'overlay' : 'separate',
+      stepIds: [...new Set(input.stepIds ?? [])].filter(id => ids.has(id)),
+      ...(input.title ? { title: input.title } : {}),
+    };
+    return { rule: {
+      rule_id: ruleId, name: input.name, enabled: input.enabled !== false, judgement_interval: interval,
+      assertion: { logic: 'AND', criteria }, report,
+    }, report };
+  }
   const normalizedOp = OP_MAP[(input.op ?? '==').trim().toLowerCase()] ?? '==';
   const monitorOp = MONITOR_OP_MAP[normalizedOp] ?? 'equal';
   const criterion: Json = {
@@ -139,7 +168,6 @@ function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; 
     criterion.tolerance_mode = 'absolute';
     criterion.absolute_tolerance = input.tolerance;
   }
-  const requirement = input.requirement ?? 'HOLD';
   const rule: Json = {
     rule_id: ruleId,
     name: input.name,
@@ -147,11 +175,7 @@ function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; 
     severity: input.onFail === 'ABORT_TEST' ? 'CRITICAL' : 'WARNING',
     alarm_action: input.onFail ?? 'ALARM',
     alarm_direction: 'WHEN_FALSE',
-    judgement_interval: {
-      requirement,
-      start: { type: 'IMMEDIATE', logic: 'AND', criteria: [] },
-      end: { type: 'SESSION_END', logic: 'AND', criteria: [] },
-    },
+    judgement_interval: interval,
     assertion: { logic: 'AND', criteria: [criterion] },
   };
   const report = normalizePlot(input.plot);

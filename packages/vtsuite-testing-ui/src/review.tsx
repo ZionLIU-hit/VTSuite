@@ -13,7 +13,7 @@ import {
   type Preflight, type Publication, type Specification, type Step, type VersionNote,
 } from './model.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
-import { ACTION_LABELS, REQ_LABELS, summarizeMonitoringRules } from './companion-monitoring.js';
+import { hasVerdict, ACTION_LABELS, REQ_LABELS, summarizeMonitoringRules } from './companion-monitoring.js';
 
 export type Diff = { changes: Json[]; previousRevision?: number };
 export type LaunchMode = 'queue' | 'direct' | 'judge';
@@ -563,7 +563,7 @@ function ReviewMonitoring({ snapshot, monRules, steps }: {
         : rule.intervalText;
       const modeAction = [
         rule.requirement === 'CHECK_ONCE' ? '单次判读' : REQ_LABELS[rule.requirement] ?? rule.requirement,
-        rule.requirement === 'RECORD_CHANGES' ? '' : (ACTION_LABELS[rule.action] ?? rule.action),
+        !hasVerdict(rule.requirement) ? '' : (ACTION_LABELS[rule.action] ?? rule.action),
       ].filter(Boolean).join(' · ');
       return <tr key={rule.id || index}>
         <td>{index + 1}</td>

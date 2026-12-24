@@ -118,7 +118,8 @@ bool parseCriteria(const QJsonArray& array, QVector<MonitoringCriterion>* criter
         } else {
             criterion.targetConfigured = item.contains(QStringLiteral("value"));
         }
-        if (criterion.criterionId.isEmpty()) criterion.criterionId = createMonitoringId(QStringLiteral("criterion"));
+        if (criterion.criterionId.isEmpty() && criterion.contentType != QStringLiteral("PLOT_ONLY"))
+            criterion.criterionId = createMonitoringId(QStringLiteral("criterion"));
         criteria->append(std::move(criterion));
     }
     return true;
@@ -279,8 +280,7 @@ QJsonObject MonitoringProfileCodec::toJsonObject(const MonitoringProfile& profil
                 {QStringLiteral("judgement_interval"), QJsonObject{
                     {QStringLiteral("start"), intervalStart},
                     {QStringLiteral("end"), intervalEnd},
-                    {QStringLiteral("requirement"), rule.requirement == QStringLiteral("RECORD_CHANGES")
-                        ? QStringLiteral("RECORD_CHANGES") : rule.requirement}}},
+                    {QStringLiteral("requirement"), rule.requirement}}},
                 {QStringLiteral("assertion"), QJsonObject{
                     {QStringLiteral("logic"), rule.assertionLogic},
                     {QStringLiteral("criteria"), criteriaToJson(rule.assertionCriteria,
@@ -602,7 +602,7 @@ bool MonitoringProfileCodec::validate(const MonitoringProfile& profile, QString*
             if (rule.requirement != QStringLiteral("CHECK_ONCE")
                 && rule.requirement != QStringLiteral("REACH")
                 && rule.requirement != QStringLiteral("HOLD")
-                && rule.requirement != QStringLiteral("RECORD_CHANGES"))
+                && !recordChanges && !rule.plotOnly())
                 return fail(error, QStringLiteral("规则“%1”的判读要求无效。 ").arg(rule.name));
             if (rule.legacyReachReenter && rule.requirement != QStringLiteral("REACH"))
                 return fail(error, QStringLiteral("规则“%1”的旧重复兼容标记与判读模式冲突。 ").arg(rule.name));
@@ -636,7 +636,23 @@ bool MonitoringProfileCodec::validate(const MonitoringProfile& profile, QString*
             }
             if (rule.assertionCriteria.isEmpty())
                 return fail(error, QStringLiteral("规则“%1”至少需要一条判读内容。 ").arg(rule.name));
-            if (!recordChanges) {
+            if (rule.plotOnly()) {
+                QSet<QString> ids, streams;
+                for (const MonitoringCriterion& criterion : rule.assertionCriteria) {
+                    if (criterion.contentType != QStringLiteral("PLOT_ONLY")
+                        || criterion.criterionId.trimmed().isEmpty()
+                        || ids.contains(criterion.criterionId)
+                        || criterion.telemetryId.trimmed().isEmpty()
+                        || streams.contains(criterion.telemetryId)
+                        || criterion.valueSource != QStringLiteral("ENGINEERING")
+                        || !criterion.calculation.isEmpty() || !criterion.op.isEmpty()
+                        || criterion.targetConfigured || criterion.minimumDelta
+                        || criterion.minimumEventIntervalMs)
+                        return fail(error, QStringLiteral("规则“%1”的仅绘图内容必须是独立的遥测引用，不能配置判据或变化事件。").arg(rule.name));
+                    ids.insert(criterion.criterionId);
+                    streams.insert(criterion.telemetryId);
+                }
+            } else if (!recordChanges) {
                 for (const MonitoringCriterion& criterion : rule.assertionCriteria)
                     if (!validCriterion(criterion, error, rule.name)) return false;
             } else {

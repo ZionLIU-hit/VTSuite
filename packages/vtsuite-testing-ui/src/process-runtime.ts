@@ -6,7 +6,7 @@ import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.j
 
 export type RuleSet = {rules: MonitorRule[]; events?: Json[]; stepGroups?:Record<string,string>; version?: string; resourceId?: string};
 export type ProcessRow = {
-  rule: MonitorRule; events: Json[]; start?: number; end?: number; recording: boolean; changes: number;
+  rule: MonitorRule; events: Json[]; start?: number; end?: number; plotOnly: boolean; recording: boolean; changes: number;
   alarm: boolean; state: string; measured: string; variables: ReportVariable[]; thresholds: number[];
   criteria:Json[]; active: boolean; automatic: boolean; cycle: number;
 };
@@ -87,7 +87,8 @@ export function processRows(rules:MonitorRule[], events:Json[], status:string, f
   return [...known.values()].map(rule => {
     const rows = groups.get(rule.id) ?? [];
     const criteria = list(asJson(rule.raw.assertion).criteria);
-    const recording = rule.requirement === 'RECORD_CHANGES' || criteria.some(c=>c.content_type==='CHANGE_EVENT');
+    const plotOnly = rule.requirement === 'PLOT_ONLY';
+    const recording = !plotOnly && (rule.requirement === 'RECORD_CHANGES' || criteria.some(c=>c.content_type==='CHANGE_EVENT'));
     let start: number | undefined, end: number | undefined, alarm = false, cycle = 0, count = 0, measured = '', result = '', opened = false;
     for (const e of rows) {
       const v = e.evidence ?? {};
@@ -95,16 +96,16 @@ export function processRows(rules:MonitorRule[], events:Json[], status:string, f
         start = stamp(v.cycle_entered_at_utc ?? e.occurred_at_utc ?? e.observed_at_utc);
         end = undefined; opened = true; result = ''; alarm = false; measured = ''; cycle++;
       }
-      if (alarms.has(e.kind)) alarm = true;
-      if (changes.has(e.kind) || (recording && v.previous_value != null && v.current_value != null)) { count++; measured = changeText(e); }
+      if (!plotOnly && alarms.has(e.kind)) alarm = true;
+      if (!plotOnly && (changes.has(e.kind) || (recording && v.previous_value != null && v.current_value != null))) { count++; measured = changeText(e); }
       if (e.kind === 'JUDGEMENT_CYCLE_ENDED' || e.kind === 'EVENT_ENDED') {
         start ??= stamp(v.cycle_entered_at_utc);
         end = stamp(v.cycle_ended_at_utc ?? e.occurred_at_utc ?? e.observed_at_utc);
         opened = false;
-        result = results[v.result] || (recording ? '已记录' : '已结束');
-        if (v.result === 'FAIL' || v.result === 'ABNORMAL_ACTIVE') alarm = true;
+        result = plotOnly ? '区间结束' : results[v.result] || (recording ? '已记录' : '已结束');
+        if (!plotOnly && (v.result === 'FAIL' || v.result === 'ABNORMAL_ACTIVE')) alarm = true;
       }
-      if (!recording && v.criteria?.length) {
+      if (!plotOnly && !recording && v.criteria?.length) {
         const readings = list(v.criteria).flatMap(c => {
           const actual = c.actual_display ?? c.actual_value;
           return actual != null && c.has_valid_sample !== false ? [(c.telemetry_id || c.telemetry_name || '计算值')+'='+actual] : [];
@@ -114,14 +115,14 @@ export function processRows(rules:MonitorRule[], events:Json[], status:string, f
     }
     if (opened && !isLive(status)) end = stamp(finishedAtUtc);
     const active = rule.enabled && isLive(status) && opened;
-    const state = !rule.enabled ? '未启用' : result || (active ? recording ? '记录中' : '判读中'
-      : alarm ? '已触发异常' : isLive(status) ? '等待触发' : opened ? '未完成' : '未触发');
+    const state = !rule.enabled ? '未启用' : result || (active ? plotOnly ? '绘图中' : recording ? '记录中' : '判读中'
+      : alarm ? '已触发异常' : isLive(status) ? '等待触发' : opened ? (plotOnly ? '区间结束' : '未完成') : '未触发');
     const {report} = rule;
     const automatic = rule.enabled && start != null && report.include !== false &&
-      (report.plot === 'always' || (report.plot !== 'never' && alarm));
-    const refs = [...variablesFor(criteria),...(report.variables ?? [])].filter(v=>v.telemetryId);
+      (plotOnly || report.plot === 'always' || (report.plot !== 'never' && alarm));
+    const refs = [...variablesFor(criteria),...(plotOnly ? [] : report.variables ?? [])].filter(v=>v.telemetryId);
     const variables = [...new Map(refs.map(v=>[variableKey(v),v])).values()];
-    return {rule,criteria,events:rows,start,end,active,state,cycle,recording,changes:count,alarm,measured,automatic,variables,
-      thresholds:recording || report.showThresholds===false ? [] : thresholdsFor(criteria)};
+    return {rule,criteria,events:rows,start,end,active,state,cycle,plotOnly,recording,changes:count,alarm,measured,automatic,variables,
+      thresholds:plotOnly || recording || report.showThresholds===false ? [] : thresholdsFor(criteria)};
   });
 }

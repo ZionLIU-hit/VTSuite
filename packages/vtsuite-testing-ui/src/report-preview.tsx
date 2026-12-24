@@ -29,12 +29,13 @@ const telemetryLabel = (value: string) => value.replace(/[\da-f]{8}-(?:[\da-f]{4
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const isPlotted = (item: ReportItem) => item.selected && item.plot;
 function unavailable(run: ReportRun, item: ReportItem) {
-  if (!run.databasePath) return '未关联遥测记录，可导出文字结果。';
+  if (!run.databasePath) return item.plotOnly ? '未关联遥测记录，无法出图。' : '未关联遥测记录，可导出文字结果。';
   if (!item.startNs || !item.endNs || !/^\d+$/.test(item.startNs) || !/^\d+$/.test(item.endNs) ||
-      BigInt(item.endNs) < BigInt(item.startNs)) return '没有完整的时间区间，可导出文字结果。';
+      BigInt(item.endNs) < BigInt(item.startNs)) return item.plotOnly ? '没有完整的绘图时间区间。' : '没有完整的时间区间，可导出文字结果。';
   return '';
 }
 function plotAction(run: ReportRun, item: ReportItem) {
+  if (item.plotOnly) return !item.plot && item.warning ? item.warning : '';
   if (!item.selected) return '请先勾选此项，纳入结果表。';
   return unavailable(run, item);
 }
@@ -53,6 +54,7 @@ function figuresFor(run: ReportRun): Figure[] {
     const thresholds = opts.showThresholds === false ? [] : item.thresholds ?? [];
     const group = opts.group?.trim();
     const key = JSON.stringify([
+      item.plotOnly ? ['plot', index] : null,
       group ? ['group', group] : ['auto', item.ruleId, variables.map(identity), opts.title?.trim()],
       item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
       opts.curveMode ?? 'inputs', item.rawVariables?.map(identity),
@@ -96,7 +98,7 @@ export async function prepareReport(input: ReportExport, renderPlot: RenderRepor
     for (const {item, indices} of figuresFor(run)) {
       const [first, ...peers] = indices;
       const result = await draw(run, item, renderPlot);
-      const conclusion = peers.length
+      const conclusion = item.plotOnly ? '' : peers.length
         ? indices.map(i => run.items[i].name + ' ' + verdictLabels[run.items[i].verdict]).join('，')
         : [item.actual, verdictLabels[item.verdict]].filter(Boolean).join(' · ');
       items[first] = {...item, ...result, plot: !!result.png, caption: result.png ? [result.caption, conclusion].filter(Boolean).join(' · ') : undefined,
@@ -146,7 +148,7 @@ function fileStem(run: ReportRun, title: string) {
 }
 
 function Counts({items}: {items: ReportItem[]}) {
-  const count = (key: ReportItem['verdict']) => items.filter(item => item.verdict === key).length;
+  const count = (key: ReportItem['verdict']) => items.filter(item => !item.plotOnly && item.verdict === key).length;
   const pass = count('PASS'), fail = count('FAIL');
   return <div className="vtr-counts">
     {pass > 0 && <span data-verdict="PASS">通过 {pass}</span>}{fail > 0 && <span data-verdict="FAIL">失败 {fail}</span>}
@@ -188,11 +190,17 @@ function ReferencePicker({item, browse, update}: {
     {plotVariables(item).map(v => <span key={identity(v)} className="vtr-chip"
       title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
       {telemetryLabel(v.name || v.telemetryId)}
+      {item.plotOnly && <label><input type="checkbox" aria-label={telemetryLabel(v.name || v.telemetryId) + '阶梯线'}
+        checked={item.options?.stepIds?.includes(v.telemetryId) ?? false} onChange={e => {
+          const ids = new Set(item.options?.stepIds);
+          if (e.target.checked) ids.add(v.telemetryId); else ids.delete(v.telemetryId);
+          update({...item, options:{...item.options, stepIds:[...ids]}});
+        }}/>阶梯线</label>}
       {!linked.has(identity(v)) && <button type="button" aria-label={'移除 ' + telemetryLabel(v.telemetryId)}
         onClick={() => update({...item, options: {...item.options, variables: references.filter(other => identity(v) !== identity(other))}})}>×</button>}
     </span>)}
     <button type="button" onClick={browse}>浏览选取对比曲线…</button>
-    <small>对比曲线不参与判读。</small>
+    {!item.plotOnly && <small>对比曲线不参与判读。</small>}
   </div>;
 }
 
@@ -226,7 +234,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const meta = useMemo(() => runs.map(runInfo), [runs]);
   const info = meta[runIndex];
   const stepTime = item && 'stepTime' in item && item.stepTime === true;
-  const windowName = stepTime ? '步骤' : item?.runTime ? '运行' : '判读';
+  const windowName = item?.plotOnly ? '绘图' : stepTime ? '步骤' : item?.runTime ? '运行' : '判读';
   const interval = item && range(dateNs(item.startNs), dateNs(item.endNs), info.date);
   const flat = useMemo(() => runs.flatMap(r => r.items), [runs]);
   const visible = usePanelVisible();
@@ -334,7 +342,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <button className="vtr-close" aria-label="关闭" onClick={onClose} disabled={!!busy}>×</button></header>
     <fieldset disabled={!!busy} className="vtr-main">
       <aside>
-        <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '判读条目' : runs.length + ' 次运行'}</strong><span title="预览曲线并加入报告">出图</span></div>
+        <div className="vtr-titles"><span title="纳入报告结果表">入表</span><strong>{runs.length === 1 ? '报告条目' : runs.length + ' 次运行'}</strong><span title="预览曲线并加入报告">出图</span></div>
         {runs.map((entry, r) => {
           const rules = entry.items.filter(row => row.ruleId);
           const steps = entry.items.length - rules.length;
@@ -353,15 +361,15 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
               {onRules && row.ruleGroup !== entry.items[i-1]?.ruleGroup && row.ruleGroup &&
                 <div className="vtr-rule-group" title={row.ruleGroup}>{displayName(row.ruleGroup, '过程判读')}</div>}
               <div className="vtr-row" data-active={r === runIndex && i === index}>
-                <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
-                  onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>
+                {row.plotOnly ? <span aria-hidden="true">—</span> : <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
+                  onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>}
                 <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
-                  <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{verdictLabels[row.verdict]}</small>
+                  <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{row.plotOnly ? '仅绘图' : verdictLabels[row.verdict]}</small>
                 </button>
                 <input type="checkbox" checked={isPlotted(row)} disabled={!!plotAction(entry, row)}
                   aria-label={'出图 ' + displayName(row.name, String(i+1))}
-                  title={plotAction(entry, row) || (isPlotted(row) ? '取消曲线，保留文字结果' : '预览曲线并加入报告')}
-                  onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked});}}/>
+                  title={plotAction(entry, row) || (isPlotted(row) ? row.plotOnly ? '取消出图' : '取消曲线，保留文字结果' : '预览曲线并加入报告')}
+                  onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked, selected:row.plotOnly ? e.target.checked : row.selected});}}/>
               </div>
             </React.Fragment>)}
           </section>;
@@ -370,9 +378,9 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <main ref={main}>
         {run && <>
           {item ? <>
-            <h3><span data-verdict={item.verdict}>{verdictLabels[item.verdict]}</span>
+            <h3><span data-verdict={item.verdict}>{item.plotOnly ? '仅绘图' : verdictLabels[item.verdict]}</span>
               {displayName(item.name, '第 ' + (index+1) + ' 项')}</h3>
-            <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>
+            {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
             {interval && <dl><dt>{windowName}时段</dt><dd>{interval}</dd></dl>}
             {info.database && <small>遥测记录　{info.database}</small>}
             {item.warning && <p className="vtr-warning">{item.warning}</p>}
@@ -380,14 +388,18 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
               <div className="vtr-tools vtr-plot-controls">
                 <div className="vtr-margins">
                 {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
-                  <input type="number" value={options[field] ?? 5} min={0} max={86400} step="any"
+                  <input type="number" value={options[field] ?? (item.plotOnly ? 0 : 5)} min={0} max={86400} step="any"
                     onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> 秒</label>)}
                 </div>
-                {!!item.calculations?.length && <CurveModeSelect value={options.curveMode}
+                {item.plotOnly && <label>曲线布局<select aria-label="曲线布局" value={options.plotLayout ?? 'separate'}
+                  onChange={e => option({plotLayout:e.target.value === 'overlay' ? 'overlay' : 'separate'})}>
+                  <option value="separate">上下分图</option><option value="overlay">同图叠加</option>
+                </select></label>}
+                {!item.plotOnly && !!item.calculations?.length && <CurveModeSelect value={options.curveMode}
                   onChange={curveMode => option({curveMode})}/>}
                 <div className="vtr-flags">
                 {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
-                  <label key={field}><input type="checkbox" checked={options[field] !== false}
+                  !(item.plotOnly && field === 'showThresholds') && <label key={field}><input type="checkbox" checked={options[field] !== false}
                     onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
                 </div>
                 {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
@@ -397,7 +409,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                   image.png ? <>
                     <img alt={displayName(item.name,'') + ' ' + windowName + '时段曲线'} src={'data:image/png;base64,' + image.png}/>
                     {image.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
-                    <figcaption>{image.caption || '曲线将随结果一起导出'}</figcaption>
+                    <figcaption>{image.caption || (item.plotOnly ? '曲线将加入报告' : '曲线将随结果一起导出')}</figcaption>
                   </> : <div className="vtr-plot-error" role="status">
                     <strong>未生成曲线</strong><span>{image.warning}</span>
                     {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
@@ -408,11 +420,11 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                 update={data => updateItem(runIndex, index, data)}/>
               <div className="vtr-plot-labels">
                 <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
-                <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
-                  onChange={e => option({group: e.target.value})}/></label>
+                {!item.plotOnly && <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
+                  onChange={e => option({group: e.target.value})}/></label>}
               </div>
               {figure.indices.length > 1 && <small>合并曲线 · {figure.indices.map(i => run.items[i].name).join('、')}</small>}
-            </> : plotAction(run, item) && <small>{plotAction(run, item)}</small>}
+            </> : !item.plotOnly && plotAction(run, item) && <small>{plotAction(run, item)}</small>}
           </> : <p className="vtr-empty">该次运行没有判读条目。</p>}
           {!!run.anomalies.length && <details><summary>异常记录（{run.anomalies.length}）</summary>
             <ul>{run.anomalies.map((text, i) => <li key={i}>{telemetryLabel(text)}</li>)}</ul></details>}
@@ -454,7 +466,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
         {receipt.warnings.map((warning, i) => <p key={i}>{warning}</p>)}</details>}
     </div>}
     <footer>
-      <span role="status">{busy || ('入表 ' + flat.filter(i => i.selected).length + ' 项 · ' +
+      <span role="status">{busy || ('入表 ' + flat.filter(i => i.selected && !i.plotOnly).length + ' 项 · ' +
         (receipt ? '已导出 ' + exportedPlots : '计划出图 ' + plotCount) + ' 张')}</span>
       <button disabled={!!busy} aria-expanded={settings} onClick={() => setSettings(!settings)}>导出设置</button>
       <select disabled={!!busy} value={append ? 'append' : 'new'} aria-label="导出方式" onChange={e => {

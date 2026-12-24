@@ -1,7 +1,7 @@
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { DialogErrorContext, ProfileEditor, type Picker } from '../../vtsuite-monitoring/src/editor.js';
-import { independent, newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
+import { clearModeDrafts, plotReport, independent, newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
@@ -45,8 +45,8 @@ export function checkedProcessProfile(profile: Json) {
 const editedCopies = new WeakSet<Json>();
 export function inlineRuleCopy(profile: Json) {
   const rule = {...profile.groups[0].rules[0]};
-  delete rule._comparison;
-  delete rule._changes;
+  clearModeDrafts(rule);
+  if (rule.judgement_interval.requirement === 'PLOT_ONLY') rule.report = plotReport(rule.report, rule.assertion.criteria);
   editedCopies.add(rule);
   return rule;
 }

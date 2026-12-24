@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ReportItem, ReportRun } from '../packages/vtsuite-library-ui/src/report-types.js';
 import type { HistoryCall } from '../packages/vtsuite-history/src/remote.js';
-import { readReportPlot, reportWindow } from '../packages/vtsuite-history/src/report-plot.js';
+import { createReportPlot, readReportPlot, reportWindow } from '../packages/vtsuite-history/src/report-plot.js';
 import { monitorReportItems } from '../packages/vtsuite-monitoring/src/report-items.js';
 import { reportAxes, reportSamples } from '../packages/vtsuite-history/src/report-plot-png.js';
 
@@ -149,4 +149,56 @@ test('ordinary criteria share a scale by unit, raw bindings stay distinct and sh
   assert.equal(axes[0][0].points[0].value,999);
   data.series[1].unit='m';
   assert.equal(reportAxes(data,entry).length,3);
+});
+
+test('plot-only preserves configured order and full cycle, with same-unit lanes or a single overlay and raw fallback',async()=>{
+  const entry:ReportItem = {...item, plotOnly:true, verdict:'INFO', variables:['B','A','C'].map(telemetryId=>({telemetryId})),
+    options:{stepIds:['C']}, directVariables:[]};
+  const fixture=calculationsFixture();
+  const call:HistoryCall=async(method,args)=>{
+    const result=await fixture.call(method,args);
+    if (method==='query.open') {
+      assert.equal(args.fromNs,String(start));
+      assert.equal(args.toNs,String(end+1n));
+      assert.deepEqual(args.variableIds,['S/P/B','S/P/A','S/P/C']);
+    }
+    if (method==='variables.list' && args.keyword==='A') result.variables[0].isState=true;
+    if (method==='query.plot') result.series[2].points=[15,16,18].map((value,i)=>({
+      receiveNs:String(start+BigInt(i)*(end-start)/2n),quality:'VALID',raw:String(value)}));
+    return result;
+  };
+  const data=await readReportPlot(call,run,entry);
+  assert.deepEqual(reportAxes(data,entry).map(rows=>rows.map(r=>r.series.name)),[['B'],['A'],['C · 原码']]);
+  const [overlay]=reportAxes(data,{...entry, options:{...entry.options,plotLayout:'overlay'}});
+  assert.deepEqual(overlay.map(r=>r.series.stepped),[false,false,true]);
+  assert.equal(overlay[1].series.isState,false);
+  assert.equal(overlay[1].points[0].value,999);
+  assert.deepEqual(overlay[2].points.map(p=>p.value),[15,16,18]);
+  assert.equal(overlay[2].points.at(-1)?.time,end);
+  assert.match([...data.warnings].join(''),/无工程值/);
+  assert.ok(!fixture.seen.includes('query.page'));
+
+  const labels:string[]=[], lines:number[][][]=[];
+  let path:number[][]=[];
+  const context={scale(){},fillRect(){},setLineDash(){},fillText(value:string){labels.push(value);},
+    beginPath(){path=[];},moveTo(x:number,y:number){path.push([x,y]);},lineTo(x:number,y:number){path.push([x,y]);},
+    stroke(){lines.push(path);}};
+  const original=Object.getOwnPropertyDescriptor(globalThis,'document');
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{createElement:()=>({
+    getContext:()=>context,toDataURL:()=> 'data:image/png;base64,plot',
+  })}});
+  try {
+    const image=await createReportPlot(call)({...run,kind:'monitoring'},entry);
+    assert.equal(image.png,'plot');
+    assert.match(image.caption!,/^接收时间/);
+    assert.doesNotMatch(labels.join(' '),/判读|阈值|越界/);
+    assert.ok(['15','16','18'].every(v=>labels.includes(v)));
+    const steps=lines.find(line=>line.length===6)!;
+    assert.equal(steps[1][1],steps[2][1]);
+    assert.equal(steps[2][0],steps[3][0]);
+    assert.notEqual(steps[2][1],steps[3][1]);
+  } finally {
+    if (original) Object.defineProperty(globalThis,'document',original);
+    else Reflect.deleteProperty(globalThis,'document');
+  }
 });

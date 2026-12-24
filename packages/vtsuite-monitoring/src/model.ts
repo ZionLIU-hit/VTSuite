@@ -1,7 +1,7 @@
 export type Json = Record<string, any>;
 export const copy = <T,>(v: T): T => structuredClone(v);
 export const uid = (kind: string) => kind + '-' + crypto.randomUUID();
-export const modes = [['CHECK_ONCE','单次判读'],['REACH','区间内达标'],['HOLD','持续监视'],['RECORD_CHANGES','仅记录变化']];
+export const modes = [['CHECK_ONCE','单次判读'],['REACH','区间内达标'],['HOLD','持续监视'],['RECORD_CHANGES','仅记录变化'],['PLOT_ONLY','仅绘图']];
 export const operations = [['equal','='],['not_equal','≠'],['greater','>'],['greater_equal','≥'],['less','<'],['less_equal','≤'],['between','范围内'],['outside','范围外'],['counter_increment','计数增加'],['counter_delta','相邻计数变化']];
 export const methods = [['SINGLE','单个遥测'],['SUM','求和'],['DIFFERENCE','作差'],['NORM','模长'],['ABS','绝对值'],['MAX','最大值'],['MIN','最小值'],['SPREAD','多变量一致性']];
 export function newCriterion(d?: Json): Json { return { criterion_id:uid('criterion'),telemetry_id:d?.id ?? '',telemetry_name:d?.name ?? '',telemetry_type:d?.dataType ?? '',op:'greater_equal',target_configured:false,value_source:'ENGINEERING',content_type:'STANDARD',tolerance_mode:'none' }; }
@@ -29,6 +29,7 @@ export function moveRules(profile: Json, ids: string[], destination: string) {
 export function independent(value:Json):Json {const v=copy(value);if(v.profile_id)v.profile_id=uid('profile');if(v.group_id&&v.group_id!==ungroupedId)v.group_id=uid('group');if(v.rule_id)v.rule_id=uid('rule');if(v.criterion_id)v.criterion_id=uid('criterion');if(v.groups)v.groups=v.groups.map(independent);if(v.rules)v.rules=v.rules.map(independent);if(v.assertion)v.assertion.criteria=v.assertion.criteria.map(independent);if(v.judgement_interval)for(const end of ['start','end'])v.judgement_interval[end].criteria=v.judgement_interval[end].criteria.map(independent);return v;}
 export function criteriaSummary(c:Json):string {
   const subject = c.calculation ? methods.find(m=>m[0]===c.calculation.method)?.[1]+'('+c.calculation.telemetry_ids.join(', ')+')' : c.telemetry_name||c.telemetry_id;
+  if (c.content_type==='PLOT_ONLY') return subject;
   if (c.content_type==='CHANGE_EVENT') return subject+' 变化事件';
   if (c.op==='counter_increment') return subject+' 计数增加 '+(c.target_configured===false?'待设置':c.increment);
   if (c.op==='counter_delta') return subject+' 相邻计数变化 '+operations.find(op=>op[0]===(c.delta_operator??'less_equal'))?.[1]+' '+c.value;
@@ -39,7 +40,84 @@ export function criteriaSummary(c:Json):string {
   return `${subject} ${operator} ${target}${label}${tolerance}`;
 }
 export function intervalSummary(r:Json):string {const i=r.judgement_interval;return `${i.start.type==='IMMEDIATE'?'立即开始':'条件满足'} → ${{SESSION_END:'本次监视结束',START_FALSE:'开始条件不再满足',CONDITION:'结束条件满足',DURATION:`${i.end.duration_ms/1000} s`}[i.end.type as string]??i.end.type}`;}
-export function changeMode(rule:Json,mode:string):Json {const r=copy(rule),before=r.judgement_interval.requirement;r.judgement_interval.requirement=mode;if(mode==='RECORD_CHANGES'&&before!==mode){r._comparison=copy(r.assertion.criteria);r.assertion.criteria=r._changes??r.assertion.criteria.flatMap((c:Json)=>(c.calculation?.telemetry_ids??[c.telemetry_id]).map((id:string)=>({...newCriterion(),telemetry_id:id,telemetry_name:c.telemetry_id===id?c.telemetry_name:'',target_configured:false})));}else if(before==='RECORD_CHANGES'&&mode!==before){r._changes=copy(r.assertion.criteria);r.assertion.criteria=r._comparison??r.assertion.criteria.map((c:Json)=>({...c,op:'greater_equal',target_configured:false}));}return r;}
+// The picker returns the complete basket. Keep its order and existing bindings.
+export function plotVariables(definitions: Json[], previous: Json[] = []): Json[] {
+ const byId = new Map(previous.map(item => [item.telemetry_id, item]));
+ const result = new Map<string, Json>();
+ for (const d of definitions) {
+  const id = String(d.id ?? d.telemetryId ?? d.identity?.telemetryId ?? '').trim();
+  if (!id || /Array|String|Bytes/i.test(d.dataType ?? '') || d.elementCount > 1)
+   throw new Error('仅绘图需要数值或状态遥测，请检查“' + (d.name || id || '未命名变量') + '”。');
+  if (result.has(id)) continue;
+  const old = byId.get(id);
+  result.set(id, {
+   ...(d.snapshot ? {telemetry_definition_snapshot: d.snapshot} : {}),
+   ...old, criterion_id: old?.criterion_id || uid('criterion'), content_type: 'PLOT_ONLY',
+   telemetry_id: id, telemetry_name: d.name || old?.telemetry_name || id,
+   telemetry_type: d.dataType || old?.telemetry_type || '', value_source: 'ENGINEERING',
+  });
+ }
+ return [...result.values()];
+}
+
+export function plotReport(value: Json = {}, criteria: Json[]): Json {
+ const ids = new Set(criteria.map(c => c.telemetry_id));
+ const steps = Array.isArray(value.stepIds) ? value.stepIds.filter(id => ids.has(id)) : [];
+ return { ...value, include: true, plot: 'always', plotLayout: value.plotLayout === 'overlay' ? 'overlay' : 'separate',
+  stepIds: [...new Set(steps)] };
+}
+
+function directVariables(criteria: Json[]): Json[] {
+ return criteria.flatMap(c => c.calculation?.telemetry_ids?.map((id:string) => ({id})) ??
+  (c.telemetry_id ? [{id:c.telemetry_id, name:c.telemetry_name, dataType:c.telemetry_type, snapshot:c.telemetry_definition_snapshot}] : []));
+}
+
+const draftKey = (mode: string) => mode === 'RECORD_CHANGES' ? '_changes' : mode === 'PLOT_ONLY' ? '_plots' : '_comparison';
+export function changeMode(rule: Json, mode: string): Json {
+ const r = copy(rule), before = r.judgement_interval.requirement;
+ r.judgement_interval.requirement = mode;
+ if (draftKey(before) === draftKey(mode)) return r;
+ const current = r.assertion.criteria;
+ r[draftKey(before)] = current;
+ if (mode === 'PLOT_ONLY') {
+  r._previousOptions = {report:r.report, repeat_policy:r.repeat_policy, usage:r.usage, timing:r.timing};
+  r.repeat_policy = r.usage = undefined;
+  r.timing = { start_delay_ms:r.timing?.start_delay_ms ?? 0 };
+  r.assertion.criteria = r._plots ?? plotVariables(directVariables(current));
+  r.report = plotReport(r._plotReport ?? {title:r.report?.title}, r.assertion.criteria);
+ } else {
+  if (before === 'PLOT_ONLY') {
+   r._plotReport = r.report;
+   Object.assign(r,r._previousOptions ?? {report:undefined});
+  }
+  r.assertion.criteria = r[draftKey(mode)] ?? directVariables(current).map(d => newCriterion(d));
+ }
+ return r;
+}
+
+export function clearModeDrafts(rule: Json) {
+ for (const key of ['_changes','_comparison','_plots','_plotReport','_previousOptions']) delete rule[key];
+}
+
+function validatePlot(rule: Json) {
+ const criteria: Json[] = rule.assertion?.criteria ?? [];
+ const ids = new Set<string>(), keys = new Set<string>();
+ const label = '规则“' + (rule.name || '未命名规则') + '”';
+ if (!criteria.length) throw new Error(label + '请至少选择一项绘图变量。');
+ for (const item of criteria) {
+  if (typeof item.criterion_id !== 'string' || !item.criterion_id.trim() || keys.has(item.criterion_id)
+   || typeof item.telemetry_id !== 'string' || !item.telemetry_id.trim() || item.content_type !== 'PLOT_ONLY'
+   || item.value_source !== 'ENGINEERING' || item.calculation || item.op || item.target_configured
+   || item.minimum_delta !== undefined || item.minimum_event_interval_ms !== undefined
+   || /Array|String|Bytes/i.test(item.telemetry_type ?? ''))
+   throw new Error(label + '请重新选择有效的绘图变量。');
+  if (ids.has(item.telemetry_id)) throw new Error(label + '绘图变量不能重复。');
+  ids.add(item.telemetry_id);
+  keys.add(item.criterion_id);
+ }
+ rule.report = plotReport(rule.report, criteria);
+}
+
 export function normalizeCriterion(input:Json,record=false,definition?:Json,definitions?:Json[]):Json {
  const value=copy(input),method=value.calculation?.method;
  if(!method&&definition){value.telemetry_name=definition.name??'';value.telemetry_type=definition.dataType??'';}
@@ -115,5 +193,5 @@ export function switchOperand(draft:Json,method:string):Json {
 export function selectionBasket(current:string[],incoming:string[],max:number):string[]{const ids=[...new Set([...current,...incoming])];if(max&&ids.length>max)throw new Error('最多选择 '+max+' 项遥测，请先移除已有选择。');return ids;}
 export function persistableProfile(profile:Json):Json {
  const visit=(v:any):void=>{if(typeof v==='number'&&!Number.isFinite(v))throw new Error('存在未填写或无效的数字，请检查当前规则和时间设置。');if(v&&typeof v==='object')Object.values(v).forEach(visit);};
- const p=copy(profile);for(const g of p.groups)for(const r of g.rules){delete r._comparison;delete r._changes;}visit(p);return p;
+ const p=copy(profile);for(const g of p.groups)for(const r of g.rules){clearModeDrafts(r);if(r.judgement_interval?.requirement==='PLOT_ONLY')validatePlot(r);}visit(p);return p;
 }

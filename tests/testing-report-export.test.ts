@@ -66,6 +66,28 @@ test('Word and Excel list unstarted reasons separately, outside the pass-rate de
   }
 });
 
+test('plot-only Word figures have no verdict, change total or detail row and do not count in Excel', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f=await fixture(t);
+  const chart={...run.items[0],id:'plot',name:'着陆高度和阶段',plotOnly:true,verdict:'INFO' as const,actual:''};
+  const result=await f.render({xlsx:true,runs:[{...run,items:[chart]}]});
+  const doc=unzipSync(await readFile(result.path));
+  const body=strFromU8(doc['word/document.xml']);
+  assert.ok(doc['word/media/image1.png']);
+  assert.match(body,/图 1  着陆高度和阶段/);
+  assert.doesNotMatch(body,/变化次数|正常|通过率|测试结论|测试结果说明/);
+  const excel=unzipSync(await readFile(result.xlsxPath!));
+  assert.doesNotMatch(strFromU8(excel['xl/worksheets/sheet2.xml']),/着陆高度和阶段/);
+  const mixed=await f.render({filename:'组合测试.docx',runs:[{...run,items:[...run.items,chart]}]});
+  const xml=strFromU8(unzipSync(await readFile(mixed.path))['word/document.xml']);
+  assert.equal(xml.match(/着陆高度和阶段/g)?.length,1);
+  assert.match(xml,/50.00%/);
+  const missing=await f.render({filename:'无观测.docx',runs:[{...run,items:[{...chart,png:undefined}]}]});
+  assert.match(strFromU8(unzipSync(await readFile(missing.path))['word/document.xml']),/历史数据/);
+  await assert.rejects(f.render({runs:[{...run,items:[{...chart,verdict:'FAIL'}]}]}),/不能带判读结论/);
+});
+
 test('combined report, sidecars, append, refusal and rollback with private Python', {
   skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
 }, async t => {

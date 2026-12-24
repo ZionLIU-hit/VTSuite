@@ -8,7 +8,14 @@ const states: Record<string, string> = {
   CANCELLED: '已取消，尚未发送', LOCAL_SENDING: '本机发送中', LOCAL_UDP_WRITTEN: '本机 UDP 已写入，设备执行结果未知',
   LOCAL_SEND_FAILED: '本机发送失败', STATE_UNCERTAIN: '发送状态待确认，不会自动重发', OK: '正常', RECOVERED: '服务已恢复',
 };
-export const eventStatus = (status: string) => states[status] ?? status;
+export function eventStatus(status: string, details?: Record<string, unknown>) {
+  const evidence = details?.evidence as Record<string, unknown> | undefined;
+  if (evidence?.mode === 'PLOT_ONLY' || evidence?.requirement === 'PLOT_ONLY') {
+    if (status === 'JUDGEMENT_CYCLE_STARTED') return '开始绘图';
+    if (status === 'JUDGEMENT_CYCLE_ENDED') return '结束绘图';
+  }
+  return states[status] ?? status;
+}
 
 export interface EventTimestampDisplay { date: string; time: string; tooltip: string; timeZone: string }
 
@@ -36,7 +43,7 @@ export function presentEvent(event: VTSuiteEvent) {
   const details = event.details ?? {};
   if(event.type.startsWith('tm.verdict.')) {
     const evidence=details.evidence as Record<string,unknown>|undefined;
-    return {name:String(details.rule_name||event.summary),time:new Date(String(details.occurred_at_utc||event.timestampUtc)).toLocaleString(),status:eventStatus(event.status),target:String(details.profile_id??'—'),parameters:Object.entries(evidence??{}),commandHex:'',wireHex:'',wireLabel:'',reason:String(evidence?.reason??'')};
+    return {name:String(details.rule_name||event.summary),time:new Date(String(details.occurred_at_utc||event.timestampUtc)).toLocaleString(),status:eventStatus(event.status, details),target:String(details.profile_id??'—'),parameters:Object.entries(evidence??{}),commandHex:'',wireHex:'',wireLabel:'',reason:String(evidence?.reason??'')};
   }
   const target = details.target ?? event.target;
   const endpoint = target && typeof target === 'object' ? target as Record<string, unknown> : undefined;

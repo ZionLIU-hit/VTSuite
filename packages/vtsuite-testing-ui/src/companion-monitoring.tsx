@@ -42,11 +42,15 @@ const OP_SYMBOLS: Record<string, string> = {
   counter_delta: 'Δ =', counter_increment: 'Δ =',
 };
 export const REQ_LABELS: Record<string, string> = {
-  HOLD: '持续监视', REACH: '区间达标', SINGLE: '单次判读', CHECK_ONCE: '单次判读', RECORD_CHANGES: '仅记录变化',
+  HOLD: '持续监视', REACH: '区间达标', SINGLE: '单次判读', CHECK_ONCE: '单次判读', RECORD_CHANGES: '仅记录变化', PLOT_ONLY: '仅绘图',
 };
 export const ACTION_LABELS: Record<string, string> = {
   ALARM: '告警', ABORT_TEST: '急停', PROMPT: '提示', LOG: '条件记录',
 };
+
+export function hasVerdict(requirement: string) {
+  return requirement !== 'RECORD_CHANGES' && requirement !== 'PLOT_ONLY';
+}
 
 export function summarizeCriteriaGroup(group: Json, recordChanges = false): string {
   const criteria = Array.isArray(group.criteria) ? group.criteria.map(asJson) : [];
@@ -57,7 +61,7 @@ export function summarizeCriteriaGroup(group: Json, recordChanges = false): stri
     const tm = calcIds.length
       ? `${methods.find(([k])=>k===calc.method)?.[1] || String(calc.method || '计算')}(${calcIds.join(', ')})`
       : String(c.telemetry_name || c.telemetry_id || '未选遥测');
-    if (recordChanges || c.content_type === 'CHANGE_EVENT') return tm;
+    if (recordChanges || c.content_type === 'CHANGE_EVENT' || c.content_type === 'PLOT_ONLY') return tm;
     const op = String(c.op ?? c.operator ?? 'equal');
     const sym = OP_SYMBOLS[op] ?? op;
     if (op === 'in_range' || op === 'between' || op === 'out_of_range' || op === 'outside') {
@@ -159,9 +163,9 @@ export function summarizeMonitoringRules(snapshot: Json, profiles: Json[] = []):
         label: [sourceGroup, name].filter(Boolean).join(' / '),
         enabled: rule.enabled !== false,
         report: asJson(reportByRule[rule.rule_id] ?? rule.report),
-        summary: summarizeCriteriaGroup(asJson(rule.assertion), req === 'RECORD_CHANGES'),
+        summary: summarizeCriteriaGroup(asJson(rule.assertion), !hasVerdict(req)),
         intervalText: summarizeInterval(rule),
-        timingText: summarizeTiming(rule),
+        timingText: req==='PLOT_ONLY' ? '默认' : summarizeTiming(rule),
         requirement: req,
         action,
         alarmDirection: String(rule.alarm_direction ?? 'WHEN_FALSE'),
@@ -218,6 +222,11 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
   const [selected, setSelected] = React.useState('');
   const rule = rules.find(r => r.id === selected) ?? rules[0];
   if (!rule) return null;
+  if (rule.requirement==='PLOT_ONLY') return <div>
+    {rules.length>1 && <SelectField label="监视规则" value={rule.id}
+      options={rules.map(r => [r.id, r.label])} onChange={setSelected}/>}
+    <small>仅绘图 · {rule.report.plotLayout==='overlay'?'同图显示':'分图显示'}，在过程判读中配置绘图变量。</small>
+  </div>;
   return <ReportSettings scope={rule.id} calculated={calculated(rule)} browse={browse} value={rule.report}
     onChange={report => onReportChange(rule.id, report)}>
     {rules.length > 1 && <SelectField label="监视规则" value={rule.id}
@@ -231,8 +240,8 @@ function RuleSummary({rule, mode}: {rule: MonitorRule; mode: string}) {
   const source = [rule.sourceName, rule.groupName].filter(Boolean).join(' / ');
   return <dl className="vt-monitor-detail-grid">
     <div className="vt-monitor-expression">
-      <dt>判读内容</dt>
-      <dd>{criteria.length <= 1 ? rule.summary : criteria.map((criterion, i) =>
+      <dt>{rule.requirement==='PLOT_ONLY'?'绘图变量':'判读内容'}</dt>
+      <dd>{criteria.length <= 1 || rule.requirement==='PLOT_ONLY' ? rule.summary : criteria.map((criterion, i) =>
         <span key={i}>{i > 0 && <small>{assertion.logic === 'OR' ? '或' : '且'}</small>}
           {summarizeCriteriaGroup({criteria:[criterion]}, rule.requirement === 'RECORD_CHANGES')}
         </span>)}</dd>
@@ -274,7 +283,7 @@ export function GlobalMonitoring({
   const activeRule = rules[activeIndex];
   const modeAction = activeRule
     ? [REQ_LABELS[activeRule.requirement] ?? activeRule.requirement,
-       activeRule.requirement !== 'RECORD_CHANGES' ? (ACTION_LABELS[activeRule.action] ?? activeRule.action) : ''].filter(Boolean).join(' · ')
+       hasVerdict(activeRule.requirement) ? (ACTION_LABELS[activeRule.action] ?? activeRule.action) : ''].filter(Boolean).join(' · ')
     : '';
 
   return <section className="vt-test-inspector" aria-label="过程判读">
@@ -293,8 +302,8 @@ export function GlobalMonitoring({
           note={modeAction}
           tools={<button type="button" className="vt-monitor-remove-btn" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除</button>}>
           <RuleSummary rule={activeRule} mode={modeAction}/>
-          <ReportSettings scope={activeRule.id} calculated={calculated(activeRule)} browse={browse} value={activeRule.report}
-            onChange={report => onReportChange(activeRule.id, report)}/>
+          {activeRule.requirement!=='PLOT_ONLY' && <ReportSettings scope={activeRule.id} calculated={calculated(activeRule)} browse={browse} value={activeRule.report}
+            onChange={report => onReportChange(activeRule.id, report)}/> }
         </EditorCard>
       ) : (
         <EditorCard title="添加过程判读规则" className="vt-test-verdict" resourceKey="ref-empty" open
@@ -360,9 +369,9 @@ export function StageMonitoring({ stage, steps, monitoring, onChange, browse, on
         <SelectField label="监视规则" value={guard.ruleId}
           options={ [['', '请选择监视规则'], ...ruleOptions.filter(([id]) => id === guard.ruleId || !stage.guards.some(item => item.ruleId === id))] }
           onChange={rule_id => updateGuard(guard.index, { rule_id })}/>
-        <SelectField label="违例动作" value={guard.violationAction}
+        {rules.some(r=>r.id===guard.ruleId && r.requirement==='PLOT_ONLY') ? <span>仅绘图</span> : <SelectField label="违例动作" value={guard.violationAction}
           options={ [['ALARM', '告警'], ['ABORT_TEST', '主动执行时中止']] }
-          onChange={violation_action => updateGuard(guard.index, { violation_action })}/>
+          onChange={violation_action => updateGuard(guard.index, { violation_action })}/> }
         <button type="button" onClick={() => onChange(guardRecords.filter((_, index) => index !== guard.index))}>移除规则</button>
       </div>)}
       <button type="button" disabled={!unusedRule || pending} onClick={() => {

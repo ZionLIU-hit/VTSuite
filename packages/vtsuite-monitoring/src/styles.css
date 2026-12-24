@@ -824,3 +824,32 @@
 .vtsm-inline-rule .vtsm-info-grid { align-items: start; }
 .vtsm-inline-rule .vtsm-time-line { align-items: start; }
 .vtsm-inline-rule .vtsm-time-line > span { line-height: 30px; }
+
+/* Plot-only rules use the same variable basket in both editors. */
+.vtsm-dialog .vtsm-plot-editor > header {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+}
+.vtsm-plot-editor > header strong { color: var(--sm-form-heading); }
+.vtsm-plot-editor :is(header span, small, p) { color: var(--sm-muted); font-size: .93em; }
+.vtsm-dialog .vtsm-plot-editor > header button {
+  margin-inline-start: auto; color: var(--sm-accent); border-color: var(--sm-border); background: var(--sm-layer);
+}
+.vtsm-plot-rows {
+  min-width: 0; max-height: 240px; overflow: auto;
+  border: 1px solid var(--sm-border); border-radius: 6px;
+}
+.vtsm-plot-rows p { margin: 0; padding: 14px 8px; text-align: center; }
+.vtsm-dialog .vtsm-plot-rows :is(table, th) { font-size: inherit; }
+.vtsm-dialog .vtsm-plot-rows :is(th, td) { padding: 4px 8px; }
+.vtsm-dialog .vtsm-plot-rows :is(th, td):nth-child(2) { width: 65px; text-align: center; }
+.vtsm-dialog .vtsm-plot-rows :is(th, td):last-child { width: 146px; text-align: center; }
+.vtsm-dialog .vtsm-plot-rows tr:last-child td { border-bottom: 0; }
+.vtsm-dialog .vtsm-plot-rows input[type=checkbox] { vertical-align: middle; height: 15px; min-height: 15px; }
+.vtsm-dialog .vtsm-plot-rows td button {
+  padding: 0 5px; border: 0; color: var(--sm-accent); background: transparent;
+}
+@container (max-width: 435px) {
+  .vtsm-dialog .vtsm-plot-rows :is(th, td):first-child { white-space: normal; overflow-wrap: anywhere; }
+  .vtsm-dialog .vtsm-plot-rows :is(th, td):last-child { width: 114px; padding-inline: 2px; }
+  .vtsm-dialog .vtsm-plot-rows td button { padding-inline: 3px; }
+}

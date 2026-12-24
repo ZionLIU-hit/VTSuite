@@ -165,8 +165,11 @@ export class ReportService {
       }
       for (const item of run.items) {
         check(typeof item.verdict === 'string' && Object.hasOwn(reportVerdictLabels, item.verdict), '判读状态无效。');
+        if (item.plotOnly !== undefined)
+          check(typeof item.plotOnly === 'boolean' && (!item.plotOnly || item.verdict === 'INFO'), '仅绘图条目不能带判读结论。');
         if (item.png !== undefined) check(item.png === ++images && item.selected && item.plot, '图像与报告条目不匹配。');
-        if (item.selected && item.plot && !item.png && !item.warning) item.warning = '未获取曲线，仅导出判读结果。';
+        if (item.selected && item.plot && !item.png && !item.warning) item.warning = item.plotOnly
+          ? '未获取曲线，请检查区间内的历史数据。' : '未获取曲线，仅导出判读结果。';
       }
     }
     check(images === upload.file, '报告图片缺失。');

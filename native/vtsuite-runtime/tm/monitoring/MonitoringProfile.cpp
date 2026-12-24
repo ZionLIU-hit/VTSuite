@@ -79,16 +79,16 @@ bool monitoringEventNeedsAcknowledgement(const QJsonObject& event)
 
 QString monitoringRuleUsage(const MonitoringRule& rule)
 {
-    if (rule.requirement == QStringLiteral("RECORD_CHANGES"))
-        return QStringLiteral("RECORD_CHANGES");
+    if (rule.plotOnly() || rule.requirement == QStringLiteral("RECORD_CHANGES"))
+        return rule.requirement;
     return rule.requirement == QStringLiteral("REACH")
         ? QStringLiteral("REACH") : QStringLiteral("CHECK");
 }
 
 QString monitoringRuleMode(const MonitoringRule& rule)
 {
-    if (rule.requirement == QStringLiteral("RECORD_CHANGES"))
-        return QStringLiteral("RECORD_CHANGES");
+    if (rule.plotOnly() || rule.requirement == QStringLiteral("RECORD_CHANGES"))
+        return rule.requirement;
     if (rule.requirement == QStringLiteral("CHECK_ONCE")) return QStringLiteral("CHECK_ONCE");
     return rule.requirement == QStringLiteral("REACH")
         ? QStringLiteral("ONE_SHOT") : QStringLiteral("CONTINUOUS");
@@ -159,6 +159,11 @@ QJsonObject MonitoringCriterion::expression() const
                       static_cast<double>(*minimumEventIntervalMs));
     if (!telemetryDefinitionSnapshot.isEmpty())
         object.insert(QStringLiteral("telemetry_definition_snapshot"), telemetryDefinitionSnapshot);
+    if (contentType == QStringLiteral("PLOT_ONLY")) {
+        object.remove(QStringLiteral("op"));
+        object.insert(QStringLiteral("value_source"), valueSource);
+        return object;
+    }
     if (contentType == QStringLiteral("CHANGE_EVENT")) {
         object.insert(QStringLiteral("target_configured"), false);
         return object;

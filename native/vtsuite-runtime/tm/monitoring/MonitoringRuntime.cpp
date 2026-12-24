@@ -50,6 +50,10 @@ bool isTerminalState(MonitoringRuleState state)
 
 bool ruleCanRearm(const MonitoringRule& rule)
 {
+    if (rule.plotOnly())
+        return rule.intervalEndType != QStringLiteral("SESSION_END")
+            && (rule.intervalStartType == QStringLiteral("CONDITION")
+                || rule.intervalEndType == QStringLiteral("CONDITION"));
     return rule.requirement == QStringLiteral("HOLD") || rule.legacyReachReenter;
 }
 
@@ -141,6 +145,7 @@ QString isoUtc(qint64 milliseconds)
 
 QString abnormalState(const MonitoringRule& rule, const QString& assertionTruth)
 {
+    if (rule.plotOnly()) return QStringLiteral("NOT_APPLICABLE");
     if (rule.requirement != QStringLiteral("HOLD")
         || (assertionTruth != QStringLiteral("TRUE")
             && assertionTruth != QStringLiteral("FALSE")))
@@ -172,6 +177,12 @@ bool MonitoringRuntime::allRulesCompleted() const
     for (const auto& group : profile_.groups) for (const auto& rule : group.rules) {
         if (!rule.enabled) continue;
         const auto clock = ruleClocks_.constFind(rule.ruleId);
+        if (rule.plotOnly()) {
+            // A plot that never triggered has no verdict to resolve at session close.
+            if (sessionState_ != MonitoringSessionState::Stopped
+                && (clock == ruleClocks_.cend() || !clock->intervalEnded)) return false;
+            continue;
+        }
         if (isRecordChangesRule(rule)) {
             // Legacy CHANGE_EVENT profiles historically did not gate a VTP
             // completion. New rule-level recording must finish its configured
@@ -250,7 +261,7 @@ QVector<MonitoringRuleSnapshot> MonitoringRuntime::snapshots() const
             snapshot.groupId = group.groupId;
             snapshot.mode = monitoringRuleMode(rule);
             snapshot.usage = monitoringRuleUsage(rule);
-            snapshot.repeatPolicy = rule.legacyReachReenter
+            snapshot.repeatPolicy = rule.legacyReachReenter || (rule.plotOnly() && ruleCanRearm(rule))
                 ? QStringLiteral("REENTER") : QStringLiteral("ONCE");
             snapshot.intervalPreset = monitoringRuleIntervalPreset(rule);
             snapshot.alarmDirection = rule.alarmDirection;
@@ -312,7 +323,7 @@ void MonitoringRuntime::configureUpdateReminder()
     reminderDependenciesDirty_ = profile_.updateReminder.enabled;
     if (!profile_.updateReminder.enabled) return;
     for (const auto& group : profile_.groups) for (const auto& rule : group.rules) {
-        if (!rule.enabled) continue;
+        if (!rule.enabled || rule.plotOnly()) continue;
         ReminderRuleDependencies dependencies;
         const auto add = [this](const QVector<MonitoringCriterion>& criteria, QSet<int>* indices) {
             for (const auto& criterion : criteria) for (const QString& id : criterion.telemetryIds()) {
@@ -513,7 +524,7 @@ bool MonitoringRuntime::start(const MonitoringProfile& profile, QString* error,
         for (const MonitoringGroup& group : profile.groups) {
             for (const MonitoringRule& rule : group.rules) {
                 if (rule.ruleId != completionRuleId) continue;
-                foundConditionRule = rule.enabled && !isRecordChangesRule(rule)
+                foundConditionRule = rule.enabled && !isRecordChangesRule(rule) && !rule.plotOnly()
                     && rule.intervalEndType == QStringLiteral("CONDITION");
             }
         }
@@ -540,6 +551,7 @@ bool MonitoringRuntime::start(const MonitoringProfile& profile, QString* error,
                             return fail(error, QStringLiteral("规则“%1”的计数增加须使用无符号单值遥测，且增加次数不得超出原码位宽：%2").arg(rule.name, id));
                     }
                     if (criterion.contentType == QStringLiteral("CHANGE_EVENT")
+                        || criterion.contentType == QStringLiteral("PLOT_ONLY")
                         || (recordVariable && rule.requirement == QStringLiteral("RECORD_CHANGES"))) {
                         const TelemetryDefinition& definition = telemetry_->definition(index);
                         const bool array = definition.dataType == TelemetryDataType::Float32Array
@@ -551,6 +563,8 @@ bool MonitoringRuntime::start(const MonitoringProfile& profile, QString* error,
                             || definition.dataType == TelemetryDataType::UInt32Array
                             || definition.dataType == TelemetryDataType::Int32Array
                             || definition.elementCount > 1;
+                        if (array && rule.plotOnly())
+                            return fail(error, QStringLiteral("规则“%1”的仅绘图只支持单值遥测：%2").arg(rule.name, id));
                         const bool discrete = !definition.enumMapping.isEmpty()
                             || definition.dataType == TelemetryDataType::Boolean
                             || definition.dataType == TelemetryDataType::Enum
@@ -700,6 +714,20 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
         for (const MonitoringRule& rule : group.rules) {
             auto it = ruleClocks_.find(rule.ruleId);
             if (it == ruleClocks_.end() || isTerminalState(it->state)) continue;
+            if (rule.plotOnly()) {
+                it->assertionTruth = it->abnormalTruth = QStringLiteral("NOT_APPLICABLE");
+                if (it->intervalStarted && !it->intervalEnded) {
+                    auto ended = it->evidence;
+                    ended.insert(QStringLiteral("interval_ended"), true);
+                    finishCycle(rule, &it.value(), QStringLiteral("ENDED"),
+                        normalCompletion ? reason : QStringLiteral("SESSION_STOPPED"), ended);
+                    it->waitingForRearm = false;
+                    setRuleState(rule.ruleId, &it.value(), MonitoringRuleState::IntervalEnded);
+                } else {
+                    setRuleState(rule.ruleId, &it.value(), MonitoringRuleState::Stopped);
+                }
+                continue;
+            }
             const bool legacyChangeEventRule = isChangeEventRule(rule);
             const bool recordChangesRule = isRecordChangesRule(rule);
             if (!recordChangesRule && !it->intervalEnded) ++unresolvedRuleCount;
@@ -1236,8 +1264,17 @@ QJsonObject MonitoringRuntime::evidenceFor(const MonitoringRule& rule, const QSt
         }
         values->append(row);
     };
-    for (const MonitoringCriterion& criterion : rule.assertionCriteria)
-        appendCriterion(&assertionValues, criterion);
+    for (const MonitoringCriterion& criterion : rule.assertionCriteria) {
+        if (rule.plotOnly()) {
+            // Archive bindings, never evaluate or sample plotted streams as assertions.
+            auto reference = criterion.expression();
+            reference.insert(QStringLiteral("telemetry_name"), criterion.telemetryName);
+            reference.insert(QStringLiteral("telemetry_type"), criterion.telemetryType);
+            assertionValues.append(reference);
+        } else {
+            appendCriterion(&assertionValues, criterion);
+        }
+    }
     if (rule.intervalStartType == QStringLiteral("CONDITION"))
         for (const MonitoringCriterion& criterion : rule.intervalStartCriteria)
             appendCriterion(&startValues, criterion);
@@ -1490,6 +1527,7 @@ void MonitoringRuntime::finishCycle(const MonitoringRule& rule, RuleClock* clock
                                 clock->cycleEndedAtUtc);
     clock->cycleEvidence.insert(QStringLiteral("cycle_end_reason"), reason);
     clock->cycleEvidence.insert(QStringLiteral("result"), result);
+    if (rule.plotOnly()) clock->evidence = clock->cycleEvidence;
     recordEvent(QStringLiteral("JUDGEMENT_CYCLE_ENDED"), &rule, clock,
         clock->cycleEvidence, clock->cycleStartEventId, observedAtUtc,
         confirmedAtUtc, clock->cycleId, clock->cycleIndex);
@@ -1507,6 +1545,8 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
     const bool legacyChangeEventRule = isChangeEventRule(rule);
     const bool recordChangesRule = isRecordChangesRule(rule);
     const bool conditionalStart = rule.intervalStartType == QStringLiteral("CONDITION");
+    const bool embeddedIntervalIsTerminal = embeddedTestSession_
+        && (!(rule.legacyReachReenter || rule.plotOnly()) || stepsCompleted_);
     if (embeddedTestSession_ && rule.intervalStartType == QStringLiteral("STEPS_COMPLETED") && !stepsCompleted_) {
         setRuleState(rule.ruleId, clock, MonitoringRuleState::Inactive);
         return;
@@ -1526,7 +1566,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
 
     if (clock->intervalEnded) {
         if (checkOnce) return;
-        if (embeddedTestSession_ && (!rule.legacyReachReenter || stepsCompleted_)) return;
+        if (embeddedIntervalIsTerminal) return;
         if (!ruleCanRearm(rule)
             || rule.intervalEndType == QStringLiteral("SESSION_END")) return;
         bool released = false;
@@ -1565,7 +1605,8 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
         clock->changeEventLastRecordedAtNs.clear();
         clock->indeterminateReason.clear();
         setRuleState(rule.ruleId, clock, MonitoringRuleState::Inactive);
-        return;
+        // Immediate plots restart on the falling edge of their end condition.
+        if (!rule.plotOnly() || conditionalStart) return;
     }
 
     if (!clock->startConditionLatched) {
@@ -1652,7 +1693,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
                             telemetry_->runtimeValue(index).updateSequence);
                 }
             };
-            captureSequence(rule.assertionCriteria);
+            if (!rule.plotOnly()) captureSequence(rule.assertionCriteria);
             if (rule.intervalEndType == QStringLiteral("CONDITION"))
                 captureSequence(rule.intervalEndCriteria);
         }
@@ -1678,13 +1719,14 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
             isoUtc(clock->startConditionObservedAtUtcMs));
     }
 
-    captureIncrements(rule, clock, rule.assertionCriteria, nowUtcMs);
+    if (!rule.plotOnly()) captureIncrements(rule, clock, rule.assertionCriteria, nowUtcMs);
     if (rule.intervalEndType == "CONDITION")
         captureIncrements(rule, clock, rule.intervalEndCriteria, nowUtcMs);
     const qint64 intervalElapsedMs = qMax<qint64>(0, nowMs - clock->intervalStartedAtMs);
     const bool requirePostStart = conditionalStart;
     QJsonObject assertionFreshness;
-    QString truth = recordChangesRule ? QStringLiteral("OBSERVING")
+    QString truth = rule.plotOnly() ? QStringLiteral("NOT_APPLICABLE")
+        : recordChangesRule ? QStringLiteral("OBSERVING")
         : evaluateCriteria(rule, rule.assertionCriteria, rule.assertionLogic,
             nowUtcMs, clock, requirePostStart, &assertionFreshness);
 
@@ -1743,7 +1785,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
         && stepsCompleted_
         && rule.intervalEndType == QStringLiteral("SESSION_END");
     if (externalSessionEnd) for (const auto& group : profile_.groups) for (const auto& other : group.rules) {
-        if (!other.enabled || other.intervalEndType == QStringLiteral("SESSION_END")) continue;
+        if (!other.enabled || other.plotOnly() || other.intervalEndType == QStringLiteral("SESSION_END")) continue;
         if (!ruleClocks_.value(other.ruleId).intervalEnded) externalSessionEnd = false;
     }
     const bool durationExpired = (rule.intervalEndType == QStringLiteral("DURATION")
@@ -1763,7 +1805,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
             setRuleState(rule.ruleId, clock, MonitoringRuleState::Indeterminate); return;
         }
     }
-    const QString assertionObservedAt = utcFromNanoseconds(
+    const QString assertionObservedAt = rule.plotOnly() ? QString{} : utcFromNanoseconds(
         latestCriteriaTimestampNs(rule.assertionCriteria));
     const QString intervalEndObservedAt = utcFromNanoseconds(latestCriteriaTimestampNs(
         startFalseEnd ? rule.intervalStartCriteria : rule.intervalEndCriteria));
@@ -1786,9 +1828,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
         recordEvent(QStringLiteral("CONFIRMATION_TRANSITION"), &rule, clock, evidence,
                     {}, isoUtc(observedAtMs), confirmed, clock->cycleId, clock->cycleIndex);
     };
-    const auto releaseIfConditionFalse = [this, &rule, clock, conditionalStart]() {
-        const bool embeddedIntervalIsTerminal = embeddedTestSession_
-            && (!rule.legacyReachReenter || stepsCompleted_);
+    const auto releaseIfConditionFalse = [this, &rule, clock, conditionalStart, embeddedIntervalIsTerminal]() {
         if (!embeddedIntervalIsTerminal && ruleCanRearm(rule) && conditionalStart
             && clock->startTruth == QStringLiteral("FALSE")) {
             clock->waitingForRearm = false;
@@ -1804,6 +1844,21 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
             setRuleState(rule.ruleId, clock, MonitoringRuleState::Inactive);
         }
     };
+
+    if (rule.plotOnly()) {
+        if (conditionEndReached || durationExpired) {
+            const auto reason = conditionEndReached ? QStringLiteral("END_CONDITION_REACHED")
+                : externalSessionEnd ? QStringLiteral("SESSION_END") : QStringLiteral("DURATION_EXPIRED");
+            finishCycle(rule, clock, QStringLiteral("ENDED"), reason, cycleEvidence(truth, true),
+                conditionEndReached ? intervalEndObservedAt : QString{});
+            setRuleState(rule.ruleId, clock, MonitoringRuleState::IntervalEnded);
+            releaseIfConditionFalse();
+        } else {
+            clock->evidence = cycleEvidence(truth);
+            setRuleState(rule.ruleId, clock, MonitoringRuleState::EventActive);
+        }
+        return;
+    }
 
     if (recordChangesRule) {
         if (conditionEndReached || durationExpired) {
@@ -2296,7 +2351,7 @@ void MonitoringRuntime::configureRuleDependencies()
                 if (index >= 0) reverseRuleDependencies_[index].insert(rule.ruleId);
             }
         };
-        add(rule.assertionCriteria);
+        if (!rule.plotOnly()) add(rule.assertionCriteria);
         if (rule.intervalStartType == QStringLiteral("CONDITION"))
             add(rule.intervalStartCriteria);
         if (rule.intervalEndType == QStringLiteral("CONDITION"))

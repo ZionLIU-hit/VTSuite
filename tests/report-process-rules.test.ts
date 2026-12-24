@@ -115,3 +115,30 @@ test('calculation mode survives frozen rule, preview and export without uploadin
   assert.equal(JSON.parse(files[0]).runs[0].items[1].png,1);
   assert.equal(files[1],'ZmFrZQ==');
 });
+
+test('archived plot-only landing keeps its exact window, variable order and steps without changing verdict counts',async()=>{
+  const definition={...rule,name:'着陆过程',judgement_interval:{requirement:'PLOT_ONLY'},
+    assertion:{criteria:[{...rule.assertion.criteria[0],content_type:'PLOT_ONLY',telemetry_name:'高度'},
+      {criterion_id:'phase',content_type:'PLOT_ONLY',telemetry_id:'T2',telemetry_name:'飞行阶段标志'}]}};
+  const reportByRule={R1:{plotLayout:'separate',stepIds:['T2']}};
+  const read=(observed:boolean)=>readReportRun((async (_:string,args:Record<string,any>)=>{
+    if (args.section==='monitorRules') return {...archive, monitorRules:[definition]};
+    const events=observed?[{...event,evidence:{...event.evidence,result:'ENDED',requirement:'PLOT_ONLY'}}]:[];
+    return {...archive, monitorEventTotal:events.length, monitorEvents:events, monitorRuleTotal:1,reportByRule};
+  }) as Call,'m','run');
+  const chart=(await read(true)).items[1];
+  assert.ok(chart.plotOnly && chart.plot && chart.selected);
+  assert.equal(chart.actual,'');
+  assert.equal(chart.verdict,'INFO');
+  assert.equal(chart.options?.beforeSec,0);
+  assert.equal(chart.options?.afterSec,0);
+  assert.deepEqual(chart.variables.map(v=>v.telemetryId),['T1','T2']);
+  assert.deepEqual(chart.options?.stepIds,['T2']);
+  assert.equal(chart.options?.plotLayout,'separate');
+  assert.deepEqual(chart.thresholds,[]);
+  const missing=(await read(false)).items[1];
+  assert.equal(missing.plot,false);
+  assert.equal(missing.startNs,undefined);
+  assert.equal(missing.verdict,'INFO');
+  assert.equal(missing.warning,'未进入绘图区间');
+});

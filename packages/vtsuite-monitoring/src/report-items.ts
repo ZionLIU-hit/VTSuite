@@ -54,6 +54,22 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
     return {...definition, ...c, telemetry_definition_snapshot: c.telemetry_definition_snapshot ?? definition?.telemetry_definition_snapshot};
   }) : frozen;
   const mode = evidence.requirement || rule.judgement_interval?.requirement;
+  if (mode==='PLOT_ONLY' || evidence.record_mode==='PLOT_ONLY' || rule.judgement_interval?.requirement==='PLOT_ONLY') {
+    const variables = variablesFor(frozen.length ? frozen : criteria);
+    const settings = rule.report ?? event.report ?? {};
+    const startNs = ns(evidence.cycle_entered_at_utc, started?.occurred_at_utc, evidence.cycle_start_observed_at_utc);
+    const endNs = ns(evidence.cycle_ended_at_utc, ended?.occurred_at_utc, sessionEnd);
+    const index = event.cycle_index || evidence.cycle_index;
+    const warning = rule.enabled===false ? '未启用' : !startNs ? '未进入绘图区间'
+      : !endNs ? '缺少绘图结束时间' : !variables.length ? '没有可绘制的变量' : undefined;
+    return {id, name:(event.rule_name || rule.name || cycle.ruleId)+(index>1 ? '（第 '+index+' 次）' : ''),
+      ...(testing ? {ruleId:cycle.ruleId,ruleGroup:[rule.sourceName || event.profile_name,rule.groupName].filter(Boolean).join(' / ')} : {}),
+      plotOnly:true, verdict:'INFO', requirement:variables.map(v=>v.name || v.telemetryId).join('、'), actual:'',
+      startNs,endNs,variables,directVariables:variables,thresholds:[],selected:rule.enabled!==false,plot:!warning,warning,
+      options:{title:settings.title,include:true,plot:'always',beforeSec:0,afterSec:0,showThresholds:false,
+        showWindow:false,showCommands:false,plotLayout:settings.plotLayout==='overlay'?'overlay':'separate',
+        stepIds:Array.isArray(settings.stepIds)?settings.stepIds:[]}};
+  }
   const record = mode === 'RECORD_CHANGES' || evidence.content_type === 'CHANGE_EVENT' || evidence.record_mode === 'RECORD_CHANGES';
   const result = evidence.result || (record && ended ? 'RECORDED' : '');
   // Alarms and changes annotate their cycle, and are never additional judgements.
@@ -172,6 +188,7 @@ class MonitorSummary {
     for (const [id, rule] of this.rules) {
       if (this.encountered.has(id)) continue;
       const item = cycleItem(id, {ruleId:id, changes:0}, rule, undefined, testing);
+      if (item.plotOnly) { result.push(item); continue; }
       result.push({...item, name: rule.name || rule.rule_name || id, plot: false,
         verdict: rule.enabled === false ? 'SKIPPED' : 'INCOMPLETE',
         actual: testing ? '—' : rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录',
@@ -189,7 +206,7 @@ export function monitorReportItems(events: Json[], archive?: {rules: Json[]; sta
   const order = new Map(archive.rules.map((rule, index) => [rule.rule_id, index]));
   const startNs = ns(archive.startedAtUtc), endNs = ns(archive.finishedAtUtc);
   for (const item of items) {
-    if (item.verdict === 'SKIPPED' || item.startNs && item.endNs || !startNs || !endNs) continue;
+    if (item.plotOnly || item.verdict === 'SKIPPED' || item.startNs && item.endNs || !startNs || !endNs) continue;
     // Never report the run's time range as an observed judgement cycle.
     Object.assign(item, {startNs, endNs, runTime:true, plot:false, warning:'无完整判读时段，曲线仅供参考，采用整次运行时段。'});
   }

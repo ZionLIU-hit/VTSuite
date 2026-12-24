@@ -89,8 +89,9 @@ export const EventRow = React.memo(function EventRow({ event, selected, flagged,
   const code = command?.code ?? String(event.details?.rule_id || event.stepId || '—');
   const name = command?.name ?? String(event.details?.rule_name || event.summary);
   const endpoint = command?.endpoint ?? (event.source === 'monitoring' ? '监视' : event.source === 'testing' ? '测试细则' : event.source);
-  const content = command?.hex ?? (name === event.summary ? '—' : event.summary);
-  const result = command?.status ?? eventStatus(event.status);
+  const result = command?.status ?? eventStatus(event.status, event.details);
+  const generated = event.type.startsWith('tm.verdict.') && event.summary === name + ' · ' + event.status;
+  const content = command?.hex ?? (name === event.summary || generated ? '—' : event.summary);
   const severity = event.severity === 'error' || ['FAIL', 'ERROR', 'RULE_FAILED', 'LOCAL_SEND_FAILED'].includes(event.status)
     ? 'error' : flagged || event.status === 'STATE_UNCERTAIN' ? 'warning' : event.severity;
   return <tr data-run-command={nested || undefined} aria-selected={selected} onClick={() => onSelect(event)}>

@@ -6,7 +6,7 @@ import type { HistoryCall, HistoryResult } from './remote.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { paintReportPng, reportDate } from './report-plot-png.js';
 
-type FigureSeries = HistoricalPlotSeries & {rawOnly?:boolean; computed?:boolean};
+type FigureSeries = HistoricalPlotSeries & {rawOnly?:boolean; computed?:boolean; stepped?:boolean};
 const keyOf = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
 type Column = ReportVariable & {id: string; recordingId: string; referenceSourceId?: string; isState?: boolean};
 type Request = (operation: string, args: Record<string, unknown>) => Promise<HistoryResult>;
@@ -19,11 +19,12 @@ function margin(value = 5) {
 
 export function reportWindow(item: ReportItem) {
   if (!item.startNs || !item.endNs || !/^\d+$/.test(item.startNs) || !/^\d+$/.test(item.endNs))
-    throw new Error('缺少判读时间，无法出图。');
+    throw new Error(item.plotOnly ? '缺少绘图时间，无法出图。' : '缺少判读时间，无法出图。');
   const start = BigInt(item.startNs), end = BigInt(item.endNs);
-  if (start > end) throw new Error('判读结束时间早于开始时间。');
+  if (start > end) throw new Error('结束时间早于开始时间。');
   // History uses a half-open interval. Include the terminal sample even with zero padding.
-  const from = start - margin(item.options?.beforeSec), to = end + margin(item.options?.afterSec) + 1n;
+  const padding = item.plotOnly ? 0 : 5;
+  const from = start - margin(item.options?.beforeSec ?? padding), to = end + margin(item.options?.afterSec ?? padding) + 1n;
   return {start, end, from, to};
 }
 
@@ -127,7 +128,7 @@ export async function readReportPlot(call: HistoryCall, run: ReportRun, item: Re
   const path = run.databasePath?.replaceAll('\\', '/') ?? '';
   const slash = path.lastIndexOf('/');
   if (!/^(?:[A-Za-z]:\/|\/)/.test(path) || !/^[^/]+\.sqlite$/i.test(path.slice(slash + 1)))
-    throw new Error('未关联有效的遥测数据库，仅保留判读结果。');
+    throw new Error(item.plotOnly ? '未关联有效的遥测数据库，无法出图。' : '未关联有效的遥测数据库，仅保留判读结果。');
   const directory = path.slice(0, slash + 1), recordingId = path.slice(slash + 1, -7);
   const window = reportWindow(item);
   const fromNs = String(window.from), toNs = String(window.to);
@@ -164,7 +165,7 @@ export async function readReportPlot(call: HistoryCall, run: ReportRun, item: Re
     if (snapshot.frozenBounds.length !== 1 || bound.recordingId !== recordingId)
       throw new Error('冻结数据与本次录制不一致。');
     if (BigInt(bound.fromNs) > window.start || BigInt(bound.lastSampleNs) < window.end)
-      warnings.add('录制未覆盖完整判读时段');
+      warnings.add(item.plotOnly ? '录制未覆盖完整绘图时段' : '录制未覆盖完整判读时段');
     else if (BigInt(bound.fromNs) > window.from || BigInt(bound.lastSampleNs) < window.to - 1n)
       warnings.add('前后余量未完全录制');
     if (snapshot.warnings?.length) warnings.add('历史查询提示数据可能不完整');
@@ -177,16 +178,27 @@ export async function readReportPlot(call: HistoryCall, run: ReportRun, item: Re
     if (result.gapCount) warnings.add('录制存在数据缺口');
     const decoded = await decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]);
     const raw = new Set(item.rawVariables?.map(v => bindings.get(keyOf(v))?.id));
+    const steps = new Set(item.options?.stepIds);
+    const steppedIds = new Set(item.variables.filter(v => steps.has(v.telemetryId)).map(v => bindings.get(keyOf(v))!.id));
     const series:FigureSeries[] = variableIds.map(id => {
       const entries = decoded.filter(s => s.variableId === id);
       if (entries.length !== 1 || entries[0].points.some(p => p.session && p.session !== recordingId))
-        throw new Error('图形变量或录制来源与判读记录不符。');
+        throw new Error('图形变量或录制来源与运行记录不符。');
       const entry = entries[0], column = columns.get(id)!;
-      const rawOnly = raw.has(id);
+      const stepped = steppedIds.has(id);
+      // Never mix codes with engineering units on a single axis when only some samples are invalid.
+      const hasValue = (field:'engineering'|'raw') => entry.isolatedSamples
+        ? entry.isolatedSamples[field].some(Number.isFinite)
+        : entry.points.some(p => (!p.quality || p.quality === 'VALID') && p[field] != null &&
+          String(p[field]).trim() !== '' && Number.isFinite(Number(p[field])));
+      const rawOnly = raw.has(id) || (!!item.plotOnly && !hasValue('engineering') && hasValue('raw'));
+      if (rawOnly && !raw.has(id)) warnings.add((entry.name || column.name || id) + ' 无工程值，已显示原码');
+      // Plot-only uses engineering values and explicit step choices, matching the live chart.
       return {...entry, name: (entry.name || column.name || id) + (rawOnly ? ' · 原码' : ''),
-        unit: rawOnly ? '' : entry.unit || column.unit, rawOnly, isState: entry.isState || column.isState};
+        unit: rawOnly ? '' : entry.unit || column.unit, rawOnly, stepped,
+        isState: !item.plotOnly && (entry.isState || column.isState)};
     });
-    return {series:await computedSeries(request, queryId, recordingId, item, bindings, series, window, warnings), window, warnings};
+    return {series:item.plotOnly ? series : await computedSeries(request, queryId, recordingId, item, bindings, series, window, warnings), window, warnings};
   } finally {
     await request('query.close', {queryId}).catch(() => warnings.add('未能释放历史查询'));
   }
@@ -196,8 +208,8 @@ export function createReportPlot(call: HistoryCall): RenderReportPlot {
   return async (run, item) => {
     const data = await readReportPlot(call, run, item);
     const png = paintReportPng(data, run, item);
-    const conclusion = reportVerdictLabels[item.verdict];
-    const caption = conclusion + ' · 接收时间（北京） ' + reportDate(data.window.from) + ' 至 ' + reportDate(data.window.to - 1n);
+    const conclusion = item.plotOnly ? '' : reportVerdictLabels[item.verdict] + ' · ';
+    const caption = conclusion + '接收时间（北京） ' + reportDate(data.window.from) + ' 至 ' + reportDate(data.window.to - 1n);
     return { png, caption, warning: [...data.warnings].join('，') || undefined };
   };
 }
