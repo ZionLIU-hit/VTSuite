@@ -1,4 +1,4 @@
-import { ControlHeader, controlDraft } from './command-control.js';
+import { ProtocolControlIds, commandControl, controlDraft } from './command-control.js';
 import { TableHead } from './catalog-head.js';
 import { wireFieldOptions } from './wire-range.js';
 import { SceneTemplateFields } from './scene-template-fields.js';
@@ -249,6 +249,8 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     changeRow(selected, { metadata: next });
     setRowMenu(null);
   };
+  const editableIds = !scene && !metadata.scene_template && !definition.binary_passthrough ? controlDraft(control) : undefined;
+  const idsIssue = commandControl(editableIds).issue;
   const validationError = state.error;
   const missingHeader = zlqFixedRows.filter(row => !row.field.packet_field_automatic && !controller.currentField(row).packet_fixed_value_configured).length;
   const padding = format.fixed_length ? 'fixed' : packetFormat === 'zlq' && metadata.pad_payload_to_even ? 'even' : format.auto_reserve ? 'reserve' : 'none';
@@ -304,13 +306,6 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               {!templateFields && <option value="custom">自定义协议</option>}
               <option value="tw2">TW2 标准模板</option><option value="zlq">ZLQ 标准模板</option>
             </select></label>
-            {packetFormat === 'sunwise_control' && control && <>
-              <div className="vtc-help">仅编码业务字段。以下编号由主控封装写入，保存 BIN 时可单独覆盖。<ControlHeader draft={controlDraft(control)}/></div>
-              <label>终端<output>{control.node} · {control.split_994 ? '994 字节分帧' : '不分帧'}</output></label>
-              <label>功能号<output>{control.function_id}</output></label>
-              <label title="报文中的接口号，发送接口在基本信息中另选">接口号<output>{control.interface_id}</output></label>
-              <label>部件号<output>{control.unit_id}</output></label>
-            </>}
             {!free && <div className="vtc-layout-controls" role="group" aria-label="报文编辑">
               <button type="button" aria-pressed={section === 'header'} onClick={() => setSection('header')}>帧头{missingHeader ? ' · 待填 ' + missingHeader : ''}</button>
               <button type="button" aria-pressed={section === 'checksum'} onClick={() => setSection('checksum')}>校验和</button>
@@ -373,6 +368,14 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               {(padding === 'fixed' || padding === 'even') && <label>填充 HEX<input maxLength={2} disabled={!!state.busy}
                 value={format.fill_byte ?? '00'} onChange={event => setFormat({ fill_byte: event.target.value.toUpperCase() })}/></label>}
             </div>
+          </>}
+          {editableIds && <>
+            <div className="vtc-help">{packetFormat === 'sunwise_control' ? '仅编码业务字段。' : ''}帧头编号仅用于主控封装，按十进制填写。</div>
+            <label>终端<output>{control.node} · {control.split_994 ? '994 字节分帧' : '不分帧'}</output></label>
+            <ProtocolControlIds draft={editableIds} disabled={!!state.busy} change={next => {
+              const parsed = commandControl(next).control;
+              commonPatch({ metadata: { ...metadata, sunwise_control: { ...control, ...(parsed ?? next) } } }, true);
+            }}/>
           </>}
         </section></fieldset>
       </div>
@@ -437,7 +440,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
         <input type="checkbox" checked={!!state.syncPresetFields} disabled={!!state.busy}
           onChange={event => controller.patch({ syncPresetFields: event.target.checked })}/>
         {state.syncPresetFields ? '同步模板字段到其余 ' + (groupSize - 1) + ' 条实例，保留各自初值' : '仅修改当前实例，保存后另分一个模板'}
-      </label> : hasDraft ? '未保存修改' : ''}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
+      </label> : hasDraft ? '未保存修改' : ''}</span><div><button disabled={!hasDraft || !!state.busy} onClick={() => setConfirmDiscard(true)}>放弃修改</button><button className="vtc-primary" disabled={!hasDraft || !!state.busy || !!idsIssue} onClick={() => void controller.saveProtocol()}>保存协议库</button></div></footer>
     {confirmGenerator && <div className="vtc-original-editor-confirm-backdrop" role="presentation">
       <section className="vtc-original-editor-confirm" role="alertdialog" aria-modal="true" aria-labelledby="vtc-generator-heading">
         <h2 id="vtc-generator-heading">切换生成器？</h2>

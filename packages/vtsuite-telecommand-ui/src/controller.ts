@@ -1,3 +1,4 @@
+import { controlDraft, withControlIds, type ControlDraft } from './control-ids.js';
 import { fieldMovePatch, type FieldEdge } from './field-order.js';
 import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
@@ -975,12 +976,12 @@ export class TelecommandController {
       this.activateAddedCommand(state, addCommand(draft, definition));
     } catch (error) { this.patch({ error: String(error) }); }
   }
-  async cloneCommand(commandId: string, newCommandId: string, newName: string) {
+  async cloneCommand(commandId: string, newCommandId: string, newName: string, ids?: ControlDraft) {
     const state = this.getSnapshot(), draft = state.protocolDraft;
     if (!draft) return this.patch({ error: '请先打开一个协议库。' });
-    if (this.hasEditorChanges(state)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'clone-command', commandId, newCommandId, newName } } });
+    if (this.hasEditorChanges(state)) return this.patch({ modal: { kind: 'unsaved', next: { type: 'clone-command', commandId, newCommandId, newName, ids } } });
     try {
-      this.activateAddedCommand(state, cloneCommand(draft, commandId, newCommandId, newName));
+      this.activateAddedCommand(state, cloneCommand(draft, commandId, newCommandId, newName, ids));
     } catch (error) { this.patch({ error: String(error) }); }
   }
   private activateAddedCommand(state: TcState, protocolDraft: ProtocolDraft) {
@@ -1184,6 +1185,8 @@ export class TelecommandController {
     const source = draft.commands.find(command => command.command_id === selectedId);
     if (!source) throw new Error('当前指令已从协议库草稿移除。');
     const definition: CommandDefinition = { ...structuredClone(source), ...state.commandPatch };
+    const ids = controlDraft(state.commandPatch.metadata?.sunwise_control);
+    if (ids) definition.metadata = withControlIds(definition.metadata, ids);
     // Native reads compiled_format before the editable format mirror.
     if (state.commandPatch.format && definition.command_packet_template) {
       definition.command_packet_template = { ...definition.command_packet_template, compiled_format: structuredClone(definition.format) };
@@ -1339,7 +1342,7 @@ export class TelecommandController {
     else if (next.type === 'remove-command') this.deleteCommand(next.commandId, true);
     else if (next.type === 'remove-commands') this.deleteCommands(next.commandIds, true);
     else if (next.type === 'create-command') await this.createCommand(next.definition);
-    else if (next.type === 'clone-command') await this.cloneCommand(next.commandId, next.newCommandId, next.newName);
+    else if (next.type === 'clone-command') await this.cloneCommand(next.commandId, next.newCommandId, next.newName, next.ids);
     else if (next.type === 'rename-category') this.stageCategoryRename(next.from, next.to);
     else if (next.type === 'remove-category') this.stageCategoryRemove(next.category);
     else if (next.type === 'move-commands') this.stageMoveCommands(next.commandIds, next.category);

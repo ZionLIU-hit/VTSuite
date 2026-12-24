@@ -1,35 +1,35 @@
 import React from 'react';
 
-const fields = [['function_id', '功能号', 65535], ['interface_id', '接口号', 65535], ['unit_id', '部件号', 255]] as const;
-type Key = typeof fields[number][0];
-export type ControlDraft = Record<Key, string>;
-export function controlDraft(control?: Record<string, unknown>): ControlDraft | undefined {
-  if (!control) return;
-  return { function_id: String(control.function_id ?? ''), interface_id: String(control.interface_id ?? ''),
-    unit_id: String(control.unit_id ?? '') };
-}
-
-export function commandControl(draft?: ControlDraft) {
-  if (!draft) return { control: undefined, issue: '' };
-  for (const [key, name, max] of fields) {
-    if (!/^\d+$/.test(draft[key]) || Number(draft[key]) > max)
-      return { control: undefined, issue: name + '应为 0–' + max + ' 的整数。' };
-  }
-  return { issue: '', control: { function_id: Number(draft.function_id), interface_id: Number(draft.interface_id),
-    unit_id: Number(draft.unit_id) } };
-}
+import { commandControl, controlDraft, controlHex, fields, type ControlDraft } from './control-ids.js';
+export { commandControl, controlDraft, type ControlDraft } from './control-ids.js';
 
 // Only the two 16-bit IDs are little-endian. The unit is a single byte.
 export function ControlHeader({ draft }: { draft?: ControlDraft }) {
   const { control } = commandControl(draft);
   if (!control) return null;
-  const byte = (n: number) => (n & 255).toString(16).padStart(2, '0').toUpperCase();
-  const word = (n: number) => byte(n) + ' ' + byte(n >> 8);
   return <div className="vtc-control-defaults" title="主控封装的第 21–25 字节。功能号和接口号按小端写入，部件号占 1 字节。">
     <span>主控帧头 HEX</span>
-    <span>功能号 <b>{word(control.function_id)}</b></span>
-    <span>接口号 <b>{word(control.interface_id)}</b></span>
-    <span>部件号 <b>{byte(control.unit_id)}</b></span>
+    <span>功能号 <b>{controlHex(control.function_id, 2)}</b></span>
+    <span>接口号 <b>{controlHex(control.interface_id, 2)}</b></span>
+    <span>部件号 <b>{controlHex(control.unit_id, 1)}</b></span>
+  </div>;
+}
+
+export function ProtocolControlIds({ draft, change, disabled }: {
+  draft: ControlDraft; change(next: ControlDraft): void; disabled?: boolean;
+}) {
+  const { issue } = commandControl(draft);
+  return <div className="vtc-protocol-ids" role="group" aria-label="主控帧头编号">
+    {fields.map(([key, name, max]) => {
+      const raw = draft[key], valid = /^\d+$/.test(raw) && Number(raw) <= max;
+      return <label key={key} title={key === 'interface_id' ? '报文接口号，与网络端口分开设置' : name + '（十进制）'}>
+        <span>{name}</span>
+        <input aria-label={name} inputMode="numeric" required aria-invalid={!valid} disabled={disabled}
+          placeholder={'0–' + max} value={raw} onChange={e => change({ ...draft, [key]: e.target.value })}/>
+        <code aria-label={name + ' HEX'}>{valid ? controlHex(Number(raw), max === 255 ? 1 : 2) : '—'}</code>
+      </label>;
+    })}
+    {issue && <div className="vtc-form-error" role="alert">{issue}</div>}
   </div>;
 }
 

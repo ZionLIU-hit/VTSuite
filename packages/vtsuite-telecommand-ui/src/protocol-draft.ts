@@ -1,3 +1,4 @@
+import { withControlIds, type ControlDraft } from './control-ids.js';
 import { displayCommandCode } from './bin-identity.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 export type CommandDefinition = Record<string, any> & { command_id: string; name: string; category?: string };
@@ -82,12 +83,12 @@ export function removeCommand(draft: ProtocolDraft, commandId: string): Protocol
   return next;
 }
 
-export function cloneCommand(draft: ProtocolDraft, commandId: string, newCommandId: string, newName: string): ProtocolDraft {
+export function cloneCommand(draft: ProtocolDraft, commandId: string, newCommandId: string, newName: string, ids?: ControlDraft): ProtocolDraft {
   const source = draft.commands.find(c => c.command_id === commandId);
   if (!source) throw new Error(`找不到指令 ${commandId}。`);
   const name = newCommandId.trim();
   if (!name || draft.commands.some(c => c.command_id.trim().toLowerCase() === name.toLowerCase())) throw new Error('复制指令需要一个未使用的指令 ID。');
-  return addCommand(draft, { ...structuredClone(source), command_id: name, name: newName.trim() || `${source.name} 副本` });
+  return addCommand(draft, { ...source, ...(ids && { metadata: withControlIds(source.metadata, ids) }), command_id: name, name: newName.trim() || `${source.name} 副本` });
 }
 
 export function renameCategory(draft: ProtocolDraft, from: string, to: string): ProtocolDraft {

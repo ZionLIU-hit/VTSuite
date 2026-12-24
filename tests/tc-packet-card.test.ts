@@ -9,12 +9,12 @@ test('header, checksum and padding share the packet editor without a separate se
       import { renderToStaticMarkup } from 'react-dom/server';
       import { ProfessionalEditor } from './packages/vtsuite-telecommand-ui/src/professional-editor';
       import { ProtocolRoutes } from './packages/vtsuite-telecommand-ui/src/protocol-interface';
-      export function render(packet_format, busy = false) {
+      export function render(packet_format, busy = false, scene = false) {
         const controller = { scrollPositions: new Map(), currentField: row => row.field };
         const state = {
           modelId: 'example', commandId: 'example', fields: [], removed: [], added: [], edits: {},
           fieldIdsByCommand: {}, commandPatch: {}, busy,
-          definition: { packet_format, ...(packet_format === 'sunwise_control' && {metadata:{sunwise_control:{node:'VXWORK'}}}), target_type: 'dynamics', parameters: [
+          definition: { packet_format, ...(packet_format === 'sunwise_control' && {metadata:{scene_template:scene, sunwise_control:{node:'VXWORK',function_id:221,interface_id:39,unit_id:11}}}), target_type: 'dynamics', parameters: [
             { packet_role: 'primary_apid', packet_bit_width: 11, fixed_value: 1, packet_fixed_value_configured: true },
             { packet_role: 'packet_data_length', packet_bit_width: 16, packet_field_automatic: true },
           ] },
@@ -46,6 +46,12 @@ test('header, checksum and padding share the packet editor without a separate se
   assert.match(render('sunwise_control'), /协议模板<select[^>]*>.*主控源包.*自定义协议.*TW2 标准模板.*ZLQ 标准模板/s);
   assert.match(render('sunwise_control'), /仅编码业务字段.*VXWORK.*功能号.*接口号.*部件号/s);
   assert.match(render('sunwise_control'), /vtc-packet-section" hidden=""/);
+  const control = render('sunwise_control');
+  assert.match(control, /<input aria-label="功能号"[^>]+value="221".*?>DD 00<\/code>/);
+  assert.match(control, /<input aria-label="接口号"[^>]+value="39".*?>27 00<\/code>/);
+  assert.match(control, /<input aria-label="部件号"[^>]+value="11".*?>0B<\/code>/);
+  assert.doesNotMatch(render('sunwise_control', false, true), /vtc-protocol-ids/);
+  assert.doesNotMatch(render('custom'), /vtc-protocol-ids/);
   assert.match(render('custom'), /自定义协议.*填充规则/s);
   assert.doesNotMatch(render('custom'), /主控源包|TW2 包尾校验|zlq校验算法/);
   assert.doesNotMatch(render('tw2'), /vtc-header-fixed|vtc-zlq-advanced/);

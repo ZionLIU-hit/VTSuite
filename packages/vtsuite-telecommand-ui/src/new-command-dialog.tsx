@@ -1,11 +1,16 @@
 import React, { useEffect } from 'react';
 import { isZlqGenerator, newZlqCommand, protocolPresets, templateRequest } from './packet-format.js';
-import { emptySourceDraft, sourceBinding, SourcePacketFields } from './command-control.js';
+import { parseComposition } from './composition.js';
+import { commandControl, controlDraft, ProtocolControlIds, emptySourceDraft, sourceBinding, SourcePacketFields } from './command-control.js';
 import { Frame, Cancel, type ModalProps as Props } from './modal-frame.js';
 import { useTc } from './components.js';
 
 export function NewDefinition({ controller }: Props) {
   const state = useTc(controller), modal = state.modal!, clone = modal.kind === 'command-clone';
+  const original = clone ? state.protocolDraft?.commands.find(c => c.command_id === modal.sourceCommandId) : undefined;
+  const inherited = original?.metadata?.sunwise_control && !original.binary_passthrough &&
+    !original.metadata.scene_template && !parseComposition(original) ? controlDraft(original.metadata.sunwise_control) : undefined;
+  const copyIds = inherited ? modal.copyIds ?? inherited : undefined;
   const generator = modal.generatorType ?? 'normal';
   const variableBlocks = generator === 'memory_write' && modal.variableBlocks === true;
   const preset = modal.preset ?? 'custom';
@@ -39,7 +44,7 @@ export function NewDefinition({ controller }: Props) {
       variableBlocks: false, template: undefined });
   };
   const submit = async () => {
-    if (clone) return controller.cloneCommand(modal.sourceCommandId, modal.commandId, modal.name);
+    if (clone) return controller.cloneCommand(modal.sourceCommandId, modal.commandId, modal.name, modal.copyIds);
     const identity = { command_id: modal.commandId, name: modal.name.trim(), category: modal.category ?? '未分类' };
     if (!source) return controller.createCommand({ ...modal.template, ...identity });
     if (!binding) return;
@@ -57,7 +62,7 @@ export function NewDefinition({ controller }: Props) {
   };
   return <Frame title={clone ? '复制指令' : '新增协议'} controller={controller} footer={<>
     <Cancel controller={controller}/>
-    <button className="vtc-primary" disabled={!!state.busy || !modal.commandId?.trim() || !modal.name?.trim() || (!clone && (source ? !binding : !modal.template))}
+    <button className="vtc-primary" disabled={!!state.busy || !modal.commandId?.trim() || !modal.name?.trim() || (clone ? !!commandControl(copyIds).issue : source ? !binding : !modal.template)}
       onClick={() => void submit()}>加入当前协议库</button></>}>
     <fieldset className="vtc-new-definition" disabled={!!state.busy}>
       {!clone && <label>协议模板<select aria-label="协议模板" value={preset} onChange={e => selectPreset(e.target.value)}>
@@ -67,6 +72,10 @@ export function NewDefinition({ controller }: Props) {
         <label>指令 ID<input aria-label="新指令 ID" value={modal.commandId} onChange={e => controller.modal({ commandId: e.target.value })}/></label>
         <label>指令名称<input aria-label="新指令名称" value={modal.name ?? ''} onChange={e => controller.modal({ name: e.target.value })}/></label>
       </div>
+      {copyIds && <>
+        <p className="vtc-help">已带入原协议的主控帧头编号。仅修改副本，右侧显示实际 HEX 字节。</p>
+        <ProtocolControlIds draft={copyIds} change={copyIds => controller.modal({ copyIds })}/>
+      </>}
       {!clone && <>
         {source ? <SourcePacketFields draft={draft} change={sourceDraft => controller.modal({ sourceDraft })}/>
           : scene ? <label>坐标系<select aria-label="场景坐标系" value={layout} onChange={e =>

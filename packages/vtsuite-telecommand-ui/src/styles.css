@@ -156,3 +156,9 @@
 .vtc-firmware-current strong{overflow-wrap:anywhere}
 .vtc-firmware-current small,.vtc-firmware-sources{color:var(--tc-muted);font-size:var(--vtsuite-font-detail,13px)}
 .vtc-firmware-sources{font-weight:500;margin:12px 0 6px}
+
+.vtc-protocol-ids{display:grid;gap:6px;min-width:0}
+.vtc-original-editor-format .vtc-protocol-ids label,.vtc-new-definition .vtc-protocol-ids label{display:grid;align-items:center;min-width:0;grid-template-columns:5em minmax(0,1fr) 4.6em;gap:8px}
+.vtc-protocol-ids input{width:100%;min-width:0;box-sizing:border-box;font-variant-numeric:tabular-nums}
+.vtc-protocol-ids code{padding:3px 5px;border-radius:4px;color:var(--tc-accent);background:color-mix(in srgb,var(--tc-accent) 8%,var(--tc-bg));font:14px/1.5 Consolas,monospace;text-align:center;white-space:nowrap}
+.vtc-protocol-ids input[aria-invalid=true]{border-color:var(--tc-warn)}
