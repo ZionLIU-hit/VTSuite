@@ -81,7 +81,7 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
             <button aria-label="上一页" title="上一页" disabled={locked || !table.offset} onClick={() => table.setOffset(table.offset - 60)}>‹</button>
             <button aria-label="下一页" title="下一页" disabled={locked || table.offset + 60 >= table.total} onClick={() => table.setOffset(table.offset + 60)}>›</button>
           </>}
-          <button disabled={disabled || loading} onClick={manage}>{table.info ? '管理总表' : '加载 XLSX'}</button>
+          <button disabled={disabled || loading} onClick={manage} title={source || '加载 XLSX'}>{table.info ? '管理总表' : '加载 XLSX'}</button>
         </div>
         <div className="vtc-pt-grid vtc-pt-library" key={table.offset + ':' + table.query} aria-busy={table.pending}
           onKeyDown={e => {
@@ -115,8 +115,8 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
       <div className="vtc-pt-tools">
         <strong>本次注入 <span>{items.length} 项</span></strong>
         {!restoring && <button className="vtc-pt-add" disabled={locked || !picked.size}
-          title="按 Ctrl 或 Shift 多选，双击单行直接加入" onClick={() => add(picked)}>
-          加入本次注入表{picked.size ? ' (' + picked.size + ')' : ''}
+          aria-label="加入本次注入表" title="按 Ctrl 或 Shift 多选，双击单行直接加入" onClick={() => add(picked)}>
+          加入<span className="vtc-tool-detail">本次注入表</span>{picked.size ? ' (' + picked.size + ')' : ''}
         </button>}
         <button disabled={disabled || current < 0} onClick={remove}>移除</button>
         <button disabled={disabled || !items.length} onClick={() => { setItems([]); setCurrentRow(undefined); }}>清空</button>

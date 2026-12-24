@@ -162,6 +162,10 @@ function GenerationWorkspace({ controller, state }: { controller: TelecommandCon
   } : undefined}/>;
 }
 
+const compactHeaderLabels: Record<string,string> = {
+  destination_address: '地址', service_type: '业务', service_subtype: '子类',
+};
+
 function GenerationView({ controller, state, compose, picker }: { controller: TelecommandController; state: TcState; compose?: () => void; picker?: React.ReactNode }) {
   const table = useRef<HTMLDivElement>(null), key = `${state.modelId}:${state.commandId}:generate`;
   const [invalidLookupFields, setInvalidLookupFields] = useState<string[]>([]);
@@ -240,12 +244,21 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
         ? <> · <ProtocolInterface metadata={state.definition.metadata}/></>
         : node ? ' · 主控 · ' + node : null}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
       {headerInputs.length > 0 && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
-        {headerInputs.map(row => <label key={row.fieldId}>{packetRoleLabel(row.field)}{editValue(row)}</label>)}
+        {headerInputs.map(row => {
+          const label = packetRoleLabel(row.field);
+          return <label key={row.fieldId} title={label}>
+            <span className="vtc-packet-label">{label}</span>
+            <span className="vtc-packet-short" aria-hidden="true">{compactHeaderLabels[row.field.packet_role] || label}</span>
+            {editValue(row)}
+          </label>;
+        })}
       </fieldset>}
       {compose && <button type="button" className="vtc-primary" disabled={!!state.busy || !!state.dirty || !!state.protocolDraft?.dirty || !!state.externalChange}
         onClick={compose}>{controller.hasCompositionDraft(state) ? '继续组合' : '组合生成'}</button>}
       {state.reedit && <small>编辑副本 · {state.reedit.name}</small>}
-      <button aria-expanded={details} onClick={() => setDetails(value => !value)}>{details ? '收起详情' : special ? '包头详情' : '显示详情'}</button>
+      <button aria-expanded={details} onClick={() => setDetails(value => !value)}>
+        {special ? <><span className="vtc-packet-prefix">{details ? '收起' : '包头'}</span>详情</> : details ? '收起详情' : '显示详情'}
+      </button>
     </div>
     {showFilter && <div className="vtc-field-search vtc-control-parameters">
       {groups.length > 0 && <select aria-label="场景分组" value={groupIndex} onChange={event => {

@@ -70,6 +70,59 @@ struct Fixture {
 class CommandReviewTest : public QObject {
   Q_OBJECT
 private slots:
+  void firmwareBrowsingReusesOnlyTheVerifiedSelection() {
+    Fixture f;
+    QVERIFY(f.setup());
+    const auto path = f.directory.filePath("working.out");
+    const auto fixture = QFileInfo(__FILE__).dir().filePath("fixtures/firmware_fixture.elf");
+    QVERIFY(QFile::copy(fixture, path));
+    const auto rid = ResourceScope::id("fw", "");
+    f.scope["sources"] = QJsonArray{QJsonObject{{"modelId", "test-model"}, {"id", "fw"},
+      {"type", "file"}, {"absolutePath", path}}};
+    const auto selection = f.tc.call("tc.firmware.select", f.arguments({{"firmwareResourceId", rid}}));
+    const auto version = selection.value("version").toString();
+    QVERIFY(!version.isEmpty());
+    // A restarted runtime must warm its own table from the verified selection.
+    TcService restarted(f.directory.path(), f.events, f.secret);
+    const auto search = [&](const QString& query, int offset = 0, int limit = 100) {
+      return restarted.call("tc.symbol.search", f.arguments({{"firmwareResourceId", rid},
+          {"firmwareVersion", version}, {"query", query}, {"offset", offset}, {"limit", limit}}));
+    };
+    const auto status = [&] { return restarted.call("tc.firmware.status", f.arguments()).value("parseState").toString(); };
+    QCOMPARE(status(), QStringLiteral("NOT_LOADED"));
+    const auto first = search("Nav", 0, 1);
+    QCOMPARE(status(), QStringLiteral("PARSED"));
+    QVERIFY(first.value("total").toInt() > 1);
+    QCOMPARE(first.value("nextOffset").toInt(), 1);
+    const auto second = search("Nav", 1, 1);
+    QCOMPARE(second.value("total"), first.value("total"));
+    QVERIFY(first.value("symbols") != second.value("symbols"));
+    const auto leaf = search(QStringLiteral("NavSensorCalib．theta0_sum［0］"));
+    QCOMPARE(leaf.value("total").toInt(), 1);
+    QCOMPARE(leaf.value("symbols").toArray().first().toObject().value("qualified_name").toString(),
+        QStringLiteral("NavSensorCalib.theta0_sum[0]"));
+    QCOMPARE(search("Nav").value("total"), first.value("total"));
+    QCOMPARE(search("Nav missing_field").value("total").toInt(), 0);
+    QCOMPARE(search("Nav").value("total"), first.value("total"));
+
+    // An in-place edit with the same length and restored mtime cannot reuse old rows.
+    QFile file(path);
+    const auto mtime = QFileInfo(file).lastModified();
+    QTest::qWait(20);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QCOMPARE(file.write("X"), 1);
+    QVERIFY(file.flush());
+    QVERIFY(file.setFileTime(mtime, QFileDevice::FileModificationTime));
+    file.close();
+    for (auto method : {"tc.symbol.search", "tc.memory.write.preview", "tc.memory.dump.preview"}) {
+      QString code;
+      try { restarted.call(method, f.arguments({{"firmwareResourceId", rid}, {"query", "Nav"}})); }
+      catch (const RuntimeError& error) { code = error.code; }
+      QCOMPARE(code, QStringLiteral("FIRMWARE_CHANGED"));
+    }
+    QCOMPARE(f.sentCount, 0);
+  }
+
   void localReviewRecordsOnlyConfirmedSendsWithTheReviewedFields() {
     Fixture fixture;
     QVERIFY(fixture.setup());

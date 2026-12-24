@@ -6,6 +6,11 @@
 #include <QFileInfo>
 #include <limits>
 #include <QRegularExpression>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#elif defined(Q_OS_LINUX)
+#include <sys/stat.h>
+#endif
 namespace vtsuite {
 vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& symbols, const QJsonObject& selector) {
   QList<vtc::SymbolDescriptor> matches;
@@ -16,6 +21,35 @@ vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& s
   require(matches.size() == 1, matches.isEmpty() ? "SYMBOL_NOT_FOUND" : "SYMBOL_AMBIGUOUS", "需要唯一的当前固件符号标识。");
   return matches.first();
 }
+// Only UI-style read-only searches of a verified, selected image can reuse
+// its digest. Include file identity and metadata change time (mtime can be
+// restored). Unsupported filesystems fall back to full content verification.
+static QString searchStamp(const QString& path) {
+#ifdef Q_OS_WIN
+  const auto native = QDir::toNativeSeparators(path);
+  HANDLE file = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ, FILE_SHARE_READ,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return {};
+  BY_HANDLE_FILE_INFORMATION id{};
+  FILE_BASIC_INFO info{};
+  const bool ok = GetFileInformationByHandle(file, &id)
+      && GetFileInformationByHandleEx(file, FileBasicInfo, &info, sizeof(info));
+  CloseHandle(file);
+  if (!ok || !info.ChangeTime.QuadPart || !(id.nFileIndexHigh || id.nFileIndexLow)) return {};
+  return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:").arg(id.dwVolumeSerialNumber)
+      .arg(id.nFileIndexHigh).arg(id.nFileIndexLow).arg(id.nFileSizeHigh).arg(id.nFileSizeLow)
+      .arg(info.LastWriteTime.QuadPart).arg(info.ChangeTime.QuadPart) + path;
+#elif defined(Q_OS_LINUX)
+  struct stat st{};
+  if (::stat(QFile::encodeName(path).constData(), &st) != 0) return {};
+  return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:").arg(st.st_dev).arg(st.st_ino).arg(st.st_size)
+      .arg(st.st_mtim.tv_sec).arg(st.st_mtim.tv_nsec).arg(st.st_ctim.tv_sec).arg(st.st_ctim.tv_nsec) + path;
+#else
+  Q_UNUSED(path)
+  return {};
+#endif
+}
+
 static QString scalarText(const QJsonValue& value) {
   return value.isString() ? value.toString() : value.isBool() ? (value.toBool() ? "true" : "false") : QString::number(value.toDouble(), 'g', 17);
 }
@@ -63,13 +97,18 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     const auto saved = getState(m.id, "firmware"); const auto rid = saved.value("resourceId").toString();
     if (rid.isEmpty()) return {{"status", "OK"}, {"selected", false}, {"parseState", "UNSELECTED"}, {"symbolCount", 0}};
     auto result = saved; result["status"] = "OK"; result["selected"] = true; result["parseState"] = m.memory.hasFirmware() && m.firmwareResourceId == rid ? "PARSED" : "NOT_LOADED";
-    result["symbolCount"] = saved.value("symbolCount");
+    if (result.value("parseState") == "PARSED" && m.firmwareVersion == saved.value("version").toString()) {
+      result["symbolCount"] = m.memory.symbols().size();
+      result["firmware"] = m.memory.firmware().toJson();
+    }
     try { const auto path = scope.resolve(rid); result["file"] = fileMetadata(path); const auto previous = saved.value("file").toObject(); const auto current = result.value("file").toObject(); if (previous.value("size") != current.value("size") || previous.value("modifiedAt") != current.value("modifiedAt")) result["parseState"] = "STALE"; }
     catch (const RuntimeError& error) { result["parseState"] = "UNAVAILABLE"; result["errorCode"] = error.code; result["message"] = error.message; }
     return result;
   }
   if (method == "tc.firmware.select") {
-    const auto rid = p.value("firmwareResourceId").toString(); const auto file = scope.resolve(rid); const auto hash = fileVersion(file, 512LL * 1024 * 1024); QString error;
+    const auto rid = p.value("firmwareResourceId").toString(); const auto file = scope.resolve(rid);
+    const auto before = searchStamp(file);
+    const auto hash = fileVersion(file, 512LL * 1024 * 1024); QString error;
     vtc::MemorySymbolService parsed; require(parsed.importFirmware(file, QDir(m.directory).filePath("symbol-cache"), p.value("forceReparse").toBool(), &error), "FIRMWARE_PARSE_FAILED", error);
     require(hash == fileVersion(file, 512LL * 1024 * 1024), "FIRMWARE_CHANGED", "固件在解析期间发生变化。");
     require(parsed.firmware().sha256 == hash, "FIRMWARE_CHANGED", "解析出的固件身份与当前读取版本不一致。");
@@ -78,6 +117,8 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     putState(m.id, "firmware", selection);
     m.memory.adoptFirmware(parsed.firmware(), parsed.symbols(), parsed.cacheHits(), parsed.parseCount());
     m.firmwareResourceId = rid; m.firmwareVersion = hash;
+    m.symbolSearch = {};
+    m.firmwareSearchStamp = before == searchStamp(file) ? before : QString();
     auto result = selection; result["status"] = "OK"; result["parseState"] = "PARSED"; result["selected"] = true; return result;
   }
   const bool addresses = method.startsWith("tc.memory.") && p.contains("addresses");
@@ -93,7 +134,12 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
     const bool selected = current == rid;
     if (!current.isEmpty() && scope.actor.value("kind") == "ui")
       require(selected, "FIRMWARE_CHANGED", "当前固件已替换，请重新选择变量。");
-    const auto actualVersion = fileVersion(scope.resolve(rid), 512LL * 1024 * 1024);
+    const auto path = scope.resolve(rid);
+    const bool browsing = selected && method == "tc.symbol.search";
+    const auto stamp = browsing ? searchStamp(path) : QString();
+    const bool reuse = !stamp.isEmpty() && stamp == m.firmwareSearchStamp
+        && m.firmwareResourceId == rid && m.memory.hasFirmware() && m.firmwareVersion == saved.value("version").toString();
+    const auto actualVersion = reuse ? m.firmwareVersion : fileVersion(path, 512LL * 1024 * 1024);
     if (selected) require(actualVersion == saved.value("version").toString(), "FIRMWARE_CHANGED", "固件已变化，必须明确重新解析后才能使用符号。");
     if (p.contains("firmwareVersion")) require(p.value("firmwareVersion").toString() == actualVersion, "FIRMWARE_CHANGED", "请求中的符号来自旧固件，请重新选择变量。");
     if (m.firmwareResourceId != rid || m.firmwareVersion != actualVersion || !m.memory.hasFirmware()) {
@@ -104,15 +150,31 @@ QJsonObject TcService::memory(const QString& method, const QJsonObject& p, const
       require(queriedFirmware.importFirmware(scope.resolve(rid), cache, false, &error), "FIRMWARE_PARSE_FAILED", error);
       firmware = &queriedFirmware;
     }
-    require(fileVersion(scope.resolve(rid), 512LL * 1024 * 1024) == actualVersion && firmware->firmware().sha256 == actualVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");
+    const auto checkedPath = scope.resolve(rid);
+    const bool stable = !stamp.isEmpty() && stamp == searchStamp(checkedPath);
+    require(((reuse && stable) || fileVersion(checkedPath, 512LL * 1024 * 1024) == actualVersion)
+            && firmware->firmware().sha256 == actualVersion, "FIRMWARE_CHANGED", "固件内容已改变，请重新选择并解析，旧符号不可继续使用。");
     if (method == "tc.firmware.describe") return {{"status", "OK"}, {"resourceId", rid}, {"version", actualVersion}, {"firmware", firmware->firmware().toJson()}};
     if (method == "tc.symbol.search") {
-      const auto matches=firmware->searchSymbols(p.value("query").toString());
+      if (selected) {
+        if (firmware == &queriedFirmware) {
+          // First search after restart. Keep the verified table for subsequent pages.
+          m.memory.adoptFirmware(firmware->firmware(), firmware->symbols(), firmware->cacheHits(), firmware->parseCount());
+          m.firmwareResourceId = rid;
+          m.firmwareVersion = actualVersion;
+          firmware = &m.memory;
+        }
+        m.firmwareSearchStamp = stable ? stamp : QString();
+      }
+      vtc::SymbolSearch transient;
+      auto& search = selected ? m.symbolSearch : transient;
+      const auto& table = firmware->symbols();
       const int offset=p.value("offset").toInt(),limit=p.value("limit").toInt(100);
       require(offset>=0&&limit>0&&limit<=200,"INVALID_ARGUMENT","符号分页参数无效。");
+      const auto& matches = search.find(table, p.value("query").toString());
       QJsonObject result{{"status","OK"},{"symbols",QJsonArray{}},{"total",matches.size()},{"offset",offset},{"firmwareResourceId",rid},{"firmwareVersion",actualVersion}};
       RpcPageBudget budget(result);QJsonArray symbols;
-      for(int i=offset;i<matches.size()&&symbols.size()<limit;++i)if(!budget.append(symbols,matches[i].toJson()))break;
+      for(int i=offset;i<matches.size()&&symbols.size()<limit;++i)if(!budget.append(symbols,table.at(matches.at(i)).toJson()))break;
       result["symbols"]=symbols;
       result["nextOffset"]=offset<matches.size()-symbols.size()?QJsonValue(offset+symbols.size()):QJsonValue(QJsonValue::Null);
       return result;

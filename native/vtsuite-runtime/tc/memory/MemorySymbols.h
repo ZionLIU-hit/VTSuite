@@ -56,6 +56,17 @@ struct SymbolDescriptor {
     static SymbolDescriptor fromJson(const QJsonObject &json);
 };
 
+// Keep just one result set. Qt shares the immutable symbol table, so even
+// a forced reparse of identical bytes invalidates the old row numbers.
+class SymbolSearch {
+public:
+    const QList<qsizetype> &find(const QList<SymbolDescriptor> &symbols, const QString &query);
+private:
+    QList<SymbolDescriptor> table_;
+    QString query_;
+    QList<qsizetype> rows_;
+};
+
 enum class MemoryOperationType { Write, Dump };
 
 struct MemoryOperation {

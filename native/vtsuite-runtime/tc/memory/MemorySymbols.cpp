@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 
 namespace vtc {
@@ -69,9 +70,8 @@ constexpr quint64 TLexicalBlock = DW_TAG_lexical_block;
 constexpr quint8 OpAddr = DW_OP_addr;
 constexpr quint8 OpPlusUconst = DW_OP_plus_uconst;
 // Increment this whenever the DWARF/ELF extraction rules change.  The parser
-// version is part of the cache filename so an old, incomplete symbol database
-// can never silently mask a parser fix for the same firmware image.
-constexpr auto ParserVersion = "dwarf-symbols-v5-elf32-endian-2.3.3";
+// version is checked inside current.sqlite, alongside the firmware digest.
+constexpr auto ParserVersion = "dwarf-symbols-v6-aggregate-elements-2.3.3";
 
 quint16 u16(const QByteArray &bytes, qsizetype offset, bool bigEndian = false) {
     if (offset < 0 || offset + 2 > bytes.size()) return 0;
@@ -89,17 +89,6 @@ quint64 u64(const QByteArray &bytes, qsizetype offset, bool bigEndian = false) {
     if (offset < 0 || offset + 8 > bytes.size()) return 0;
     const auto *raw = reinterpret_cast<const uchar *>(bytes.constData() + offset);
     return bigEndian ? qFromBigEndian<quint64>(raw) : qFromLittleEndian<quint64>(raw);
-}
-
-quint64 readUleb(const QByteArray &bytes, qsizetype *cursor, qsizetype end) {
-    quint64 result = 0; int shift = 0;
-    while (*cursor < end && shift < 64) {
-        const quint8 value = quint8(bytes.at((*cursor)++));
-        result |= quint64(value & 0x7f) << shift;
-        if (!(value & 0x80)) break;
-        shift += 7;
-    }
-    return result;
 }
 
 struct ElfSection {
@@ -369,19 +358,41 @@ void applyArrayMetadata(SymbolDescriptor *symbol, const TypeInfo &type) {
     symbol->arrayElementSize = boundedInt(type.arrayElementSize);
 }
 
+// A bounded rank and per-root budget also cover nested arrays of records,
+// where a per-array element limit alone permits exponential expansion.
+struct ExpansionBudget {
+    int remaining = 512 * 1024;
+    int rootRemaining = 0;
+    bool take() {
+        if (rootRemaining <= 0 || remaining <= 0) return false;
+        if ((remaining & 255) == 0) checkOperation();
+        --remaining;
+        --rootRemaining;
+        return true;
+    }
+};
+
 bool expandableArray(const TypeInfo &type) {
-    if (type.dimensions.isEmpty() || !type.arrayElementCount
+    if (type.dimensions.isEmpty() || type.dimensions.size() > 64 || !type.arrayElementCount
         || type.arrayElementCount > 4096 || !type.scalarSize)
         return false;
     for (const auto &dimension : type.dimensions) {
-        if (!dimension.elementCount || !dimension.byteStride) return false;
+        if (!dimension.elementCount || !dimension.byteStride
+            || dimension.elementCount > 4096
+            || dimension.lowerBound > std::numeric_limits<qint64>::max() - qint64(dimension.elementCount - 1))
+            return false;
     }
     return true;
 }
 
 void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
-                        QList<SymbolDescriptor> *symbols, QSet<QString> *seen) {
-    if (!symbols || !seen || !expandableArray(type)) return;
+                        QList<SymbolDescriptor> *symbols, QSet<QString> *seen,
+                        ExpansionBudget &budget,
+                        const std::function<void(const SymbolDescriptor &)> &expandRecord) {
+    quint64 extent = 0;
+    if (parent.arrayIndices.size() + type.dimensions.size() > 64
+        || !expandableArray(type) || !arrayExtent(type.dimensions, type.scalarSize, &extent)
+        || extent > parent.size) return;
     const ArrayDimension dimension = type.dimensions.first();
     const QList<ArrayDimension> tail = type.dimensions.mid(1);
     quint64 tailElementCount = 0;
@@ -395,6 +406,7 @@ void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
 
     for (quint64 offsetIndex = 0; offsetIndex < dimension.elementCount;
          ++offsetIndex) {
+        if (!budget.take()) return;
         quint64 addressOffset = 0;
         quint64 address = 0;
         if (!checkedMultiply(offsetIndex, strideMagnitude(dimension.byteStride),
@@ -420,7 +432,8 @@ void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
             element.memberOffset = parent.memberOffset - addressOffset;
         element.size = tail.isEmpty() ? type.scalarSize : tailSize;
         element.type = tail.isEmpty() ? type.scalarKind : QStringLiteral("array");
-        element.typeName = type.name;
+        element.typeName = tail.isEmpty()
+            ? (type.scalarName.isEmpty() ? type.scalarKind : type.scalarName) : type.name;
         element.parentSymbol = parent.qualifiedName;
         element.arrayDimensions = tail;
         element.arrayElementCount = tailElementCount;
@@ -428,8 +441,7 @@ void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
         element.arrayIndices.append(actualIndex);
         element.arrayLength = tail.isEmpty()
             ? parent.arrayLength : boundedInt(tail.first().elementCount);
-        element.arrayElementSize = tail.isEmpty()
-            ? boundedInt(childElementSize) : boundedInt(childElementSize);
+        element.arrayElementSize = boundedInt(childElementSize);
         element.id = symbols->size() + 1;
 
         if (seen->contains(element.qualifiedName)) continue;
@@ -442,7 +454,9 @@ void expandArraySymbols(const TypeInfo &type, const SymbolDescriptor &parent,
             nested.arrayElementCount = tailElementCount;
             nested.arrayElementSize = strideMagnitude(tail.first().byteStride);
             nested.size = tailSize;
-            expandArraySymbols(nested, element, symbols, seen);
+            expandArraySymbols(nested, element, symbols, seen, budget, expandRecord);
+        } else if (type.scalarKind == QStringLiteral("struct")) {
+            expandRecord(element);
         }
     }
 }
@@ -460,10 +474,31 @@ bool locationAddress(const DwarfAttr &attribute, quint8 addressSize,
     return true;
 }
 
-quint64 memberOffset(const DwarfAttr &attribute) {
-    if (attribute.kind == DwarfAttr::Unsigned || attribute.kind == DwarfAttr::Signed) return attribute.kind == DwarfAttr::Signed ? quint64(attribute.signedNumber) : attribute.number;
-    if (attribute.kind == DwarfAttr::Bytes && !attribute.bytes.isEmpty() && quint8(attribute.bytes.at(0)) == OpPlusUconst) { qsizetype cursor = 1; return readUleb(attribute.bytes, &cursor, attribute.bytes.size()); }
-    return 0;
+bool memberOffset(const DwarfAttr &attribute, quint64 *offset) {
+    if (attribute.kind == DwarfAttr::Unsigned) {
+        *offset = attribute.number;
+        return true;
+    }
+    if (attribute.kind == DwarfAttr::Signed && attribute.signedNumber >= 0) {
+        *offset = quint64(attribute.signedNumber);
+        return true;
+    }
+    // Accept only a complete DW_OP_plus_uconst expression. An unrecognized
+    // expression, truncated ULEB or trailing opcode must not alias offset zero.
+    const auto &bytes = attribute.bytes;
+    if (attribute.kind != DwarfAttr::Bytes || bytes.isEmpty()
+        || quint8(bytes.front()) != OpPlusUconst) return false;
+    quint64 value = 0;
+    for (int i = 1, shift = 0; i < bytes.size() && shift < 64; ++i, shift += 7) {
+        const quint8 byte = quint8(bytes.at(i));
+        if (shift == 63 && byte > 1) return false;
+        value |= quint64(byte & 0x7f) << shift;
+        if (!(byte & 0x80)) {
+            *offset = value;
+            return i + 1 == bytes.size();
+        }
+    }
+    return false;
 }
 
 QString normalizedType(const SymbolDescriptor &symbol) {
@@ -724,52 +759,68 @@ bool loadCache(const QString &path, const QString &sha, FirmwareIdentity *firmwa
 bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDescriptor> *symbols, QString *error) {
     QHash<QString, QList<ElfSymbol>> symtab = elf.symbols; QSet<QString> seen; QHash<int, TypeInfo> typeCache;
     auto getType = [&](int ref) { if (!typeCache.contains(ref)) typeCache.insert(ref, dwarf.typeInfo(ref)); return typeCache.value(ref); };
-    // Typedef/qualifier DIEs wrap the actual struct or array DIE.  Keep the
-    // wrapper for the displayed type name, but unwrap it while walking fields.
-    std::function<int(int)> canonicalTypeNode = [&](int nodeIndex) {
-        QSet<int> visited;
-        int current = nodeIndex;
-        while (current >= 0 && current < dwarf.nodes.size() && !visited.contains(current)) {
-            visited.insert(current);
-            const quint64 tag = dwarf.nodes.at(current).tag;
-            if (tag != TTypedef && tag != TConst && tag != TVolatile
-                && tag != TRestrict && tag != TAtomic) break;
-            current = dwarf.refNode(dwarf.nodes.at(current), AType);
-        }
-        return current;
-    };
-    std::function<void(int, const SymbolDescriptor &, const TypeInfo &, QSet<int>)> addChildren;
-    addChildren = [&](int typeNode, const SymbolDescriptor &parent, const TypeInfo &type, QSet<int> visited) {
-        typeNode = canonicalTypeNode(typeNode);
-        if (visited.contains(typeNode)) return; visited.insert(typeNode); const auto &node = dwarf.nodes.at(typeNode);
-        if (node.tag == TArray) {
-            expandArraySymbols(type, parent, symbols, &seen);
+    ExpansionBudget budget;
+    std::function<void(const TypeInfo &, const SymbolDescriptor &, QSet<int>)> addChildren;
+    addChildren = [&](const TypeInfo &type, const SymbolDescriptor &parent, QSet<int> visited) {
+        // scalarNode identifies the unwrapped leaf even across chains of array
+        // typedefs. Only walk that record once every dimension has been indexed.
+        const int scalar = type.scalarNode;
+        if (scalar < 0 || scalar >= dwarf.nodes.size() || visited.size() >= 64
+            || visited.contains(scalar)) return;
+        if (type.kind == QStringLiteral("array")) {
+            expandArraySymbols(type, parent, symbols, &seen, budget,
+                [&](const SymbolDescriptor &element) {
+                    addChildren(getType(scalar), element, visited);
+                });
             return;
         }
+        const auto &node = dwarf.nodes.at(scalar);
         if (node.tag != TStructure && node.tag != TClass && node.tag != TUnion) return;
+        visited.insert(scalar);
         for (const int childIndex : node.children) {
+            if (!budget.take()) return;
             const auto &child = dwarf.nodes.at(childIndex);
-            if (child.tag != TMember) continue;
+            if (child.tag != TMember || dwarf.attrNumber(child, ADeclaration)
+                || dwarf.has(child, DW_AT_bit_size) || dwarf.has(child, DW_AT_bit_offset)
+                || dwarf.has(child, DW_AT_data_bit_offset)) continue;
             const QString childName = dwarf.attrString(child, AName);
             const int childTypeNode = dwarf.refNode(child, AType);
-            if (childName.isEmpty() || childTypeNode < 0) continue;
+            if (childTypeNode < 0) continue;
             const TypeInfo childType = getType(childTypeNode);
-            SymbolDescriptor member = parent;
+            const bool anonymous = childName.isEmpty();
+            if (anonymous && childType.kind != QStringLiteral("struct")) continue;
+            quint64 offset = 0;
+            if (node.tag != TUnion || dwarf.has(child, ADataMemberLocation)) {
+                if (!memberOffset(child.attributes.value(ADataMemberLocation), &offset)) continue;
+            }
+            SymbolDescriptor member;
+            if (!childType.size || offset > parent.size || childType.size > parent.size - offset
+                || !checkedAdd(parent.address, offset, &member.address)) continue;
             member.name = childName;
-            member.qualifiedName = parent.qualifiedName + "." + childName;
-            member.memberOffset = memberOffset(child.attributes.value(ADataMemberLocation));
-            member.address = parent.address + member.memberOffset;
+            member.qualifiedName = anonymous ? parent.qualifiedName
+                : parent.qualifiedName + QLatin1Char('.') + childName;
+            // Anonymous parents do not appear in the symbol path, so retain
+            // their displacement relative to the nearest named record.
+            member.memberOffset = parent.name.isEmpty() ? parent.memberOffset + offset : offset;
             member.size = childType.size;
             member.typeName = typeDisplay(childType);
             member.type = childType.kind;
             member.parentSymbol = parent.qualifiedName;
-            member.writable = parent.writable;
+            member.scope = parent.scope;
+            member.sourceFile = parent.sourceFile;
+            member.fixedAddress = parent.fixedAddress;
+            member.arrayIndices = parent.arrayIndices;
+            member.writable = parent.writable && !childType.readOnly;
+            member.status = member.writable ? parent.status : QStringLiteral("只读/不可修改");
             applyArrayMetadata(&member, childType);
-            member.id = symbols->size() + 1;
-            if (seen.contains(member.qualifiedName)) continue;
-            symbols->append(member);
-            seen.insert(member.qualifiedName);
-            addChildren(childTypeNode, member, childType, visited);
+            // Anonymous structs/unions promote their members into the parent.
+            if (!anonymous) {
+                if (seen.contains(member.qualifiedName)) continue;
+                member.id = symbols->size() + 1;
+                symbols->append(member);
+                seen.insert(member.qualifiedName);
+            }
+            addChildren(childType, member, visited);
         }
     };
     for (int index = 0; index < dwarf.nodes.size(); ++index) {
@@ -798,7 +849,7 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
             ? dwarf.units.at(node.unitIndex).addressSize : elf.addressSize;
         quint64 address = 0;
         bool fixedAddress = locationAddress(node.attributes.value(ALocation), addressSize, elf.bigEndian, &address);
-        quint32 size = 0;
+        quint64 size = 0;
         quint16 section = 0;
         if (!fixedAddress && !matches.isEmpty()) {
             address = matches.first().address;
@@ -806,7 +857,10 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
             section = matches.first().section;
             fixedAddress = true;
         }
-        if (!size) size = quint32(type.size);
+        if (!size) size = type.size;
+        if (address > std::numeric_limits<quint32>::max()
+            || (size && size - 1 > std::numeric_limits<quint32>::max() - address))
+            fixedAddress = false;
         const QString qualified = name;
         if (seen.contains(qualified)) continue;
         SymbolDescriptor symbol;
@@ -814,18 +868,19 @@ bool parseSymbols(const ElfImage &elf, const DwarfImage &dwarf, QList<SymbolDesc
         symbol.name = name;
         symbol.qualifiedName = qualified;
         symbol.address = address;
-        symbol.size = size ? size : type.size;
+        symbol.size = size;
         symbol.type = type.kind;
         symbol.typeName = typeDisplay(type);
         symbol.scope = dwarf.attrNumber(node, AExternal, 0) ? "global" : "static";
         symbol.fixedAddress = fixedAddress;
-        symbol.writable = fixedAddress && elf.isWritableAddress(address, section);
+        symbol.writable = fixedAddress && !type.readOnly && elf.isWritableAddress(address, section);
         symbol.sourceFile = QString();
         symbol.status = !fixedAddress ? QStringLiteral("地址不可用") : symbol.writable ? "可修改" : "只读/不可修改";
         applyArrayMetadata(&symbol, type);
         symbols->append(symbol);
         seen.insert(qualified);
-        if (fixedAddress) addChildren(typeNode, symbol, type, {});
+        budget.rootRemaining = 64 * 1024;
+        if (fixedAddress) addChildren(type, symbol, {});
     }
     if (symbols->isEmpty()) { if (error) *error = "DWARF 中未找到具有固定地址的全局/static 变量"; return false; } return true;
 }
@@ -1290,15 +1345,44 @@ void MemorySymbolService::adoptAddressOperations(QList<MemoryOperation> operatio
     for (auto &operation : operations_) { operation.firmwareSha256.clear(); operation.symbolId = 0; }
 }
 
+static QString symbolQuery(const QString &query) {
+    return query.simplified().replace(QChar(0xff3b), '[').replace(QChar(0xff3d), ']').replace(QChar(0xff0e), '.');
+}
+
+const QList<qsizetype> &SymbolSearch::find(const QList<SymbolDescriptor> &symbols, const QString &query) {
+    const QString key = symbolQuery(query);
+    const bool refine = !query_.isEmpty() && table_.isSharedWith(symbols) && key.startsWith(query_);
+    if (refine && key == query_) return rows_;
+    const vtsuite::SearchMatcher matches(key);
+    QList<qsizetype> rows;
+    if (!matches.empty()) {
+        const auto count = refine ? rows_.size() : symbols.size();
+        for (qsizetype i = 0; i < count; ++i) {
+            if ((i & 1023) == 0) checkOperation();
+            const auto index = refine ? rows_.at(i) : i;
+            const auto &symbol = symbols.at(index);
+            if (matches({symbol.name, symbol.qualifiedName, symbol.typeName, symbol.sourceFile})) rows.append(index);
+        }
+    }
+    // Commit only after a complete search, never a cancelled partial scan.
+    table_ = symbols;
+    query_ = key;
+    rows_ = std::move(rows);
+    return rows_;
+}
+
 QList<SymbolDescriptor> MemorySymbolService::searchSymbols(const QString &query, bool fuzzy) const {
-    const vtsuite::SearchMatcher matches(query);
     QList<SymbolDescriptor> result;
-    if (matches.empty()) return result;
-    const auto exact = fuzzy ? QString() : query.trimmed().toCaseFolded();
-    for (const auto &symbol : symbols_) {
-        if (fuzzy ? matches({symbol.name, symbol.qualifiedName, symbol.typeName, symbol.sourceFile})
-                  : (symbol.name + " " + symbol.qualifiedName + " " + symbol.typeName + " " + symbol.sourceFile).toCaseFolded() == exact)
-            result.append(symbol);
+    if (fuzzy) {
+        SymbolSearch search;
+        for (auto index : search.find(symbols_, query)) result.append(symbols_.at(index));
+    } else {
+        const auto exact = symbolQuery(query);
+        if (exact.isEmpty()) return result;
+        for (const auto &symbol : symbols_)
+            if (symbol.qualifiedName.compare(exact, Qt::CaseInsensitive) == 0
+                || symbol.name.compare(exact, Qt::CaseInsensitive) == 0)
+                result.append(symbol);
     }
     return result;
 }
@@ -1780,12 +1864,16 @@ QList<GeneratedMemoryCommand> MemorySymbolService::generateBatchWriteCommands(
             QList<const SymbolDescriptor *> arrayElements;
             for (const auto &candidate : symbols_) {
                 if (!candidate.qualifiedName.startsWith(elementPrefix)
-                    || !indexedName.match(candidate.qualifiedName).hasMatch()
+                    // Only contiguous subscripts of this array are elements.
+                    // device[0].samples[0] belongs to samples, not device.
+                    || indexedName.match(candidate.qualifiedName, symbol->qualifiedName.size())
+                           .capturedStart() != symbol->qualifiedName.size()
                     || !candidate.arrayDimensions.isEmpty()
                     || candidate.arrayElementCount > 0)
                     continue;
                 const QString candidateType = normalizedType(candidate);
-                if (candidateType.contains(QStringLiteral("array"))
+                if (candidate.type == QStringLiteral("pointer")
+                    || candidateType.contains(QStringLiteral("array"))
                     || candidateType.contains(QStringLiteral("struct"))
                     || candidateType.contains(QStringLiteral("class"))
                     || candidateType.contains(QStringLiteral("union")))

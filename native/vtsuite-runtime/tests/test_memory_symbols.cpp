@@ -8,10 +8,117 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QtEndian>
 #include <dwarf.h>
 #include <algorithm>
 
 using namespace vtc;
+
+namespace {
+// Reuse the ARM fixture's ELF sections, replacing just its two DWARF tables.
+// The test runs through libdwarf, address resolution, expansion and SQLite
+// without requiring a cross compiler or changing the checked-in fixture.
+QByteArray aggregateFixture() {
+    QFile source(QFINDTESTDATA("fixtures/firmware_fixture.elf"));
+    if (!source.open(QIODevice::ReadOnly)) return {};
+    QByteArray elf = source.readAll();
+    QByteArray abbrev;
+    int next = 0;
+    const auto form = [&](int tag, bool children, std::initializer_list<int> fields) {
+        abbrev.append(char(++next)).append(char(tag)).append(char(children));
+        for (int field : fields) abbrev.append(char(field)); // all values fit one ULEB byte
+        abbrev.append(2, char(0));
+        return char(next);
+    };
+    const auto unit = form(DW_TAG_compile_unit, true, {});
+    const auto base = form(DW_TAG_base_type, false, {DW_AT_name, DW_FORM_string, DW_AT_byte_size, DW_FORM_data1});
+    const auto alias = form(DW_TAG_typedef, false, {DW_AT_name, DW_FORM_string, DW_AT_type, DW_FORM_ref2});
+    const auto array = form(DW_TAG_array_type, true, {DW_AT_type, DW_FORM_ref2});
+    const auto count = form(DW_TAG_subrange_type, false, {DW_AT_count, DW_FORM_data1});
+    const auto record = form(DW_TAG_structure_type, true, {DW_AT_byte_size, DW_FORM_data1});
+    const auto overlay = form(DW_TAG_union_type, true, {DW_AT_byte_size, DW_FORM_data1});
+    const auto member = form(DW_TAG_member, false, {DW_AT_name, DW_FORM_string, DW_AT_type, DW_FORM_ref2,
+        DW_AT_data_member_location, DW_FORM_data1});
+    const auto unionMember = form(DW_TAG_member, false, {DW_AT_name, DW_FORM_string, DW_AT_type, DW_FORM_ref2});
+    const auto expression = form(DW_TAG_member, false, {DW_AT_name, DW_FORM_string, DW_AT_type, DW_FORM_ref2,
+        DW_AT_data_member_location, DW_FORM_exprloc});
+    const auto bits = form(DW_TAG_member, false, {DW_AT_name, DW_FORM_string, DW_AT_type, DW_FORM_ref2,
+        DW_AT_data_member_location, DW_FORM_data1, DW_AT_bit_size, DW_FORM_data1});
+    const auto pointer = form(DW_TAG_pointer_type, false, {DW_AT_type, DW_FORM_ref2});
+    const auto constant = form(DW_TAG_const_type, false, {DW_AT_type, DW_FORM_ref2});
+    const auto variable = form(DW_TAG_variable, false, {DW_AT_name, DW_FORM_string, DW_AT_type, DW_FORM_ref2,
+        DW_AT_location, DW_FORM_exprloc});
+    abbrev.append(char(0));
+
+    QByteArray info = QByteArray::fromHex("00000000 0400 00000000 04");
+    const auto end = char(0);
+    const auto ref = [&]() {
+        QByteArray result(2, end);
+        qToLittleEndian<quint16>(quint16(info.size()), result.data());
+        return result;
+    };
+    info += unit;
+    const auto integer = ref();
+    info += base; info += "int"; info += end; info += char(4);
+    const auto readOnly = ref();
+    info += constant; info += integer;
+    const auto samples = ref();
+    info += array; info += integer; info += count; info += char(2); info += end;
+    const auto inner = ref();
+    info += record; info += char(8);
+    info += member; info += "samples"; info += end; info += samples; info += char(0);
+    info += end;
+    const auto named = ref();
+    info += overlay; info += char(4);
+    info += unionMember; info += "word"; info += end; info += integer;
+    info += end;
+    const auto ptr = ref();
+    info += pointer; info += inner;
+    const auto device = ref();
+    info += record; info += char(32);
+    info += member; info += "a"; info += end; info += integer; info += char(0);
+    info += member; info += "locked"; info += end; info += readOnly; info += char(4);
+    info += expression; info += "inner"; info += end; info += inner;
+    info += char(2); info += char(DW_OP_plus_uconst); info += char(8);
+    info += member; info += end; info += named; info += char(16);
+    info += member; info += "ptr"; info += end; info += ptr; info += char(20);
+    info += bits; info += "flag"; info += end; info += integer; info += char(24); info += char(1);
+    info += expression; info += "dynamic"; info += end; info += integer;
+    info += char(1); info += char(DW_OP_deref);
+    info += member; info += "beyond"; info += end; info += integer; info += char(30);
+    info += end;
+    const auto deviceType = ref();
+    info += alias; info += "Device"; info += end; info += device;
+    const auto row = ref();
+    info += array; info += deviceType; info += count; info += char(2); info += end;
+    const auto rowType = ref();
+    info += alias; info += "Row"; info += end; info += row;
+    const auto grid = ref();
+    info += array; info += rowType; info += count; info += char(2); info += end;
+    info += variable; info += "device"; info += end; info += rowType;
+    info += char(5); info += char(DW_OP_addr); info += QByteArray::fromHex("00000020");
+    info += variable; info += "grid"; info += end; info += grid;
+    info += char(5); info += char(DW_OP_addr); info += QByteArray::fromHex("40000020");
+    info += end;
+    qToLittleEndian<quint32>(quint32(info.size() - 4), info.data());
+
+    const auto u32 = [&](int i) { return qFromLittleEndian<quint32>(elf.constData() + i); };
+    const int sections = u32(32);
+    const int n = qFromLittleEndian<quint16>(elf.constData() + 48);
+    const int strings = qFromLittleEndian<quint16>(elf.constData() + 50);
+    const int names = u32(sections + strings * 40 + 16);
+    for (int i = 1; i < n; ++i) {
+        const int header = sections + i * 40;
+        const QByteArray name(elf.constData() + names + u32(header));
+        if (name != ".debug_info" && name != ".debug_abbrev") continue;
+        const auto &table = name == ".debug_info" ? info : abbrev;
+        qToLittleEndian<quint32>(quint32(elf.size()), elf.data() + header + 16);
+        qToLittleEndian<quint32>(quint32(table.size()), elf.data() + header + 20);
+        elf.append(table);
+    }
+    return elf;
+}
+}
 
 class MemorySymbolsTest final : public QObject {
     Q_OBJECT
@@ -512,9 +619,65 @@ private slots:
                  QStringLiteral("0X00003010"));
     }
 
+    void arrayOfRecordsExpandsTypedMembersAndProtectsBatchWrites() {
+        QTemporaryDir temp;
+        QFile elf(temp.filePath("devices.elf"));
+        QVERIFY(elf.open(QIODevice::WriteOnly));
+        const auto bytes = aggregateFixture();
+        QVERIFY(!bytes.isEmpty());
+        QCOMPARE(elf.write(bytes), bytes.size());
+        elf.close();
+        QString error;
+        MemorySymbolService service;
+        QVERIFY2(service.importFirmware(elf.fileName(), temp.path(), false, &error), qPrintable(error));
+        MemorySymbolService cached;
+        QVERIFY2(cached.importFirmware(elf.fileName(), temp.path(), false, &error), qPrintable(error));
+        QCOMPARE(cached.cacheHits(), 1);
+        QHash<QString, SymbolDescriptor> byName;
+        for (const auto &symbol : cached.symbols()) byName.insert(symbol.qualifiedName, symbol);
+        const auto first = byName.value("device[0].a");
+        QCOMPARE(first.address, quint64(0x20000000));
+        const auto exact = cached.searchSymbols("device[0].a", false);
+        QCOMPARE(exact.size(), 1);
+        QCOMPARE(exact.first().id, first.id);
+        QVERIFY(cached.searchSymbols("device[0].", false).isEmpty());
+        QCOMPARE(first.parentSymbol, QString("device[0]"));
+        QCOMPARE(first.typeName, QString("int"));
+        QCOMPARE(first.type, QString("base"));
+        QCOMPARE(first.arrayLength, 0);
+        QCOMPARE(first.arrayElementSize, 0);
+        QVERIFY(first.writable && first.fixedAddress);
+        QCOMPARE(byName.value("device[1]").typeName, QString("Device"));
+        QCOMPARE(byName.value("device[1].word").address, quint64(0x20000030));
+        QCOMPARE(byName.value("device[1].word").memberOffset, quint64(16));
+        const auto leaf = byName.value("grid[1][1].inner.samples[1]");
+        QCOMPARE(leaf.address, quint64(0x200000ac));
+        QCOMPARE(leaf.size, quint64(4));
+        QCOMPARE(leaf.parentSymbol, QString("grid[1][1].inner.samples"));
+        QCOMPARE(leaf.arrayIndices, QList<qint64>({1, 1, 1}));
+        QVERIFY(!byName.contains("device[0].flag"));
+        QVERIFY(!byName.contains("device[0].dynamic"));
+        QVERIFY(!byName.contains("device[0].beyond"));
+        QVERIFY(!byName.contains("device[0].ptr.samples"));
+        QVERIFY(byName.contains("device[0].ptr") && !byName.value("device[0].ptr").writable);
+        QVERIFY(byName.contains("device[0].locked") && !byName.value("device[0].locked").writable);
+        QVERIFY(!cached.addWriteOperation(byName.value("device[0]").id, &error));
+        CommandCatalog catalog;
+        MemorySymbolService::ensureMemoryCommands(&catalog);
+        const auto generate = [&](const QString &name) {
+            const MemoryWriteOperationRequest request{cached.firmware().sha256,
+                byName.value(name).id, name, 1, QJsonArray{1}};
+            return cached.generateBatchWriteCommands(catalog, {request}, {}, nullptr, nullptr, nullptr, &error);
+        };
+        QVERIFY(generate("device").isEmpty());
+        QVERIFY(generate("grid[1]").isEmpty());
+        QVERIFY(generate("device[0].ptr").isEmpty());
+        QVERIFY2(!generate("device[0].a").isEmpty(), qPrintable(error));
+        QVERIFY2(!generate("grid[1][1].inner.samples").isEmpty(), qPrintable(error));
+    }
+
     void dwarfArraysExpandNestedAndMultiSubrangeTypesAndReopenCache() {
-        const QString fixture = QDir::cleanPath(QCoreApplication::applicationDirPath()
-            + QStringLiteral("/../tests/fixtures/firmware_fixture.elf"));
+        const QString fixture = QFINDTESTDATA("fixtures/firmware_fixture.elf");
         QVERIFY2(QFileInfo::exists(fixture), qPrintable(fixture));
         QFile fixtureFile(fixture);
         QVERIFY(fixtureFile.open(QIODevice::ReadOnly));
@@ -636,8 +799,7 @@ private slots:
     }
 
     void firmwareReplacementUsesOneModelCache() {
-        const auto fixture = QDir::cleanPath(QCoreApplication::applicationDirPath()
-            + QStringLiteral("/../tests/fixtures/firmware_fixture.elf"));
+        const auto fixture = QFINDTESTDATA("fixtures/firmware_fixture.elf");
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto path = dir.filePath("current.elf");
@@ -706,8 +868,7 @@ private slots:
     }
 
     void parserFailurePreservesExistingCacheBytes() {
-        const QString fixture = QDir::cleanPath(QCoreApplication::applicationDirPath()
-            + QStringLiteral("/../tests/fixtures/firmware_fixture.elf"));
+        const QString fixture = QFINDTESTDATA("fixtures/firmware_fixture.elf");
         QFile fixtureFile(fixture);
         QVERIFY2(fixtureFile.open(QIODevice::ReadOnly), qPrintable(fixture));
         QByteArray corruptElf = fixtureFile.readAll();

@@ -30,6 +30,8 @@ struct TcModel {
   std::shared_ptr<vtc::CommandValueStore> commandValues;
   QString firmwareResourceId;
   QString firmwareVersion;
+  QString firmwareSearchStamp;
+  vtc::SymbolSearch symbolSearch;
   QJsonObject interfaceConfigurations;
   std::map<QString, ProtocolDocument> documents;
   std::map<QString, QJsonObject> protocolUploads;

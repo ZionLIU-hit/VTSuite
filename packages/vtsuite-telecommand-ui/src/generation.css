@@ -26,11 +26,13 @@
 
 .vtc-generation-body, .vtc-generation-parameters { display:contents }
 .vtc-generation-view[data-special] { container-type:inline-size }
-.vtc-generation-view[data-special] .vtc-command-heading { flex-wrap:wrap; padding:6px 14px; gap:6px 14px }
-.vtc-generation-view[data-special] .vtc-command-heading > div { flex:1 1 154px; flex-wrap:nowrap; align-items:center; overflow:hidden }
+.vtc-generation-view[data-special] .vtc-command-heading { flex-wrap:nowrap; overflow-x:auto; padding:6px 12px; gap:8px; white-space:nowrap }
+.vtc-generation-view[data-special] .vtc-command-heading > div { flex:1; min-width:65px; flex-wrap:nowrap; gap:8px; align-items:center; overflow:hidden }
 .vtc-generation-view[data-special] .vtc-command-heading :is(strong,small) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .vtc-generation-view[data-special] .vtc-command-heading strong { flex:none; max-width:100% }
-.vtc-generation-view[data-special] .vtc-command-heading small { min-width:0; flex:1 }
+.vtc-generation-view[data-special] .vtc-command-heading small { min-width:0; flex:1; margin:0 }
+.vtc-generation-view[data-special] .vtc-packet-short { display:none }
+.vtc-generation-view[data-special] .vtc-packet-inputs { flex:none; flex-wrap:nowrap; align-items:center }
 .vtc-packet-inputs { display:flex; gap:6px 12px; flex-wrap:wrap; min-width:0; border:0; margin:0; padding:0 }
 .vtc-packet-inputs label { display:flex; gap:6px; align-items:center; color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px); white-space:nowrap }
 .vtc-generation-view .vtc-generation-table .vtc-zlq-combo { width:100%; max-width:260px }
@@ -46,14 +48,27 @@
 .vtc-generation-view[data-special] .vtc-operation-bar > span { max-height:42px; overflow:auto }
 .vtc-generation-body > [role=separator]:is(:hover,:focus-visible) > span { background:var(--tc-accent) !important }
 @container (max-width:890px) {
-  .vtc-generation-view[data-special] .vtc-command-heading { gap:4px 8px; padding-inline:12px }
-  .vtc-generation-view[data-special] .vtc-command-heading > div { flex-basis:80px }
-  .vtc-generation-view[data-special] .vtc-packet-inputs { gap:4px 10px }
-  .vtc-generation-view[data-special] .vtc-packet-inputs label { gap:4px }
-}
-@container (min-width:763px) and (max-width:865px) {
+  .vtc-generation-view[data-special] .vtc-command-heading { gap:6px }
   .vtc-generation-view[data-special] .vtc-command-heading > div > small { display:none }
+  .vtc-generation-view[data-special] .vtc-packet-inputs { gap:8px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs label { gap:4px }
+  .vtc-generation-view[data-special] .vtc-command-heading > button { padding-inline:6px }
 }
-@container (max-width:762px) {
-  .vtc-generation-view[data-special] .vtc-packet-inputs { order:3; width:100%; gap:4px 10px }
+@container (max-width:790px) {
+  .vtc-generation-view[data-special] .vtc-packet-inputs .vtc-zlq-combo { width:64px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs .vtc-zlq-combo[data-role=destination_address] { width:104px }
+  .vtc-generation-view[data-special] .vtc-packet-prefix { display:none }
+}
+@container (max-width:625px) {
+  .vtc-generation-view[data-special] .vtc-command-heading .vtc-packet-label { display:none }
+}
+@container (min-width:510px) and (max-width:625px) {
+  .vtc-generation-view[data-special] .vtc-packet-short { display:inline }
+}
+@container (max-width:410px) {
+  .vtc-generation-view[data-special] .vtc-command-heading { gap:4px; padding-inline:6px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs { gap:4px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs .vtc-zlq-combo { width:54px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs .vtc-zlq-combo[data-role=destination_address] { width:74px }
+  .vtc-generation-view[data-special] .vtc-packet-inputs .vtc-zlq-combo > input[role=combobox] { padding-left:3px; font-size:14px }
 }

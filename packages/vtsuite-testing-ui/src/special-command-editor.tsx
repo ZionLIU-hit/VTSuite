@@ -20,14 +20,15 @@ function InjectionEditor({ data, read, change }: Props & { data: Extract<Special
     return () => window.removeEventListener('vtsuite:parameter-table-replaced', reload);
   }, []);
   const restoring = !!data.items.length && (!table.info || data.revision !== table.info.revision);
+  const reload = () => setRefresh(n => n + 1);
   return <section className="vtc-pt" aria-label="参数注入">
-    <div className="vtc-pt-bar"><strong>参数总表</strong>
+    {(restoring || !table.info) && <div className="vtc-pt-bar"><strong>参数总表</strong>
       <span>{table.info ? table.info.filename + ' · ' + table.info.sheet : table.pending ? '读取中…' : '请先在遥控中加载参数总表'}</span>
-      <button disabled={table.pending} onClick={() => setRefresh(n => n + 1)}>刷新</button>
-    </div>
+      <button disabled={table.pending} onClick={reload}>刷新</button>
+    </div>}
     {table.error && <p className="vt-test-inline-alert" role="alert">{table.error}</p>}
     {restoring && !table.pending && <p>正在编辑保存的参数版本。清空后可改用当前总表。</p>}
-    {(restoring || table.info) && <InjectionRows table={table} items={data.items} restoring={restoring}
+    {(restoring || table.info) && <InjectionRows table={table} refresh={reload} items={data.items} restoring={restoring}
       setItems={items => change({ ...data, items, revision: restoring ? data.revision : table.info!.revision })}/>}
   </section>;
 }

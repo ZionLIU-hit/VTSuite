@@ -44,7 +44,9 @@ struct DwarfTypeInfo {
     QString scalarKind;
     QString scalarName;
     quint64 size{0};
-    quint64 elementType{0};
+    // Canonical non-array element after flattening typedefs and dimensions.
+    int scalarNode{-1};
+    bool readOnly{false};
     quint64 scalarSize{0};
     quint64 arrayElementCount{0};
     quint64 arrayElementSize{0};

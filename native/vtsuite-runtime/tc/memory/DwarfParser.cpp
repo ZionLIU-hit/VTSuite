@@ -53,6 +53,9 @@ int formBitWidth(Dwarf_Half form) {
 bool numericAttribute(Dwarf_Half name) {
     switch (name) {
     case DW_AT_byte_size:
+    case DW_AT_bit_size:
+    case DW_AT_bit_offset:
+    case DW_AT_data_bit_offset:
     case DW_AT_external:
     case DW_AT_declaration:
     case DW_AT_encoding:
@@ -127,10 +130,27 @@ bool parseAttributes(Dwarf_Debug dbg, Dwarf_Die die, DwarfNode *node,
             // Constant member offsets may use a scalar form.  Location
             // expressions are stored as a block; section-offset location
             // lists are intentionally not mistaken for a fixed address.
-            if (name == DW_AT_data_member_location
-                && form != DW_FORM_block && form != DW_FORM_block1
-                && form != DW_FORM_block2 && form != DW_FORM_block4
-                && form != DW_FORM_exprloc) {
+            if (form == DW_FORM_exprloc) {
+                Dwarf_Unsigned length = 0;
+                Dwarf_Ptr data = nullptr;
+                if (dwarf_formexprloc(attribute, &length, &data, &dwarfError) == DW_DLV_OK
+                    && data && length <= quint64(std::numeric_limits<int>::max())) {
+                    parsed.kind = DwarfAttr::Bytes;
+                    parsed.bytes = QByteArray(static_cast<const char *>(data), int(length));
+                } else {
+                    discardDwarfError(dbg, &dwarfError);
+                }
+            } else if (name == DW_AT_data_member_location
+                       && (form == DW_FORM_sdata || form == DW_FORM_implicit_const)) {
+                Dwarf_Signed value = 0;
+                if (dwarf_formsdata(attribute, &value, &dwarfError) == DW_DLV_OK) {
+                    parsed.kind = DwarfAttr::Signed;
+                    parsed.signedNumber = qint64(value);
+                } else {
+                    discardDwarfError(dbg, &dwarfError);
+                }
+            } else if (name == DW_AT_data_member_location
+                       && (formBitWidth(form) || form == DW_FORM_udata)) {
                 Dwarf_Unsigned value = 0;
                 dwarfError = nullptr;
                 if (dwarf_formudata(attribute, &value, &dwarfError) == DW_DLV_OK) {
@@ -140,7 +160,8 @@ bool parseAttributes(Dwarf_Debug dbg, Dwarf_Die die, DwarfNode *node,
                     discardDwarfError(dbg, &dwarfError);
                 }
             }
-            if (parsed.kind == DwarfAttr::None) {
+            if (form == DW_FORM_block || form == DW_FORM_block1
+                || form == DW_FORM_block2 || form == DW_FORM_block4) {
                 Dwarf_Block *block = nullptr;
                 dwarfError = nullptr;
                 if (dwarf_formblock(attribute, &block, &dwarfError) == DW_DLV_OK
@@ -158,7 +179,15 @@ bool parseAttributes(Dwarf_Debug dbg, Dwarf_Die die, DwarfNode *node,
                 }
             }
         } else if (numericAttribute(name)) {
-            if (form == DW_FORM_flag_present) {
+            if (form == DW_FORM_flag) {
+                Dwarf_Bool flag = false;
+                if (dwarf_formflag(attribute, &flag, &dwarfError) == DW_DLV_OK) {
+                    parsed.kind = DwarfAttr::Unsigned;
+                    parsed.number = flag;
+                } else {
+                    discardDwarfError(dbg, &dwarfError);
+                }
+            } else if (form == DW_FORM_flag_present) {
                 parsed.kind = DwarfAttr::Unsigned;
                 parsed.number = 1;
             } else if (form == DW_FORM_sdata || form == DW_FORM_implicit_const) {
@@ -183,7 +212,10 @@ bool parseAttributes(Dwarf_Debug dbg, Dwarf_Die die, DwarfNode *node,
             }
         }
 
-        if (parsed.kind != DwarfAttr::None) node->attributes.insert(name, parsed);
+        // An unsupported member location is not an implicit zero offset.
+        if (parsed.kind != DwarfAttr::None || name == DW_AT_data_member_location
+            || name == DW_AT_bit_size || name == DW_AT_bit_offset || name == DW_AT_data_bit_offset)
+            node->attributes.insert(name, parsed);
         dwarf_dealloc_attribute(attribute);
     }
 
@@ -474,7 +506,7 @@ void assignArrayStrides(QList<ArrayDimension> *dimensions,
 DwarfTypeInfo describeType(const DwarfImage &dwarf, int nodeIndex,
                            QSet<int> *visited) {
     if (nodeIndex < 0 || nodeIndex >= dwarf.nodes.size()
-        || visited->contains(nodeIndex)) return {};
+        || visited->size() >= 128 || visited->contains(nodeIndex)) return {};
     visited->insert(nodeIndex);
 
     const auto &node = dwarf.nodes.at(nodeIndex);
@@ -489,6 +521,7 @@ DwarfTypeInfo describeType(const DwarfImage &dwarf, int nodeIndex,
         const int next = dwarf.refNode(node, DW_AT_type);
         if (next >= 0) {
             result = describeType(dwarf, next, visited);
+            if (node.tag == DW_TAG_const_type) result.readOnly = true;
             if (!dwarf.attrString(node, DW_AT_name).isEmpty()) {
                 result.name = dwarf.attrString(node, DW_AT_name);
                 if (result.dimensions.isEmpty())
@@ -502,8 +535,9 @@ DwarfTypeInfo describeType(const DwarfImage &dwarf, int nodeIndex,
         result.kind = QStringLiteral("array");
         const int elementNode = dwarf.refNode(node, DW_AT_type);
         if (elementNode < 0) return result;
-        result.elementType = quint64(elementNode);
         const DwarfTypeInfo element = describeType(dwarf, elementNode, visited);
+        result.scalarNode = element.scalarNode;
+        result.readOnly = element.readOnly;
         result.scalarKind = element.dimensions.isEmpty()
             ? element.kind : element.scalarKind;
         result.scalarName = element.scalarName.isEmpty()
@@ -541,16 +575,16 @@ DwarfTypeInfo describeType(const DwarfImage &dwarf, int nodeIndex,
                     if (dimension.upperBound < dimension.lowerBound) {
                         dimension.elementCount = 0;
                     } else {
-                        dimension.elementCount = quint64(
-                            dimension.upperBound - dimension.lowerBound) + 1;
+                        dimension.elementCount = quint64(dimension.upperBound)
+                            - quint64(dimension.lowerBound) + 1;
                     }
                 }
             } else if (hasUpper) {
                 dimension.upperBound = subrangeBound(
-                    dwarf, range, DW_AT_upper_bound, dimension.lowerBound - 1);
+                    dwarf, range, DW_AT_upper_bound, std::numeric_limits<qint64>::min());
                 if (dimension.upperBound >= dimension.lowerBound)
-                    dimension.elementCount = quint64(
-                        dimension.upperBound - dimension.lowerBound) + 1;
+                    dimension.elementCount = quint64(dimension.upperBound)
+                        - quint64(dimension.lowerBound) + 1;
             }
 
             bool hasExplicitStride = false;
@@ -623,7 +657,10 @@ DwarfTypeInfo describeType(const DwarfImage &dwarf, int nodeIndex,
 
     if (node.tag == DW_TAG_pointer_type) {
         result.kind = QStringLiteral("pointer");
+        if (!result.size && node.unitIndex >= 0 && node.unitIndex < dwarf.units.size())
+            result.size = dwarf.units.at(node.unitIndex).addressSize;
         if (!result.size) result.size = 4;
+        result.readOnly = true; // Never infer a writable scalar or traverse a pointee.
     } else if (node.tag == DW_TAG_structure_type
                || node.tag == DW_TAG_class_type
                || node.tag == DW_TAG_union_type) {
@@ -633,6 +670,7 @@ DwarfTypeInfo describeType(const DwarfImage &dwarf, int nodeIndex,
     } else if (node.tag == DW_TAG_base_type) {
         result.kind = QStringLiteral("base");
     }
+    result.scalarNode = nodeIndex;
     result.scalarKind = result.kind;
     result.scalarName = result.name;
     result.scalarSize = result.size;

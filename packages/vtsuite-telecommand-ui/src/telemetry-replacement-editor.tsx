@@ -1,5 +1,6 @@
-import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FirmwareSearchField, useFirmwareSearch } from './firmware-search.js';
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TcState, TelecommandController } from './controller.js';
 import { MemoryGrid, MemorySplitter } from './memory-grid.js';
 import { ResourceButton, useCurrentFirmware } from './shared-controls.js';
@@ -21,46 +22,25 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
 }) {
   const [query, setQuery] = useState('');
   const highlight = useSearchHighlight(query);
-  const [offset, setOffset] = useState(0);
-  const [retry, setRetry] = useState(0);
   const [matches, setMatches] = useState<SymbolResult[]>([]);
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<number>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [selected, setSelected] = useState<number[]>([]);
   const anchor = useRef(-1);
-  const { firmwareId, modelId, firmwareInfo } = state;
-  const version = firmwareInfo?.version;
+  const { firmwareId, modelId } = state;
   const activeFirmware = useCurrentFirmware(controller, state);
   const disabled = !!state.busy || !!state.modal;
-  const search = (value: string) => {
-    setQuery(value); setOffset(0); setMatches([]); setNext(undefined); setTotal(0);
-    setSelected([]); anchor.current = -1; setError('');
-  };
-  useEffect(() => {
-    if (!firmwareId || !query.trim()) { setLoading(false); return; }
-    const request = new AbortController();
-    setLoading(true); setError('');
-    const timer = setTimeout(async () => {
-      try {
-        const result = await controller.api('tc.symbol.search', {
-          firmwareResourceId: firmwareId, ...(version ? { firmwareVersion: version } : {}), query, offset, limit: 100,
-        }, modelId, request.signal);
-        if (request.signal.aborted) return;
-        if (result.firmwareResourceId !== firmwareId || (version && result.firmwareVersion !== version))
-          throw Error('固件已变化，请重新解析。');
-        setMatches(old => [...old.slice(0, offset), ...result.symbols.map(replacementSymbol)]);
-        setTotal(result.total); setNext(result.nextOffset ?? undefined);
-      } catch (e) {
-        if (!request.signal.aborted) {
-          setError(e instanceof Error ? e.message : String(e));
-          setMatches([]); setSelected([]); setNext(undefined); setTotal(0); anchor.current = -1;
-        }
-      } finally { if (!request.signal.aborted) setLoading(false); }
-    }, offset ? 0 : 180);
-    return () => { clearTimeout(timer); request.abort(); };
-  }, [controller, modelId, firmwareId, version, offset, query, retry]);
+  const { search, loading, error } = useFirmwareSearch(controller, state, undefined, {
+    clear() {
+      setQuery(''); setMatches([]); setTotal(0); setNext(undefined);
+      setSelected([]); anchor.current = -1;
+    },
+    page({ query, offset, symbols, total, nextOffset }) {
+      const results = symbols.map(replacementSymbol);
+      setQuery(query); setMatches(previous => offset ? [...previous, ...results] : results);
+      setTotal(total); setNext(nextOffset);
+    },
+  });
 
   const select = (index: number, event: React.MouseEvent) => {
     if (disabled || matches[index].issue) return;
@@ -80,17 +60,20 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
   };
   return <section className="vtc-replace-pane" aria-label="固件变量">
     <div className="vtc-replace-tools">
-      <strong className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title}>{activeFirmware?.name || '未选择固件'}</strong>
-      <ResourceButton controller={controller} resourceType="firmware" action="open">选择固件…</ResourceButton>
-      {firmwareId && <button disabled={disabled} onClick={() => void controller.selectFirmware(firmwareId, true, null, modelId)}>重新解析</button>}
+      <strong>固件变量</strong>
       <div className="vtc-replace-search">
-        <input type="search" aria-label="搜索固件变量" placeholder="搜索变量名或数据类型" title="多个关键词用空格分隔"
-          disabled={!firmwareId} value={query} onChange={event => search(event.target.value)}/>
-        <ClearSearch value={query} onClear={() => search('')} />
+        <FirmwareSearchField key={search.key} search={search} label="搜索固件变量" disabled={!firmwareId}/>
       </div>
-      <span>{loading ? '搜索中…' : selected.length > available ? '还可加入 ' + available + ' 条'
+      <div className="vtc-replace-source">
+        <ResourceButton controller={controller} resourceType="firmware" action="open">
+          <span className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title || '选择固件'}>{activeFirmware?.name || '选择固件…'}</span>
+          <span aria-hidden="true">▾</span>
+        </ResourceButton>
+      </div>
+      {firmwareId && <button title="重新解析" aria-label="重新解析" disabled={disabled} onClick={() => void controller.selectFirmware(firmwareId, true, null, modelId)}><span className="vtc-tool-detail">重新</span>解析</button>}
+      <span className="vtc-replace-count">{loading ? '搜索中…' : selected.length > available ? '还可加入 ' + available + ' 条'
         : selected.length ? '已选 ' + selected.length + ' 项' : total + ' 项'}</span>
-      <button disabled={disabled || !selected.length || selected.length > available} onClick={() => append(selected)}>加入所选变量</button>
+      <button aria-label="加入所选变量" title="加入所选变量" disabled={disabled || !selected.length || selected.length > available} onClick={() => append(selected)}>加入<span className="vtc-tool-detail">所选变量</span></button>
     </div>
     <div className="vtc-replace-scroll" aria-busy={loading}>
       <MemoryGrid name="遥测替换变量" columns={[['变量', 172], ['地址 HEX', 120], ['数据类型', 122], ['长度（字节）', 120], ['状态', 98]]}>
@@ -101,12 +84,12 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
           <td title={row.dataType}>{highlight(row.dataType ?? '')}</td><td>{highlight(row.length)}</td><td>{issue || '可读'}</td>
         </tr>)}
       </MemoryGrid>
-      {!matches.length && <div className="vtc-replace-empty" role="status">
-        {error || (!firmwareId ? '请选择固件，或在下方添加空白条目。' : !query.trim() ? '输入关键词搜索固件变量。'
-          : loading ? '正在检索…' : '没有匹配的变量。')}
-        {error && <button onClick={() => { setOffset(0); setRetry(n => n + 1); }}>重试</button>}
+      {(!matches.length || error) && <div className="vtc-replace-empty" role="status">
+        {error || (!firmwareId ? '请选择固件，或在下方添加空白条目。' : loading ? '正在检索…'
+          : !query ? '输入关键词搜索固件变量。' : '没有匹配的变量。')}
+        {error && <button onClick={() => void search.submit(next)}>重试</button>}
       </div>}
-      {next != null && <button className="vtc-replace-more" disabled={loading} onClick={() => setOffset(next)}>继续加载（{matches.length} / {total}）</button>}
+      {next != null && !error && <button className="vtc-replace-more" disabled={loading} onClick={() => void search.submit(next)}>继续加载（{matches.length} / {total}）</button>}
     </div>
   </section>;
 }
@@ -176,6 +159,7 @@ function ReplacementRows({ controller, state }: Props) {
   const update = (index: number, patch: Partial<ReplacementRow>) =>
     setRows(rows.map((row, i) => i === index ? { ...row, ...patch } : row));
   const invalid = encoded.parts.findIndex(item => item.error);
+  const issue = invalid >= 0 ? '第 ' + (invalid + 1) + ' 条 · ' + encoded.parts[invalid].error : '';
   return <section className="vtc-replace" aria-label="遥测替换" style={{ gridTemplateRows: ratio + 'fr 8px ' + (100 - ratio) + 'fr' }}>
     <style>{styles}</style>
     <FirmwareSymbols key={firmwareKey} controller={controller} state={state} available={255 - rows.length} onAppend={append}/>
@@ -183,9 +167,9 @@ function ReplacementRows({ controller, state }: Props) {
     <section className="vtc-replace-pane" aria-label="替换条目">
       <div className="vtc-replace-tools">
         <strong>替换条目</strong>
-        <span className="vtc-replace-alert" role="status">{invalid >= 0 ? '第 ' + (invalid + 1) + ' 条 · ' + encoded.parts[invalid].error : ''}</span>
+        <span className="vtc-replace-alert" role="status" title={issue}>{issue}</span>
         <span>{rows.length} / 255 条</span>
-        <button disabled={disabled || rows.length >= 255} onClick={() => append([{ address: '', length: '6', offset: '' }])}>添加空白条目</button>
+        <button aria-label="添加空白条目" title="添加空白条目" disabled={disabled || rows.length >= 255} onClick={() => append([{ address: '', length: '6', offset: '' }])}>添加<span className="vtc-tool-detail">空白条目</span></button>
         <button disabled={disabled || selected === undefined} onClick={remove}>移除</button>
       </div>
       <div className="vtc-replace-scroll" ref={table}>

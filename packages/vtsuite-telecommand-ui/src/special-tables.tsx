@@ -30,23 +30,28 @@ export function useTable({ controller, modelId, search }: Partial<TableProps> & 
   }, [controller, modelId, query, offset, refresh, search]);
   return { ...page, error, pending, query, offset, search: (text: string) => { setOffset(0); setQuery(text); }, setOffset };
 }
-export function ParameterList({ table, add, selected = [], disabled = false }: {
+export function ParameterList({ table, add, selected = [], disabled = false, refresh }: {
+  refresh?(): void;
   table: ReturnType<typeof useTable>; add?(field: ParameterDefinition): void; selected?: ParameterItem[]; disabled?: boolean;
 }) {
+  const source = table.info ? table.info.filename + ' · ' + table.info.sheet : '';
   const highlight = useSearchHighlight(table.pending ? '' : table.query);
   return <>
     <div className="vtc-pt-bar">
+      {refresh && <strong title={source}>参数总表</strong>}
       <input type="search" placeholder="搜索名称、编码、变量符号或分组" aria-label="搜索参数总表" title="多个关键词用空格分隔"
         value={table.query} onChange={e => table.search(e.target.value)}/>
       <ClearSearch value={table.query} onClear={() => table.search('')} />
-      <span>{table.total ? (table.offset + 1) + '–' + (table.offset + table.rows.length) + ' / ' + table.total : '0 项'}</span>
+      {refresh && <span className="vtc-pt-file" title={source}>{source}</span>}
+      <span className="vtc-pt-total">{table.total ? (table.offset + 1) + '–' + (table.offset + table.rows.length) + ' / ' + table.total : '0 项'}</span>
       {table.total > 60 && <>
-        <button disabled={table.pending || table.offset === 0} onClick={() => table.setOffset(table.offset - 60)}>上一页</button>
-        <button disabled={table.pending || table.offset + 60 >= table.total} onClick={() => table.setOffset(table.offset + 60)}>下一页</button>
+        <button aria-label="上一页" title="上一页" disabled={table.pending || table.offset === 0} onClick={() => table.setOffset(table.offset - 60)}>‹</button>
+        <button aria-label="下一页" title="下一页" disabled={table.pending || table.offset + 60 >= table.total} onClick={() => table.setOffset(table.offset + 60)}>›</button>
       </>}
+      {refresh && <button title={source} disabled={table.pending} onClick={refresh}>刷新</button>}
     </div>
     <div className="vtc-pt-scroll" key={table.offset + ':' + table.query}>
-      <table><TableHead name="parameters" titles={['编码','参数名称','变量符号','类型','分组',...(add ? [''] : [])]} bases={[95,166,166,82,126,68]} grow={[0,2,2,0,1,0]}/>
+      <table><TableHead name="parameters" titles={['编码','参数名称','变量符号','类型','分组',...(add ? [''] : [])]} bases={[95,166,166,82,126,68]} minimum={[64,86,86,64,64,65]} grow={[0,2,2,0,1,0]}/>
         <tbody>{table.rows.map(field => {
           const present = selected.some(item => item.field.row === field.row);
           const blocked = present || table.pending || disabled;
@@ -62,7 +67,8 @@ export function ParameterList({ table, add, selected = [], disabled = false }: {
   </>;
 }
 
-export function InjectionRows({ table, items, setItems, restoring, disabled = false, encoded = compileInjection(items) }: {
+export function InjectionRows({ table, items, setItems, restoring, disabled = false, encoded = compileInjection(items), refresh }: {
+  refresh?(): void;
   table: ReturnType<typeof useTable>; items: ParameterItem[]; setItems(items: ParameterItem[]): void;
   restoring: boolean; disabled?: boolean; encoded?: ReturnType<typeof compileInjection>;
 }) {
@@ -72,13 +78,13 @@ export function InjectionRows({ table, items, setItems, restoring, disabled = fa
     setItems(next);
   };
   return <>
-      {!restoring && <ParameterList table={table} selected={items} disabled={disabled}
+      {!restoring && <ParameterList table={table} refresh={refresh} selected={items} disabled={disabled}
         add={field => setItems([...items, { field, value: resolveInitial(field) }])}/>}
       <div className="vtc-pt-bar"><strong>本次注入 · {items.length} 项</strong>
         {items.length > 0 && <button disabled={disabled} onClick={() => setItems([])}>清空</button>}
       </div>
       {items.length > 0 && <div className="vtc-pt-scroll"><table>
-        <TableHead name="parameter-entries" titles={['编码','名称 / 变量符号','本次值','编码及数值 HEX','顺序']} bases={[102,182,144,170,96]}/>
+        <TableHead name="parameter-entries" titles={['编码','名称 / 变量符号','本次值','编码及数值 HEX','顺序']} bases={[102,182,144,170,110]} minimum={[64,126,132,126,110]}/>
         <tbody>{items.map(({ field, value }, index) => {
           const update = (text: string) => setItems(items.map((item, i) => i === index ? { field, value: text } : item));
           const output = encoded.parts[index];
@@ -116,13 +122,13 @@ export function ReplacementTable({ rows, setRows, encoded = compileReplacement(r
   return <section className="vtc-pt" aria-label="遥测替换">
     <div className="vtc-pt-bar">
       <strong>遥测替换 · {rows.length} / 255</strong>
-      <span>首条填写偏移，后续留空自动接续</span>
+      <span title="首条填写偏移，后续留空自动接续">首条填写偏移，后续留空自动接续</span>
       <button disabled={disabled || rows.length >= 255} onClick={() => setRows([...rows, { id: ++id.current, address: '', length: '6', offset: '' }])}>添加条目</button>
       {rows.length > 0 && <button disabled={disabled} onClick={() => setRows([])}>清空</button>}
     </div>
     {rows.length > 0 && <div className="vtc-pt-scroll" style={{ maxHeight: '40vh' }}>
       <table>
-        <TableHead name="memory-ranges" titles={['序号','地址 HEX','长度（字节）','包 4 偏移','条目 HEX','']} bases={[56,135,114,101,155,75]} grow={[0,2,1,1,2,0]}/>
+        <TableHead name="memory-ranges" titles={['序号','地址 HEX','长度（字节）','包 4 偏移','条目 HEX','']} bases={[56,135,120,132,155,75]} minimum={[56,120,120,126,96,68]} grow={[0,2,1,1,2,0]}/>
         <tbody>{rows.map((row, index) => {
           const result = encoded.parts[index], label = '第 ' + (index + 1) + ' 条';
           return <tr key={row.id}>

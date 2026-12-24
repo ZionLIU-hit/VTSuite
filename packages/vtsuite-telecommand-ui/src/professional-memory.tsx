@@ -1,4 +1,5 @@
-import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
+import { FirmwareSearchField, useFirmwareSearch } from './firmware-search.js';
+import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { TableHead } from './catalog-head.js';
 import React, { useEffect, useState } from 'react';
 import { TelecommandController, type TcState } from './controller.js';
@@ -14,7 +15,6 @@ type SymbolRecord = Record<string, any>;
 type MemoryDraft = {
   query: string;
   headerEdits?: MemoryHeaderEdits;
-  searchedQuery?: string;
   symbols: SymbolRecord[];
   total: number;
   nextOffset?: number;
@@ -47,11 +47,16 @@ function symbolName(symbol: SymbolRecord): string { return String(symbol.qualifi
 function addressText(symbol: SymbolRecord): string { return String(symbol.address_hex ?? symbol.address ?? '—'); }
 function symbolType(symbol: SymbolRecord): string { return String(symbol.type_name ?? symbol.data_type ?? symbol.type ?? '未知类型'); }
 
-export function MemoryWorkspace({ controller, state, operation }: { controller: TelecommandController; state: TcState; operation: 'write' | 'dump' }) {
-  const mode = operation === 'write' ? 'write' : 'dump';
+type MemoryProps = { controller: TelecommandController; state: TcState; operation: 'write' | 'dump' };
+export function MemoryWorkspace(props: MemoryProps) {
+  const { modelId, protocol, commandId } = props.state;
+  const draftCommand = JSON.stringify([protocol?.resourceId, protocol?.version, commandId]);
+  return <MemorySession key={draftKey(modelId, draftCommand, props.operation)} {...props} draftCommand={draftCommand}/>;
+}
+
+function MemorySession({ controller, state, operation: mode, draftCommand }: MemoryProps & { draftCommand: string }) {
   const memoryDefinition = state.protocolDraft?.commands.find(command => command.command_id === state.commandId) ?? state.definition;
   const memoryPacketFormat = String(memoryDefinition?.packet_format ?? memoryDefinition?.format?.packet_format ?? 'tw2').toLowerCase();
-  const draftCommand = JSON.stringify([state.protocol?.resourceId, state.protocol?.version, state.commandId]);
   const activeDraftKey = draftKey(state.modelId, draftCommand, mode);
   const [draft, setDraft] = useState<MemoryDraft>(() => draftFor(controller, state.modelId, draftCommand, mode));
   const blockLayout = mode === 'write' && memoryPacketFormat === 'zlq' && memoryDefinition?.metadata?.zlq_memory_layout === true;
@@ -61,7 +66,6 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   const [details, setDetails] = useState(false);
   const [editorRatio, setEditorRatio] = useState(80);
   const nativeMemoryPreviewBlocked = (draft.result?.previews ?? []).some((preview: any) => nativePreviewSendability(memoryPacketFormat, preview).blocked);
-  useEffect(() => { setDraft(draftFor(controller, state.modelId, draftCommand, mode)); }, [controller, activeDraftKey]);
   useEffect(() => {
     if (!state.communicationRevision) return;
     const previewRevision = draft.result?.previews?.find((preview: any) => preview.transport?.revision)?.transport?.revision;
@@ -77,57 +81,25 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     drafts.get(controller)?.set(activeDraftKey, next);
     return next;
   });
+  const firmwareVersion = state.firmwareInfo?.version;
+  const firmwareParseRevision = state.firmwareParseRevision ?? 0;
+  const sameFirmware = draft.firmwareResourceId === state.firmwareId && draft.firmwareVersion === firmwareVersion
+    && draft.firmwareParseRevision === firmwareParseRevision;
   React.useLayoutEffect(() => {
-    const firmwareVersion = state.firmwareInfo?.version;
-    const firmwareParseRevision = state.firmwareParseRevision ?? 0;
-    if (draft.firmwareResourceId === state.firmwareId && draft.firmwareVersion === firmwareVersion
-      && draft.firmwareParseRevision === firmwareParseRevision) return;
+    if (sameFirmware) return;
     update({ firmwareResourceId: state.firmwareId, firmwareVersion, firmwareParseRevision,
-      symbols: [], total: 0, nextOffset: undefined, searchedQuery: undefined, selected: [],
+      query: '', symbols: [], total: 0, nextOffset: undefined, selected: [],
       selectedCellKey: undefined, selectedCellText: undefined,
       ...(usesSymbols ? { operations: draft.operations.filter(row => row.manual), selectedOperations: [], result: undefined,
         previewStale: false, notice: '固件已更换，请重新添加变量。' } : {}) });
   }, [state.firmwareId, state.firmwareInfo?.version, state.firmwareParseRevision]);
-  const searchAbort = React.useRef<AbortController | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState('');
-  const search = async (offset = 0) => {
-    const query = draft.query.trim(), version = state.firmwareInfo?.version;
-    if (!state.firmwareId || !version || !query) return;
-    searchAbort.current?.abort();
-    const abort = new AbortController();
-    searchAbort.current = abort;
-    const current = () => {
-      const live = controller.getSnapshot();
-      return !abort.signal.aborted && live.modelId === state.modelId && live.firmwareId === state.firmwareId
-        && live.firmwareInfo?.version === version && live.firmwareParseRevision === state.firmwareParseRevision;
-    };
-    setSearching(true);
-    setSearchError('');
-    try {
-      const result = await controller.api('tc.symbol.search', { firmwareResourceId: state.firmwareId,
-        firmwareVersion: version, query, offset, limit: 100 }, state.modelId, abort.signal);
-      if (!current()) return;
-      if (result.firmwareVersion !== version || result.firmwareResourceId !== state.firmwareId)
-        throw new Error('固件版本已变化，请重新解析。');
-      update({ searchedQuery: draft.query, ...(offset ? {} : { selected: [] }),
-        symbols: offset ? [...draft.symbols, ...(result.symbols ?? [])] : result.symbols ?? [],
-        total: result.total ?? 0, nextOffset: result.nextOffset ?? undefined });
-    } catch (error) {
-      if (current()) setSearchError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (current()) setSearching(false);
-    }
-  };
-  const [searchRevision, setSearchRevision] = useState(0);
-  const [composing, setComposing] = useState(false);
-  useEffect(() => {
-    setSearching(false);
-    setSearchError('');
-    if (!state.firmwareId || !state.firmwareInfo?.version || !draft.query.trim() || composing) return;
-    const timer = setTimeout(() => void search(), 180);
-    return () => { clearTimeout(timer); searchAbort.current?.abort(); };
-  }, [activeDraftKey, state.firmwareId, state.firmwareInfo?.version, state.firmwareParseRevision, draft.query, composing, searchRevision]);
+  const { search, loading: searching, error: searchError } = useFirmwareSearch(controller, state, sameFirmware ? draft : undefined, {
+    clear: () => update({ query: '', symbols: [], total: 0, nextOffset: undefined, selected: [],
+      selectedCellKey: undefined, selectedCellText: undefined }),
+    page: ({ query, offset, symbols, total, nextOffset }) => update({
+      query, symbols: offset ? [...draft.symbols, ...symbols] : symbols, total, nextOffset,
+    }),
+  });
   const toggle = (id: number, event?: React.MouseEvent) => {
     if (event?.shiftKey && draft.selected.length) {
       const order = draft.symbols.map(symbolId), first = order.indexOf(draft.selected.at(-1)!), last = order.indexOf(id);
@@ -291,10 +263,6 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
   };
 
   const highlight = useSearchHighlight(draft.query);
-  const replaceQuery = (query: string) => {
-    searchAbort.current?.abort();
-    update({ query, symbols: [], searchedQuery: undefined, selected: [], nextOffset: undefined, total: 0 });
-  };
   const feedback = state.dirty || state.externalChange ? '请先保存或重新加载协议。'
     : headers.error ? headers.error
     : draft.operations.some(row => row.manual?.encoding === 'raw' && row.value && !manualBlockSize(row)) ? '原始 HEX 需要完整字节。'
@@ -304,11 +272,7 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
     <style>{memoryStyles}</style>
     <header className="vtc-mem-toolbar">
       <strong>{mode === 'write' ? '内存修改' : '内存下卸'}</strong>
-      <input aria-label="内存变量搜索" type="search" placeholder="搜索变量名、成员名或类型" value={draft.query}
-        onChange={e => replaceQuery(e.target.value)}
-        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-        onKeyDown={event => { if (event.key === 'Enter' && !composing) setSearchRevision(x => x + 1); }}/>
-      <ClearSearch value={draft.query} onClear={() => replaceQuery('')} />
+      <FirmwareSearchField key={search.key} search={search} label="内存变量搜索" disabled={!state.firmwareId || !firmwareVersion}/>
       <div className="vtc-mem-source">
         <ResourceButton controller={controller} resourceType="firmware" action="open">
           <span className={activeFirmware && 'vtc-active-firmware'} title={activeFirmware?.title}>{activeFirmware?.name ?? '选择固件…'}</span><span aria-hidden>▾</span>
@@ -343,9 +307,10 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
           return <tr key={id} aria-selected={draft.selected.includes(id)} onClick={event => toggle(id, event)} onDoubleClick={() => append(symbol)} onContextMenu={event => { const target = event.target as HTMLElement, currentCell = target.closest('td'); if (!currentCell) return; if (!draft.selected.includes(id)) update({ selected: [id] }); const field = ['name', 'address', 'type', 'length', 'permission', 'status'][Math.max(0, Array.from(currentCell.parentElement?.children ?? []).indexOf(currentCell))]; const value = currentCell.innerText.trim(); selectCell(`symbol-${id}-${field}`, value, currentCell); event.preventDefault(); copyMenu[1]({ x: event.clientX, y: event.clientY, value }); }}>
             {cell(`symbol-${id}-name`, symbolName(symbol), symbolName(symbol))}{cell(`symbol-${id}-address`, addressText(symbol))}{cell(`symbol-${id}-type`, symbolType(symbol))}{cell(`symbol-${id}-length`, String(symbol.size ?? symbol.length ?? '—'))}{cell(`symbol-${id}-permission`, permission)}{cell(`symbol-${id}-status`, String(symbol.status ?? '已解析'))}
           </tr>;
-        })}</MemoryGrid>{!draft.symbols.length && <p className="vtc-empty-note">
-          {searchError || (!state.firmwareId ? '请选择固件。' : !draft.query.trim() ? '输入关键词查找变量。'
-            : searching || draft.searchedQuery !== draft.query ? '搜索中…' : '没有匹配的变量。')}
+        })}</MemoryGrid>{(!draft.symbols.length || searchError) && <p className="vtc-empty-note" role="status">
+          {searchError || (!state.firmwareId ? '请选择固件。' : !firmwareVersion ? '请重新解析当前固件。'
+            : searching ? '搜索中…' : !draft.query ? '输入关键词查找变量。' : '没有匹配的变量。')}
+          {searchError && <button onClick={() => void search.submit(draft.nextOffset)}>重试</button>}
         </p>}</div>
       </section>
       <MemorySplitter label="调整符号表与操作表的高度" ratio={draft.splitRatio} onChange={splitRatio => update({ splitRatio })}/>
@@ -357,8 +322,8 @@ export function MemoryWorkspace({ controller, state, operation }: { controller: 
           <button disabled={!draft.selectedOperations.length} onClick={removeSelectedOperations}>移除所选</button>
           <button disabled={!count} onClick={() => update({ operations: [], selectedOperations: [], result: undefined, notice: '' })}>清空</button>
           <span className="vtc-mem-matches">{draft.total > 0 && (draft.nextOffset != null ? draft.symbols.length + ' / ' + draft.total : draft.total + ' 个匹配')}</span>
-          {draft.nextOffset != null && draft.query === draft.searchedQuery &&
-            <button disabled={searching} onClick={() => void search(draft.nextOffset)}>加载更多</button>}
+          {draft.nextOffset != null && !searchError &&
+            <button disabled={searching} onClick={() => void search.submit(draft.nextOffset)}>加载更多</button>}
         </header>
         <div className="vtc-memory-operation-scroll" ref={operationTable} tabIndex={0} onCopyCapture={copySelectedCell} aria-label="内存操作表">
           <MemoryGrid name={blockLayout ? '内存块' : mode === 'write' ? '修改操作' : '下卸操作'} columns={blockLayout
