@@ -203,6 +203,76 @@ private slots:
     QCOMPARE(rows.first().toObject().value("runId").toString(),QStringLiteral("r1"));
     QCOMPARE(rows.last().toObject().value("details").toObject().value("path").toString(),file);
   }
+  void timelineEventsUseRunRecordingOnly() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    auto sources = fixture.scope.value("sources").toArray();
+    sources.append(QJsonObject{{"id", "data"}, {"modelId", "test-model"}, {"type", "directory"},
+      {"category", "试验数据"}, {"absolutePath", fixture.directory.path()}});
+    fixture.scope["sources"] = sources;
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", ResourceScope::id("tm-src", "")}}));
+    const auto record = [&] {
+      return fixture.tm.call("tm.recording.start", fixture.arguments({
+        {"saveTo", QJsonObject{{"sourceId", "data"}, {"relativePath", "run.sqlite"}}}})).value("recording").toObject();
+    };
+    const auto started = record();
+    const auto session = started.value("raw").toObject().value("session_id").toString();
+    QVERIFY(!session.isEmpty());
+    const QJsonObject expected{{"databasePath", started.value("path")}, {"recordingId", session}};
+    // This fixture's injected writer only saves the bytes in memory.
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto grant = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto execute = fixture.call("test.execute.start", grant).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(execute).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 1);
+    const auto sends = fixture.events.query("test-model", {{"type", "tc.send.udpWritten"}}).value("events").toArray();
+    QCOMPARE(sends.size(), 1);
+    const auto sent = sends.first().toObject();
+    QCOMPARE(sent.value("runId").toString(), execute);
+    QCOMPARE(sent.value("details").toObject().value("recordingContext").toObject(), expected);
+    const auto full = fixture.events.describe("test-model", sent.value("eventId").toString());
+    QCOMPARE(full.value("details").toObject().value("recordingContext").toObject(), expected);
+
+    const QJsonObject step{{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", equalsOneGroup()}};
+    fixture.publication["specification"] = QJsonObject{{"name", "Timeline"}, {"steps", QJsonArray{step}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    fixture.publication["monitoring_snapshot"] = QJsonObject{{"profile", monitoringProfile(QJsonArray{monitoringRule("height")})}};
+    const auto judge = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(judge).value("activePhase").toString(), QStringLiteral("EXPECTATION"), 3000);
+    QCOMPARE(fixture.sample("11"), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.state(judge).value("monitorFailed").toBool(), 3000);
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(judge).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.archives.last().toObject().value("recordingContext").toObject(), expected);
+    fixture.tm.call("tm.recording.stop", fixture.arguments());
+
+    // Neither an earlier recording nor a later one is a valid fallback.
+    fixture.publication.remove("monitoring_snapshot");
+    QCOMPARE(fixture.sample("00"), 1);
+    const auto unrecorded = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(unrecorded).value("activePhase").toString(), QStringLiteral("EXPECTATION"), 3000);
+    const auto later = record();
+    QVERIFY(later.value("active").toBool());
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(unrecorded).value("status").toString(), QStringLiteral("PASS"), 3000);
+    fixture.tm.call("tm.recording.stop", fixture.arguments());
+    QVERIFY(!fixture.archives.last().toObject().contains("recordingContext"));
+    bool stepSeen = false, alarmSeen = false, unrecordedSeen = false;
+    for (const auto& value : fixture.events.query("test-model", {{"category", "verdict"}}).value("events").toArray()) {
+      const auto event = value.toObject();
+      const auto details = event.value("details").toObject();
+      if (event.value("runId") == judge) {
+        QCOMPARE(details.value("recordingContext").toObject(), expected);
+        stepSeen |= event.value("status") == "STEP_PASSED";
+        alarmSeen |= event.value("status") == "ALARM_STARTED";
+      } else if (event.value("runId") == unrecorded) {
+        QVERIFY(!details.contains("recordingContext"));
+        unrecordedSeen |= event.value("status") == "STEP_PASSED";
+      }
+    }
+    QVERIFY(stepSeen && alarmSeen && unrecordedSeen);
+    QCOMPARE(fixture.sentCount, 1);
+  }
   void reportEvidencePreservesJudgementAndRecordingOwnership() {
     Fixture fixture;
     HistoryCacheCoordinator::configureForTests(fixture.directory.filePath(QStringLiteral("ledger")));
@@ -242,6 +312,9 @@ private slots:
     records.archive(scope, fixture.archives.first().toObject(), fixture.publication);
     const auto record = records.call("test.record.get", {{"runId", run.value("runId")}}, scope);
     QCOMPARE(record.value("run").toObject().value("recordingContext").toObject().value("databasePath").toString(), database);
+    const auto recordingId = record.value("run").toObject().value("recordingContext").toObject().value("recordingId").toString();
+    QCOMPARE(recordingId, started.value("recording").toObject().value("raw").toObject().value("session_id").toString());
+    QVERIFY(!recordingId.isEmpty());
     QCOMPARE(record.value("reportByRule").toObject().value("rule").toObject(), report);
     const auto rows = record.value("steps").toArray();
     QVERIFY(!rows.at(0).toObject().contains("judgement"));
@@ -272,7 +345,7 @@ private slots:
       // Exercise the exact file, protocol selection and half-open window consumed by the report plot.
       const QFileInfo info(database);
       auto query = fixture.arguments({{"directory",info.absolutePath()}, {"useRecordingProtocol",true},
-        {"sourceIds",QJsonArray{info.completeBaseName()}}, {"variableIds",QJsonArray{"A"}},
+        {"sourceIds",QJsonArray{recordingId}}, {"variableIds",QJsonArray{"A"}},
         {"fromNs",QString::number(pass.value("startNs").toString().toLongLong() - 5000000000LL)},
         {"toNs",pass.value("endNs")}});
       const auto result = fixture.tm.call("tm.history.open", query);

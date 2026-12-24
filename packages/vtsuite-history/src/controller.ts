@@ -1,3 +1,5 @@
+import { findEventRecording, historySelection, type EventSelection } from './event-selection.js';
+import { resolveColumn, type Request, type Column } from './recorded-column.js';
 import { nsToLocalInput } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
 export { nsToLocalInput, formatReceiveTime } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
@@ -85,6 +87,8 @@ export interface HistoryRow {
 }
 
 export interface HistoryQueryTab {
+  eventVariables?: HistoryVariable[];
+  eventMarkers?: string[];
   historyPane?: 'left' | 'right' | 'float-left' | 'float-right';
   /** Local UI identity. Several figures may borrow the same frozen native query. */
   localTabId?: string;
@@ -150,6 +154,7 @@ export interface HistoryState {
   replayTemporary?: boolean;
   replayStartNs?: string;
   replayAgentCommand?: HistoryReplayAgentCommand;
+  eventLink?: { selection: EventSelection; busy?: boolean; issue?: string };
   pendingVariables: HistoryVariable[];
   pendingError: string;
   pendingContext?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[]; selectedSourceId?: string };
@@ -836,6 +841,94 @@ export class HistoryController {
     const nextActiveTabId = tabs.at(-1) ? historyTabKey(tabs.at(-1)!) : '';
     this.patch({ tabs, activeTabId: this.state.activeTabId === tabKey ? nextActiveTabId : this.state.activeTabId,
       ...(this.state.replayQueryId === tab.queryId ? { replayQueryId: undefined, replayTemporary:false, replayStartNs: undefined } : {}) });
+  }
+  dismissEvent() {
+    this.active.get('event')?.abort();
+    this.active.delete('event');
+    this.patch({eventLink: undefined});
+  }
+  async fromEvent(payload: Json) {
+    if (!this.state.modelId || (payload.modelId && payload.modelId !== this.state.modelId)) {
+      this.patch({error: '记录与当前型号不一致，未打开历史查询。'});
+      return;
+    }
+    this.dismissEvent();
+    try { await this.openEvent(historySelection(payload)); }
+    catch (error) { this.patch({error: error instanceof Error ? error.message : String(error)}); }
+  }
+  applyEventTab(tab: HistoryQueryTab) {
+    if (!tab.eventVariables || this.findTab(tab.queryId) !== tab) return;
+    const changed = this.state.selectedSourceIds.length !== 1 || this.state.selectedSourceIds[0] !== tab.sourceIds[0];
+    this.patch({selectedVariables:tab.eventVariables, variableResolutionIssues:[], variableQuery:'',
+      ...(changed ? {selectedSourceIds:tab.sourceIds, variables:[]} : {})});
+    this.applyEventTime(tab);
+    if (changed) void this.loadVariables(tab.sourceIds);
+  }
+  applyEventTime(selection: Pick<EventSelection,'fromNs'|'toNs'>) {
+    const {fromNs, toNs} = selection;
+    this.patch({queryFrom: nsToLocalInput(fromNs), exactFromNs: fromNs,
+      queryTo: nsToLocalInput(toNs), exactToNs: toNs});
+  }
+  async openEvent(selection: EventSelection, explicitId = '') {
+    this.active.get('event')?.abort();
+    const controller = new AbortController();
+    this.active.set('event', controller);
+    const {signal} = controller;
+    const {modelId, sourceDirectory} = this.state;
+    const {fromNs, toNs, variables, label} = selection;
+    this.patch({eventLink: {selection, busy:true}, error:'', notice:''});
+    const request: Request = async (operation, args) => {
+      signal.throwIfAborted();
+      const result = await this.request(operation, args, signal);
+      signal.throwIfAborted();
+      if (result.status !== 'OK') throw new Error(result.message || '录制目录不完整，请刷新后重试。');
+      return result;
+    };
+    try {
+      if (variables.length > MAX_HISTORY_VARIABLES)
+        throw new Error('此记录超过 ' + MAX_HISTORY_VARIABLES + ' 项查询上限，请从判读明细选择单项。');
+      if (!variables.length) this.applyEventTime(selection);
+      const {directory, id} = await findEventRecording(request, selection, sourceDirectory, explicitId);
+      signal.throwIfAborted();
+      if (!variables.length) {
+        // A send without criteria should never query the user's unrelated draft.
+        if (this.state.selectedSourceIds.length !== 1 || this.state.selectedSourceIds[0] !== id) {
+          this.patch({selectedSourceIds:[id], variables:[], variableResolutionIssues:[], variableQuery:''});
+          await this.loadVariables([id]);
+        }
+        if (!signal.aborted) this.patch({eventLink:{selection}, notice:'已定位录制和时间，请选择要查看的遥测。'});
+        return;
+      }
+      const columns = new Map<string, Column>();
+      for (const variable of variables) {
+        const column = await resolveColumn(request, directory, id, variable);
+        columns.set(column.id, column);
+      }
+      signal.throwIfAborted();
+      const args = {directory, sourceIds:[id], variableIds:[...columns.keys()], columns:[...columns.values()],
+        fromNs, toNs, useRecordingProtocol:true, pixelWidth:1200, sampling:'raw', valueMode:'engineering'};
+      const result = await this.request('query.open', args, signal);
+      const queryId = result.queryId;
+      if (!queryId) throw new Error('未能建立历史查询。');
+      if (signal.aborted) {
+        await this.call('query.close', {modelId, queryId}).catch(() => {});
+        return;
+      }
+      const tab = queryTab(result, args, 'plot');
+      tab.eventVariables = [...columns.values()].map(c => ({ ...c, name:c.name || c.telemetryId, sourceId:id }));
+      tab.eventMarkers = selection.markers;
+      tab.title = label + ' · ' + nsToLocalInput(selection.markers[0] ?? fromNs).slice(11,19);
+      if (this.state.tabs.some(other => other.title === tab.title)) tab.title += ' #' + (++this.resultSequence);
+      const draftEmpty = !this.state.selectedVariables.length && !this.state.pendingVariables.length
+        && !this.state.selectedSourceIds.length && !this.state.variableQuery;
+      this.patch({eventLink:undefined, tabs:[...this.state.tabs, tab], activeTabId:tab.queryId,
+        notice:result.reportWarning || result.message || '已打开历史曲线 · ' + columns.size + ' 项遥测'});
+      if (draftEmpty) this.applyEventTab(tab);
+    } catch (error) {
+      if (!signal.aborted) this.patch({eventLink:{selection, issue:error instanceof Error ? error.message : String(error)}});
+    } finally {
+      if (this.active.get('event') === controller) this.active.delete('event');
+    }
   }
   appendPending(variables: HistoryVariable[], context?: { fromNs?: string; toNs?: string; label?: string; sourceIds?: string[] }) {
     const map = new Map(this.state.pendingVariables.map(item => [variableKey(item), item]));

@@ -13,6 +13,7 @@ public:
   explicit TmService(QString stateDirectory, std::function<void(QJsonObject)> eventSink = {});
   ~TmService();
   QJsonObject call(const QString& method, const QJsonObject& parameters);
+  static QJsonObject recordingContext(const QString& databasePath, const QJsonObject& rawStatus);
 private:
   QString stateDirectory_;
   HistoryService history_;

@@ -718,7 +718,6 @@ function mount(ctx: Context) {
             confirmStep={async args => c.ui(modelId, 'confirmStep', args) as Promise<{ run: Run }>}
             onHistory={links.history ? event => {
               links.history?.fromEvent({ ...event, modelId });
-              ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
             } : undefined}/>
             </ProcessArchive.Provider>
           </div>}

@@ -503,9 +503,22 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   const zoomLinked = !tab.panelWindows;
   const active = tab.figure?.panels[tab.activePlotPanel ?? 0] ? tab.activePlotPanel ?? 0 : 0;
   const config = useMemo<HistoryFigure>(() => {
-    const figure = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
+    const figure: HistoryFigure = tab.figure ?? { layout: '1×1', panels: [{ type: tab.plotType, ids }] };
+    // Seed editable time references only before the first figure edit.
+    if (!tab.figure && tab.eventMarkers?.length && timePanel(figure.panels[0]!)) {
+      const panel = figure.panels[0]!;
+      const settings = settingsForPanel(panel, tab.columns);
+      const interval = tab.eventMarkers.length > 1;
+      settings.referenceLines = tab.eventMarkers.map((timeNs, index) => ({
+        id: 'record-' + index, axis: 'x', timeNs, plotType: panel.type,
+        value: Number(BigInt(timeNs) - BigInt(tab.fromNs)) / 1e9,
+        recordBoundary: interval ? (index ? 'end' : 'start') : 'instant',
+        label: interval ? (index ? '结束' : '开始') : '事件',
+      }));
+      panel.settings = settings;
+    }
     return referenceLinked ? linkHistoryReferences(figure, tab, active) : figure;
-  }, [tab.figure, tab.plotType, ids, referenceLinked, active, tab.panelWindows, tab.plotFromNs, tab.fromNs]);
+  }, [tab.figure, tab.eventMarkers, tab.columns, tab.plotType, ids, referenceLinked, active, tab.panelWindows, tab.plotFromNs, tab.fromNs]);
   const canLink = config.panels.filter(timePanel).length > 1;
   const panelSettings = useMemo(() => config.panels.map(value => settingsForPanel(value, tab.columns)), [config, tab.columns]);
   const [editing, setEditing] = useState(false);

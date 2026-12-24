@@ -877,7 +877,7 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   require(!protocol.isEmpty() || !binId.isEmpty() || !artifactId.isEmpty(), "PUBLICATION_INVALID", "固化指令缺少来源指纹。");
 }
 QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
-                                            const QString& runId, const QString& stepId) {
+                                            const QString& runId, const QString& stepId, const QJsonObject& recordingContext) {
   checkFrozenForTesting(scope, frozen, true);
   const auto byteText = frozen.value("wire_hex").toString().toLatin1();
   const auto payloadText = frozen.value("command_payload_hex").toString().toLatin1();
@@ -934,8 +934,10 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
     journal.prepare("UPDATE send_requests SET state=?,body=? WHERE requestId=?");
     journal.addBindValue(state); journal.addBindValue(compact(details)); journal.addBindValue(requestId);
     require(journal.exec(), "STATE_STORE_ERROR", journal.lastError().text());
+    auto eventDetails = details;
+    if (!recordingContext.isEmpty()) eventDetails["recordingContext"] = recordingContext;
     event(scope, sent ? "tc.send.udpWritten" : "tc.send.failed", state,
-      sent ? QStringLiteral("测试步骤已写入本机 UDP，等待遥测判读。") : QStringLiteral("测试步骤 UDP 写入失败。"), details);
+      sent ? QStringLiteral("测试步骤已写入本机 UDP，等待遥测判读。") : QStringLiteral("测试步骤 UDP 写入失败。"), eventDetails);
     require(events_.database().commit(), "STATE_STORE_ERROR", "测试发令结果提交失败。");
   } catch (...) {
     events_.database().rollback();

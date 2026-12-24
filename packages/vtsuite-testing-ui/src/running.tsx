@@ -1,5 +1,7 @@
 import { describeEnd } from './end-strategy.js';
 import { ProcessMonitor, type SampleCall } from './process-monitor.js';
+import type { ProcessRow } from './process-runtime.js';
+import { abnormalHistory, eventHistory, readingVariable, stepHistory, stepTimes } from './run-history.js';
 import { planReader, RunPlan } from './run-plan.js';
 import { RunColumns } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
@@ -9,7 +11,7 @@ import {
   CommandBytes, Dialog, Empty, evidenceRows, reasonText, Status, TextField, timestampFromNs,
 } from './components.js';
 import {
-  asJson, evidenceIdentity, isLive, localTime, normalizeHistoryEvidence, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
+  asJson, evidenceIdentity, isLive, localTime, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
   type Abnormal, type Atom, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
 import { formatDuration } from './duration.js';
@@ -107,6 +109,7 @@ export function Running({
   const [ackReason, setAckReason] = useState('');
   const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({});
   const [abnormalOpen, setAbnormalOpen] = useState(false);
+  const historyRows = useRef<ProcessRow[]>([]);
   const [metaStore, setMetaStore] = useState<ModelRunMetaStore>(() => readRunMetaStore(modelId));
   const [attributionModal, setAttributionModal] = useState<{ runId: string; kind: FailureAttributionKind }>();
   const [attributionReason, setAttributionReason] = useState('');
@@ -290,26 +293,9 @@ export function Running({
     if (currentRecord.current !== record.summary.runId) return;
     setRecord({ ...more, steps: [...record.steps, ...more.steps] });
   });
-  const history = (stepOrAbnormal?: RunStep | Abnormal) => {
-    if (!onHistory || !displayed) return;
-    const isAbnormal = stepOrAbnormal && 'abnormalId' in stepOrAbnormal;
-    const abnormal = isAbnormal ? stepOrAbnormal as Abnormal : undefined;
-    const step = isAbnormal
-      ? (abnormal?.stepId ? displayed.steps?.find(item => item.stepId === abnormal.stepId) : focused)
-      : (stepOrAbnormal as RunStep | undefined) ?? focused;
-    const date = (value: string | undefined) => {
-      const ms = Date.parse(value ?? '');
-      return Number.isFinite(ms) ? ms : undefined;
-    };
-    const start = date(step?.startedAtUtc ?? (typeof abnormal?.startedAtUtc === 'string' ? abnormal.startedAtUtc : undefined));
-    const end = date(abnormal?.timestampUtc ?? step?.finishedAtUtc);
-    const ns = (value: number) => (BigInt(value) * 1_000_000n).toString();
-    onHistory({
-      rule_name: readable(step?.name) || runName(displayed), occurred_at_utc: abnormal?.timestampUtc ?? step?.finishedAtUtc ?? step?.startedAtUtc,
-      ...(start != null ? { beforeNs: ns(start - 5000) } : {}), ...(end != null ? { afterNs: ns(end + 5000) } : {}),
-      beforeMs: 5000, afterMs: 5000, evidence: { predicates: normalizeHistoryEvidence(abnormal?.diagnostics ?? step?.diagnostics) },
-      recordingContext: displayed.recordingContext ?? displayed.recording_context,
-    });
+  const history = (entry?:Json) => {
+    if (entry) onHistory?.(entry);
+    else setError('记录缺少有效时间，无法定位历史数据。');
   };
   const toggleStepCollapsed = (stepId: string, collapsed: boolean) => {
     setCollapsedSteps(prev => ({ ...prev, [stepId]: !collapsed }));
@@ -546,16 +532,17 @@ export function Running({
                   <span className="vt-run-offset" title={timingHint || undefined}>{offsetText}</span>
                   <span className="vt-run-state">
                     <span className="vt-step-verdict" title={label} data-tone={tone}>{label}</span>
-                    {onHistory && from && hasHistoryReference(step.diagnostics) &&
-                      <button type="button" className="vt-step-history-btn" title="将相关遥测和时间范围带入历史查询，不会生成报告曲线"
-                        aria-label={'查历史 · ' + (step.name || '第 ' + (index + 1) + ' 步')} onClick={() => history(step)}>查历史</button>}
+                    {onHistory && stepTimes(displayed,step) &&
+                      <button type="button" className="vt-step-history-btn" title="查询整步相关遥测，起止前后各扩展 5 秒"
+                        aria-label={'查历史 · ' + (step.name || '第 ' + (index + 1) + ' 步')} onClick={() => history(stepHistory(displayed,step))}>查历史</button>}
                   </span>
                 </header>
                 {hasDetail && !collapsed && <div className="vt-step-group-body">
                   {collapsedSteps[step.stepId] === false && <details className="vt-run-more" open={!evidence}>
                     <summary>步骤设定</summary><RunPlan key={section + '/' + displayed.runId + '/' + step.stepId}
                       step={step} steps={displayed.steps} read={readPlan}/></details>}
-                  <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
+                  <RunEvidence run={displayed} step={step} rows={rows} brief={brief}
+                      history={onHistory && stepTimes(displayed,step) ? history : undefined}/>
                   <dl className="vt-run-times">
                     {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
                       <dt>延时实测</dt><dd>{seconds(step.delayWaitMs)}</dd></div>}
@@ -575,7 +562,7 @@ export function Running({
           </div>
           <ProcessMonitor key={section + '/' + displayed.runId} onGroups={section === 'live' ? onGroups : undefined} run={displayed} archived={section === 'record'}
             expanded={!!processView || !displayed.steps?.length} active={visible && activeView}
-            call={call} sampleCall={sampleCall}/>
+            call={call} sampleCall={sampleCall} onHistory={onHistory ? history : undefined} historyRows={onHistory && abnormalOpen ? historyRows : undefined}/>
         </> : section === 'live' ? <Empty title="暂无运行中的测试" actions={policy}>
           可启动左侧队列中的任务，或在「历史记录」中查看已结束的试验。
         </Empty> : recordId && failedRecordId === recordId ? <Empty title="暂时无法读取试验详情" actions={
@@ -593,10 +580,11 @@ export function Running({
         <div className="vt-monitor-drawer-body">
           <div className="vt-abnormal-panel">
             {displayed ? <>
-              <AbnormalList key={displayed.runId} items={displayed.abnormals ?? []} openHistory={onHistory ? history : undefined}
+              <AbnormalList key={displayed.runId} items={displayed.abnormals ?? []} openHistory={onHistory ? item=>history(abnormalHistory(displayed,item,monitorEvents,historyRows.current)) : undefined}
                 acknowledge={ids => { setAckTarget({ runId: displayed.runId, section, ids }); setAckReason(''); }}
                 more={section === 'record' && (record?.abnormalTotal ?? 0) > (displayed.abnormals?.length ?? 0) ? readMoreAbnormals : undefined}/>
-              {Array.isArray(monitorEvents) && monitorEvents.length > 0 && <ProcessEvents events={monitorEvents}/>}
+              {Array.isArray(monitorEvents) && monitorEvents.length > 0 && <ProcessEvents events={monitorEvents}
+                openHistory={onHistory ? event=>history(eventHistory(displayed,event,monitorEvents,historyRows.current)) : undefined}/>}
             </> : <p className="vt-test-muted">当前无运行会话。</p>}
           </div>
         </div>
@@ -748,14 +736,6 @@ function reading(step: RunStep, entry: Json) {
   return { criterion, name, id, raw, value, useRaw };
 }
 
-function hasHistoryReference(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some(hasHistoryReference);
-  const entry = asJson(value);
-  return !!evidenceIdentity(entry).telemetryId || !!(typeof entry.variableId === 'string' && entry.variableId)
-    || Object.values(entry).some(hasHistoryReference);
-}
-
 function failureSummary(run: Run) {
   const index = run.steps?.findIndex(step => ['FAIL', 'TIMEOUT', 'ERROR'].includes(step.status)) ?? -1;
   if (index < 0 && !['FAIL', 'TIMEOUT', 'ERROR'].includes(run.status)) return;
@@ -805,7 +785,9 @@ function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
   </details> : null;
 }
 
-function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows: Json[]; brief: string }) {
+function RunEvidence({ run, step, rows, brief, history }: {
+  run: Run; step: RunStep; rows: Json[]; brief: string; history?(entry?:Json):void;
+}) {
   const phase = ['DISPATCH', 'WAITING_TRIGGER', 'TRIGGER'].includes(step.phase ?? '') ? '触发'
     : ['EXPECTATION', 'WAITING_EXPECTATION', 'EXPECT'].includes(step.phase ?? '') ? '判读' : '判据';
   const ended = !isLive(run.status) || !!step.finishedAtUtc;
@@ -814,7 +796,8 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
   const commands = observed ? step.observedCommands : step.sentCommands;
   const hasCommands = Array.isArray(commands) && commands.length > 0;
   const isCriterion = (e: Json) => Boolean(e.criterion != null || e.criterionIndex != null || e.reference
-    || e.telemetry_id || e.telemetryId || e.telemetry_ref || e.name || e.expression || e.target != null || e.actual != null);
+    || e.telemetry_id || e.telemetryId || e.telemetry_ref || e.name || e.expression || e.target != null || e.actual != null
+    || e.variableId || evidenceIdentity(e).telemetryId);
   const criteria = rows.filter(isCriterion);
   const [onlyIssues,setOnlyIssues] = useState(false);
   const unresolved = criteria.filter(e => e.criterionState !== 'TRUE');
@@ -852,6 +835,7 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
         <tbody>{criteria.map((entry, index) => {
           if (filtered && entry.criterionState === 'TRUE') return null;
           const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
+          const variable = history && readingVariable(entry,criterion);
           const missing = entry.reason === 'NOT_RECEIVED';
           const invalid = ['STALE','INVALID_QUALITY','BEFORE_WATERLINE','HISTORY_MISSING','RAW_UNAVAILABLE','UNBOUND'].includes(String(entry.reason));
           const expression = readable(criterion.expression ?? entry.expression);
@@ -865,7 +849,12 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
           const delta = entry.delta != null && criterion.op === 'counter_increment';
           return <tr key={index} data-match={state} aria-label={[name,rule].filter(Boolean).join(' ')}>
             <td>{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
-            <td><strong>{name || (expression ? '公式' : '—')}</strong>{id && id !== name && <small className="vt-criterion-id">{id}</small>}</td>
+            <td><div className="vt-reading-name"><span>
+              <strong>{name || (expression ? '公式' : '—')}</strong>{id && id !== name && <small className="vt-criterion-id">{id}</small>}
+            </span>{history && variable && <button type="button" className="vt-lookup-history"
+              aria-label={'单项查历史 · '+(variable.name || variable.telemetryId)}
+              title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
+              onClick={()=>history(stepHistory(run,step,variable))}>历史</button>}</div></td>
             <td>{rule || '—'}</td>
             <td>{missing || invalid || (!value && !delta) ? '—' : <>
               {delta && <b>实测增量 {textOf(entry.delta)}</b>}
@@ -896,7 +885,7 @@ function StepConfirmation({ run, busy, error, close, allow }: { run: Run; busy: 
     <label className="vt-test-check vt-test-confirm"><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)}/>我已核对本步骤的指令和发送目标</label>
   </Dialog>;
 }
-export function ProcessEvents({ events }: { events: Json[] }) {
+export function ProcessEvents({ events, openHistory }: { events: Json[]; openHistory?(event:Json):void }) {
   if (!events.length) return null;
   return <section className="vt-test-run-section"><h3>过程监视事件</h3>
     <div className="vt-test-table-scroll"><table className="vt-test-table"><thead><tr><th>时间</th><th>范围</th><th>规则</th><th>事件</th></tr></thead>
@@ -908,7 +897,8 @@ export function ProcessEvents({ events }: { events: Json[] }) {
             {event.test_monitor_scope === 'PHASE' ? '阶段' : event.test_monitor_scope === 'GLOBAL' ? '全局' : '未标注'}
           </td>
           <td>{readable(event.ruleName ?? event.rule_name ?? event.ruleId ?? event.rule_id) || '监视规则'}</td>
-          <td>{readable(event.message ?? event.reason ?? event.status ?? event.kind) || '监视事件'}</td></tr>;
+          <td>{readable(event.message ?? event.reason ?? event.status ?? event.kind) || '监视事件'}
+            {openHistory && <button type="button" className="vt-lookup-history" onClick={()=>openHistory(event)}>查历史</button>}</td></tr>;
       })}</tbody>
     </table></div>
   </section>;

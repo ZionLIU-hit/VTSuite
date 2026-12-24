@@ -489,6 +489,7 @@ struct TestingRunner::Impl {
     return snapshot;
   }
   void publishEvent(const Run& run, const QString& type, const QString& status, const QString& message, QJsonObject detail = {}) {
+    if (!run.recordingContext.isEmpty()) detail["recordingContext"] = run.recordingContext;
     events.append({{"modelId", run.scope.modelId}, {"source", "testing"}, {"type", type}, {"status", status},
       {"severity", status == "FAIL" || status == "ALARM" ? "warning" : "info"}, {"summary", message},
       {"runId", run.id}, {"stepId", stepId(run.current())}, {"details", detail}});
@@ -496,6 +497,7 @@ struct TestingRunner::Impl {
   // Emit only transitions from the monitoring engine and terminal step outcomes.
   // The observation timestamp stays separate from the event store's append time.
   QString publishVerdict(const Run& run, QJsonObject event, bool alarm) {
+    if (!run.recordingContext.isEmpty()) event["recordingContext"] = run.recordingContext;
     const auto kind = event.value("kind").toString();
     if (event.value("event_id").toString().isEmpty()) event["event_id"] = newId();
     if (event.value("occurred_at_utc").toString().isEmpty()) event["occurred_at_utc"] = utcNow();
@@ -944,8 +946,10 @@ struct TestingRunner::Impl {
     // Recording belongs to the telemetry connection, including for runs
     // that do not themselves require telemetry (e.g. command-only tests).
     const auto status = tmCall(*run, "tm.recording.status").value("recording").toObject();
-    const auto databasePath = status.value("path").toString();
-    if (status.value("active").toBool() && !databasePath.isEmpty()) run->recordingContext = {{"databasePath", databasePath}};
+    // Freeze the same recorder identity for the archive and subsequent events.
+    // A recording started later never belongs to this run implicitly.
+    if (status.value("active").toBool())
+      run->recordingContext = TmService::recordingContext(status.value("path").toString(), status.value("raw").toObject());
     if (run->requiresTelemetry || run->warnOnTelemetryInterruption) {
       run->tmFingerprint = tmCall(*run, "tm.testing.checkpoint");
       if (run->requiresTelemetry && run->execute()) {
@@ -1598,7 +1602,7 @@ struct TestingRunner::Impl {
     const auto layouts = run.publication.value("review_layouts").toObject();
     const auto key = layouts.value("byCommand").toObject().value(command.value("physical_step_id").toString()).toString();
     if (!key.isEmpty()) command["review_layout"] = layouts.value("maps").toObject().value(key);
-    const auto receipt = tc.sendFrozenForTesting(run.scope, command, run.id, stepId(run.current()));
+    const auto receipt = tc.sendFrozenForTesting(run.scope, command, run.id, stepId(run.current()), run.recordingContext);
     auto sent = run.currentRow().value("sentCommands").toArray();
     sent.append(receipt);
     replaceCurrent(run, {{"sentCommands", sent}});

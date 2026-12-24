@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useState } from 'react';
 import type { RenderReportPlot, ReportRun, CurveMode } from '../../vtsuite-library-ui/src/report-types.js';
-import { archivePlotItem, type ProcessCycle, type ProcessRow } from './process-runtime.js';
+import { archivePlotItem, type ProcessCycle, type ProcessRow, type Occurrence } from './process-runtime.js';
 import { formatDuration } from './duration.js';
 
 type ArchiveContext = {modelId:string; render:RenderReportPlot};
@@ -19,8 +19,8 @@ const kinds:Record<string,string> = {
   COUNTER_INCREASED:'计数触发',RULE_FAILED:'判读失败',VIOLATION_STARTED:'异常',VIOLATION_LOGGED:'记录异常',
 };
 
-export function CycleHistory({row,index,select}:{
-  row:ProcessRow; index:number; select(index:number):void;
+export function CycleHistory({row,index,select,query}:{
+  row:ProcessRow; index:number; select(index:number):void; query?(alarm?:Occurrence):void;
 }) {
   const [limit,more] = useState(50);
   const current = row.cycles[index];
@@ -39,10 +39,12 @@ export function CycleHistory({row,index,select}:{
       <span>{timeText(current.start,true)} – {current.active?'现在':timeText(current.end,true)}</span>
       <span>持续 {duration(current.start,stop)}</span>
       {!row.plotOnly && <span>{row.recording?'变化 '+current.changes+' 次':'触发 '+events.length+' 次'}</span>}
+      {query && current.start!=null && <button type="button" className="vt-lookup-history"
+        title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>}
     </div>
     {!row.plotOnly && current.measured && <div>末次实测　{current.measured}</div>}
-    {!!events.length && <div className="vt-pr-alarms">
-      <div className="vt-pr-alarm"><b>触发</b><b>发生时间</b><b>恢复时间</b><b>持续时长</b><b>实测（触发 → 恢复）</b></div>
+    {!!events.length && <div className="vt-pr-alarms" data-query={!!query}>
+      <div className="vt-pr-alarm"><b>触发</b><b>发生时间</b><b>恢复时间</b><b>持续时长</b><b>实测（触发 → 恢复）</b>{query && <b>历史</b>}</div>
       {events.slice(-limit).reverse().map((event,i)=>{
         const recovered = event.recovered != null;
         return <div className="vt-pr-alarm" key={events.length-i}>
@@ -51,6 +53,9 @@ export function CycleHistory({row,index,select}:{
           <span>{recovered ? timeText(event.recovered,true) : event.ongoing ? current.active ? '尚未恢复' : '结束时未恢复' : '—'}</span>
           <span>{event.ongoing || recovered ? duration(event.start,event.recovered ?? stop) : '瞬时'}</span>
           <span>{event.measured || '—'}{recovered && ' → ' + (event.recoveredValue || '—')}</span>
+          {query && event.start!=null && <button type="button" className="vt-lookup-history"
+            aria-label={'第 '+(events.length-i)+' 次触发查历史'} title="查询本次触发至恢复的遥测，前后各扩展 5 秒"
+            onClick={()=>query(event)}>查历史</button>}
         </div>;
       })}
       {events.length>limit && <button onClick={()=>more(n=>n+100)}>更早的触发</button>}

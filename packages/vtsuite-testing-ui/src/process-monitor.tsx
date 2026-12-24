@@ -9,6 +9,8 @@ import { CurveModeSelect } from '../../vtsuite-library-ui/src/judgement-output.j
 import type { CurveMode } from '../../vtsuite-library-ui/src/report-types.js';
 import { selectCurves } from './process-samples.js';
 import { ProcessChart } from './process-chart.js';
+import { cycleHistory, eventHistory } from './run-history.js';
+import type { Occurrence } from './process-runtime.js';
 import { ArchivedChart, CycleHistory, timeText } from './process-history.js';
 export { timeText } from './process-history.js';
 export type {SampleCall} from './process-samples.js';
@@ -20,13 +22,15 @@ const names:Record<string,string> = {
   RULE_FAILED:'判读失败', VIOLATION_STARTED:'异常开始',VIOLATION_ENDED:'异常结束',VIOLATION_LOGGED:'记录异常',
   TELEMETRY_VALUE_CHANGED:'数值变化',TELEMETRY_STATE_CHANGED:'状态变化',COUNTER_INCREASED:'计数增加',
 };
-export function EventDetail({row,index,select}:{row:ProcessRow;index:number;select(index:number):void}) {
+export function EventDetail({row,index,select,query,queryEvent}:{
+  row:ProcessRow;index:number;select(index:number):void; query?(alarm?:Occurrence):void; queryEvent?(event:Json):void;
+}) {
   const [limit,setLimit] = useState(50);
   const events = row.cycles[index]?.events ?? row.events;
   const list = events.slice(-limit).reverse();
   return <div className="vt-pr-events">
     <div><b>{row.rule.name}</b>　{row.rule.intervalText}　{row.rule.timingText === '默认' ? '' : row.rule.timingText}</div>
-    <CycleHistory row={row} index={index} select={select}/>
+    <CycleHistory row={row} index={index} select={select} query={query}/>
     {!list.length && <span>暂无判读事件</span>}
     {!!list.length && <details open={row.recording}><summary>区间事件（{events.length}）</summary>
     {list.map((e:Json,i)=>{
@@ -38,7 +42,8 @@ export function EventDetail({row,index,select}:{row:ProcessRow;index:number;sele
           row.plotOnly && e.kind.endsWith('_ENDED') ? '绘图区间结束' : names[e.kind] || e.message || e.kind}</span>
         <span>{row.plotOnly ? '' : v.previous_value != null || v.previous_display != null ? changeText(e) :
           (v.criteria ?? []).map((c:Json)=>sampleText(c, '计算值', true)).filter(Boolean).join('，')
-          || v.indeterminate_reason_text || e.message || ''}</span>
+          || v.indeterminate_reason_text || e.message || ''}
+          {queryEvent && time!=null && <button className="vt-lookup-history" onClick={()=>queryEvent(e)}>查历史</button>}</span>
       </div>;
     })}
     {events.length>limit && <button onClick={()=>setLimit(n=>n+100)}>更早的记录</button>}
@@ -129,7 +134,9 @@ function actual(row:ProcessRow,traces?:Trace[]) {
   return row.active && values?.length ? values.join('，') : row.measured || '—';
 }
 
-export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onGroups}:{
+export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onGroups,onHistory,historyRows}:{
+  historyRows?:{current:ProcessRow[]};
+  onHistory?(entry?:Json):void;
   onGroups?(runId:string,groups:Record<string,string>):void;
   run:Run;call:Call;archived:boolean;expanded:boolean;active:boolean;sampleCall?:SampleCall;
 }) {
@@ -155,7 +162,7 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
   const [modes,setModes] = useState<Record<string,CurveMode>>({});
   const live = isLive(run.status);
   const archive = archived || !live;
-  const needed = !archive || expanded;
+  const needed = !archive || expanded || !!historyRows;
   useEffect(()=>{
     if (!needed || !active) return;
     const controller = new AbortController();
@@ -171,6 +178,12 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
   const events = data?.events ?? run.monitorEvents;
   const rows = useMemo(()=>processRows(data?.rules ?? [],Array.isArray(events) ? events : [],run.status,run.finishedAtUtc),
     [data,events,run.status,run.finishedAtUtc]);
+  // The drawer shares the exact same frozen bindings and paged event list.
+  useEffect(()=>{
+    if (!historyRows) return;
+    historyRows.current=rows;
+    return ()=>{historyRows.current=[];};
+  },[historyRows,rows]);
   const plots = rows.filter(row=>row.cycles.length && row.variables.length && (manual[row.rule.id] ?? (!archived && row.automatic)));
   const chosen = plots.find(r=>r.rule.id===focus) ?? plots.find(r=>r.active) ?? plots[0];
   const subscriptions = useMemo(()=>rows.filter(row=>row.start!=null && row.variables.length &&
@@ -215,7 +228,9 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
                   onClick={()=>{setManual(prev=>({...prev,[r.id]:!chart}));if (!chart){setFocus(r.id);setSmall(false);}}}>{chart?'隐藏':'显示'}</button></td>
               </tr>
               {selected && <tr><td colSpan={5}><EventDetail key={indexOf(row)} row={row} index={indexOf(row)}
-                select={n=>selectCycle(row,n)}/></td></tr>}
+                select={n=>selectCycle(row,n)}
+                query={onHistory && (alarm=>onHistory(cycleHistory(run,row,row.cycles[indexOf(row)],alarm)))}
+                queryEvent={onHistory && (event=>onHistory(eventHistory(run,event,row.events,[row])))}/></td></tr>}
               </React.Fragment>;
             })}</tbody></table>}
       </div>
@@ -233,6 +248,8 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
           {chosen.cycles.map((c,i)=><option key={i} value={i}>第 {i+1} 次 · {timeText(c.start)}</option>)}
         </select>}
         <small>{timeText(cycle.start)} – {cycle.active?'现在':timeText(cycle.end)}</small>
+        {onHistory && cycle.start!=null && <button type="button" className="vt-lookup-history" title="查询当前曲线区间所有关联遥测"
+          onClick={()=>onHistory(cycleHistory(run,chosen,cycle))}>区间查历史</button>}
         <button aria-expanded={!small} onClick={()=>setSmall(v=>!v)}>{small?'展开':'收起'}</button>
       </div>
       {!small && (historical ? active && <ArchivedChart key={JSON.stringify([chosen.rule.id,index,mode])} archive={data?.archive}

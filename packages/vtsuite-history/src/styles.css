@@ -340,3 +340,10 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
 /* The query sidebar may not push the result pane outside the host. */
 .vh-layout { overflow: hidden; }
 .vh-layout .vh-conditions { min-width: min(280px, 50%); max-width: min(520px, max(50%, 100% - 180px)); overflow-x: auto; }
+
+.vh-record-link{margin-bottom:9px;padding:9px 10px;background:var(--vh-soft,rgba(67,135,218,.09));border-radius:6px;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.vh-record-link>div{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.vh-record-link strong{font-size:13px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vh-record-link span{display:block;font-variant-numeric:tabular-nums;opacity:.8}
+.vh-record-link p{margin:4px 0}
+.vh-record-link span+div{margin-top:6px}

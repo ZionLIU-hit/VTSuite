@@ -5,13 +5,19 @@ import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
 import resizeStyles from './event-table.css';
 import { businessValue, rowTimestamp, eventGroups, mergeEventPage, isSend, sendEventRow, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
-import { EventRow, RunSendRows } from './event-rows.js';
+import { EventHistoryButton, EventRow, RunSendRows } from './event-rows.js';
+import { offersHistory, hasHistorySample } from './event-history.js';
 import { groupRunSends, runKey, useRunBoundaries, useRunNames } from './run-sends.js';
 import { EventDock, resizeEventHeight } from './event-dock.js';
 import { EventTable } from './event-table.js';
 import { SendPackets } from './send-packets.js';
 import { verdictView } from './verdict.js';
-export interface EventPanelProps { active?: boolean; modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
+export interface EventPanelProps {
+  active?: boolean; modelId: string; modelCode?: string; request: EventRequest;
+  onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void;
+  onHistory?(payload: Record<string, unknown>): void;
+  collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void;
+}
 /** Reusable public Event Store view. It owns no telecommand history database. */
 export function EventPanel(props: EventPanelProps) {
   return <ModelEvents key={props.modelId} {...props}/>;
@@ -140,16 +146,16 @@ function ModelEvents(props: EventPanelProps) {
             <tbody>{rows.map(row => 'groups' in row
               ? <RunSendRows key={'run-' + row.runId} batch={row} {...boundaries.get(row.runId)}
                   specificationName={runNames.get(runKey(modelId, row.runId))}
-                  active={active} onSelect={setSelected}/>
+                  active={active} onSelect={setSelected} onHistory={props.onHistory}/>
               : <EventRow key={row.latest.eventId} event={row.latest} selected={active === row}
-                  flagged={row.phases.some(item => item.severity !== 'info')} onSelect={setSelected}/>)}</tbody>
+                  flagged={row.phases.some(item => item.severity !== 'info')} onSelect={setSelected} onHistory={props.onHistory}/>)}</tbody>
           </EventTable>
           {(hasOlder || events.length >= retained.current) && <button className="vte-older" disabled={loadingOlder} onClick={() => void older()}>加载更早记录</button>}
           {!groups.length && !error && <p className="vte-empty">{sendTable ? '暂无发令记录' : category === 'verdict' ? '当前型号暂无匹配判读事件。' : '当前型号暂无匹配事件。'}</p>}
         </div>
         {active && selected && <div key={selected.eventId} className="vte-detail" aria-label={isSend(selected) ? '发令详情' : '事件详情'}>
           <button className="vte-close" aria-label="关闭详情" onClick={() => setSelected(null)}>×</button>
-          <EventDetails event={selected} phases={active.phases}/>
+          <EventDetails event={selected} phases={active.phases} onHistory={props.onHistory}/>
           {selected.requestId && onReviewRequest && selected.status === 'PENDING_AUTH' &&
             <button onClick={() => onReviewRequest(selected.requestId!)}>查看发送请求</button>}
           {selected.detailsDeferred && <p>正在按需读取完整事件…</p>}
@@ -162,14 +168,17 @@ function ModelEvents(props: EventPanelProps) {
   </EventDock>;
 }
 const filters = [['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']];
-function EventDetails({ event, phases }: { event: VTSuiteEvent; phases: VTSuiteEvent[] }) {
+function EventDetails({ event, phases, onHistory }: { event: VTSuiteEvent; phases: VTSuiteEvent[]; onHistory?: EventPanelProps['onHistory'] }) {
   const view = presentEvent(event);
   const verdict = verdictView(event);
   const command = isSend(event) ? sendEventRow(event) : null;
   const stamp = command ?? rowTimestamp(event);
   const confirmed = verdict?.confirmed ? rowTimestamp({ ...event, details: undefined, timestampUtc: verdict.confirmed }) : undefined;
   const target = command ? [command.endpoint, command.address].filter(Boolean).join(' · ') : view.target;
-  return <><strong>{command?.name ?? view.name}</strong><dl>
+  const history = onHistory && stamp.utc && offersHistory(event) ? onHistory : undefined;
+  return <><strong>{command?.name ?? view.name}</strong>
+    {history && <EventHistoryButton event={event} name={command?.name ?? view.name} onHistory={history}/>}
+    <dl>
     {(command || verdict) && <><dt>编号</dt><dd>{command?.code ?? verdict?.code}</dd></>}
     <dt>时间</dt><dd>{stamp.date} {stamp.time}</dd>
     {confirmed?.utc && confirmed.utc !== stamp.utc && <><dt>确认</dt><dd>{confirmed.date} {confirmed.time}</dd></>}
@@ -177,7 +186,14 @@ function EventDetails({ event, phases }: { event: VTSuiteEvent; phases: VTSuiteE
     {verdict?.run && <><dt>{event.source === 'testing' ? '试验' : '准则'}</dt><dd>{verdict.run}</dd></>}
     <dt>结果</dt><dd>{view.status}</dd></dl>
     {command && <SendPackets event={event}/>}
-    {!!view.parameters.length && <table className="vte-parameters"><thead><tr><th>{verdict ? '遥测变量' : '参数'}</th><th>{verdict ? '实测值' : '实际值'}</th></tr></thead><tbody>{view.parameters.map(([name, value], index) => <tr key={index}><td>{name}</td><td>{businessValue(value)}</td></tr>)}</tbody></table>}
+    {!!view.parameters.length && <table className="vte-parameters"><thead><tr><th>{verdict ? '遥测变量' : '参数'}</th><th>{verdict ? '实测值' : '实际值'}</th></tr></thead>
+      <tbody>{view.parameters.map(([name, value], index) => {
+        const sample = verdict?.readings[index]?.evidence;
+        return <tr key={index}><td>{name}</td><td>
+          {history && sample && hasHistorySample(sample) &&
+            <EventHistoryButton event={event} name={name} single={sample} onHistory={history}/>}
+          {businessValue(value)}</td></tr>;
+      })}</tbody></table>}
     {view.reason && <p role="status">{view.reason}</p>}
     {command ? <details className="vte-phases"><summary>请求记录 · {phases.length}</summary>
       {event.requestId && <small>{event.requestId}</small>}

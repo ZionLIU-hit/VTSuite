@@ -3,6 +3,20 @@ import { eventKind, eventStatus, isSend, rowTimestamp, sendEventRow } from './pr
 import { eventRunName, type EventGroup, type RunSends } from './run-sends.js';
 import type { VTSuiteEvent } from './types.js';
 import { verdictDetails, verdictView } from './verdict.js';
+import { eventHistoryPayload, offersHistory } from './event-history.js';
+
+type HistoryProps = { onHistory?(payload: Record<string, unknown>): void };
+
+export function EventHistoryButton({ event, onHistory, name, single }: HistoryProps & {
+  event: VTSuiteEvent; name: string; single?: Record<string, unknown>;
+}) {
+  const label = '查历史 · ' + name + '（前后各 5 秒）';
+  return <button type="button" className="vte-history" title={label} aria-label={label} onClick={e => {
+    e.stopPropagation();
+    const payload = eventHistoryPayload(event, single);
+    if (payload) onHistory?.(payload);
+  }}>查历史</button>;
+}
 
 const badges = {
   send: ['发令', 'M2 8 18 2l-6 16-3-7-7-3Zm7 3 9-9'],
@@ -38,13 +52,13 @@ const outcomes: Record<string, string> = {
   PASS: '测试通过', FAIL: '测试失败', ERROR: '运行异常', ABORTED: '运行中止', STOPPED: '已停止', TIMEOUT: '运行超时',
 };
 
-type RunProps = {
+type RunProps = HistoryProps & {
   batch: RunSends; start?: VTSuiteEvent; end?: VTSuiteEvent; active?: EventGroup | null;
   specificationName?: string;
   onSelect(event: VTSuiteEvent | null): void;
 };
 
-export function RunSendRows({ batch, start, end, specificationName, active, onSelect }: RunProps) {
+export function RunSendRows({ batch, start, end, specificationName, active, onSelect, onHistory }: RunProps) {
   const [expanded, setExpanded] = useState(false);
   const { groups, flagged, runId } = batch;
   const first = rowTimestamp(start ?? groups.at(-1)!.latest);
@@ -78,11 +92,11 @@ export function RunSendRows({ batch, start, end, specificationName, active, onSe
     </tr>
     {expanded && groups.map(({ latest, phases }) =>
       <EventRow key={latest.eventId} event={latest} selected={active?.latest === latest} nested
-        flagged={phases.some(item => item.severity !== 'info')} onSelect={onSelect}/>)}
+        flagged={phases.some(item => item.severity !== 'info')} onSelect={onSelect} onHistory={onHistory}/>)}
   </>;
 }
 
-export const EventRow = React.memo(function EventRow({ event, selected, flagged, onSelect, nested }: {
+export const EventRow = React.memo(function EventRow({ event, selected, flagged, onSelect, nested, onHistory }: HistoryProps & {
   event: VTSuiteEvent; nested?: boolean; selected: boolean; flagged: boolean; onSelect(event: VTSuiteEvent): void;
 }) {
   const command = isSend(event) ? sendEventRow(event) : null;
@@ -98,7 +112,9 @@ export const EventRow = React.memo(function EventRow({ event, selected, flagged,
     ? 'error' : flagged || event.status === 'STATE_UNCERTAIN' ? 'warning' : event.severity;
   return <tr data-run-command={nested || undefined} aria-selected={selected} onClick={() => onSelect(event)}>
     <Identity date={date} kind={eventKind(event)} code={code}/>
-    <td><button title={name}>{name}</button></td>
+    <td><div className="vte-event-name"><button type="button" title={name}>{name}</button>
+      {onHistory && date.utc && offersHistory(event) && <EventHistoryButton event={event} name={name} onHistory={onHistory}/>}
+    </div></td>
     <td title={[endpoint, command?.address ?? verdict?.run].filter(Boolean).join(' · ')}>{endpoint}</td>
     <td title={content + (event.detailsDeferred ? '　点击查看报文详情' : '')}>{command ? <>{content !== '—' && <small className="vte-layer">{command.layer}</small>}<code>{content}</code></> : content}</td>
     <td title={command?.reason ?? (verdict ? verdict.reason || result : event.summary)} data-severity={severity}

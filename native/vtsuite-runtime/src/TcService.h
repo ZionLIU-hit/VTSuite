@@ -48,7 +48,7 @@ public:
   QJsonObject refreshTestingBin(const ResourceScope& scope, QJsonObject command);
   void checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources);
   QJsonObject sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
-                                   const QString& runId, const QString& stepId);
+                                   const QString& runId, const QString& stepId, const QJsonObject& recordingContext = {});
 private:
   struct PreparedDatagram {
     QByteArray payload, bytes;

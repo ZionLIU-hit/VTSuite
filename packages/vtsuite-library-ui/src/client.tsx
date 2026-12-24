@@ -402,7 +402,16 @@ function mountUi(root: Context) {
     const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
     return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
   };
-  const EventLog: VTSuiteWorkbench['EventLog'] = props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}/>;
+  const EventLog: VTSuiteWorkbench['EventLog'] = props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}
+    onHistory={event => {
+      const history = workbench.links?.history;
+      if (!history) { notify('请先启用历史查询。', true); return; }
+      if (props.modelId !== controller.getSnapshot().selectedId || (event.modelId && event.modelId !== props.modelId)) {
+        notify('记录与当前型号不一致，未转入历史查询。', true);
+        return;
+      }
+      history.fromEvent({...event, modelId:props.modelId});
+    }}/>;
   const workbench: VTSuiteWorkbench = { library: controller, EventLog };
   let bridgeNotice: { text: string; error: boolean } | undefined;
   const listeners = new Set<() => void>();

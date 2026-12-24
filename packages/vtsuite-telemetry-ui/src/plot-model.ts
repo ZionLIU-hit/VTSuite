@@ -19,6 +19,8 @@ export interface PlotSeries {
 }
 export interface PlotReferenceLabelPosition { x: number; y: number }
 export interface PlotReferenceLine {
+  /** Record boundaries mark the time axis without a persistent card for each variable. */
+  recordBoundary?: 'start' | 'end' | 'instant';
   id: string;
   axis: PlotAxis;
   value: number;

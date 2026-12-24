@@ -1,16 +1,14 @@
+import { resolveColumn, type Column, type Request } from './recorded-column.js';
 import { criterionCurves, type CurvePoint } from '../../vtsuite-library-ui/src/criterion-curves.js';
 import type { HistoricalPlotPoint, HistoricalPlotSeries } from './history-plot.js';
 import { reportVerdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { RenderReportPlot, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
-import type { HistoryCall, HistoryResult } from './remote.js';
+import type { HistoryCall } from './remote.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { paintReportPng, reportDate } from './report-plot-png.js';
 
 type FigureSeries = HistoricalPlotSeries & {rawOnly?:boolean; computed?:boolean; stepped?:boolean};
 const keyOf = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
-type Column = ReportVariable & {id: string; recordingId: string; referenceSourceId?: string; isState?: boolean};
-type Request = (operation: string, args: Record<string, unknown>) => Promise<HistoryResult>;
-
 function margin(value = 5) {
   const ns = Math.round(value * 1e9);
   if (ns < 0 || !Number.isSafeInteger(ns)) throw new Error('出图时间余量无效。');
@@ -26,31 +24,6 @@ export function reportWindow(item: ReportItem) {
   const padding = item.plotOnly ? 0 : 5;
   const from = start - margin(item.options?.beforeSec ?? padding), to = end + margin(item.options?.afterSec ?? padding) + 1n;
   return {start, end, from, to};
-}
-
-async function resolveColumn(request: Request, directory: string, recordingId: string, variable: ReportVariable) {
-  const keyword = variable.telemetryId.trim();
-  if (!keyword) throw new Error('查询变量缺少遥测 ID。');
-  let offset = 0;
-  const matches: Column[] = [];
-  for (;;) {
-    const result = await request('variables.list', {
-      directory, recordingId, useRecordingProtocol: true, keyword, offset, limit: 500,
-    });
-    for (const candidate of (result.variables ?? result.items ?? []) as Column[]) {
-      if (candidate.recordingId !== recordingId) throw new Error('遥测目录与本次录制不符。');
-      if (candidate.id !== keyword && candidate.telemetryId !== keyword) continue;
-      if (variable.sourceId && variable.sourceId !== candidate.referenceSourceId) continue;
-      if (variable.packetId && variable.packetId !== candidate.packetId) continue;
-      matches.push(candidate);
-    }
-    if (result.nextOffset == null) break;
-    if (!Number.isSafeInteger(result.nextOffset) || result.nextOffset <= offset) throw new Error('遥测目录分页无效。');
-    offset = result.nextOffset;
-  }
-  if (!matches.length) throw new Error('录制协议中未找到遥测 ' + keyword + '，请核对来源和分包。');
-  if (matches.length !== 1) throw new Error('录制协议中遥测 ' + keyword + ' 有多个匹配项，请指定来源和分包。');
-  return matches[0];
 }
 
 // Viewport points may be the minima/maxima of independent time buckets. Use

@@ -250,47 +250,13 @@ function mount(root: Context) {
     });
     if (result) controller.patch({ error: result });
   };
-  const appendEventSelection = (event: Record<string, unknown>) => {
-    const payload = event as Json;
-    const references = new Map<string, { telemetryId: string; name?: string; unit?: string; referenceSourceId: string; packetId: string }>();
-    const collect = (value: unknown, inheritedSourceId = '', inheritedPacketId = '') => {
-      if (Array.isArray(value)) { value.forEach(item => collect(item, inheritedSourceId, inheritedPacketId)); return; }
-      if (!value || typeof value !== 'object') return;
-      const evidence = value as Json;
-      const referenceSourceId = String(evidence.sourceId ?? evidence.source_id ?? inheritedSourceId);
-      const packetId = String(evidence.packetId ?? evidence.packet_id ?? inheritedPacketId);
-      const id = evidence.telemetryId ?? evidence.telemetry_id ?? evidence.variableId;
-      if (typeof id === 'string' && id) references.set(JSON.stringify([referenceSourceId, packetId, id]), {
-        telemetryId: id, name: evidence.name, unit: evidence.unit, referenceSourceId, packetId,
-      });
-      Object.values(evidence).forEach(child => collect(child, referenceSourceId, packetId));
-    };
-    collect(payload.evidence ?? payload);
-    const evidence = payload.evidence ?? {};
-    const recordingContext = (payload.recording_context ?? payload.recordingContext ?? {}) as Json;
-    const sourceIds = [...new Set([
-      recordingContext.recordingId, recordingContext.recording_id,
-      recordingContext.sessionId, recordingContext.session_id,
-      recordingContext.databasePath, recordingContext.database_path,
-      recordingContext.databaseRoot, recordingContext.database_root,
-      payload.recording_session_id, payload.recordingSessionId,
-    ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map(value => value.trim()))];
-    const evidenceTime = payload.receiveNs ?? payload.timeNs ?? evidence.receiveNs ?? evidence.receive_ns ?? evidence.timeNs ?? evidence.time_ns;
-    const eventTime = Date.parse(String(payload.occurred_at_utc ?? payload.recorded_at_utc ?? ''));
-    const eventNs = typeof evidenceTime === 'string' && /^-?\d+$/.test(evidenceTime) ? evidenceTime
-      : Number.isFinite(eventTime) ? String(BigInt(eventTime) * 1_000_000n) : undefined;
-    const beforeNs = payload.beforeNs ?? (eventNs ? (BigInt(eventNs) - BigInt(Number(payload.beforeMs ?? 10_000)) * 1_000_000n).toString() : undefined);
-    const afterNs = payload.afterNs ?? (eventNs ? (BigInt(eventNs) + BigInt(Number(payload.afterMs ?? 30_000)) * 1_000_000n).toString() : undefined);
-    controller.appendPending([...references.values()].map(reference => {
-      const telemetryId = String(reference.telemetryId ?? '');
-      return { id: telemetryId, telemetryId, recordingId: '', name: String(reference.name ?? telemetryId),
-        unit: reference.unit ? String(reference.unit) : undefined, sourceId: '',
-        referenceSourceId: reference.referenceSourceId, packetId: reference.packetId };
-    }).filter((variable: HistoryVariable) => variable.id), {
-      ...(beforeNs ? { fromNs: String(beforeNs) } : {}), ...(afterNs ? { toNs: String(afterNs) } : {}),
-      ...(sourceIds.length ? { sourceIds } : {}),
-      label: String(payload.rule_name ?? payload.event_class ?? '监视事件'),
-    });
+  let queuedEvent: Json | undefined;
+  let historyReady = false;
+  const appendEventSelection = (event: Json) => {
+    if (!library.isPanelOwner(PANEL)) return;
+    ctx.layout.selectPanel(PANEL);
+    if (!historyReady) { queuedEvent = event; return; }
+    void controller.fromEvent(event);
   };
   ctx.effect(() => {
     const style = document.createElement('style');
@@ -313,7 +279,7 @@ function mount(root: Context) {
       const { replayQueryId, loading, tabs } = controller.getSnapshot();
       if (replayQueryId) return '请先关闭历史回放。';
       if (tabs.some(tab => tab.borrowedFigure)) return '请先关闭由助手打开的历史图窗。';
-      if (loading === '建立只读查询') return '请等待历史查询建立完成。';
+      if (controller.getSnapshot().eventLink?.busy || loading === '建立只读查询') return '请等待历史查询建立完成。';
     };
     const unregister = library.registerPanelGuard(PANEL, guard);
     const publish = async (force = false) => {
@@ -349,6 +315,8 @@ function mount(root: Context) {
       if (!library.isPanelOwner(PANEL)) {
         if (current && !library.windows.config) {
           current = undefined;
+          historyReady = false;
+          queuedEvent = undefined;
           controller.releaseWindow();
         }
         return;
@@ -363,6 +331,7 @@ function mount(root: Context) {
       }
       const owner: NonNullable<typeof current> = { modelId, version: 0 };
       current = owner;
+      historyReady = false;
       controller.selectModel(modelId);
       controller.restoreTemplates();
       void controller.request('window.claim').then(result => {
@@ -370,9 +339,16 @@ function mount(root: Context) {
         current.epoch = result.epoch;
         if (result.state) controller.restoreWindow(result.state);
         else void controller.loadSources();
+        historyReady = true;
+        if (queuedEvent) {
+          const event = queuedEvent;
+          queuedEvent = undefined;
+          void controller.fromEvent(event);
+        }
       }).catch(error => {
         if (current !== owner) return;
         current = undefined;
+        queuedEvent = undefined;
         controller.patch({ error: String(error) });
       });
     };
@@ -908,6 +884,10 @@ function mount(root: Context) {
     const [conditionsCollapsed, setConditionsCollapsed] = useState(() => {
       try { return localStorage.getItem('vtsuite.history.conditionsCollapsed') === 'true'; } catch { return false; }
     });
+    const link = state.eventLink;
+    useEffect(() => {
+      if (link && !link.busy) setConditionsCollapsed(false);
+    }, [link]);
     const [conditionsWidth, setConditionsWidth] = useState(() => {
       try { return Math.max(280, Math.min(520, Number(localStorage.getItem('vtsuite.history.conditionsWidth')) || 300)); } catch { return 300; }
     });
@@ -1178,6 +1158,24 @@ function mount(root: Context) {
         <aside className="vh-conditions" style={{ flexBasis: conditionsCollapsed ? 22 : conditionsWidth }}>
           <div className="vh-conditions-head"><Mark/><h2>查询条件</h2><button className="vh-btn small" aria-label={conditionsCollapsed ? '展开查询条件' : '折叠查询条件'} onClick={() => setConditionsCollapsed(value => !value)}>{conditionsCollapsed ? '›' : '‹'}</button></div>
           <div className="vh-conditions-body">
+            {link && <section className="vh-record-link" role="status">
+              <div><strong title={link.selection.label}>{link.selection.label}</strong>
+                <button className="vh-btn small" aria-label="关闭记录定位" onClick={() => controller.dismissEvent()}>×</button></div>
+              <span>{nsToLocalInput(link.selection.fromNs).slice(5).replace('T',' ')} ～ {nsToLocalInput(link.selection.toNs).slice(5).replace('T',' ')}</span>
+              <p>{link.busy ? '正在定位录制与遥测…' : link.issue || '已带入录制和时间，请选择要查看的遥测。'}</p>
+              {link.issue && <>
+                <span title={link.selection.variables.map(v => v.name + ' · ' + v.telemetryId).join('\n')}>
+                  {link.selection.variables.length ? link.selection.variables.length + ' 项遥测' : '仅定位时间'} · {link.selection.recordingId || '按时段查找'}
+                </span>
+                {state.selectedSourceIds.length === 1 && <span title={state.selectedSourceIds[0]}>当前选择 · {sourceSummary}</span>}
+                <div><button className="vh-btn small" onClick={openSourceChooser}>选择录制</button>
+                  <button className="vh-btn small" onClick={() => void controller.openEvent(link.selection,
+                    state.selectedSourceIds.length === 1 ? state.selectedSourceIds[0] : undefined)}>
+                    {state.selectedSourceIds.length === 1 ? '按所选录制重试' : '重新匹配'}</button>
+                  <button className="vh-btn small" onClick={() => controller.applyEventTime(link.selection)}>带入时间</button>
+                </div>
+              </>}
+            </section>}
             <section className="vh-section">
               <div className="vh-form-grid vh-time-grid">
                 <label>开始时间<input aria-label="开始时间" type="datetime-local" step="1" value={state.queryFrom} onChange={event => controller.patch({ queryFrom: event.target.value, exactFromNs: undefined })}/></label>
@@ -1285,6 +1283,8 @@ function mount(root: Context) {
           }}/>
         <main className="vh-results" ref={resultsRef}>
           <WorkbenchHeader kind="history" model={model?.name || '独立工作区'}>
+            {activeTab?.eventVariables && <button className="vh-btn" title="用当前图的录制、时间和遥测替换左侧查询条件"
+              onClick={() => {controller.applyEventTab(activeTab); setConditionsCollapsed(false);}}>带入查询条件</button>}
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </WorkbenchHeader>
           <div className="vh-result-panes" ref={panesRef}>

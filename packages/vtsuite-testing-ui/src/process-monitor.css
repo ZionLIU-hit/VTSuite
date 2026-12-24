@@ -28,6 +28,8 @@
 .vt-pr-cycle-head span {white-space:nowrap}
 .vt-pr-alarms {overflow-x:auto;margin-block:6px}
 .vt-pr-alarm {display:grid;grid-template-columns:100px 106px 106px 93px minmax(135px,1fr);gap:6px;padding:4px 0;border-bottom:1px solid var(--vt-test-line)}
+.vt-pr-alarms[data-query=true] .vt-pr-alarm {grid-template-columns:100px 106px 106px 93px minmax(135px,1fr) 60px;align-items:center}
+.vt-pr-alarms[data-query=true] .vt-pr-alarm>b:last-child {text-align:center}
 .vt-pr-alarm b {font-weight:500;color:var(--vt-test-muted)}
 .vt-pr-archive {display:flex;flex:1;flex-direction:column;min-height:0;overflow:auto;text-align:center;color:var(--vt-test-muted)}
 .vt-test-runtime .vt-pr-archive>button {flex:1;min-height:0;padding:0;cursor:zoom-in}

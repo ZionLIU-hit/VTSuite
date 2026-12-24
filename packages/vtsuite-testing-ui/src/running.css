@@ -129,6 +129,13 @@
 .vt-reading td:first-child { color: var(--vt-test-muted); font-size: 12px; }
 .vt-reading td :is(b,strong) { font-weight: 500; }
 .vt-reading td small, .vt-reading-secondary { display: block; }
+.vt-reading-name { display:flex; flex-wrap:wrap; gap:2px 6px; align-items:center; }
+.vt-reading-name > span { flex:1 1 76px; min-width:0; }
+.vt-test-runtime button.vt-lookup-history, .vt-test-runtime .vt-pr button.vt-lookup-history {
+  color:var(--vt-test-accent); font-size:12px; flex:none; padding:2px 5px; min-height:24px;
+  background:transparent; border:0; box-shadow:none; white-space:nowrap;
+}
+.vt-test-runtime button.vt-lookup-history:not(:disabled):hover { background:var(--vt-test-selection); }
 .vt-reading td .vt-criterion-id { font-size: 12px; }
 .vt-reading tr[data-match=FALSE] { background: color-mix(in srgb, var(--vt-test-bad) 6%, transparent); }
 .vt-reading tr[data-match=FALSE] td:nth-child(4) { color: var(--vt-test-bad); }

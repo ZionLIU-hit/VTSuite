@@ -15,9 +15,11 @@ private slots:
  void reportFreezesRulesAndUsesExistingRecording(){
   QTemporaryDir dir;
   auto p=scope(dir.path());
-  QString sessionId, file;
+  QString sessionId, file, recordingId;
+  QJsonArray published;
+  QMutex mutex;
   {
-   TmService tm(dir.path());
+   TmService tm(dir.path(),[&](QJsonObject e){QMutexLocker guard(&mutex);published.append(e);});
    open(tm,p);
    auto frozen=profile();
    auto group=frozen.value("groups").toArray().first().toObject();
@@ -35,8 +37,11 @@ private slots:
    p["saveTo"]=QJsonObject{{"sourceId","files"},{"relativePath","test.sqlite"}};
    tm.call("tm.recording.start",p);
    p.remove("saveTo");
-   file=tm.call("tm.recording.status",p).value("recording").toObject().value("path").toString();
+   const auto recording=tm.call("tm.recording.status",p).value("recording").toObject();
+   file=recording.value("path").toString();
+   recordingId=recording.value("raw").toObject().value("session_id").toString();
    QVERIFY(!file.isEmpty());
+   QVERIFY(!recordingId.isEmpty());
    sessionId=tm.call("tm.monitor.start",p).value("runtime").toObject().value("sessionId").toString();
    QVERIFY(!sessionId.isEmpty());
    auto inject=p;
@@ -52,6 +57,22 @@ private slots:
    edit["profile"]=profile();
    tm.call("tm.monitor.save",edit);
   }
+  const QJsonObject location{{"databasePath",file},{"recordingId",recordingId}};
+  bool linked = false, withoutRecording = false;
+  for(const auto& value:published){
+   const auto event=value.toObject();
+   if(event.value("source")!="monitoring")continue;
+   const auto details=event.value("details").toObject();
+   if(event.value("runId").toString()==sessionId){
+    QCOMPARE(details.value("recordingContext").toObject(),location);
+    QCOMPARE(details.value("recording_context").toObject(),location);
+    linked = true;
+   } else {
+    QVERIFY(!details.contains("recordingContext"));
+    withoutRecording = true;
+   }
+  }
+  QVERIFY(linked && withoutRecording);
   TmService reopened(dir.path());
   p["sessionId"]=sessionId;
   const auto session=reopened.call("tm.monitor.sessions",p).value("session").toObject();
@@ -68,7 +89,7 @@ private slots:
    for(const auto& row:page.value("events").toArray()){
     const auto event=row.toObject();
     QCOMPARE(event.value("session_id").toString(),sessionId);
-    QCOMPARE(event.value("recording_context").toObject().value("databasePath").toString(),file);
+    QCOMPARE(event.value("recording_context").toObject(),location);
     ++count;
    }
    const auto next=page.value("nextCursor").toString();

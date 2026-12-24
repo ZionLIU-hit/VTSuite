@@ -204,3 +204,14 @@ test('report chooser can send archive references without a live protocol or cach
   assert.deepEqual(chosen, ['TEMP']);
   assert.deepEqual(testing.links.telemetrySelection!.definitions(), []);
 });
+
+test('record links are delivered once to the history owner with their frozen scope', async () => {
+  const { main, telemetry, testing } = fixture();
+  const received: unknown[] = [];
+  main.workbench.history = {append() {}, fromEvent: event => received.push(event)};
+  const event = {modelId:'A', recordingContext:{recordingId:'R'}, beforeNs:'1800000000000000000',
+    afterNs:'1800000005000000000', evidence:{criteria:[{telemetryId:'A',packetId:'P'}]}};
+  testing.links.history!.fromEvent(event);
+  await telemetry.poll(); await main.poll(); await main.poll(); await testing.poll();
+  assert.deepEqual(received, [event]);
+});

@@ -91,9 +91,11 @@ MonitoringService::MonitoringService(const TelemetryStore* telemetry,const QStri
     if(!sink)return;
     const auto kind=e.value("kind").toString();
     const bool alarm=monitoringEventIsNewAlarm(e);
+    auto details = e;
+    if (e.contains("recording_context")) details["recordingContext"] = e.value("recording_context");
     sink({{"modelId",modelId},{"source","monitoring"},{"type","tm.verdict."+kind.toLower()},
       {"status",kind},{"severity",alarm?"warning":"info"},{"runId",e.value("session_id")},
-      {"summary",e.value("rule_name").toString()+" · "+kind},{"details",e}});
+      {"summary",e.value("rule_name").toString()+" · "+kind},{"details",details}});
   });
 }
 MonitoringService::~MonitoringService() { sessions_.stopAll(); QObject::disconnect(&sessions_,nullptr,&sessions_,nullptr); }
@@ -141,7 +143,7 @@ QJsonObject MonitoringService::snapshot(const QString& id) const {
   return {{"profileId",id},{"state",r?monitoringSessionStateText(r->sessionState()):"STOPPED"},{"sessionId",r?r->sessionId():QString()},
     {"elapsedMs",r?r->elapsedMs():0},{"rules",rules},{"reminders",reminders},{"archive",r?r->eventArchiveStatus():QJsonObject{}}};
 }
-QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,const ResourceScope& scope,const QJsonObject& binding,const QString& recordingPath) {
+QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,const ResourceScope& scope,const QJsonObject& binding,const QJsonObject& recordingContext) {
   const auto op=method.mid(QString("tm.monitor.").size()),id=p.value("profileId").toString();QString error;
   const auto load=[&]{MonitoringProfile profile;require(profiles_.load(id,&profile,&error),"MONITOR_NOT_FOUND",error);return profile;};
   const auto editable=[&]{require(!sessions_.isActive(id),"MONITOR_RUNNING","请先停止此准则，再修改或删除。");};
@@ -162,9 +164,7 @@ QJsonObject MonitoringService::call(const QString& method,const QJsonObject& p,c
   if(op=="start"){
     const auto profile=load();const auto check=validation(profile,binding);require(check.value("status")!="ERROR","MONITOR_INVALID",QString::fromUtf8(QJsonDocument(check).toJson(QJsonDocument::Compact)));
     if(!sessions_.isActive(id)) {
-      sessions_.runtimeFor(id)->setEventContextProvider([recordingPath] {
-        return recordingPath.isEmpty() ? QJsonObject{} : QJsonObject{{"databasePath", recordingPath}};
-      });
+      sessions_.runtimeFor(id)->setEventContextProvider([recordingContext] { return recordingContext; });
     }
     require(sessions_.start(id,&error),"MONITOR_START_FAILED",error);return {{"status","OK"},{"runtime",snapshot(id)}};
   }

@@ -1234,9 +1234,9 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     QJsonObject binding;
     if(!m.active.isEmpty()){const auto& d=m.documents.at(m.active);binding={{"protocol_set_id",d.metadata.value("protocolSetId")},{"protocol_set_name",d.metadata.value("protocolSetName")},{"resource_id",d.resourceId},{"version",d.version}};}
     if (method.startsWith("tm.testing.monitor.")) return m.monitoring->testingCall(method, p, binding);
-    const auto recordingPath = method == "tm.monitor.start" && m.recording
-      && m.recording->status().value("state") == "RECORDING" ? m.recordingPath : QString{};
-    return m.monitoring->call(method,p,scope,binding,recordingPath);
+    const auto recording = method == "tm.monitor.start" && m.recording
+      ? TmService::recordingContext(m.recordingPath, m.recording->status()) : QJsonObject{};
+    return m.monitoring->call(method,p,scope,binding,recording);
   }
   if (method.startsWith("tm.testing.")) {
     const auto* active = m.active.isEmpty() ? nullptr : &m.documents.at(m.active);
@@ -2000,6 +2000,13 @@ PreparedRecording TmWorker::prepareRecording(Model& m,const ResourceScope& scope
     reportFault(m, "tm.recording.failed", "遥测观测值记录失败。", error);
   });
   return {std::move(raw),std::move(typed),QDir(root).filePath(session+".sqlite")};
+}
+QJsonObject TmService::recordingContext(const QString& databasePath, const QJsonObject& rawStatus) {
+  if (databasePath.isEmpty() || rawStatus.value("state") != "RECORDING") return {};
+  QJsonObject context{{"databasePath", databasePath}};
+  const auto session = rawStatus.value("session_id").toString(rawStatus.value("sessionId").toString());
+  if (!session.isEmpty()) context["recordingId"] = session;
+  return context;
 }
 TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateDirectory_(state),worker_(new TmWorker(std::move(state),std::move(sink))){worker_->moveToThread(&thread_);thread_.start();}
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}

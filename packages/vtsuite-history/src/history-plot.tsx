@@ -3102,7 +3102,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         const right = SVG.left + innerWidth;
         const labelText = line.label || (line.axis === 'right' ? '右轴' : isX ? 'X' : 'Y') + ' = ' + labelTick(line.value);
         const closeToRight = coordinate > right - tickTextWidth(labelText) - 8 && coordinate > SVG.left + innerWidth / 2;
-        const readouts = isX ? referenceCurveReadouts(coordinate, line) : [];
+        const readouts = isX && !line.recordBoundary ? referenceCurveReadouts(coordinate, line) : [];
+        const labelLeft = closeToRight || (line.recordBoundary === 'start' && coordinate > SVG.left + tickTextWidth(labelText) + 8);
         const cardWidth = referenceLabelWidth;
         const cardLeft = coordinate + cardWidth + 8 <= right ? coordinate + 8
           : Math.max(SVG.left, coordinate - cardWidth - 8);
@@ -3134,9 +3135,9 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
           <line x1={isX ? coordinate : SVG.left} y1={isX ? SVG.top : coordinate}
             x2={isX ? coordinate : right} y2={isX ? SVG.top + innerHeight : coordinate}
             stroke="#c35c24" strokeDasharray="5 4" pointerEvents="none"/>
-          <text className="vh-reference-coordinate" x={isX ? coordinate + (closeToRight ? -4 : 4) : SVG.left + 5}
-            y={isX ? SVG.top + 12 : Math.max(SVG.top + 12, coordinate - 4)}
-            textAnchor={isX && closeToRight ? 'end' : 'start'} pointerEvents="none">{labelText}</text>
+          <text className="vh-reference-coordinate" x={isX ? coordinate + (labelLeft ? -4 : 4) : SVG.left + 5}
+            y={isX ? (line.recordBoundary ? SVG.top + innerHeight - 7 : SVG.top + 12) : Math.max(SVG.top + 12, coordinate - 4)}
+            textAnchor={isX && labelLeft ? 'end' : 'start'} pointerEvents="none">{labelText}</text>
           {positioned.map(({ entry, visible, x, y }) => visible && entry.anchor &&
             <PlotSampleLeader key={entry.id} seriesId={entry.id} color={entry.color} anchor={entry.anchor}
               x={x} y={y} width={cardWidth} height={REFERENCE_LABEL_HEIGHT}/>)}
