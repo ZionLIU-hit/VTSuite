@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {loadRuleSet, processRows} from '../packages/vtsuite-testing-ui/src/process-runtime.js';
+import {CycleHistory, readArchivePlot} from '../packages/vtsuite-testing-ui/src/process-history.js';
 import {SampleWindow, readSamples, selectCurves} from '../packages/vtsuite-testing-ui/src/process-samples.js';
 import {ProcessChart} from '../packages/vtsuite-testing-ui/src/process-chart.js';
 import {summarizeMonitoringRules} from '../packages/vtsuite-testing-ui/src/companion-monitoring.js';
@@ -33,11 +34,13 @@ test('live rules follow the pinned publication, archive pages stay independent o
   assert.equal(live.rules[0].report.curveMode,'both');
   const page = (async(method:string,args:Record<string,unknown>)=>{
     assert.equal(method,'test.record.get');
-    return {summary:run,evidenceSha256:'h',monitorRuleTotal:1,monitorEventTotal:2,
+    return {summary:{...run,modelId:'demo'},run:{recordingContext:{databasePath:'demo.db'}},evidenceSha256:'h',monitorRuleTotal:1,monitorEventTotal:2,
       ...(args.section==='monitorRules'?{monitorRules:[rawRule()]}:args.offset?{monitorEvents:[{...start,kind:'JUDGEMENT_CYCLE_ENDED'}]}:
       {monitorEvents:[start],nextOffset:1})};
   }) as Call;
   const archive=await loadRuleSet(page,run,true,new AbortController().signal);
+  assert.equal(archive.archive?.databasePath,'demo.db');
+  assert.equal(archive.archive?.modelId,'demo');
   assert.equal(archive.events?.length,2);assert.equal(archive.rules[0].id,'r');
 });
 
@@ -45,8 +48,11 @@ test('only a real cycle starts a plot, failure-only and changes follow events, n
   assert.equal(processRows(set(),[],'RUNNING')[0].automatic,false);
   const pending=processRows(set(rawRule([criterion],'failure')),[start],'RUNNING')[0];
   assert.equal(pending.automatic,false);
-  const change={...start,kind:'ALARM_OCCURRED',evidence:{previous_value:0,current_value:1,actual_display:'正常'}};
-  const row=processRows(set(rawRule([{telemetry_id:'a'}],'failure','RECORD_CHANGES')),[{...start,kind:'EVENT_STARTED'},change],'RUNNING')[0];
+  const change={...start,kind:'ALARM_OCCURRED',event_id:'orig',evidence:{previous_value:0,current_value:1,actual_display:'正常'}};
+  const row=processRows(set(rawRule([{telemetry_id:'a'}],'failure','RECORD_CHANGES')),[
+    {...start,kind:'EVENT_STARTED'},change,
+    {...change,event_id:'ack',kind:'ALARM_ACKNOWLEDGED',related_event_id:'orig'},
+    {...change,event_id:'fail',kind:'RULE_FAILED',related_event_id:'orig'}],'RUNNING')[0];
   assert.equal(row.automatic,true);assert.equal(row.changes,1);assert.match(row.measured,/0 → 正常/);
   const terminal=processRows(set(),[start],'STOPPED',new Date(t+500).toISOString())[0];
   assert.equal(terminal.end,t+500);assert.equal(terminal.state,'未完成');
@@ -130,4 +136,88 @@ test('landing has two aligned lanes, a stepped phase and no judgement or change 
   assert.equal(ended.state,'区间结束');
   assert.equal(ended.alarm,false);
   assert.equal(ended.measured,'');
+});
+
+const stamp=(ms:number)=>new Date(t+ms).toISOString();
+const trigger=(kind:string,ms:number,event_id:string,value:number,related_event_id?:string)=>({
+  ...start,kind,observed_at_utc:stamp(ms),event_id,related_event_id,cycle_index:1,session_id:'s',
+  evidence:{criteria:[{telemetry_id:'电压',actual_value:value}]},
+});
+const twoCycles=[
+  {...start,event_id:'first',session_id:'s',cycle_id:'c1',cycle_index:1},
+  trigger('ALARM_STARTED',100,'a',0),
+  trigger('ALARM_RECOVERED',650,'ra',1,'a'),
+  trigger('ALARM_OCCURRED',700,'b',2),
+  trigger('RULE_FAILED',710,'fb',2,'b'),
+  trigger('ALARM_STARTED',800,'c',3),
+  {...start,kind:'JUDGEMENT_CYCLE_ENDED',related_event_id:'first',occurred_at_utc:stamp(950),evidence:{result:'ABNORMAL_ACTIVE'}},
+  {...start,event_id:'second',session_id:'next',cycle_index:1,occurred_at_utc:stamp(1200)},
+];
+
+test('re-entry retains every trigger and recovery with the right interval, including linked failures',()=>{
+  const row=processRows(set(rawRule([criterion],'failure')),twoCycles,'RUNNING')[0];
+  assert.equal(row.active,true);
+  assert.equal(row.alarm,true);
+  assert.equal(row.automatic,false);
+  assert.equal(row.occurrences,3);
+  assert.equal(row.cycles.length,2);
+  const [a,b]=row.cycles;
+  assert.equal(a.end,t+950);
+  assert.equal(b.start,t+1200);
+  assert.equal(b.occurrences.length,0);
+  assert.equal(a.occurrences[0].start,t+100);
+  assert.equal(a.occurrences[0].recovered,t+650);
+  assert.equal(a.occurrences[0].measured,'电压=0');
+  assert.equal(a.occurrences[0].recoveredValue,'电压=1');
+  const html=renderToStaticMarkup(React.createElement(CycleHistory,{row,index:0,select(){}}));
+  assert.match(html,/第 1 次.*第 2 次.*触发 3 次.*结束时未恢复.*瞬时.*0\.55 s.*电压=0 → 电压=1/s);
+  const newer=renderToStaticMarkup(React.createElement(CycleHistory,{row,index:1,select(){}}));
+  assert.match(newer,/触发 0 次/);
+  assert.doesNotMatch(newer,/电压=0/);
+});
+
+test('legacy events, open alarms, counter classes and plot-only cycles have separate semantics',()=>{
+  const events=[start,{...start,kind:'PROMPT_STARTED',observed_at_utc:stamp(10)},
+    {...start,kind:'PROMPT_RECOVERED',observed_at_utc:stamp(30)},
+    {...start,kind:'COUNTER_INCREASED',event_class:'EVENT'},
+    {...start,kind:'COUNTER_INCREASED',event_class:'ALARM'},
+    {...start,kind:'JUDGEMENT_CYCLE_ENDED',occurred_at_utc:stamp(950)}, {...start,occurred_at_utc:stamp(1000)},
+    {...start,kind:'VIOLATION_STARTED',observed_at_utc:stamp(1050)}];
+  const row=processRows(set(),events,'RUNNING')[0];
+  assert.deepEqual(row.cycles.map(c=>c.occurrences.length),[2,1]);
+  assert.equal(row.cycles[0].occurrences[0].recovered,t+30);
+  assert.match(renderToStaticMarkup(React.createElement(CycleHistory,{row,index:1,select(){}})),/尚未恢复/);
+  const plot=processRows(set(rawRule([{telemetry_id:'a'}],'always','PLOT_ONLY')),events,'RUNNING')[0];
+  assert.equal(plot.occurrences,0);
+  assert.equal(plot.alarm,false);
+  const html=renderToStaticMarkup(React.createElement(CycleHistory,{row:plot,index:0,select(){}}));
+  assert.match(html,/绘图区间.*持续 0\.95 s/s);
+  assert.doesNotMatch(html,/变化|触发|告警|实测/);
+});
+
+test('historical curves use the selected archive and exact interval without falling back to another model or live data',async()=>{
+  const row=processRows(set(),twoCycles,'RUNNING')[0];
+  const record={modelId:'m',runId:'test',name:'测试',kind:'testing' as const,status:'PASS',
+    databasePath:'data.db',items:[],commands:[],anomalies:[]};
+  let calls=0;
+  const render=async()=>{calls++;return {png:'x'};};
+  const history={modelId:'m',render};
+  const [cycle,next]=row.cycles;
+  await assert.rejects(readArchivePlot(history,undefined,row,cycle,'both'),/未关联/);
+  await assert.rejects(readArchivePlot(history,{...record,modelId:'z'},row,cycle,'both'),/型号/);
+  await assert.rejects(readArchivePlot(history,record,row,next,'inputs'),/起止时间/);
+  assert.equal(calls,0);
+  const result=await readArchivePlot({modelId:'m',render:async(run,item)=>{
+    assert.equal(run.databasePath,'data.db');
+    assert.equal(item.startNs,String(BigInt(t)*1000000n));
+    assert.equal(item.endNs,String(BigInt(t+950)*1000000n));
+    assert.equal(item.options?.beforeSec,0);
+    assert.equal(item.options?.afterSec,0);
+    assert.equal(item.options?.curveMode,'both');
+    assert.equal(item.calculations?.[0].method,'DIFFERENCE');
+    assert.deepEqual(item.variables.map(v=>v.telemetryId),['a','b']);
+    return render();
+  }},record,row,cycle,'both');
+  assert.equal(calls,1);
+  assert.equal(result.png,'x');
 });

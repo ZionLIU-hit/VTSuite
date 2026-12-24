@@ -19,15 +19,31 @@
 .vt-test-runtime .vt-pr-list button[aria-expanded] {display:block;text-align:left;width:100%;font-weight:600;white-space:normal;padding:0 0 1px}
 .vt-pr-list td:first-child small {padding-left:14px}
 .vt-pr-list tr[data-active=true] strong {color:var(--vt-test-good)}
-.vt-pr-list tr[data-alarm=true] strong,.vt-pr-list tr[data-alarm=true] td:nth-child(4) small {color:var(--vt-test-bad)}
+.vt-pr-list tr[data-latest-alarm=true] strong,.vt-pr-list tr[data-alarm=true] td:nth-child(4) small {color:var(--vt-test-bad)}
 .vt-pr-events {background:var(--vt-test-panel);border-radius:4px;padding:10px 12px;max-height:240px;overflow:auto}
+.vt-pr-events summary {cursor:pointer;color:var(--vt-test-muted);width:fit-content}
+.vt-pr-cycle {margin-block:5px;font-variant-numeric:tabular-nums}
+.vt-pr-cycle-head {display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
+.vt-pr-cycle-head select {max-width:100%;min-width:0}
+.vt-pr-cycle-head span {white-space:nowrap}
+.vt-pr-alarms {overflow-x:auto;margin-block:6px}
+.vt-pr-alarm {display:grid;grid-template-columns:100px 106px 106px 93px minmax(135px,1fr);gap:6px;padding:4px 0;border-bottom:1px solid var(--vt-test-line)}
+.vt-pr-alarm b {font-weight:500;color:var(--vt-test-muted)}
+.vt-pr-archive {display:flex;flex:1;flex-direction:column;min-height:0;overflow:auto;text-align:center;color:var(--vt-test-muted)}
+.vt-test-runtime .vt-pr-archive>button {flex:1;min-height:0;padding:0;cursor:zoom-in}
+.vt-test-runtime .vt-pr-archive>button[aria-pressed=true] {flex:none;cursor:zoom-out}
+.vt-pr-archive img {display:block;max-width:100%;margin:auto}
+.vt-pr-archive button[aria-pressed=false] img {max-height:100%}
+.vt-pr-archive [role=status] {padding:10px 4px}
 .vt-pr-event {display:grid;grid-template-columns:110px 100px 1fr;gap:8px;padding-top:5px;font-variant-numeric:tabular-nums}
 .vt-pr-event time {color:var(--vt-test-muted)}
 .vt-pr-plot {display:flex;flex-direction:column;min-height:0;height:clamp(150px,29vh,310px);border-top:1px solid var(--vt-test-line);background:var(--vt-test-bg)}
 .vt-pr.expanded .vt-pr-plot {height:44%;flex:none}
 .vt-pr .vt-pr-plot.collapsed {height:auto}
-.vt-pr-plot-head {padding-block:4px;gap:12px}
+.vt-pr-plot-head {padding-block:4px;gap:10px;overflow-x:auto;flex:none}
+.vt-pr-plot-head>button {white-space:nowrap}
 .vt-pr-plot-head>span,.vt-pr-plot-head>select {text-overflow:ellipsis;white-space:nowrap;overflow:hidden;max-width:55%;min-width:0}
+.vt-pr-plot-head>select {min-width:90px}
 .vt-pr-plot-head>strong {white-space:nowrap}
 .vt-pr-plot-head button {color:var(--vt-test-accent)!important}
 .vt-pr-lanes {display:flex;min-height:0;flex:1;flex-direction:column;overflow:auto}

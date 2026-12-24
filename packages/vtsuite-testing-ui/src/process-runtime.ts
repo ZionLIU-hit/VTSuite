@@ -2,14 +2,21 @@ import { asJson, isLive, type Call, type Run } from './model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
-import { variablesFor, thresholdsFor } from '../../vtsuite-monitoring/src/report-items.js';
-import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
+import { variablesFor, thresholdsFor, monitorReportItems } from '../../vtsuite-monitoring/src/report-items.js';
+import type { ReportVariable, ReportRun, CurveMode } from '../../vtsuite-library-ui/src/report-types.js';
 
-export type RuleSet = {rules: MonitorRule[]; events?: Json[]; stepGroups?:Record<string,string>; version?: string; resourceId?: string};
+export type Occurrence = {
+  kind: string; start?: number; recovered?: number; measured: string; recoveredValue?: string; ongoing: boolean;
+};
+export type ProcessCycle = {
+  events: Json[]; start?: number; end?: number; state: string; active: boolean; occurrences: Occurrence[];
+  changes: number; measured: string; alarm: boolean;
+};
+export type RuleSet = {rules: MonitorRule[]; archive?: ReportRun; events?: Json[]; stepGroups?:Record<string,string>; version?: string; resourceId?: string};
 export type ProcessRow = {
   rule: MonitorRule; events: Json[]; start?: number; end?: number; plotOnly: boolean; recording: boolean; changes: number;
   alarm: boolean; state: string; measured: string; variables: ReportVariable[]; thresholds: number[];
-  criteria:Json[]; active: boolean; automatic: boolean; cycle: number;
+  criteria:Json[]; active: boolean; automatic: boolean; cycle: number; cycles: ProcessCycle[]; occurrences: number;
 };
 export const variableKey = (v:ReportVariable) => JSON.stringify([v.sourceId || '',v.packetId || '',v.telemetryId]);
 export const eventRule = (e: Json) => String(e.rule_id || e.monitor_id || e.ruleId || e.evidence?.rule_id || '');
@@ -32,6 +39,7 @@ export async function loadRuleSet(call: Call, run: Run, archived: boolean, signa
   // Supporting sections of record.get are truncated. Read both authoritative sections to completion.
   let hash: string | undefined;
   let reports: Json = {};
+  let archive: ReportRun | undefined;
   async function read(section: 'monitorRules'|'monitorEvents') {
     const items: Json[] = [];
     for (;;) {
@@ -40,6 +48,13 @@ export async function loadRuleSet(call: Call, run: Run, archived: boolean, signa
       if (page.summary?.runId !== run.runId || !page.evidenceSha256 || hash && page.evidenceSha256 !== hash)
         throw Error('运行档案已变化，请重新读取。');
       hash = page.evidenceSha256;
+      const summary = page.summary, saved = page.run ?? {};
+      archive ??= {
+        runId: run.runId, modelId: summary.modelId || saved.modelId || '', kind: 'testing',
+        name: summary.name || saved.name || '测试运行', status: summary.status || run.status,
+        startedAtUtc: summary.startedAtUtc ?? saved.startedAtUtc, finishedAtUtc: summary.finishedAtUtc ?? saved.finishedAtUtc,
+        databasePath: saved.recordingContext?.databasePath, evidenceSha256: hash, items: [], commands: [], anomalies: [],
+      };
       reports = page.reportByRule ?? reports;
       const before = items.length;
       items.push(...list(page[section]));
@@ -54,10 +69,12 @@ export async function loadRuleSet(call: Call, run: Run, archived: boolean, signa
   const rules = await read('monitorRules');
   const events = await read('monitorEvents');
   const sourceByRule = Object.fromEntries(rules.map(r=>[r.rule_id,{profileName:r.sourceName,groupName:r.groupName}]));
-  return {events,rules:summarizeMonitoringRules({profile:{groups:[{rules}]},sourceByRule,reportByRule:reports})};
+  return {events,archive,rules:summarizeMonitoringRules({profile:{groups:[{rules}]},sourceByRule,reportByRule:reports})};
 }
 
 const alarms = new Set(['ALARM_STARTED','ALARM_OCCURRED','RULE_FAILED','VIOLATION_STARTED','VIOLATION_LOGGED','PROMPT_STARTED','PROMPT_OCCURRED']);
+const isTrigger = (e:Json) => alarms.has(e.kind) ||
+  (e.kind === 'COUNTER_INCREASED' && (e.event_class === 'ALARM' || e.event_class === 'PROMPT'));
 const changes = new Set(['TELEMETRY_VALUE_CHANGED','TELEMETRY_STATE_CHANGED']);
 const results: Record<string,string> = {PASS:'通过',FAIL:'失败',RECORDED:'已记录',ENDED:'已结束',ABNORMAL_ACTIVE:'结束时异常',INCOMPLETE:'未完成'};
 function stamp(value: unknown) {
@@ -69,6 +86,107 @@ export function changeText(e: Json) {
   return [v.telemetry_name || v.telemetry_id, [v.previous_display ?? v.previous_value ?? '—',
     v.actual_display ?? v.current_value ?? v.actual_value ?? '—'].join(' → ')].filter(Boolean).join(' ');
 }
+const openedKinds = new Set(['ALARM_STARTED','PROMPT_STARTED','VIOLATION_STARTED']);
+const closedKinds = new Set(['ALARM_RECOVERED','PROMPT_RECOVERED','VIOLATION_ENDED']);
+const cycleStart = (e:Json) => e.kind === 'JUDGEMENT_CYCLE_STARTED' || e.kind === 'EVENT_STARTED';
+const cycleEnd = (e:Json) => e.kind === 'JUDGEMENT_CYCLE_ENDED' || e.kind === 'EVENT_ENDED';
+export const eventTime = (e:Json) => stamp(e.observed_at_utc) ?? stamp(e.occurred_at_utc) ?? stamp(e.recorded_at_utc);
+
+function reading(e:Json) {
+  const v = e.evidence ?? {};
+  if (v.previous_value != null || v.previous_display != null) return changeText(e);
+  return list(v.criteria).filter(c => c.has_valid_sample !== false).map(c => sampleText(c)).filter(Boolean).join('，')
+    || sampleText(v) || v.indeterminate_reason_text || '';
+}
+
+// A rule may re-enter many times. Cycle indexes can restart in a different
+// monitor session, and older events sometimes carry only their related ID.
+function splitCycles(events:Json[]) {
+  const cycles: Json[][] = [];
+  const known = new Map<string,Json[]>();
+  const byEvent = new Map<string,Json[]>();
+  let last: Json[] | undefined;
+  for (const event of events) {
+    const v = event.evidence ?? {};
+    const session = event.session_id || event.test_monitor_id || event.vtp_context?.test_monitor_id;
+    const id = event.cycle_id || v.cycle_id;
+    const index = event.cycle_index || v.cycle_index;
+    const key = id && JSON.stringify([session,'id',id]);
+    const ordinal = index && JSON.stringify([session,'index',index]);
+    let cycle = byEvent.get(event.related_event_id) || known.get(key)
+      || (!id || !cycleStart(event) ? known.get(ordinal) : undefined);
+    if (!cycle && !cycleStart(event) && (!key && !ordinal || !known.size)) cycle = last;
+    if (!cycle) {
+      if (!cycleStart(event) && !cycleEnd(event) && !alarms.has(event.kind) && !changes.has(event.kind)
+          && !closedKinds.has(event.kind) && event.kind !== 'COUNTER_INCREASED') continue;
+      cycle = [];
+      cycles.push(cycle);
+      last = cycle;
+    }
+    if (key) known.set(key,cycle);
+    if (ordinal) known.set(ordinal,cycle);
+    if (event.event_id) byEvent.set(event.event_id,cycle);
+    cycle.push(event);
+  }
+  return cycles;
+}
+
+function cycleSummary(events: Json[], plotOnly: boolean, recording: boolean, live: boolean, finished?: number): ProcessCycle {
+  const first = events.find(cycleStart);
+  const last = events.find(cycleEnd);
+  const evidence = last?.evidence ?? {};
+  const start = stamp(first?.evidence?.cycle_entered_at_utc) ?? stamp(evidence.cycle_entered_at_utc)
+    ?? stamp(first?.occurred_at_utc) ?? stamp(first?.observed_at_utc);
+  const active = live && !!first && !last;
+  const end = stamp(evidence.cycle_ended_at_utc) ?? stamp(last?.occurred_at_utc) ?? stamp(last?.observed_at_utc)
+    ?? (!last && !active ? finished : undefined);
+  const occurrences: Occurrence[] = [];
+  const byId = new Map<string,Occurrence>();
+  let measured = '', count = 0;
+  for (const event of events) {
+    if (plotOnly) break;
+    const v = event.evidence ?? {};
+    // Linked failures and acknowledgements can carry a copy of the original sample.
+    if (event.kind === 'ALARM_ACKNOWLEDGED' || event.kind === 'RULE_FAILED' && byId.has(event.related_event_id)) continue;
+    const value = reading(event);
+    const trigger = isTrigger(event);
+    const change = changes.has(event.kind) || (recording && trigger && v.previous_value != null && v.current_value != null);
+    if (change) count++;
+    if (value && (!recording || change)) measured = value;
+    if (trigger) {
+      const occurrence = { kind: event.kind, start: stamp(event.started_at_utc) ?? eventTime(event),
+        recovered: stamp(event.recovered_at_utc), measured: value, ongoing: openedKinds.has(event.kind) };
+      occurrences.push(occurrence);
+      if (event.event_id) byId.set(event.event_id,occurrence);
+    } else if (closedKinds.has(event.kind)) {
+      const previous = event.related_event_id ? byId.get(event.related_event_id)
+        : occurrences.slice().reverse().find(o=>o.ongoing && o.recovered == null &&
+          o.kind.split('_')[0] === event.kind.split('_')[0]);
+      if (previous) {
+        previous.recovered = stamp(event.recovered_at_utc) ?? eventTime(event);
+        previous.recoveredValue = value;
+      }
+    }
+  }
+  const alarm = !plotOnly && (!!occurrences.length || ['FAIL','ABNORMAL_ACTIVE'].includes(evidence.result));
+  const state = last ? plotOnly ? '区间结束' : results[evidence.result] || (recording ? '已记录' : '已结束')
+    : active ? plotOnly ? '绘图中' : recording ? '记录中' : '判读中'
+    : alarm ? '已触发异常' : plotOnly ? '区间结束' : '未完成';
+  return {events,start,end,active,alarm,measured,occurrences,state,changes:count};
+}
+
+export function archivePlotItem(row:ProcessRow,cycle:ProcessCycle,mode:CurveMode) {
+  if (cycle.start == null || cycle.end == null || cycle.end < cycle.start) throw Error('此区间缺少有效的起止时间。');
+  // Use the same inputs, RAW handling and calculations as the report, but
+  // constrain the historical query to this interval, without report padding.
+  const events = cycle.events.map(e=>({...e,rule_id:row.rule.id,cycle_id:'selected',session_id:'selected'}));
+  const [item] = monitorReportItems(events,{rules:[{...row.rule.raw,rule_id:row.rule.id,report:row.rule.report}],
+    finishedAtUtc:new Date(cycle.end).toISOString()});
+  if (!item?.variables.length) throw Error('此区间未保存可绘制的遥测变量。');
+  return {...item,startNs:String(BigInt(cycle.start)*1000000n),endNs:String(BigInt(cycle.end)*1000000n),
+    options:{...item.options,beforeSec:0,afterSec:0,showCommands:false,curveMode:mode}};
+}
+
 export function processRows(rules:MonitorRule[], events:Json[], status:string, finishedAtUtc?:unknown): ProcessRow[] {
   const groups = new Map<string,Json[]>();
   const known = new Map(rules.map(rule=>[rule.id,rule]));
@@ -90,37 +208,21 @@ export function processRows(rules:MonitorRule[], events:Json[], status:string, f
     const criteria = list(asJson(rule.raw.assertion).criteria);
     const plotOnly = rule.requirement === 'PLOT_ONLY';
     const recording = !plotOnly && (rule.requirement === 'RECORD_CHANGES' || criteria.some(c=>c.content_type==='CHANGE_EVENT'));
-    let start: number | undefined, end: number | undefined, alarm = false, cycle = 0, count = 0, measured = '', result = '', opened = false;
-    for (const e of rows) {
-      const v = e.evidence ?? {};
-      if (e.kind === 'JUDGEMENT_CYCLE_STARTED' || e.kind === 'EVENT_STARTED') {
-        start = stamp(v.cycle_entered_at_utc ?? e.occurred_at_utc ?? e.observed_at_utc);
-        end = undefined; opened = true; result = ''; alarm = false; measured = ''; cycle++;
-      }
-      if (!plotOnly && alarms.has(e.kind)) alarm = true;
-      if (!plotOnly && (changes.has(e.kind) || (recording && v.previous_value != null && v.current_value != null))) { count++; measured = changeText(e); }
-      if (e.kind === 'JUDGEMENT_CYCLE_ENDED' || e.kind === 'EVENT_ENDED') {
-        start ??= stamp(v.cycle_entered_at_utc);
-        end = stamp(v.cycle_ended_at_utc ?? e.occurred_at_utc ?? e.observed_at_utc);
-        opened = false;
-        result = plotOnly ? '区间结束' : results[v.result] || (recording ? '已记录' : '已结束');
-        if (!plotOnly && (v.result === 'FAIL' || v.result === 'ABNORMAL_ACTIVE')) alarm = true;
-      }
-      if (!plotOnly && !recording && v.criteria?.length) {
-        const readings = list(v.criteria).filter(c => c.has_valid_sample !== false).map(c => sampleText(c)).filter(Boolean);
-        if (readings.length) measured = readings.join('，');
-      }
-    }
-    if (opened && !isLive(status)) end = stamp(finishedAtUtc);
-    const active = rule.enabled && isLive(status) && opened;
-    const state = !rule.enabled ? '未启用' : result || (active ? plotOnly ? '绘图中' : recording ? '记录中' : '判读中'
-      : alarm ? '已触发异常' : isLive(status) ? '等待触发' : opened ? (plotOnly ? '区间结束' : '未完成') : '未触发');
+    const intervals = splitCycles(rows);
+    const cycles = intervals.map((events,i)=>cycleSummary(events,plotOnly,recording,
+      i===intervals.length-1 && rule.enabled && isLive(status), i===intervals.length-1 && !isLive(status) ? stamp(finishedAtUtc) : undefined));
+    const latest = cycles.at(-1);
+    const {start,end,active=false,measured=''} = latest ?? {};
+    const alarm = cycles.some(c=>c.alarm);
+    const occurrences = cycles.reduce((n,c)=>n+c.occurrences.length,0);
+    const count = cycles.reduce((n,c)=>n+c.changes,0);
+    const state = !rule.enabled ? '未启用' : latest?.state ?? (isLive(status) ? '等待触发' : '未触发');
     const {report} = rule;
     const automatic = rule.enabled && start != null && report.include !== false &&
-      (plotOnly || report.plot === 'always' || (report.plot !== 'never' && alarm));
+      (plotOnly || report.plot === 'always' || (report.plot !== 'never' && !!latest?.alarm));
     const refs = [...variablesFor(criteria),...(plotOnly ? [] : report.variables ?? [])].filter(v=>v.telemetryId);
     const variables = [...new Map(refs.map(v=>[variableKey(v),v])).values()];
-    return {rule,criteria,events:rows,start,end,active,state,cycle,plotOnly,recording,changes:count,alarm,measured,automatic,variables,
+    return {rule,criteria,events:rows,start,end,active,state,cycle:cycles.length,cycles,occurrences,plotOnly,recording,changes:count,alarm,measured,automatic,variables,
       thresholds:plotOnly || recording || report.showThresholds===false ? [] : thresholdsFor(criteria)};
   });
 }

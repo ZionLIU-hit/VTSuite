@@ -41,9 +41,10 @@ namespace vtsuite {
 namespace {
 constexpr int TickMs = 25;
 constexpr qint64 NsPerMs = 1000000;
+constexpr qint64 MaxDelayMs = std::numeric_limits<qint64>::max() / 4 / NsPerMs;
 
 qint64 delayNs(qint64 ms) {
-  require(ms >= 0 && ms <= std::numeric_limits<qint64>::max() / 4 / NsPerMs,
+  require(ms >= 0 && ms <= MaxDelayMs,
           "INVALID_DELAY", "延时超出计时范围。");
   return ms * NsPerMs;
 }
@@ -167,15 +168,26 @@ QJsonObject normalizeEndStrategy(const QJsonValue& raw) {
     require(!atoms(group).isEmpty(), "INVALID_END_STRATEGY", "按条件结束策略必须配置至少一条遥测判据。");
     out["criteriaGroup"] = group;
     if (input.contains("timeoutSeconds") || input.contains("timeoutMs")) {
-      const double timeoutSec = input.contains("timeoutSeconds") ? input.value("timeoutSeconds").toDouble(0)
-        : input.value("timeoutMs").toDouble(0) / 1000.0;
-      require(std::isfinite(timeoutSec) && timeoutSec >= 0 && timeoutSec <= 7 * 86400,
+      const double timeoutSec = input.contains("timeoutSeconds") ? input.value("timeoutSeconds").toDouble(-1)
+        : input.value("timeoutMs").toInteger(-1) / 1000.0;
+      require(std::isfinite(timeoutSec) && timeoutSec >= 0 && timeoutSec <= 7 * 86400
+          && (timeoutSec == 0 || qRound64(timeoutSec * 1000.0) > 0),
         "INVALID_END_STRATEGY", "结束条件等待上限必须是 0 至 7 天之间的秒数。");
       if (timeoutSec > 0) {
         out["timeoutSeconds"] = timeoutSec;
         out["timeoutMs"] = qRound64(timeoutSec * 1000.0);
       }
     }
+    for (const auto* key : {"startDelayMs", "stableForMs", "afterConditionDelayMs"}) {
+      const auto ms = input.contains(key) ? input.value(key).toInteger(-1) : 0;
+      require(ms >= 0 && ms <= 7 * 86400000, "INVALID_END_STRATEGY",
+        "结束条件开始延时、持续满足时间和触发后延时必须是 0 至 7 天之间的整数毫秒。");
+      out[key] = ms;
+    }
+    const auto start = out.value("startDelayMs").toInteger();
+    const auto timeout = out.value("timeoutMs").toInteger();
+    require(timeout == 0 || (timeout > start && timeout >= start + out.value("stableForMs").toInteger()),
+      "INVALID_END_STRATEGY", "等待上限须大于开始延时，且不得小于开始延时与持续满足时间之和。");
   }
   return out;
 }
@@ -240,6 +252,16 @@ void verifyOperator(const ResourceScope& scope, const QString& secret, const QSt
   require(!secret.isEmpty() && !expected.isEmpty() && scope.actor.value("kind") == "ui" && diff == 0
     && params.value("bindingMessage") == expected, "HUMAN_APPROVAL_REQUIRED", "本操作需要人工确认当前审核内容。");
 }
+}
+
+bool TestingRunner::validExpectationTiming(const QJsonObject& expectation) {
+  const auto ms = [](const QJsonValue& value) {
+    return value.isUndefined() || value.isNull() ? 0 : value.toInteger(-1);
+  };
+  const auto timeout = ms(expectation.value("timeout_ms"));
+  const auto stable = ms(expectation.value("stable_for_ms"));
+  return timeout >= 0 && timeout <= MaxDelayMs && stable >= 0 && stable <= MaxDelayMs
+    && (timeout == 0 || stable <= timeout);
 }
 
 struct TestingRunner::Impl {
@@ -325,7 +347,8 @@ struct TestingRunner::Impl {
     bool archived = false, telemetryWarningOpen = false, warnOnTelemetryInterruption = false;
     QString activePhase;
     QJsonObject endStrategy, postMonitorContext;
-    qint64 postMonitorStartedNs = 0;
+    qint64 postMonitorStartedNs = 0, postMonitorReadyNs = 0;
+    std::optional<qint64> postMonitorEndNs;
     QHash<QString, ActiveMonitor> activeMonitors;
     QHash<QString, QString> wholeRuleActions;
     QQueue<ObservedCommand> observations;
@@ -407,7 +430,8 @@ struct TestingRunner::Impl {
     return row;
   }
   QJsonObject json(const Run& run, bool includeEvidence = true, bool forArchive = false) const {
-    const auto elapsed = run.timeNs() / NsPerMs;
+    const auto nowNs = run.timeNs();
+    const auto elapsed = nowNs / NsPerMs;
     // A diagnostic can be one scheduler tick older than this snapshot. Sample
     // the active deadline against exactly the same clock as elapsedMs and T0.
     auto current = run.currentRow();
@@ -431,6 +455,19 @@ struct TestingRunner::Impl {
       if (run.endStrategy.value("mode").toString() == "FIXED_DURATION") {
         const qint64 totalMs = run.endStrategy.value("durationMs").toInteger(0);
         snapshot["postMonitorRemainingMs"] = qMax<qint64>(0, totalMs - elapsedMs);
+      } else if (run.endStrategy.value("mode") == "UNTIL_CONDITION") {
+        if (nowNs < run.postMonitorReadyNs) {
+          snapshot["postMonitorPhase"] = "START_DELAY";
+          snapshot["postMonitorRemainingMs"] = ceilMs(run.postMonitorReadyNs - nowNs);
+        } else if (run.postMonitorEndNs) {
+          snapshot["postMonitorPhase"] = "AFTER_CONDITION_DELAY";
+          snapshot["postMonitorRemainingMs"] = ceilMs(qMax<qint64>(0, *run.postMonitorEndNs - nowNs));
+        } else if (run.matchedAtNs >= 0) {
+          snapshot["postMonitorPhase"] = "STABILIZING";
+          snapshot["postMonitorStableElapsedMs"] = (nowNs - run.matchedAtNs) / NsPerMs;
+        } else {
+          snapshot["postMonitorPhase"] = "WAITING_CONDITION";
+        }
       }
     }
     if (!run.recordingContext.isEmpty()) snapshot["recordingContext"] = run.recordingContext;
@@ -456,15 +493,28 @@ struct TestingRunner::Impl {
       {"severity", status == "FAIL" || status == "ALARM" ? "warning" : "info"}, {"summary", message},
       {"runId", run.id}, {"stepId", stepId(run.current())}, {"details", detail}});
   }
-  void abnormal(Run& run, const QString& code, const QString& message, const QJsonArray& diagnostics = {}) {
-    const QJsonObject entry{{"abnormalId", newId()}, {"runId", run.id}, {"stepId", stepId(run.current())},
+  // Emit only transitions from the monitoring engine and terminal step outcomes.
+  // The observation timestamp stays separate from the event store's append time.
+  QString publishVerdict(const Run& run, QJsonObject event, bool alarm) {
+    const auto kind = event.value("kind").toString();
+    if (event.value("event_id").toString().isEmpty()) event["event_id"] = newId();
+    if (event.value("occurred_at_utc").toString().isEmpty()) event["occurred_at_utc"] = utcNow();
+    events.append({{"modelId", run.scope.modelId}, {"source", "testing"}, {"type", "tm.verdict." + kind.toLower()},
+      {"status", kind}, {"severity", alarm ? "warning" : "info"}, {"summary", event.value("rule_name").toString() + " · " + kind},
+      {"runId", run.id}, {"stepId", stepId(run.current())}, {"details", event}});
+    return event.value("event_id").toString();
+  }
+  void abnormal(Run& run, const QString& code, const QString& message, const QJsonArray& diagnostics = {},
+                const QString& verdictEventId = {}) {
+    QJsonObject entry{{"abnormalId", newId()}, {"runId", run.id}, {"stepId", stepId(run.current())},
       {"code", code}, {"message", message}, {"timestampUtc", utcNow()}, {"startedAtUtc", run.currentRow().value("startedAtUtc")},
       {"diagnostics", diagnostics}, {"acknowledgements", QJsonArray{}}};
+    if (!verdictEventId.isEmpty()) entry["verdict_event_id"] = verdictEventId;
     run.abnormalities.append(entry);
     publishEvent(run, "test.run.abnormal", "ALARM", message, entry);
   }
-  void closeJudgement(Run& run, const QString& verdict, const QString& reason, const QString& endNs) {
-    if (run.judgement.timing.isEmpty()) return;
+  QString closeJudgement(Run& run, const QString& verdict, const QString& reason, const QString& endNs) {
+    if (run.judgement.timing.isEmpty()) return {};
     auto result = run.judgement.timing;
     result["endNs"] = endNs;
     result["verdict"] = verdict;
@@ -476,6 +526,12 @@ struct TestingRunner::Impl {
     if (!ranges.isEmpty()) result["extrema"] = ranges;
     replaceCurrent(run, {{"judgement", result}});
     run.judgement = {};
+    const auto kind = verdict == "PASS" ? "STEP_PASSED" : verdict == "FAIL" ? "STEP_FAILED" : "STEP_INCOMPLETE";
+    const auto diagnostics = run.currentRow().value("diagnostics").toArray();
+    return publishVerdict(run, {{"test_monitor_scope", "STEP"}, {"kind", kind},
+      {"rule_id", stepId(run.current())}, {"rule_name", stepName(run.current())},
+      {"evidence", QJsonObject{{"criteria", diagnostics}, {"reason", reason},
+        {"startNs", result.value("startNs")}, {"endNs", endNs}}}}, verdict == "FAIL");
   }
   void finish(Run& run, const QString& state, const QString& code = {}, const QString& message = {}) {
     if (!run.active()) return;
@@ -520,9 +576,9 @@ struct TestingRunner::Impl {
     run.publicationLock.reset();
     publishEvent(run, "test.run.finished", run.state, run.message.isEmpty() ? QStringLiteral("测试运行已结束。") : run.message);
   }
-  void failStep(Run& run, const QString& code, const QString& message) {
+  void failStep(Run& run, const QString& code, const QString& message, const QString& verdictEventId = {}) {
     auto row = run.currentRow();
-    abnormal(run, code, message, row.value("diagnostics").toArray());
+    abnormal(run, code, message, row.value("diagnostics").toArray(), verdictEventId);
     row["status"] = "FAIL";
     row["finishedAtUtc"] = utcNow();
     row["finishedElapsedMs"] = run.timeNs() / NsPerMs;
@@ -846,7 +902,14 @@ struct TestingRunner::Impl {
       const bool included = run.selected.contains(id);
       run.rows.append(QJsonObject{{"stepId", id}, {"name", stepName(step)}, {"kind", stepKind(step)}, {"diagnostics", QJsonArray{}},
         {"status", included ? "PENDING" : "SKIPPED_BY_SELECTION"}, {"phase", "QUEUED"}});
-      if (included) run.requiresTelemetry = run.requiresTelemetry || stepUsesTelemetry(step, run.frozen.value(id));
+      if (included) {
+        const auto frozen = run.frozen.value(id);
+        require(validExpectationTiming(step.value("expectation").toObject()), "PUBLICATION_INVALID", "结果判读时间无效。");
+        for (const auto& entry : frozen.value("compiled_branches").toArray())
+          require(validExpectationTiming(entry.toObject().value("expectation").toObject()),
+            "PUBLICATION_INVALID", "分支结果判读时间无效。");
+        run.requiresTelemetry = run.requiresTelemetry || stepUsesTelemetry(step, frozen);
+      }
     }
     if (run.item.contains("t0PresetSeconds")) run.t0Ns = -qRound64(run.item.value("t0PresetSeconds").toDouble() * 1000) * NsPerMs;
     run.f0Ns = run.item.contains("f0OffsetSeconds") ? -qRound64(run.item.value("f0OffsetSeconds").toDouble() * 1000) * NsPerMs : 0;
@@ -1079,11 +1142,17 @@ struct TestingRunner::Impl {
       const auto kind = event.value("kind").toString();
       const auto related = event.value("related_event_id").toString();
       const bool isLoss = kind == "RULE_FAILED" && !run.monitorAlarmIds.contains(related);
-      if (monitoringEventIsNewAlarm(event) || isLoss) {
+      const bool alarm = monitoringEventIsNewAlarm(event) || isLoss;
+      QString verdictId;
+      if (!event.value("rule_id").toString().isEmpty() && (alarm || monitoringEventIsImportant(event)
+          || kind == "EVENT_STARTED" || kind == "EVENT_ENDED" || kind == "JUDGEMENT_CYCLE_STARTED"
+          || kind == "JUDGEMENT_CYCLE_ENDED" || kind == "RULE_PASSED" || kind == "RULE_COMPLETED"))
+        verdictId = publishVerdict(run, event, alarm);
+      if (alarm) {
         run.monitorAlarmIds.insert(event.value("event_id").toString());
         run.anyFailed = true;
         run.monitorFailed = true;
-        abnormal(run, "PROCESS_MONITOR_ALARM", QStringLiteral("过程准则告警：%1").arg(event.value("rule_name").toString()), QJsonArray{event});
+        abnormal(run, "PROCESS_MONITOR_ALARM", QStringLiteral("过程准则告警：%1").arg(event.value("rule_name").toString()), QJsonArray{event}, verdictId);
         const auto eventRuleId = event.value("rule_id").toString(event.value("ruleId").toString());
         const auto action = key == "whole"
           ? run.wholeRuleActions.value(eventRuleId, monitor.action)
@@ -1163,10 +1232,32 @@ struct TestingRunner::Impl {
     while (index < run.plan.size() && !run.selected.contains(stepId(run.plan.at(index).toObject()))) ++index;
     return index;
   }
+  enum class ConditionState { Waiting, Satisfied, TimedOut };
+  // Only a continuous run of TRUE counts. With no time limit and no active
+  // stability window, leave wakeAtNs unset for the normal telemetry poll.
+  ConditionState checkCondition(Run& run, bool matches, qint64 now, qint64 stableMs, qint64 timeoutMs) {
+    run.wakeAtNs.reset();
+    const auto deadline = run.phaseStartedNs + delayNs(timeoutMs);
+    if (!matches) run.matchedAtNs = -1;
+    else {
+      if (run.matchedAtNs < 0) run.matchedAtNs = now;
+      const auto stableAt = run.matchedAtNs + delayNs(stableMs);
+      if (timeoutMs == 0 || stableAt <= deadline) {
+        if (now >= stableAt) return ConditionState::Satisfied;
+        run.wakeAtNs = stableAt;
+      }
+    }
+    if (timeoutMs > 0) {
+      if (now >= deadline) return ConditionState::TimedOut;
+      if (!run.wakeAtNs) run.wakeAtNs = deadline;
+    }
+    return ConditionState::Waiting;
+  }
   void enterPostMonitor(Run& run) {
     run.activePhase = "POST_MONITOR";
     run.postMonitorStartedNs = run.timeNs();
     run.phaseStartedNs = run.postMonitorStartedNs;
+    run.matchedAtNs = -1;
     run.wakeAtNs.reset();
     const auto mode = run.endStrategy.value("mode").toString("IMMEDIATE");
     if (mode == "UNTIL_CONDITION") {
@@ -1174,6 +1265,8 @@ struct TestingRunner::Impl {
       run.postMonitorContext = capture(run, atoms(group));
       run.postMonitorContext.remove("waterline_receive_ns");
       run.postMonitorContext.remove("waterline_sequence");
+      run.postMonitorReadyNs = run.postMonitorStartedNs + delayNs(run.endStrategy.value("startDelayMs").toInteger());
+      run.wakeAtNs = run.postMonitorReadyNs;
     } else if (mode == "FIXED_DURATION") {
       run.wakeAtNs = run.postMonitorStartedNs + delayNs(run.endStrategy.value("durationMs").toInteger());
     }
@@ -1192,22 +1285,34 @@ struct TestingRunner::Impl {
       return;
     }
     if (mode == "UNTIL_CONDITION") {
-      const auto group = run.endStrategy.value("criteriaGroup").toObject();
-      QJsonArray diagnostics;
-      if (evaluate(run, group, run.postMonitorContext, diagnostics) == "TRUE") {
-        finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
+      if (run.timeNs() < run.postMonitorReadyNs) {
+        run.wakeAtNs = run.postMonitorReadyNs;
         return;
       }
-      const qint64 timeoutMs = run.endStrategy.value("timeoutMs").toInteger(0);
-      if (timeoutMs > 0) {
-        const qint64 deadline = run.postMonitorStartedNs + delayNs(timeoutMs);
-        if (run.timeNs() >= deadline) {
-          abnormal(run, "POST_MONITOR_TIMEOUT", QStringLiteral("等待结束监视条件超时。"), diagnostics);
+      if (!run.postMonitorEndNs) {
+        const auto group = run.endStrategy.value("criteriaGroup").toObject();
+        QJsonArray diagnostics;
+        const bool matches = evaluate(run, group, run.postMonitorContext, diagnostics) == "TRUE";
+        const auto now = run.timeNs();
+        const auto state = checkCondition(run, matches, now, run.endStrategy.value("stableForMs").toInteger(),
+          run.endStrategy.value("timeoutMs").toInteger());
+        if (state == ConditionState::TimedOut) {
+          const auto eventId = publishVerdict(run, {{"test_monitor_scope", "STEP"}, {"kind", "STEP_FAILED"},
+            {"rule_name", "结束步"}, {"evidence", QJsonObject{{"criteria", diagnostics}, {"reason", "POST_MONITOR_TIMEOUT"}}}}, true);
+          abnormal(run, "POST_MONITOR_TIMEOUT", QStringLiteral("等待结束监视条件超时。"), diagnostics, eventId);
           finish(run, "FAIL", "POST_MONITOR_TIMEOUT", QStringLiteral("等待结束监视条件超时。"));
-        } else {
-          run.wakeAtNs = deadline;
+          return;
         }
+        if (state == ConditionState::Waiting) return;
+        publishVerdict(run, {{"test_monitor_scope", "STEP"}, {"kind", "END_TRIGGERED"}, {"rule_name", "结束步"},
+          {"evidence", QJsonObject{{"criteria", diagnostics}, {"afterConditionDelayMs", run.endStrategy.value("afterConditionDelayMs")}}}}, false);
+        // Latch once. The remaining delay ignores condition changes and the
+        // trigger deadline, but tickRun still polls safety and process guards.
+        run.postMonitorEndNs = now + delayNs(run.endStrategy.value("afterConditionDelayMs").toInteger());
       }
+      if (run.timeNs() >= *run.postMonitorEndNs)
+        finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
+      else run.wakeAtNs = run.postMonitorEndNs;
       return;
     }
     // MANUAL mode continues until operator calls test.run.finishMonitoring or stop.
@@ -1565,7 +1670,9 @@ struct TestingRunner::Impl {
     const auto dispatch = run.current().value("dispatch").toObject();
     replaceCurrent(run, {{"diagnostics", QJsonArray{QJsonObject{{"reason", "WAITING_COMMAND"},
       {"matchedCount", run.commandIndex}, {"expectedCount", run.commandSequence.size()}}}}});
-    const auto timeout = dispatch.value("observed_command_timeout_ms").toInt(run.expectation.value("timeout_ms").toInt(15000));
+    // The command observation guard is independent of an unlimited verdict.
+    const auto verdictLimit = run.expectation.value("timeout_ms").toInt();
+    const auto timeout = dispatch.value("observed_command_timeout_ms").toInt(verdictLimit > 0 ? verdictLimit : 15000);
     if (run.timeNs() - run.phaseStartedNs >= timeout * NsPerMs) {
       run.observationFloorNs = utcNowNs();
       failStep(run, "COMMAND_NOT_OBSERVED", "等待已发布指令报文超时。");
@@ -1638,28 +1745,20 @@ struct TestingRunner::Impl {
     QJsonArray diagnostics;
     const auto result = evaluate(run, run.expectation, run.criterionContext, diagnostics);
     const auto time = run.timeNs();
-    if (result != "TRUE") run.matchedAtNs = -1;
-    else if (run.matchedAtNs < 0) run.matchedAtNs = time;
     const auto stableFor = run.expectation.value("stable_for_ms").toInteger();
+    const auto state = checkCondition(run, result == "TRUE", time, stableFor, run.expectation.value("timeout_ms").toInteger());
     const auto stableElapsed = run.matchedAtNs < 0 ? 0 : (time - run.matchedAtNs) / NsPerMs;
     if (result == "TRUE" && stableFor > stableElapsed) diagnostics.append(QJsonObject{
       {"reason", "WAITING_STABILITY"}, {"elapsedMs", stableElapsed}, {"requiredMs", stableFor}});
     replaceCurrent(run, {{"diagnostics", diagnostics}, {"verdict", result}, {"stableElapsedMs", stableElapsed}, {"stableRequiredMs", stableFor}});
-    const auto deadlineMs = run.expectation.value("timeout_ms").toInteger(15000);
-    const auto deadlineNs = run.phaseStartedNs + delayNs(deadlineMs);
-    const auto stableAtNs = run.matchedAtNs + delayNs(stableFor);
-    const bool passed = result == "TRUE" && stableElapsed >= stableFor && stableAtNs <= deadlineNs;
-    const bool expired = !passed && timedOut(run, run.expectation);
     const auto nowNs = QString::number(utcNowNs());
     run.judgement.observe(result, diagnostics, nowNs);
-    if (passed) {
+    if (state == ConditionState::Satisfied) {
       closeJudgement(run, "PASS", {}, nowNs);
       advance(run, true);
-    } else if (expired) {
-      closeJudgement(run, "FAIL", "EXPECTATION_TIMEOUT", nowNs);
-      failStep(run, "EXPECTATION_TIMEOUT", "预期判据未在超时前持续满足。");
-    } else {
-      run.wakeAtNs = result == "TRUE" ? qMin(stableAtNs, deadlineNs) : deadlineNs;
+    } else if (state == ConditionState::TimedOut) {
+      const auto eventId = closeJudgement(run, "FAIL", "EXPECTATION_TIMEOUT", nowNs);
+      failStep(run, "EXPECTATION_TIMEOUT", "预期判据未在超时前持续满足。", eventId);
     }
   }
   void tickRun(Run& run) {

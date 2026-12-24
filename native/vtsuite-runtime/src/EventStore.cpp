@@ -94,8 +94,13 @@ QJsonObject EventStore::clearDisplay(const QString& modelId, bool sendOnly) {
 static QString categoryCondition(const QString& category) {
   // Classify stored event types at read time, including rows from older builds.
   const auto send = QStringLiteral("type LIKE 'tc.send.%'");
-  const auto verdict = QStringLiteral("type LIKE 'tm.verdict.%'");
-  const auto testingAbnormal = QStringLiteral("type='test.run.abnormal'");
+  // A runner abnormality can be a diagnostic mirror of a published verdict.
+  // Keep it in diagnostics, without merging distinct alarm/recovery cycles.
+  const auto testingAbnormal = QStringLiteral(
+    "(type='test.run.abnormal' AND COALESCE(json_extract(body,'$.details.verdict_event_id'),'')='')");
+  const auto verdict = QStringLiteral(
+    "(type LIKE 'tm.verdict.%' OR (%1 AND json_extract(body,'$.details.code') "
+    "IN ('PROCESS_MONITOR_ALARM','EXPECTATION_TIMEOUT','POST_MONITOR_TIMEOUT')))").arg(testingAbnormal);
   const auto receptionOrRecordingFault = QStringLiteral(
     "type IN ('tm.source.startFailed','tm.source.interrupted','tm.recording.failed')");
   const auto business = QStringLiteral("(%1 OR %2 OR %3 OR %4 OR type='report.exported')").arg(send, verdict, receptionOrRecordingFault, testingAbnormal);
@@ -105,7 +110,9 @@ static QString categoryCondition(const QString& category) {
   if (category == "diagnostic") return QStringLiteral("NOT ") + business;
   if (category == "alert") return QStringLiteral(
     "(%1 OR %4 OR ((%2 OR %3) AND (json_extract(body,'$.severity') IN ('warning','error') "
-    "OR status IN ('STATE_UNCERTAIN','LOCAL_SEND_FAILED') OR type IN ('tc.send.uncertain','tc.send.failed'))))")
+    "OR status IN ('STATE_UNCERTAIN','LOCAL_SEND_FAILED','RULE_FAILED','STEP_FAILED') "
+    "OR type IN ('tc.send.uncertain','tc.send.failed') OR type LIKE 'tm.verdict.alarm%' "
+    "OR json_extract(body,'$.details.event_class')='ALARM')))")
     .arg(receptionOrRecordingFault, send, verdict, testingAbnormal);
   throw RuntimeError("INVALID_ARGUMENT", "事件分类无效。");
 }

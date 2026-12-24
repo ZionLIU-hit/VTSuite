@@ -76,7 +76,9 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
   const verdict = result === 'PASS' || result === 'FAIL' ? result :
     ['ENDED','ABNORMAL_ACTIVE','RECORDED'].includes(result) ? 'INFO' : 'INCOMPLETE';
   const options = rule.report ?? event.report;
-  const selected = options?.include !== false;
+  const abnormal = verdict === 'FAIL' || !!violation || result === 'ABNORMAL_ACTIVE';
+  // Explicit choices and recording-only rules take precedence over defaults.
+  const selected = options?.include ?? (!testing || abnormal || verdict === 'INCOMPLETE' || record || options?.plot === 'always');
   const startNs = ns(evidence.cycle_entered_at_utc, started?.occurred_at_utc, evidence.cycle_start_observed_at_utc);
   const endNs = ns(evidence.cycle_ended_at_utc, ended?.occurred_at_utc, sessionEnd);
   const modeName = modes.find(entry => entry[0] === mode)?.[1] ?? '';
@@ -126,11 +128,12 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
       maximumDataAgeMs:rule.timing?.maximum_data_age_ms, criterion,
       label:(methods.find(([key]) => key === method)?.[1] || method) + '(' + telemetry_ids.join(', ') + ')'}];
   });
-  const plot = selected && (options?.plot === 'always' || (options?.plot !== 'never' &&
-    (verdict === 'FAIL' || !!violation || result === 'ABNORMAL_ACTIVE')));
+  const plot = selected && (options?.plot === 'always' || (options?.plot !== 'never' && abnormal));
   return {id, name: (event.rule_name || rule.name || cycle.ruleId) + (index > 1 ? '（第 ' + index + ' 次）' : ''),
     ...(testing ? {ruleId:cycle.ruleId, ruleGroup:[rule.sourceName || event.profile_name, rule.groupName].filter(Boolean).join(' / ')} : {}),
     verdict, startNs, endNs, variables, requirement, actual, options, selected, plot,
+    ...(testing && abnormal ? {processAlert:true, ...(verdict !== 'FAIL'
+      ? {warning:result === 'ABNORMAL_ACTIVE' ? '区间结束时仍有异常' : '区间内曾触发异常'} : {})} : {}),
     directVariables, ...(rawVariables.length ? {rawVariables} : {}), ...(calculations.length ? {calculations} : {}),
     thresholds: record ? [] : thresholdsFor(plotted),
     violationNs: ns(violation?.observed_at_utc, violation?.occurred_at_utc)};
@@ -191,6 +194,7 @@ class MonitorSummary {
       if (item.plotOnly) { result.push(item); continue; }
       result.push({...item, name: rule.name || rule.rule_name || id, plot: false,
         verdict: rule.enabled === false ? 'SKIPPED' : 'INCOMPLETE',
+        selected: item.selected && (!testing || rule.enabled !== false),
         actual: testing ? '—' : rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录',
         ...(testing ? {warning: rule.enabled === false ? '未启用' : '未进入判读区间或无周期记录'} : {})});
     }

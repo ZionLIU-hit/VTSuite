@@ -35,7 +35,15 @@ test('zero trigger wait is unlimited while saved limits and pure delays retain t
   assert.match(trigger(15000), /延时 0\.25s · 上限 15s.*触发条件等待上限（s）.*?value="15".*?0 表示不限时/s);
   const delay = render({ ...makeStep('COMMAND'), dispatch: { mode: 'DELAY', delay_ms: 15000 } });
   assert.match(delay, /延时 15s/);
-  assert.doesNotMatch(delay, /等待上限|不限时/);
+  assert.doesNotMatch(delay.split('data-criterion-group="expectation"')[0], /等待上限|不限时/);
+});
+
+test('new, omitted and explicit zero verdict limits allow a continuous satisfaction period', () => {
+  assert.match(render(makeStep('VERDICT')), /不限时 · 连续 0s.*结果判读时限（s）.*?value="0".*?0 表示不限时/s);
+  for (const timeout_ms of [undefined, 0]) {
+    const html = render({ ...makeStep('COMMAND'), expectation: { timeout_ms, stable_for_ms: 1200, atoms: [atom] } });
+    assert.match(html, /不限时 · 连续 1\.2s.*结果判读时限（s）.*?value="0".*?0 表示不限时/s);
+  }
 });
 
 test('branch summaries preserve range, tolerance, counter, formula and accessible removal buttons', () => {
@@ -48,7 +56,7 @@ test('branch summaries preserve range, tolerance, counter, formula and accessibl
     ] },
   }] } });
   assert.match(html, /分支名称.*删除分支.*分支触发判据.*∈.*\[1, 2\]/s);
-  assert.match(html, /分支结果判读.*组合方式.*结果判读时限.*连续满足时长.*≈.*1 ± 2%.*Δ =.*3/s);
+  assert.match(html, /分支结果判读.*组合方式.*不限时 · 连续 0s.*结果判读时限.*连续满足时长.*≈.*1 ± 2%.*Δ =.*3/s);
   assert.match(html, /公式.*1 &lt; 2.*报告设置/s);
   assert.match(html, /data-branch-index="0".*data-criterion-group="branch-trigger".*data-edit-criterion.*data-criterion-group="branch-expectation".*data-criterion-index="2"/s);
   assert.equal(html.match(/aria-label="移除第 \d+ 条判据"/g)?.length, 4);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { type eventGroups, isSend } from './presentation.js';
+import { type eventGroups, eventTimeMs, isSend } from './presentation.js';
 import type { EventRequest, VTSuiteEvent } from './types.js';
 
 export type EventGroup = ReturnType<typeof eventGroups>[number];
@@ -17,7 +17,15 @@ export function eventRunName(event?: VTSuiteEvent) {
 export function groupRunSends(groups: EventGroup[], category: string) {
   const rows: (EventGroup | RunSends)[] = [];
   const runs = new Map<string, RunSends>();
-  if (category !== 'send' && category !== 'business') return { rows: groups, runs };
+  if (category !== 'send') {
+    // Monitor batches can arrive after later commands. Keep archive cursors
+    // sequence-based and order only the visible timeline by observation time.
+    if (category === 'diagnostic' || !groups.some(g => g.latest.type.startsWith('tm.verdict.')))
+      return { rows: groups, runs };
+    const timed = groups.map(group => ({ group, ms: eventTimeMs(group.latest) }));
+    timed.sort((a, b) => b.ms - a.ms || b.group.latest.seq - a.group.latest.seq);
+    return { rows: timed.map(item => item.group), runs };
+  }
   for (const group of groups) {
     const { latest, phases } = group;
     const runId = isSend(latest) && phases.map(item => item.runId || item.details?.runId)

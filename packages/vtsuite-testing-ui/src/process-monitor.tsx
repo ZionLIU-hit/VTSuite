@@ -3,35 +3,37 @@ import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
 import { REQ_LABELS } from './companion-monitoring.js';
 import { isLive, type Call, type Run } from './model.js';
-import { changeText, loadRuleSet, processRows, variableKey, type ProcessRow, type RuleSet } from './process-runtime.js';
+import { changeText, eventTime, loadRuleSet, processRows, variableKey, type ProcessRow, type RuleSet } from './process-runtime.js';
 import { readSamples, SampleWindow, type SampleCall, type Trace } from './process-samples.js';
 import { CurveModeSelect } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { CurveMode } from '../../vtsuite-library-ui/src/report-types.js';
 import { selectCurves } from './process-samples.js';
 import { ProcessChart } from './process-chart.js';
+import { ArchivedChart, CycleHistory, timeText } from './process-history.js';
+export { timeText } from './process-history.js';
 export type {SampleCall} from './process-samples.js';
 
 const errorText = (e:unknown) => e instanceof Error ? e.message : String(e);
-export function timeText(t?:number) {
-  return t == null || !Number.isFinite(t) ? '—' : new Date(t).toLocaleTimeString('zh-CN',{hour12:false});
-}
 const names:Record<string,string> = {
   EVENT_STARTED:'开始记录',EVENT_ENDED:'结束记录',JUDGEMENT_CYCLE_STARTED:'开始判读',JUDGEMENT_CYCLE_ENDED:'结束判读',
-  ALARM_STARTED:'告警', ALARM_OCCURRED:'告警',ALARM_RECOVERED:'告警恢复', PROMPT_STARTED:'提示',PROMPT_OCCURRED:'提示',
+  ALARM_STARTED:'告警', ALARM_OCCURRED:'告警',ALARM_RECOVERED:'告警恢复', PROMPT_STARTED:'提示',PROMPT_OCCURRED:'提示',PROMPT_RECOVERED:'提示恢复',
   RULE_FAILED:'判读失败', VIOLATION_STARTED:'异常开始',VIOLATION_ENDED:'异常结束',VIOLATION_LOGGED:'记录异常',
   TELEMETRY_VALUE_CHANGED:'数值变化',TELEMETRY_STATE_CHANGED:'状态变化',COUNTER_INCREASED:'计数增加',
 };
-function EventDetail({row}:{row:ProcessRow}) {
+export function EventDetail({row,index,select}:{row:ProcessRow;index:number;select(index:number):void}) {
   const [limit,setLimit] = useState(50);
-  const list = row.events.slice(-limit).reverse();
+  const events = row.cycles[index]?.events ?? row.events;
+  const list = events.slice(-limit).reverse();
   return <div className="vt-pr-events">
     <div><b>{row.rule.name}</b>　{row.rule.intervalText}　{row.rule.timingText === '默认' ? '' : row.rule.timingText}</div>
+    <CycleHistory row={row} index={index} select={select}/>
     {!list.length && <span>暂无判读事件</span>}
+    {!!list.length && <details open={row.recording}><summary>区间事件（{events.length}）</summary>
     {list.map((e:Json,i)=>{
       const v = e.evidence ?? {};
-      const time = new Date(e.observed_at_utc || e.occurred_at_utc);
+      const time = eventTime(e);
       return <div key={e.event_id || i} className="vt-pr-event">
-        <time title={e.observed_at_utc || e.occurred_at_utc}>{timeText(time.getTime())}{Number.isFinite(time.getTime()) && '.'+String(time.getMilliseconds()).padStart(3,'0')}</time>
+        <time title={e.observed_at_utc || e.occurred_at_utc}>{timeText(time,true)}</time>
         <span>{row.plotOnly && e.kind.endsWith('_STARTED') ? '绘图区间开始' :
           row.plotOnly && e.kind.endsWith('_ENDED') ? '绘图区间结束' : names[e.kind] || e.message || e.kind}</span>
         <span>{row.plotOnly ? '' : v.previous_value != null || v.previous_display != null ? changeText(e) :
@@ -39,8 +41,16 @@ function EventDetail({row}:{row:ProcessRow}) {
           || v.indeterminate_reason_text || e.message || ''}</span>
       </div>;
     })}
-    {row.events.length>limit && <button onClick={()=>setLimit(n=>n+100)}>更早的记录</button>}
+    {events.length>limit && <button onClick={()=>setLimit(n=>n+100)}>更早的记录</button>}
+    </details>}
   </div>;
+}
+
+function tracesFor(store:SampleWindow,row:ProcessRow,start?:number,end?:number) {
+  if (start == null) return [];
+  return store.read(row.variables,start,end,
+    new Set(row.criteria.filter(c=>c.value_source==='RAW').map(c=>c.telemetry_id)),
+    new Set(row.criteria.filter(c=>c.value_source!=='RAW').flatMap(c=>c.calculation?.telemetry_ids ?? [c.telemetry_id])));
 }
 
 function useTraces(rows:ProcessRow[], data:RuleSet|undefined, sampleCall:SampleCall|undefined, active:boolean) {
@@ -104,10 +114,8 @@ function useTraces(rows:ProcessRow[], data:RuleSet|undefined, sampleCall:SampleC
   return useMemo(()=>{
     const byRule = new Map<string,Trace[]>();
     for (const row of rows) if (row.start != null)
-      byRule.set(row.rule.id,store.current.read(row.variables,row.start,row.end,
-        new Set(row.criteria.filter(c=>c.value_source==='RAW').map(c=>c.telemetry_id)),
-        new Set(row.criteria.filter(c=>c.value_source!=='RAW').flatMap(c=>c.calculation?.telemetry_ids ?? [c.telemetry_id]))));
-    return {byRule,error};
+      byRule.set(row.rule.id,tracesFor(store.current,row,row.start,row.end));
+    return {byRule,error,store:store.current};
   },[rows,tick,error]);
 }
 
@@ -135,6 +143,15 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
   const [manual,setManual] = useState<Record<string,boolean>>({});
   const [small,setSmall] = useState(false);
   const [focus,setFocus] = useState('');
+  const [selectedCycles,setCycles] = useState<Record<string,number>>({});
+  const indexOf = (row:ProcessRow) => Math.min(selectedCycles[row.rule.id] ?? Infinity,row.cycles.length-1);
+  const selectCycle = (row:ProcessRow,index:number) => {
+    setCycles(prev=>({...prev,[row.rule.id]:index}));
+    if (row.variables.length) {
+      setManual(prev=>({...prev,[row.rule.id]:true}));
+      setFocus(row.rule.id); setSmall(false);
+    }
+  };
   const [modes,setModes] = useState<Record<string,CurveMode>>({});
   const live = isLive(run.status);
   const archive = archived || !live;
@@ -151,15 +168,20 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
     }).catch(e=>{if (!signal.aborted) setError(errorText(e));});
     return ()=>controller.abort();
   },[call,run.runId,run.specificationId,run.publicationRevision,archive,needed,active,retry]);
-  const rows = useMemo(()=>processRows(data?.rules ?? [],data?.events ?? (Array.isArray(run.monitorEvents) ? run.monitorEvents : []),run.status,run.finishedAtUtc),
-    [data,run.monitorEvents,run.status,run.finishedAtUtc]);
-  const plots = rows.filter(row=>!archived && row.start!=null && row.variables.length && (manual[row.rule.id] ?? row.automatic));
+  const events = data?.events ?? run.monitorEvents;
+  const rows = useMemo(()=>processRows(data?.rules ?? [],Array.isArray(events) ? events : [],run.status,run.finishedAtUtc),
+    [data,events,run.status,run.finishedAtUtc]);
+  const plots = rows.filter(row=>row.cycles.length && row.variables.length && (manual[row.rule.id] ?? (!archived && row.automatic)));
   const chosen = plots.find(r=>r.rule.id===focus) ?? plots.find(r=>r.active) ?? plots[0];
   const subscriptions = useMemo(()=>rows.filter(row=>row.start!=null && row.variables.length &&
     (row.active && expanded || (manual[row.rule.id] ?? row.automatic))),[rows,manual,expanded]);
-  const {byRule,error:sampleError} = useTraces(subscriptions,data,sampleCall,active && !archived && !!data && !data.events && (live || !!run.finishedAtUtc));
+  const {byRule,error:sampleError,store} = useTraces(subscriptions,data,sampleCall,active && !archive && !!data);
+  const index = chosen ? indexOf(chosen) : -1;
+  const cycle = chosen?.cycles[index];
+  const historical = archived || !!data?.archive?.databasePath || (archive && !store.series.size);
   const mode = chosen ? modes[chosen.rule.id] ?? chosen.rule.report.curveMode ?? 'inputs' : 'inputs';
-  const curves = useMemo(()=>chosen ? selectCurves(chosen,byRule.get(chosen.rule.id) ?? [],mode) : [],[chosen,byRule,mode]);
+  const curves = useMemo(()=>chosen && cycle && !historical ? selectCurves(chosen,
+    tracesFor(store,chosen,cycle.start,cycle.end),mode) : [],[chosen,cycle,historical,mode,store]);
   const records = rows.filter(row=>row.recording).length;
   const plotCount = rows.filter(row=>row.plotOnly).length;
   const filtered = rows.filter(r=>filter==='all' || (filter==='plots' ? r.plotOnly : filter==='records' ? r.recording : filter==='active' ? r.active : r.alarm));
@@ -176,38 +198,47 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
       <div className="vt-pr-list">
         {!filtered.length ? <p>{!data && !error ? '正在读取过程判读…' : rows.length ? '没有符合筛选条件的规则' : '本次运行没有过程判读规则。'}</p>
           : <table><thead><tr><th>规则 / 模式</th><th>生效区间</th><th>内容 / 实测</th><th>状态</th>
-            {!archived && <th>曲线</th>}</tr></thead>
+            <th>曲线</th></tr></thead>
             <tbody>{filtered.map(row=>{
               const r = row.rule;
               const selected = inspect === r.id;
               const chart = plots.includes(row);
-              return <React.Fragment key={r.id}><tr data-alarm={row.alarm} data-active={row.active}>
+              return <React.Fragment key={r.id}><tr data-alarm={row.alarm} data-latest-alarm={row.cycles.at(-1)?.alarm} data-active={row.active}>
                 <td><button aria-expanded={selected} title={[r.sourceName,r.groupName,r.name].filter(Boolean).join(' / ')}
                   onClick={()=>setInspect(selected?'':r.id)}>{selected?'▾':'▸'} {r.name}</button>
-                  <small>{r.localGroup && r.localGroup+' · '}{REQ_LABELS[r.requirement] || '过程判读'}{row.cycle>1 && ' · 第 '+row.cycle+' 次'}</small></td>
+                  <small>{r.localGroup && r.localGroup+' · '}{REQ_LABELS[r.requirement] || '过程判读'}{row.cycle>1 && ' · '+row.cycle+' 个区间'}</small></td>
                 <td>{r.intervalText}<small>{row.start!=null && timeText(row.start)+' – '+(row.active?'现在':timeText(row.end))}</small></td>
                 <td>{r.summary}<small>{actual(row,byRule.get(r.id))}</small></td>
-                <td><strong>{row.state}</strong>{row.alarm && row.state!=='失败' && <small>曾触发异常</small>}</td>
-                {!archived && <td><button className="vt-pr-show" disabled={!row.variables.length || row.start==null} aria-pressed={chart}
-                  onClick={()=>{setManual(prev=>({...prev,[r.id]:!chart}));if (!chart){setFocus(r.id);setSmall(false);}}}>{chart?'隐藏':'显示'}</button></td>}
+                <td><strong>{row.state}</strong>{!!row.occurrences && <small>{row.cycle>1?'累计':'触发'} {row.occurrences} 次</small>}
+                  {row.alarm && !row.occurrences && row.state!=='失败' && <small>曾触发异常</small>}</td>
+                <td><button className="vt-pr-show" disabled={!row.variables.length || !row.cycles.length} aria-pressed={chart}
+                  onClick={()=>{setManual(prev=>({...prev,[r.id]:!chart}));if (!chart){setFocus(r.id);setSmall(false);}}}>{chart?'隐藏':'显示'}</button></td>
               </tr>
-              {selected && <tr><td colSpan={archived?4:5}><EventDetail row={row}/></td></tr>}
+              {selected && <tr><td colSpan={5}><EventDetail key={indexOf(row)} row={row} index={indexOf(row)}
+                select={n=>selectCycle(row,n)}/></td></tr>}
               </React.Fragment>;
             })}</tbody></table>}
       </div>
     </>}
-    {chosen && <div className={'vt-pr-plot'+(small?' collapsed':'')}>
+    {chosen && cycle && <div className={'vt-pr-plot'+(small?' collapsed':'')}>
       <div className="vt-pr-plot-head">
-        <strong>{chosen.active?'实时曲线':'区间曲线'}</strong>
+        <strong>{historical?'历史曲线':cycle.active?'实时曲线':'区间曲线'}</strong>
         {plots.length>1 ? <select aria-label="切换过程判读曲线" value={chosen.rule.id} onChange={e=>{setFocus(e.target.value);setSmall(false);}}>
           {plots.map(r=><option key={r.rule.id} value={r.rule.id}>{r.rule.name} · {r.state}</option>)}
         </select> : <span>{chosen.rule.name}</span>}
         {chosen.criteria.some(c=>c.calculation?.telemetry_ids?.length) &&
           <CurveModeSelect value={mode} onChange={m=>setModes(prev=>({...prev,[chosen.rule.id]:m}))}/>}
-        <small>{timeText(chosen.start)} – {chosen.active?'现在':timeText(chosen.end)}</small>
+        {chosen.cycles.length>1 && <select aria-label="切换曲线区间" value={index}
+          onChange={e=>selectCycle(chosen,Number(e.target.value))}>
+          {chosen.cycles.map((c,i)=><option key={i} value={i}>第 {i+1} 次 · {timeText(c.start)}</option>)}
+        </select>}
+        <small>{timeText(cycle.start)} – {cycle.active?'现在':timeText(cycle.end)}</small>
         <button aria-expanded={!small} onClick={()=>setSmall(v=>!v)}>{small?'展开':'收起'}</button>
       </div>
-      {!small && <ProcessChart key={chosen.rule.id} row={chosen} traces={curves} error={sampleError}/>}
+      {!small && (historical ? active && <ArchivedChart key={JSON.stringify([chosen.rule.id,index,mode])} archive={data?.archive}
+        row={chosen} cycle={cycle} mode={mode}/> : <ProcessChart key={JSON.stringify([chosen.rule.id,index])}
+        row={{...chosen,active:cycle.active,start:cycle.start,end:cycle.end}} traces={curves}
+        error={cycle.start==null || !cycle.active && cycle.end==null ? '此区间缺少有效的起止时间。' : sampleError}/>)}
     </div>}
   </section>;
 }

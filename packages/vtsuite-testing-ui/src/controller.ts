@@ -602,7 +602,7 @@ export class TestingController {
     if (!atoms.length || this.snapshot.busy || !this.snapshot.modelId) return;
     const draft = this.snapshot.draft ?? makeSpecification(this.snapshot.modelId, '遥测判读细则');
     const step = { ...makeStep('VERDICT'), step_name: '判读所选遥测',
-      expectation: { atoms, mode: 'STRUCTURED', timeout_ms: 10000, stable_for_ms: 0, logic: 'AND' as const } };
+      expectation: { atoms, mode: 'STRUCTURED', timeout_ms: 0, stable_for_ms: 0, logic: 'AND' as const } };
     this.patch({ draft: withSteps({ ...draft, review_status: 'DRAFT' }, [...draft.steps, step]), authorStepId: step.step_id, dirty: true, phase: 'author',
       ...(!this.snapshot.draft ? { publications: [], publication: undefined } : {}),
       preflight: undefined, diff: undefined, notice: '已加入 ' + atoms.length + ' 项遥测，请设置目标值。' });

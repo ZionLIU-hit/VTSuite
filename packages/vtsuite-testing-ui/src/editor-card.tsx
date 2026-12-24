@@ -75,8 +75,11 @@ export function GroupOptions({ value, update, timing = true }: {
       onChange={e => update({ ...value, logic: e.target.value as 'AND' | 'OR' })}>
       <option value="AND">全部满足</option><option value="OR">任一满足</option>
     </select>}
-    {timing && <Timing label={'时限 ' + formatSeconds(value.timeout_ms ?? 15000) + 's · 连续 ' + formatSeconds(value.stable_for_ms ?? 0) + 's'}>
-      <SecondsField label="结果判读时限" minimumMs={0} value={value.timeout_ms ?? 15000} onChange={timeout_ms => update({ ...value, timeout_ms })}/>
+    {timing && <Timing label={(value.timeout_ms ? '时限 ' + formatSeconds(value.timeout_ms) + 's' : '不限时') + ' · 连续 ' + formatSeconds(value.stable_for_ms ?? 0) + 's'}>
+      <div>
+        <SecondsField label="结果判读时限" minimumMs={0} value={value.timeout_ms ?? 0} onChange={timeout_ms => update({ ...value, timeout_ms })}/>
+        <small>0 表示不限时</small>
+      </div>
       <SecondsField label="连续满足时长" minimumMs={0} value={value.stable_for_ms} onChange={stable_for_ms => update({ ...value, stable_for_ms })}/>
     </Timing>}
   </>;

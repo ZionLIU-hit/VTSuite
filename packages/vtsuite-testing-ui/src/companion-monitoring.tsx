@@ -228,7 +228,7 @@ function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules
       options={rules.map(r => [r.id, r.label])} onChange={setSelected}/>}
     <small>仅绘图 · {rule.report.plotLayout==='overlay'?'同图显示':'分图显示'}，在过程判读中配置绘图变量。</small>
   </div>;
-  return <ReportSettings scope={rule.id} calculated={calculated(rule)} browse={browse} value={rule.report}
+  return <ReportSettings processRule={rule.requirement!=='RECORD_CHANGES'} scope={rule.id} calculated={calculated(rule)} browse={browse} value={rule.report}
     onChange={report => onReportChange(rule.id, report)}>
     {rules.length > 1 && <SelectField label="监视规则" value={rule.id}
       options={rules.map(r => [r.id, r.label])} onChange={setSelected}/>}
@@ -303,7 +303,7 @@ export function GlobalMonitoring({
           note={modeAction}
           tools={<button type="button" className="vt-monitor-remove-btn" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除</button>}>
           <RuleSummary rule={activeRule} mode={modeAction}/>
-          {activeRule.requirement!=='PLOT_ONLY' && <ReportSettings scope={activeRule.id} calculated={calculated(activeRule)} browse={browse} value={activeRule.report}
+          {activeRule.requirement!=='PLOT_ONLY' && <ReportSettings processRule={activeRule.requirement!=='RECORD_CHANGES'} scope={activeRule.id} calculated={calculated(activeRule)} browse={browse} value={activeRule.report}
             onChange={report => onReportChange(activeRule.id, report)}/> }
         </EditorCard>
       ) : (

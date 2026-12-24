@@ -26,7 +26,7 @@ export type CriterionValidator = (criterion: Atom) => Promise<{ valid: boolean; 
 export type TelemetryPicker = (complete: (definitions: Json[]) => void, limit?: number, title?: string) => void;
 export type ResourceChoice = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; targetType?: string; id: string; label: string; vtcNode?: string };
 export type EditorResources = { binDiagnostics?: BinDiagnostics; commandActions?: CommandActions; routeRules?: RouteRule[]; routeError?: string; loadingRoutes?: boolean; interfaces?: Json[]; loadedProtocols?: ResourceChoice[]; catalog?: CommandCatalog; fileRevision?: unknown; protocolRevision?: string; loadingBins?: boolean; binError?: string; fileError?: string; loadingFiles?: boolean; refreshFiles?(scanBins?: boolean): void; protocols: ResourceChoice[]; bins: ResourceChoice[]; firmware: ResourceChoice[]; specifications?: ResourceChoice[]; stepTargets?: ResourceChoice[]; readCommand?: TcRead; validateCriterion?: CriterionValidator };
-const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
+const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 0, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
   ['approximately_equal', '≈'], ['between', '∈'], ['outside', '∉'], ...counterChoices,
@@ -448,6 +448,14 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
   const targetField = useRef(false);
   const atoms = expectation.atoms ?? [];
   const columns = criterionColumns(atoms);
+  const stepVariables = useMemo(() => criteriaOnly ? [] : atoms.flatMap(atom => {
+    if (atom.kind === 'FORMULA' || atom.expression != null) return [];
+    const ref = telemetryIdentity(atom);
+    if (!ref.telemetryId) return [];
+    const route = !ref.sourceId && !ref.packetId && /^([^/]+)\/([^/]*)\/(.+)$/.exec(ref.telemetryId);
+    const identity = route ? { sourceId: route[1], packetId: route[2], telemetryId: route[3] } : ref;
+    return [{ ...identity, name: telemetryLabel(atom, definitions).primary }];
+  }), [atoms, criteriaOnly, definitions]);
   const change = (newAtoms: Atom[]) => update(withAtoms(expectation, newAtoms));
   const rebind = (index: number, updated: Atom) => change(atoms.map((atom, n) => n === index ? updated : atom));
   const patch = (index: number, changeAtom: Partial<Atom>) => change(atoms.map((atom, n) => n === index ? { ...atom, ...changeAtom } : atom));
@@ -605,6 +613,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
     </div>)}
     {!heading && actions}
     {!criteriaOnly && atoms.length > 0 && <ReportSettings value={expectation.report} browse={browse && (apply => browse(apply, 30, '选择对比曲线'))}
+      stepVariables={stepVariables} hasFormula={atoms.some(atom => atom.kind === 'FORMULA' || atom.expression != null)}
       onChange={report => update({ ...expectation, report })}/>}
   </div>;
 }

@@ -206,7 +206,9 @@ test('command identity stays with business detail and sample timestamps stay wit
   const html = timeline({ stepId: 's', kind: 'COMMAND', phase: 'EXPECTATION', status: 'PASS',
     startedAtUtc: at, sentCommands: [{commandId:'TC_004',sentAtNs:ns(at)}],
     diagnostics: [{ ...missing, criterionIndex:0, reason:'READY', value:1, timestampUtc:at, ageMs:24, frame_sequence:'103' }] });
-  const [business, timing] = html.split('</header>')[1].split('vt-run-times');
+  const [business, ...times] = html.split('</header>')[1].split('vt-run-times');
+  const timing = times.join('');
+  assert.match(timing, /<details[^>]*><summary>样本明细/);
   assert.match(visibleText(business), /发令 1 TC_004 本机已写入.*判读 1.*当前值 1/);
   assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
   assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*样本 1.*第 103 帧 时龄 24 ms/);
@@ -218,7 +220,8 @@ test('a live countdown stays next to the name and only new metadata is shown bel
     { status: 'RUNNING', stepId: 's', startedAtUtc: '2026-12-13T10:54:39.537Z' });
   const [head, body] = html.split('data-run-step=')[1].split('</header>');
   assert.match(visibleText(head), /GNC转恒星定向 等待延时，剩余 22.274 s T\+34.346s 等待触发/);
-  assert.match(visibleText(body), /触发 1 步骤起止 .*进行中/);
+  assert.match(visibleText(body), /步骤起止 .*进行中/);
+  assert.doesNotMatch(body, /触发 1|判读明细/);
   assert.doesNotMatch(body, /等待延时|本机发令|判读起止|暂无执行明细/);
   assert.doesNotMatch(visibleText(head + body), /—/);
   assert.equal(html.match(/role="separator"/g)?.length, 3);
@@ -291,4 +294,15 @@ test('pause-adjusted step times take precedence over wall time and all monitor s
     finishedAtUtc: '2026-12-13T10:54:06.000Z', startedElapsedMs: 1200, finishedElapsedMs: 4200,
     delayWaitMs: 3000 }, {status: 'PASS', elapsedMs: 4200, t0ElapsedMs: 200});
   assert.match(visibleText(html), /运行 4\.200 s.*T0 \+4\.000 s.*3\.000 s.*T\+1\.200s.*延时实测 3\.000 s/s);
+});
+
+test('step results compare the frozen value labels, preserve codes and never guess a different enum',()=>{
+  const row = {...missing,reason:'CONDITION_UNMET',criterionIndex:0,criterionState:'FALSE',value:1,
+    telemetryName:'总线模式',actualDisplay:'备用（1）',criterion:{...missing.criterion,op:'enum_equal',value:0,enum_label:'主用'}};
+  const html = timeline({stepId:'s',phase:'EXPECTATION',status:'FAIL',diagnostics:[row,
+    {...row,criterionIndex:1,actualDisplay:undefined,value:0,reason:'READY',criterionState:'TRUE'}]});
+  assert.match(visibleText(html),/已满足 1 \/ 2.*只看未满足.*遥测名称.*预期.*实测.*总线模式 test1 = 主用（0）.*备用（1）.*未满足/);
+  assert.match(visibleText(html),/判读 2.*当前值 主用（0）/);
+  const legacy = render('FAIL','FAIL',{...row,actualDisplay:undefined});
+  assert.doesNotMatch(visibleText(legacy), /主用（1）/);
 });

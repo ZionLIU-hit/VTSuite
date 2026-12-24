@@ -69,7 +69,11 @@ export function useRunClock(run: Run | undefined, live: boolean, deadline?: numb
       paint(elapsed.current, '运行 ' + seconds(ms));
       if (run.t0ElapsedMs != null) paint(t0.current, 'T0 ' + relativeSeconds(ms - run.t0ElapsedMs));
       if (deadline != null) paint(delay.current, '等待延时，剩余 ' + seconds(Math.max(0, deadline - ms)));
-      if (postEnd != null) paint(post.current, '（剩余 ' + seconds(Math.max(0, postEnd - ms)) + '）');
+      if (run.postMonitorPhase === 'STABILIZING' && run.endStrategy?.stableForMs != null) {
+        const target = run.endStrategy.stableForMs;
+        const held = (run.postMonitorStableElapsedMs ?? 0) + ms - run.elapsedMs!;
+        paint(post.current, '（' + seconds(Math.min(target,Math.max(0,held))) + ' / ' + seconds(target) + '）');
+      } else if (postEnd != null) paint(post.current, '（剩余 ' + seconds(Math.max(0, postEnd - ms)) + '）');
       else if (postStart != null) paint(post.current, '（已持续 ' + seconds(Math.max(0, ms - postStart)) + '）');
     };
     tick();

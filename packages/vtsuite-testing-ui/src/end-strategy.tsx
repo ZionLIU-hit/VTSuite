@@ -28,8 +28,7 @@ export const endNames = {
 };
 export function describeEnd(value: EndStrategy) {
   if (value.mode === 'UNTIL_CONDITION') {
-    const timeout = endTimeoutMs(value);
-    return (summarizeExpectation(value.criteriaGroup) || '待设置遥测条件') + (timeout ? ' · 上限 ' + timeout / 1000 + ' s' : '');
+    return (summarizeExpectation(value.criteriaGroup) || '待设置遥测条件') + ' · ' + endTimingText(value);
   }
   return value.mode === 'FIXED_DURATION' ? '继续监视 ' + durationSeconds(value) + ' s' : endNames[value.mode];
 }
@@ -58,14 +57,36 @@ export function EndStrategyField({value, onChange, disabled, pure, condition}: {
 export const endTimeoutMs = (value:EndStrategy) =>
   value.timeoutSeconds != null ? Math.round(value.timeoutSeconds * 1000) : value.timeoutMs ?? 0;
 
+export function endTimingText(value: EndStrategy) {
+  const timeout = endTimeoutMs(value);
+  const {startDelayMs = 0, stableForMs = 0, afterConditionDelayMs = 0} = value;
+  return [
+    startDelayMs ? startDelayMs / 1000 + ' s 后开始判断' : '',
+    stableForMs ? '连续满足 ' + stableForMs / 1000 + ' s' : '满足即触发',
+    afterConditionDelayMs ? '触发后再监视 ' + afterConditionDelayMs / 1000 + ' s' : '触发即结束',
+    timeout ? '等待上限 ' + timeout / 1000 + ' s' : '等待不限时',
+  ].filter(Boolean).join(' · ');
+}
+
+export function endTimingError(value: EndStrategy) {
+  const limit = endTimeoutMs(value);
+  const {startDelayMs = 0, stableForMs = 0, afterConditionDelayMs = 0} = value;
+  for (const [label, ms] of [['等待上限',limit], ['开始延迟',startDelayMs], ['连续满足',stableForMs], ['触发后延时',afterConditionDelayMs]] as const) {
+    if (!Number.isInteger(ms) || ms < 0 || ms > 604800000) return '结束步' + label + '应为 0 至 604800 秒，最多三位小数。';
+  }
+  if (limit && (limit <= startDelayMs || limit < startDelayMs + stableForMs))
+    return '等待上限从进入结束步起算，须大于开始延迟，并留足连续满足时间。设为 0 可不限时。';
+  return '';
+}
+
 // End triggers live outside the numbered command plan. The normal step preflight
 // doesn't visit them, so validate against the same telemetry service before use.
 export async function validateEnd(value:EndStrategy, call:Call) {
   if (value.mode !== 'UNTIL_CONDITION') return;
   const atoms = value.criteriaGroup?.atoms;
   if (!Array.isArray(atoms) || !atoms.length) throw new Error('结束步需要至少一条遥测条件。');
-  const limit = endTimeoutMs(value);
-  if (!Number.isFinite(limit) || limit < 0 || limit > 604800000) throw new Error('结束步等待上限应为 0 至 604800 秒。');
+  const timingError = endTimingError(value);
+  if (timingError) throw new Error(timingError);
   for (const [i, criterion] of atoms.entries()) {
     const result = await call<{valid:boolean;error?:string}>('test.spec.validateCriterion', {criterion});
     if (!result.valid) throw new Error('结束步第 ' + (i + 1) + ' 条条件无效。' + (result.error || '请检查遥测标识和目标值。'));

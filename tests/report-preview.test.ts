@@ -84,3 +84,22 @@ test('plot-only in monitoring and testing remains independent, without verdict, 
   assert.deepEqual(JSON.parse(metadata).runs.map((r:ReportRun)=>r.items[0].plotOnly),[true,true,true,true]);
   assert.equal(JSON.parse(metadata).runs[0].items[0].png,1);
 });
+
+test('four traces per page keep one step and one verdict, including partial render errors',async()=>{
+  const variables = Array.from({length:14},(_,i)=>({telemetryId:'A'+i}));
+  const full = {...item,variables,options:{title:'着陆'}};
+  const input = {filename:'demo',runs:[{...run,items:[full]}]};
+  const pages:string[][]=[];
+  const out = await prepareReport(input,async(_,part)=>{
+    pages.push(part.variables.map(v=>v.telemetryId));
+    return {png:String(pages.length)};
+  });
+  assert.deepEqual(pages.map(v=>v.length),[4,4,4,2]);
+  assert.deepEqual(pages.flat(),variables.map(v=>v.telemetryId));
+  assert.equal(out.runs[0].items.length,1);
+  assert.deepEqual(out.runs[0].items[0].extraFigures?.map(v=>v.title),['着陆（2/4）','着陆（3/4）','着陆（4/4）']);
+  const partial = await prepareReport(input,async(_,part)=>part.variables[0].telemetryId==='A0'?{png:'',warning:'无样本'}:{png:'ok'});
+  assert.equal(partial.runs[0].items[0].options?.title,'着陆（2/4）');
+  assert.match(partial.runs[0].items[0].warning!,/1\/4.*无样本/);
+  assert.equal(partial.runs[0].items[0].verdict,'FAIL');
+});

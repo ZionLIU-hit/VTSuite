@@ -142,3 +142,16 @@ test('archived plot-only landing keeps its exact window, variable order and step
   assert.equal(missing.verdict,'INFO');
   assert.equal(missing.warning,'未进入绘图区间');
 });
+
+test('normal cycles are opt-in while failed, incomplete, recovered and explicit choices survive selection',async()=>{
+  const cases = ['PASS','FAIL','PASS','PASS','PASS','PASS'];
+  const events = cases.map((result,i)=>({...event,cycle_id:String(i),rule_id:'r'+i,evidence:{...event.evidence,result}}));
+  const recorded = [...events,{...events[2],kind:'ALARM_STARTED'}];
+  const run = await readReportRun((async()=>({...archive,monitorEventTotal:recorded.length,monitorEvents:recorded,
+    reportByRule:{r3:{include:true},r4:{plot:'always'},r5:{include:false}}})) as Call,'m','run');
+  assert.deepEqual(run.items.map(i=>i.selected),[true,false,true,true,true,true,false]);
+  assert.equal(run.items[3].processAlert,true);
+  const html=renderToStaticMarkup(React.createElement(ReportPreview,{runs:[run],onClose(){},
+    renderPlot:async()=>({png:''}),onExport:async()=>({path:''})}));
+  assert.match(html,/异常及未完成.*全部入表.*清空入表/s);
+});

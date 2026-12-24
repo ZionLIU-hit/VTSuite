@@ -2,7 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { reportVerdictLabels as verdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { ExportReport, RenderReportPlot, ReportExport, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 
-import { addReportVariables, CurveModeSelect, reportVariableKey as identity } from '../../vtsuite-library-ui/src/judgement-output.js';
+import { addReportVariables, CurveModeSelect, ReportVariableChoices, selectedReportVariables, reportVariableKey as identity } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { TelemetryBrowseRequest, VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 
@@ -22,7 +22,15 @@ type Figure = {item: ReportItem; indices: number[]};
 type PlotResult = Awaited<ReturnType<RenderReportPlot>>;
 
 const unique = (variables: ReportVariable[]) => [...new Map(variables.map(v => [identity(v), v])).values()];
-const plotVariables = (item: ReportItem) => unique([...item.variables, ...item.options?.variables ?? []]);
+const allPlotVariables = (item: ReportItem) => unique([...item.variables, ...item.options?.variables ?? []]);
+const stepSelection = (item: ReportItem) => !item.ruleId && !item.plotOnly && !item.calculations?.length;
+function plotVariables(item: ReportItem) {
+  if (!stepSelection(item)) return allPlotVariables(item);
+  const linked = new Set(item.variables.map(identity));
+  const picked = selectedReportVariables(item.variables, item.options?.plotVariableKeys);
+  const references = (item.options?.variables ?? []).filter(v => !linked.has(identity(v)));
+  return unique([...picked, ...references]);
+}
 const uuid = /[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/i;
 const displayName = (value: string, fallback: string) => value && !uuid.test(value) ? value : fallback;
 const telemetryLabel = (value: string) => value.replace(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\/[^/]*\//gi, '');
@@ -36,7 +44,7 @@ function unavailable(run: ReportRun, item: ReportItem) {
 }
 function plotAction(run: ReportRun, item: ReportItem) {
   if (item.plotOnly) return !item.plot && item.warning ? item.warning : '';
-  if (!item.selected) return '请先勾选此项，纳入结果表。';
+  if (!item.selected && !item.ruleId) return '请先勾选此项，纳入结果表。';
   return unavailable(run, item);
 }
 const dateOptions: Intl.DateTimeFormatOptions = {timeZone: 'Asia/Shanghai', hour12: false,
@@ -45,16 +53,17 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', dateOptions);
 const dateTimeMs = new Intl.DateTimeFormat('zh-CN', {...dateOptions, fractionalSecondDigits: 3});
 
 // A group never crosses recordings, judgement windows or different threshold reference curves.
-function figuresFor(run: ReportRun): Figure[] {
+function figuresFor(run: ReportRun) {
   const groups = new Map<string, Figure>();
   run.items.forEach((item, index) => {
     if (!isPlotted(item)) return;
     const opts = item.options ?? {};
     const variables = plotVariables(item);
-    const thresholds = opts.showThresholds === false ? [] : item.thresholds ?? [];
+    const hasSource = item.variables.length && variables.some(v=>identity(v) === identity(item.variables[0]));
+    const thresholds = opts.showThresholds === false || !hasSource ? [] : item.thresholds ?? [];
     const group = opts.group?.trim();
     const key = JSON.stringify([
-      item.plotOnly ? ['plot', index] : null,
+      item.plotOnly ? ['plot', index] : item.ruleId ? 'rule' : 'step',
       group ? ['group', group] : ['auto', item.ruleId, variables.map(identity), opts.title?.trim()],
       item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
       opts.curveMode ?? 'inputs', item.rawVariables?.map(identity),
@@ -72,16 +81,30 @@ function figuresFor(run: ReportRun): Figure[] {
       if (item.calculations?.length) existing.item.calculations = [...existing.item.calculations ?? [], ...item.calculations];
       if (group) existing.item.options = {...existing.item.options, title: group};
     } else {
-      groups.set(key, {indices: [index], item: {...item, variables}});
+      groups.set(key, {indices: [index], item: {...item, variables, thresholds}});
     }
   });
-  return [...groups.values()];
+  return [...groups.values()].map(group => {
+    const {item} = group;
+    // Split direct traces only. Computed curves need all of their operands in
+    // one query, and explicit overlays must share one set of axes.
+    const split = !item.calculations?.length && item.options?.plotLayout !== 'overlay'
+      && item.variables.length > 4;
+    const count = split ? Math.ceil(item.variables.length / 4) : 1;
+    const pages = Array.from({length:count}, (_,i) => {
+      if (!split) return item;
+      const title = (item.options?.title || item.name) + '（' + (i+1) + '/' + count + '）';
+      return {...item, options:{...item.options, title}, variables:item.variables.slice(4*i,4*i+4), thresholds:i ? [] : item.thresholds};
+    });
+    return {...group,pages};
+  });
 }
 
 async function draw(run: ReportRun, item: ReportItem, render: RenderReportPlot): Promise<PlotResult> {
   const reason = unavailable(run, item);
   if (reason) return {png: '', warning: reason};
-  if (!item.variables.length) return {png: '', warning: '此项没有关联遥测。请添加要查看的遥测曲线。'};
+  if (!item.variables.length) return {png: '', warning: Array.isArray(item.options?.plotVariableKeys)
+    ? '未选择出图变量，仅导出文字结果。' : '此项没有关联遥测。请添加要查看的遥测曲线。'};
   try {
     const result = await render(run, item);
     return result.png || result.warning ? result : {png: '', warning: '该时段没有可用的遥测样本。'};
@@ -94,18 +117,29 @@ async function draw(run: ReportRun, item: ReportItem, render: RenderReportPlot):
 export async function prepareReport(input: ReportExport, renderPlot: RenderReportPlot): Promise<ReportExport> {
   const runs: ReportRun[] = [];
   for (const run of input.runs) {
-    const items = run.items.map(({png, caption, ...item}) => ({...item, plot: isPlotted(item)} as ReportItem));
-    for (const {item, indices} of figuresFor(run)) {
+    const items = run.items.map(({png, caption, extraFigures, ...item}) => ({...item, plot: isPlotted(item)} as ReportItem));
+    for (const {item, indices, pages} of figuresFor(run)) {
       const [first, ...peers] = indices;
-      const result = await draw(run, item, renderPlot);
-      const conclusion = item.plotOnly ? '' : peers.length
-        ? indices.map(i => run.items[i].name + ' ' + verdictLabels[run.items[i].verdict]).join('，')
-        : [item.actual, verdictLabels[item.verdict]].filter(Boolean).join(' · ');
-      items[first] = {...item, ...result, plot: !!result.png, caption: result.png ? [result.caption, conclusion].filter(Boolean).join(' · ') : undefined,
-        warning: [item.warning, result.warning].filter(Boolean).join(' ') || undefined};
+      const pictures: NonNullable<ReportItem['extraFigures']> = [];
+      const warnings: string[] = [];
+      for (const page of pages) {
+        const result = await draw(run, page, renderPlot);
+        const title = page.options?.title || page.name;
+        if (result.warning) warnings.push((pages.length > 1 ? title + ' ' : '') + result.warning);
+        if (!result.png) continue;
+        const conclusion = item.plotOnly ? '' : peers.length
+          ? indices.map(i => run.items[i].name + ' ' + verdictLabels[run.items[i].verdict]).join('，')
+          : [pages.length === 1 && item.actual, verdictLabels[item.verdict]].filter(Boolean).join(' · ');
+        pictures.push({png:result.png, title, caption:[result.caption, conclusion].filter(Boolean).join(' · ') || undefined});
+      }
+      const [main, ...extraFigures] = pictures;
+      items[first] = {...items[first], plot: !!main, png:main?.png, caption:main?.caption,
+        ...(extraFigures.length ? {extraFigures} : {}),
+        options: pages.length > 1 && main ? {...item.options, title:main.title} : item.options,
+        warning: [item.warning, ...warnings].filter(Boolean).join(' ') || undefined};
       for (const i of peers) {
-        items[i] = {...items[i], plot: false, caption: result.png ? '同图 · ' + (item.options?.title || item.name) : undefined,
-          warning: [items[i].warning, result.warning].filter(Boolean).join(' ') || undefined};
+        items[i] = {...items[i], plot: false, caption: main ? '同图 · ' + (item.options?.title || item.name) : undefined,
+          warning: [items[i].warning, ...warnings].filter(Boolean).join(' ') || undefined};
       }
     }
     runs.push({...run, items});
@@ -164,7 +198,7 @@ function Counts({items}: {items: ReportItem[]}) {
 // when that workspace is in another window. Never transfer the full protocol.
 export function comparisonSelection(archived: ReportVariable[], item: ReportItem,
   done: (rows: ReportVariable[], restore: boolean) => void): TelemetryBrowseRequest {
-  const excluded = plotVariables(item);
+  const excluded = allPlotVariables(item);
   const used = new Set(excluded.map(identity));
   let finished = false;
   const finish = (rows: ReportVariable[], restore = true) => {
@@ -185,11 +219,16 @@ function ReferencePicker({item, browse, update}: {
 }) {
   const references = item.options?.variables ?? [];
   const linked = new Set(item.variables.map(identity));
+  const selectable = stepSelection(item);
+  const chips = selectable ? unique(references).filter(v => !linked.has(identity(v))) : allPlotVariables(item);
   return <div className="vtr-variables">
-    <span>{item.calculations?.length ? '输入与对比遥测' : '图中遥测'}</span>
-    {plotVariables(item).map(v => <span key={identity(v)} className="vtr-chip"
+    {selectable && <ReportVariableChoices variables={item.variables} options={item.options}
+      update={plotVariableKeys => update({...item, options:{...item.options, plotVariableKeys}})}/>}
+    {!!chips.length && <span>{selectable ? '对比曲线' : item.calculations?.length ? '输入与对比遥测' : '图中遥测'}</span>}
+    {chips.map(v => <span key={identity(v)} className="vtr-chip"
       title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
       {telemetryLabel(v.name || v.telemetryId)}
+      {v.name && v.name !== v.telemetryId && <small> · {telemetryLabel(v.telemetryId)}</small>}
       {item.plotOnly && <label><input type="checkbox" aria-label={telemetryLabel(v.name || v.telemetryId) + '阶梯线'}
         checked={item.options?.stepIds?.includes(v.telemetryId) ?? false} onChange={e => {
           const ids = new Set(item.options?.stepIds);
@@ -240,14 +279,17 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const visible = usePanelVisible();
   const [browsing, setBrowsing] = useState(false);
   const groups = useMemo(() => runs.map(figuresFor), [runs]);
-  const plotCount = groups.reduce((n, group) => n + group.length, 0);
+  const [pageIndex, setPageIndex] = useState(0);
+  const plotCount = groups.flat().reduce((n, group) => n + (group.item.variables.length ? group.pages.length : 0), 0);
   const figure = groups[runIndex]?.find(group => group.indices.includes(index));
+  const page = Math.min(pageIndex, (figure?.pages.length ?? 1)-1);
+  const shown = figure?.pages[page];
   const source = locations?.sources.find(v => v.id === sourceId) || locations?.sources[0];
 
   // Bind preview and export to exactly the same parameters. Only keep a few HD captures in memory.
   const cache = useRef(new Map<string, Promise<PlotResult>>());
   const cacheKey = (r: ReportRun, row: ReportItem) => JSON.stringify([r.modelId, r.runId, r.databasePath, row]);
-  const pictureKey = figure ? cacheKey(run, figure.item) : '';
+  const pictureKey = shown ? cacheKey(run, shown) : '';
   const image = loaded?.key === pictureKey ? loaded.result : undefined;
   const cachedRender = useMemo<RenderReportPlot>(() => (r, row) => {
     const key = cacheKey(r, row);
@@ -268,10 +310,10 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
     return () => {if (current?.open) current.close();};
   }, [visible, browsing]);
   useEffect(() => {
-    if (!figure) return;
+    if (!shown) return;
     let active = true;
     const timeout = window.setTimeout(() => {
-      void draw(run, figure.item, cachedRender).then(result => {
+      void draw(run, shown, cachedRender).then(result => {
         if (active) setLoaded({key: pictureKey, result});
       });
     }, 220);
@@ -288,14 +330,24 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
 
   function updateItem(r: number, i: number, data: ReportItem) {
     setReceipt(undefined); setError(''); setConfirmAppend(false);
+    setPageIndex(0);
     setRuns(current => current.map((entry, j) => j === r ? {...entry, items: entry.items.map((v, k) => k === i ? data : v)} : entry));
+  }
+  function selectRules(r: number, mode:'issues'|'all'|'none') {
+    setReceipt(undefined); setError(''); setConfirmAppend(false); setPageIndex(0);
+    setRuns(current => current.map((entry,j) => j !== r ? entry : {...entry,items:entry.items.map((row,i) => {
+      if (!row.ruleId || row.plotOnly) return row;
+      const selected = mode === 'all' || mode === 'issues' &&
+        (row.processAlert || row.verdict === 'FAIL' || row.verdict === 'INCOMPLETE');
+      return {...row,selected,plot:selected && (row.plot || !!initial[r].items[i]?.plot)};
+    })}));
   }
   const options = item?.options ?? {};
   const option = (changes: ReportItem['options']) => updateItem(runIndex, index, {...item, options: {...options, ...changes}});
-  const show = (r: number, i: number) => {setRunIndex(r); setIndices(current => current.map((old, k) => k === r ? i : old));};
+  const show = (r: number, i: number) => {setPageIndex(0); setRunIndex(r); setIndices(current => current.map((old, k) => k === r ? i : old));};
   function browseComparison() {
     if (!telemetry) { setError('请先启用遥测显示。'); return; }
-    const request = comparisonSelection([...run.items.flatMap(plotVariables), ...variables], item, (rows, goBack) => {
+    const request = comparisonSelection([...run.items.flatMap(allPlotVariables), ...variables], item, (rows, goBack) => {
       setBrowsing(false);
       if (rows.length) option({ variables: [...options.variables ?? [], ...rows] });
       if (goBack) restore?.();
@@ -357,6 +409,11 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
               <button aria-pressed={!onRules} onClick={() => show(r, entry.items.findIndex(row => !row.ruleId))}>执行步骤 {steps}</button>
               <button aria-pressed={onRules} onClick={() => show(r, entry.items.findIndex(row => row.ruleId))}>过程判读 {rules.length}</button>
             </div>}
+            {onRules && rules.some(row=>!row.plotOnly) && <div className="vtr-select-rules" role="group" aria-label="过程判读入表范围">
+              <button title="包括发生过异常及未完成的判读，保留仅绘图项" onClick={()=>selectRules(r,'issues')}>异常及未完成</button>
+              <button onClick={()=>selectRules(r,'all')}>全部入表</button>
+              <button title="清空勾选后可逐项选择，保留仅绘图项" onClick={()=>selectRules(r,'none')}>清空入表</button>
+            </div>}
             {entry.items.map((row, i) => onRules === !!row.ruleId && <React.Fragment key={row.id + i}>
               {onRules && row.ruleGroup !== entry.items[i-1]?.ruleGroup && row.ruleGroup &&
                 <div className="vtr-rule-group" title={row.ruleGroup}>{displayName(row.ruleGroup, '过程判读')}</div>}
@@ -364,12 +421,12 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                 {row.plotOnly ? <span aria-hidden="true">—</span> : <input type="checkbox" checked={row.selected} title="纳入报告结果表" aria-label={'纳入结果表 ' + displayName(row.name, String(i+1))}
                   onChange={e => {show(r, i); updateItem(r, i, {...row, selected: e.target.checked, plot: e.target.checked && row.plot});}}/>}
                 <button onClick={() => show(r, i)} title={displayName(row.name,'第 ' + (i+1) + ' 项')}>
-                  <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{row.plotOnly ? '仅绘图' : verdictLabels[row.verdict]}</small>
+                  <span>{displayName(row.name, '第 ' + (i+1) + ' 项')}</span><small data-verdict={row.verdict}>{row.plotOnly ? '仅绘图' : row.processAlert && row.verdict !== 'FAIL' ? '曾异常' : verdictLabels[row.verdict]}</small>
                 </button>
                 <input type="checkbox" checked={isPlotted(row)} disabled={!!plotAction(entry, row)}
                   aria-label={'出图 ' + displayName(row.name, String(i+1))}
                   title={plotAction(entry, row) || (isPlotted(row) ? row.plotOnly ? '取消出图' : '取消曲线，保留文字结果' : '预览曲线并加入报告')}
-                  onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked, selected:row.plotOnly ? e.target.checked : row.selected});}}/>
+                  onChange={e => {show(r, i); updateItem(r, i, {...row, plot: e.target.checked, selected:row.plotOnly ? e.target.checked : row.selected || e.target.checked});}}/>
               </div>
             </React.Fragment>)}
           </section>;
@@ -404,6 +461,14 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                 </div>
                 {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
               </div>
+              <ReferencePicker key={runIndex + '-' + index} item={item}
+                browse={browseComparison}
+                update={data => updateItem(runIndex, index, data)}/>
+              {figure.pages.length > 1 && <div className="vtr-pages">
+                <button type="button" disabled={!page} onClick={()=>setPageIndex(page-1)}>上一张</button>
+                <span>第 {page+1} / {figure.pages.length} 张　{shown?.variables.length} 个变量</span>
+                <button type="button" disabled={page+1 === figure.pages.length} onClick={()=>setPageIndex(page+1)}>下一张</button>
+              </div>}
               <figure aria-busy={!image}>
                 {!image ? <p role="status">正在读取{windowName}时段的遥测数据…</p> :
                   image.png ? <>
@@ -415,9 +480,6 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                     {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
                   </div>}
               </figure>
-              <ReferencePicker key={runIndex + '-' + index} item={item}
-                browse={browseComparison}
-                update={data => updateItem(runIndex, index, data)}/>
               <div className="vtr-plot-labels">
                 <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
                 {!item.plotOnly && <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
@@ -432,7 +494,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       </main>
     </fieldset>
     <fieldset disabled={!!busy} className="vtr-output" onChange={() => {setReceipt(undefined); setError(''); setConfirmAppend(false);}}>
-      <label className="vtr-wide">结论与备注<textarea rows={2} placeholder="可选" maxLength={4000} value={notes}
+      <label className="vtr-wide">结论与备注<textarea rows={2} placeholder={runs.length > 1 ? '写入本次导出的各项测试结论' : '写入测试结论，保留自动判定'} maxLength={4000} value={notes}
         onChange={e => setNotes(e.target.value)}/></label>
       {settings && <div className="vtr-settings">
         <label>报告标题<input value={title} maxLength={150} onChange={e => setTitle(e.target.value)}/></label>

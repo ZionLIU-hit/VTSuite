@@ -11,6 +11,14 @@ import { exportReport } from '../packages/vtsuite-testing-ui/src/report-upload.j
 
 const exe = path.resolve(process.env.VTSUITE_TEST_RUNTIME ?? 'packages/vtsuite-all/runtime/vtsuite-runtime.exe');
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const widePng = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGNgYPgPBAAJ/QP95gUUCAAAAABJRU5ErkJggg==';
+
+function wordRows(xml: string) {
+  return [...xml.matchAll(/<w:tr>([\s\S]*?)<\/w:tr>/g)].map(row =>
+    [...row[1].matchAll(/<w:tc>([\s\S]*?)<\/w:tc>/g)].map(cell =>
+      cell[1].replace(/<w:br\/>/g, '\n').replace(/<[^>]+>/g, '')));
+}
+
 const run: ReportRun = {
   name: '测试一', kind: 'testing', modelId: 'model', runId: 'run1', status: 'PASS', commands: [], anomalies: [],
   startedAtUtc: '2026-12-05T08:00:00Z', items: [
@@ -71,11 +79,13 @@ test('plot-only Word figures have no verdict, change total or detail row and do 
 }, async t => {
   const f=await fixture(t);
   const chart={...run.items[0],id:'plot',name:'着陆高度和阶段',plotOnly:true,verdict:'INFO' as const,actual:''};
-  const result=await f.render({xlsx:true,runs:[{...run,items:[chart]}]});
+  const result=await f.render({xlsx:true,notes:'绘图注记',runs:[{...run,notes:'绘图注记\n仅观察',items:[chart]}]});
   const doc=unzipSync(await readFile(result.path));
   const body=strFromU8(doc['word/document.xml']);
   assert.ok(doc['word/media/image1.png']);
   assert.match(body,/图 1  着陆高度和阶段/);
+  assert.match(body,/备注：绘图注记.*<w:br\/>.*仅观察/s);
+  assert.equal(body.match(/绘图注记/g)?.length,1);
   assert.doesNotMatch(body,/变化次数|正常|通过率|测试结论|测试结果说明/);
   const excel=unzipSync(await readFile(result.xlsxPath!));
   assert.doesNotMatch(strFromU8(excel['xl/worksheets/sheet2.xml']),/着陆高度和阶段/);
@@ -86,6 +96,87 @@ test('plot-only Word figures have no verdict, change total or detail row and do 
   const missing=await f.render({filename:'无观测.docx',runs:[{...run,items:[{...chart,png:undefined}]}]});
   assert.match(strFromU8(unzipSync(await readFile(missing.path))['word/document.xml']),/历史数据/);
   await assert.rejects(f.render({runs:[{...run,items:[{...chart,verdict:'FAIL'}]}]}),/不能带判读结论/);
+});
+
+test('chapter notes belong to the conclusion and selected steps and process checks restart numbering', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f = await fixture(t);
+  const base = { ...run.items[0], plot: false, png: undefined };
+  const result = await f.render({ xlsx: true, notes: '全局第一行\r\n全局第二行', runs: [
+    { ...run, notes: '全局第二行\n第一章补充', anomalies: ['保留异常说明'], items: [
+      { ...base, id: 'cycle', name: '压力判读', ruleId: 'rule', ruleGroup: '阀门组' },
+      { ...base, id: 'first', name: '第一步', trigger: '立即' },
+      { ...base, id: 'monitor-old', name: '旧版判读' },
+      { ...base, id: 'second', name: '第二步' },
+      run.items[1],
+    ] },
+    { ...run, runId: 'run2', kind: 'monitoring', name: '第二章独立监视', notes: '全局第一行\n全局第二行',
+      items: [{ ...base, name: '无分组判读' }] },
+  ] });
+  const body = strFromU8(unzipSync(await readFile(result.path))['word/document.xml']);
+  const tables = [...body.matchAll(/<w:tbl>([\s\S]*?)<\/w:tbl>/g)].map(table => wordRows(table[1]));
+  assert.equal(tables.length, 2);
+  const [first, second] = tables;
+  assert.deepEqual(first.slice(4, 10).map(row => row.slice(0, 3)), [
+    ['序号', '触发条件', '测试步骤'], ['1', '立即', '第一步'], ['2', '—', '第二步'],
+    ['序号', '判读分组', '过程判读'], ['1', '阀门组', '压力判读'], ['2', '—', '旧版判读'],
+  ]);
+  assert.deepEqual(first[7].slice(3), ['判读结果', '判读结果说明']);
+  assert.deepEqual(second[4].slice(0, 3), ['序号', '判读分组', '过程判读']);
+  assert.deepEqual(second[5].slice(0, 3), ['1', '—', '无分组判读']);
+  assert.equal(first[10][0], '测试结论');
+  assert.match(first[10][1], /通过 4\/5 项，失败 1 项，通过率 80\.00%.*异常说明：保留异常说明.*备注：全局第一行\n全局第二行\n第一章补充$/);
+  assert.equal(second[6][0], '测试结论');
+  assert.match(second[6][1], /备注：全局第一行\n全局第二行$/);
+  assert.equal(body.match(/全局第一行/g)?.length, 2);
+  assert.equal(body.match(/全局第二行/g)?.length, 2);
+  assert.equal(body.match(/第一章补充/g)?.length, 1);
+  assert.doesNotMatch(body, /未勾选项/);
+  const workbook = unzipSync(await readFile(result.xlsxPath!));
+  const summary = strFromU8(workbook['xl/worksheets/sheet1.xml']);
+  assert.match(summary, /备注.*80\.00%.*全局第一行\n全局第二行\n第一章补充/s);
+  const detail = strFromU8(workbook['xl/worksheets/sheet2.xml']);
+  const rows = [...detail.matchAll(/<row [^>]*>([\s\S]*?)<\/row>/g)].map(row => row[1].replace(/<[^>]+>/g, ''));
+  assert.match(rows[0], /类别判读分组$/);
+  assert.match(rows[1], /压力判读.*是过程判读阀门组$/);
+  assert.match(rows[2], /第一步.*是测试步骤$/);
+  assert.match(rows[3], /旧版判读.*是过程判读$/);
+  assert.match(rows[5], /未勾选项.*否测试步骤$/);
+  assert.match(rows[6], /无分组判读.*是过程判读$/);
+  assert.match(strFromU8(workbook['xl/worksheets/sheet3.xml']), /保留异常说明/);
+});
+
+test('one step with several figures has one row, full-width plots, attached titles and matching image files', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f = await fixture(t);
+  const multi = { ...run.items[0], png: widePng, options: { title: '温度第一组' }, caption: '第一组注释',
+    extraFigures: [{ png: widePng, title: '温度第二组', caption: '第二组注释' },
+      { png: widePng, title: '温度第三组', caption: '第三组注释' }] };
+  const result = await f.render({ images: true, runs: [{ ...run, items: [
+    multi, { ...run.items[0], name: '单图步骤', id: 'last' },
+  ] }] });
+  const body = strFromU8(unzipSync(await readFile(result.path))['word/document.xml']);
+  const rows = wordRows(body);
+  assert.match(rows[5][4], /曲线见图 1–3$/);
+  assert.match(rows[6][4], /曲线见图 4$/);
+  assert.match(rows[7][1], /通过 2\/2 项/);
+  assert.equal(body.match(/<w:drawing>/g)?.length, 4);
+  const paragraphs = [...body.matchAll(/<w:p>([\s\S]*?)<\/w:p>/g)].map(p => p[1]);
+  for (const [i, group] of ['第一组', '第二组', '第三组'].entries()) {
+    const position = paragraphs.findIndex(p => p.includes('图 ' + (i + 1) + '  温度' + group));
+    assert.ok(position >= 0);
+    assert.match(paragraphs[position], /<w:keepNext\/>/);
+    assert.match(paragraphs[position], /<w:keepLines\/>/);
+    const extent = paragraphs[position + 1].match(/<wp:extent cx="(\d+)" cy="(\d+)"/);
+    assert.ok(extent && +extent[1] > 9_300_000 && +extent[1] === 2 * +extent[2]);
+    assert.ok(paragraphs[position + 2].includes(group + '注释'));
+  }
+  for (let i = 1; i <= 4; i++) {
+    const data = await readFile(path.join(result.imagesPath!, '图' + i + '.png'));
+    assert.equal(data.toString('base64'), i === 4 ? png : widePng);
+  }
 });
 
 test('combined report, sidecars, append, refusal and rollback with private Python', {
@@ -111,7 +202,10 @@ test('combined report, sidecars, append, refusal and rollback with private Pytho
   const changed = unzipSync(await readFile(appended.path));
   assert.deepEqual(changed['word/header1.xml'], parts['word/header1.xml']);
   const updated = strFromU8(changed['word/document.xml']);
-  assert.match(updated, /补充结果/);
+  assert.equal(updated.match(/补充结果/g)?.length, 1);
+  const conclusions = wordRows(updated).filter(row => row[0] === '测试结论');
+  assert.equal(conclusions.length, 3);
+  assert.match(conclusions[2][1], /备注：补充结果$/);
   assert.match(updated, /监视结果/);
   assert.equal(f.receipts.length, 2);
   await writeFile(result.path, 'invalid');

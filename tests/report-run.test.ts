@@ -27,6 +27,15 @@ test('a transient TRUE cannot turn a timed-out stability check into a pass',()=>
   assert.equal(stepReportItem({status:'FAIL',expectation:criteria},0).verdict,'INCOMPLETE');
 });
 
+test('reports only show verdict limits for steps with criteria', () => {
+  for (const timeout_ms of [undefined, 0]) {
+    const row = stepReportItem({ status: 'PASS', expectation: { ...criteria, timeout_ms } }, 0);
+    assert.match(row.requirement, /连续满足 5 s，不限时/);
+  }
+  assert.match(stepReportItem(step, 0).requirement, /限时 15 s/);
+  assert.equal(stepReportItem({ status: 'PASS' }, 0).requirement, '步骤记录');
+});
+
 test('report result contains only the last reading, including zero, with status in a separate note',()=>{
   const latest = {...step,judgement:{...step.judgement,extrema:[{telemetryId:'x',min:-6,max:8,last:0}]}};
   assert.equal(stepReportItem(latest,0).actual,'x=0');

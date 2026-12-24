@@ -100,3 +100,17 @@ test('submit the saved terminal criteria for review only after telemetry validat
   assert.deepEqual(controller.getSnapshot().draft?.end_strategy,end_strategy);
   assert.deepEqual(controller.getSnapshot().draft?.steps,spec.steps);
 });
+
+test('end timing keeps start, stability and latched monitoring separate from the trigger deadline',async()=>{
+  const strategy:EndStrategy = {mode:'UNTIL_CONDITION',startDelayMs:1200,stableForMs:2300,timeoutMs:3500,
+    afterConditionDelayMs:10000,criteriaGroup:{atoms:[{kind:'STRUCTURED',op:'equal',telemetry_ref:'MODE',value:18}]}};
+  const call = (async()=>({valid:true})) as Call;
+  await validateEnd(strategy,call);
+  assert.match(describeEnd(strategy),/1.2 s 后开始判断.*连续满足 2.3 s.*触发后再监视 10 s.*等待上限 3.5 s/);
+  await validateEnd({...strategy,timeoutMs:0},call);
+  await assert.rejects(validateEnd({...strategy,timeoutMs:3499},call),/留足连续满足/);
+  await assert.rejects(validateEnd({...strategy,afterConditionDelayMs:-1},call),/触发后延时/);
+  const html=renderToStaticMarkup(React.createElement(EndStep,{value:strategy,pure:true,update(){},definitions:[]}));
+  assert.match(html,/监视启动后生效.*开始延迟.*连续满足.*触发后延时.*等待上限/s);
+  assert.doesNotMatch(html,/立即结束/);
+});

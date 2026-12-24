@@ -432,7 +432,10 @@ export function Running({
               {!syncing && typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.elapsed}>{'运行 ' + seconds(displayed.elapsedMs)}</span>}
               {!syncing && typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.t0}>{'T0 ' + relativeSeconds((displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)}</span>}
               {postMonitor && <span className="vt-monitor-meta" title={postMonitor.endStrategy && describeEnd(postMonitor.endStrategy)}>
-                {postMonitor.endStrategy?.mode === 'UNTIL_CONDITION' ? '等待结束条件'
+                {postMonitor.postMonitorPhase === 'AFTER_CONDITION_DELAY' ? '结束条件已触发，延时监视'
+                  : postMonitor.postMonitorPhase === 'START_DELAY' ? '等待开始判断'
+                  : postMonitor.postMonitorPhase === 'STABILIZING' ? '条件连续满足中'
+                  : postMonitor.endStrategy?.mode === 'UNTIL_CONDITION' ? '等待结束条件'
                   : postMonitor.endStrategy?.mode === 'FIXED_DURATION' ? '定时监视' : '持续监视'}
                 {!syncing && <span ref={clock.post}>{typeof postMonitor.postMonitorRemainingMs === 'number'
                   ? '（剩余 ' + seconds(postMonitor.postMonitorRemainingMs) + '）'
@@ -549,8 +552,9 @@ export function Running({
                   </span>
                 </header>
                 {hasDetail && !collapsed && <div className="vt-step-group-body">
-                  {collapsedSteps[step.stepId] === false && <RunPlan key={section + '/' + displayed.runId + '/' + step.stepId}
-                    step={step} steps={displayed.steps} read={readPlan}/>}
+                  {collapsedSteps[step.stepId] === false && <details className="vt-run-more" open={!evidence}>
+                    <summary>步骤设定</summary><RunPlan key={section + '/' + displayed.runId + '/' + step.stepId}
+                      step={step} steps={displayed.steps} read={readPlan}/></details>}
                   <RunEvidence run={displayed} step={step} rows={rows} brief={brief}/>
                   <dl className="vt-run-times">
                     {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
@@ -560,8 +564,8 @@ export function Running({
                     {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
                     {(judgeFrom || judgeTo) && <div><dt>判读起止</dt>
                       <dd><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
-                    <SampleTimes rows={rows} day={day}/>
                   </dl>
+                  <SampleTimes rows={rows} day={day}/>
                 </div>}
               </section>;
             })}
@@ -730,11 +734,17 @@ function reading(step: RunStep, entry: Json) {
   const id = shortReference(evidenceIdentity(entry).telemetryId) || shortReference(entry.reference)
     || shortReference(entry.telemetry_ref) || shortReference(typeof criterion.telemetry_ref === 'string'
       ? criterion.telemetry_ref : asJson(criterion.telemetry_ref).telemetryId);
-  const name = shortReference(criterion.telemetry_name) || shortReference(entry.telemetry_name) || shortReference(entry.name) || id;
+  const name = [entry.telemetryName, criterion.telemetry_name, entry.telemetry_name, entry.name]
+    .map(x=>readable(x)).find(x=>x && x !== id && x !== entry.reference) || id;
   const raw = textOf(sample.raw ?? entry.raw);
   const engineering = textOf(sample.value ?? entry.value ?? entry.actual ?? entry.currentValue);
   const useRaw = criterion.value_source === 'RAW';
-  const value = useRaw ? raw : engineering;
+  const stored = useRaw ? raw : engineering;
+  // Old archives only retained the requested enum label. It describes the
+  // measured code only on an exact match. Never assume a binary complement.
+  const sameCode = criterion.op === 'enum_equal' && criterion.enum_label && stored !== ''
+    && String(criterion.value) === stored;
+  const value = textOf(entry.actualDisplay) || (sameCode ? String(criterion.enum_label) + '（' + stored + '）' : stored);
   return { criterion, name, id, raw, value, useRaw };
 }
 
@@ -770,7 +780,7 @@ function readingSummary(step: RunStep, rows: Json[], ended: boolean) {
 }
 
 function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
-  return <>{rows.map((entry, index) => {
+  const samples = rows.map((entry, index) => {
     if (entry.reason === 'NOT_RECEIVED') return null;
     const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
     const stamp = entry.timestampUtc ?? entry.receiveTimeUtc ?? sample.timestampUtc ?? timestampFromNs(sample.receive_time_ns ?? entry.receive_time_ns);
@@ -789,7 +799,10 @@ function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
         {latency && <small>{latency}</small>}
       </dd>
     </div>;
-  })}</>;
+  }).filter(Boolean);
+  return samples.length ? <details className="vt-run-more">
+    <summary>样本明细（{samples.length}）</summary><dl className="vt-run-times vt-run-samples">{samples}</dl>
+  </details> : null;
 }
 
 function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows: Json[]; brief: string }) {
@@ -800,6 +813,14 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
   const observed = run.mode === 'JUDGE';
   const commands = observed ? step.observedCommands : step.sentCommands;
   const hasCommands = Array.isArray(commands) && commands.length > 0;
+  const isCriterion = (e: Json) => Boolean(e.criterion != null || e.criterionIndex != null || e.reference
+    || e.telemetry_id || e.telemetryId || e.telemetry_ref || e.name || e.expression || e.target != null || e.actual != null);
+  const criteria = rows.filter(isCriterion);
+  const [onlyIssues,setOnlyIssues] = useState(false);
+  const unresolved = criteria.filter(e => e.criterionState !== 'TRUE');
+  const filtered = onlyIssues && unresolved.length > 0;
+  const indices = new Set(criteria.map((e,i)=>e.criterionIndex ?? i));
+  const matchedCount = new Set(criteria.flatMap((e,i) => e.criterionState === 'TRUE' ? [e.criterionIndex ?? i] : [])).size;
   return <>
     {message && message !== '—' && message !== brief && <div className="vt-run-message">{message}</div>}
     {hasCommands && commands.map((item, index) => {
@@ -814,28 +835,49 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
         {recorded != null && <span className="vt-run-result">{observed ? '已观测' : '本机已写入'}</span>}
       </div>;
     })}
-    {rows.map((entry, index) => {
-      const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
-      const missing = entry.reason === 'NOT_RECEIVED';
-      const invalid = entry.reason === 'STALE' || entry.reason === 'INVALID_QUALITY' || entry.reason === 'BEFORE_WATERLINE';
-      const expression = readable(criterion.expression ?? entry.expression);
-      const target = readable(entry.target ?? entry.expected ?? entry.targetValue);
-      const rule = criterion.op ? readable(summarizeExpectation({ atoms: [{ ...criterion, telemetry_ref: name || criterion.telemetry_ref } as Atom] }))
-        : expression || [name, target && '目标 ' + target].filter(Boolean).join('　');
-      const reason = missing ? (ended ? '结束前未收到遥测' : '尚未收到遥测')
-        : entry.reason === 'READY' && entry.criterionState === 'TRUE' ? '已满足'
-        : entry.reason === 'READY' && entry.criterionState === 'FALSE' ? '未满足' : readable(reasonText(entry));
-      return <div key={index} className="vt-run-evidence">
-        <span className="vt-run-criterion">{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</span>
-        {(rule || (!missing && !invalid && value)) && <div className="vt-run-condition">
-          {rule && <strong>{rule}{!expression && id && id !== name && <small className="vt-criterion-id"> · {id}</small>}</strong>}
-          {entry.delta != null && criterion.op === 'counter_increment' && <span>实测增量 <b>{textOf(entry.delta)}</b></span>}
-          {!missing && !invalid && value && <span>{expression && name ? name : useRaw ? '当前原码' : '当前值'} <b>{value}</b></span>}
-        </div>}
-        {reason && reason !== '—' && !(rows.length === 1 && (brief === reason || brief === name + ' · ' + reason)) && <span className="vt-run-result" data-match={missing || invalid ? undefined : entry.criterionState}>{expression && missing && name ? name + ' ' : ''}{reason}</span>}
-        {!missing && !useRaw && raw && raw !== value && <small>原码 {raw}</small>}
-      </div>;
+    {rows.filter(entry => !isCriterion(entry)).map((entry,i)=>{
+      const text = readable(reasonText(entry));
+      return text && text !== brief && text !== '—' && <div key={i} className="vt-run-message">{text}</div>;
     })}
+    {!!criteria.length && <div className="vt-reading">
+      {indices.size > 1 && <div className="vt-reading-tools">
+        <strong>{phase}结果</strong>
+        <span>已满足 {matchedCount} / {indices.size}</span>
+        {asJson(asJson(step.judgement).criteria).logic === 'OR' && <span>任一满足</span>}
+        {!!unresolved.length && <label><input type="checkbox" checked={filtered} onChange={e=>setOnlyIssues(e.target.checked)}/>只看未满足和待确认</label>}
+      </div>}
+      <div className="vt-reading-scroll"><table aria-label={phase + '明细'}>
+        <colgroup><col/><col/><col/><col/><col/></colgroup>
+        <thead><tr><th>序号</th><th>遥测名称 / ID</th><th>预期</th><th>实测</th><th>判读状态</th></tr></thead>
+        <tbody>{criteria.map((entry, index) => {
+          if (filtered && entry.criterionState === 'TRUE') return null;
+          const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
+          const missing = entry.reason === 'NOT_RECEIVED';
+          const invalid = ['STALE','INVALID_QUALITY','BEFORE_WATERLINE','HISTORY_MISSING','RAW_UNAVAILABLE','UNBOUND'].includes(String(entry.reason));
+          const expression = readable(criterion.expression ?? entry.expression);
+          const target = readable(entry.target ?? entry.expected ?? entry.targetValue);
+          const rule = expression || (criterion.op ? readable(summarizeExpectation({atoms:[{...criterion,telemetry_ref:'变量'} as Atom]})).replace(/^变量\s*/, '') : target);
+          const reason = missing ? (ended ? '结束前未收到遥测' : '尚未收到遥测')
+            : entry.criterionState === 'TRUE' ? '已满足'
+            : entry.criterionState === 'FALSE' && (entry.reason === 'READY' || entry.reason === 'CONDITION_UNMET' || !entry.reason)
+              ? '未满足' : readable(reasonText(entry));
+          const state = missing || invalid ? undefined : entry.criterionState;
+          const delta = entry.delta != null && criterion.op === 'counter_increment';
+          return <tr key={index} data-match={state} aria-label={[name,rule].filter(Boolean).join(' ')}>
+            <td>{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
+            <td><strong>{name || (expression ? '公式' : '—')}</strong>{id && id !== name && <small className="vt-criterion-id">{id}</small>}</td>
+            <td>{rule || '—'}</td>
+            <td>{missing || invalid || (!value && !delta) ? '—' : <>
+              {delta && <b>实测增量 {textOf(entry.delta)}</b>}
+              {value && <span className={delta ? 'vt-reading-secondary' : undefined}>
+                <span className={delta || useRaw ? undefined : 'vt-reading-sr'}>{useRaw ? '当前原码' : '当前值'} </span><b>{value}</b></span>}
+              {!useRaw && raw && !expression && raw !== value && !entry.actualDisplay && <small>原码 {raw}</small>}
+            </>}</td>
+            <td><span className="vt-run-result" data-match={state}>{reason || '待确认'}</span></td>
+          </tr>;
+        })}</tbody>
+      </table></div>
+    </div>}
   </>;
 }
 

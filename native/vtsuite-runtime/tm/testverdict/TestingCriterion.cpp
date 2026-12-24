@@ -270,7 +270,26 @@ std::optional<qint64> enumCode(const TelemetryRuntimeValue& value, int element)
     return {};
 }
 
-QJsonObject diagnostic(const Reference& ref, const TelemetryRuntimeValue& sample,
+QString enumDisplay(const TelemetryDefinition& definition, qint64 code)
+{
+    const auto label = definition.enumMapping.value(code).trimmed();
+    const auto number = QString::number(code);
+    return label.isEmpty() ? number : QStringLiteral("%1（%2）").arg(label, number);
+}
+
+QString engineeringDisplay(const TelemetryDefinition& definition, const TelemetryRuntimeValue& sample,
+                           int element, double value)
+{
+    // Only attach a raw code's meaning to an unchanged engineering reading.
+    if (!definition.enumMapping.isEmpty() && !definition.formula.has_value()
+        && definition.scale.value_or(1.0) == 1.0 && definition.bias == 0.0) {
+        const auto code = enumCode(sample, element);
+        if (code && static_cast<double>(*code) == value) return enumDisplay(definition, *code);
+    }
+    return QString::number(value, 'g', 16);
+}
+
+QJsonObject diagnostic(const Reference& ref, const TelemetryDefinition& definition, const TelemetryRuntimeValue& sample,
                        const TelemetryStore::SampleStamp& stamp, qint64 nowNs)
 {
     const qint64 receiveNs = stamp.receiveTimestampNs > 0
@@ -283,6 +302,7 @@ QJsonObject diagnostic(const Reference& ref, const TelemetryRuntimeValue& sample
                        {"sample_time_ns", QString::number(sample.sourceTimestampNs)},
                        {"receive_time_ns", QString::number(receiveNs)},
                        {"quality", dataQualityString(sample.quality)}};
+    if (!definition.name.isEmpty()) result.insert("telemetryName", definition.name);
     if (!ref.sourceId.isEmpty()) result.insert("source_id", ref.sourceId);
     if (!ref.packetId.isEmpty()) result.insert("packet_id", ref.packetId);
     if (receiveNs > 0) {
@@ -541,7 +561,8 @@ QJsonObject VerdictEngine::evaluateTestingCriterion(const TelemetryStore& store,
         -> std::optional<FormulaEngine::TestingValue> {
         const auto& current = store.runtimeValue(reference.index);
         const auto& stamp = store.sampleStamp(reference.index);
-        QJsonObject row = diagnostic(reference, current, stamp, effectiveNow);
+        const auto& definition = store.definition(reference.index);
+        QJsonObject row = diagnostic(reference, definition, current, stamp, effectiveNow);
         QString reason;
         QJsonValue historic;
         const TelemetryRuntimeValue* effective = &current;
@@ -564,7 +585,7 @@ QJsonObject VerdictEngine::evaluateTestingCriterion(const TelemetryStore& store,
             const auto* previous = store.validSample(reference.index, reference.previous);
             if (previous) {
                 effective = &previous->value;
-                historic = diagnostic(reference, previous->value, previous->stamp, effectiveNow);
+                historic = diagnostic(reference, definition, previous->value, previous->stamp, effectiveNow);
             } else {
                 reason = QStringLiteral("HISTORY_MISSING");
                 row.insert("previous", reference.previous);
@@ -576,20 +597,34 @@ QJsonObject VerdictEngine::evaluateTestingCriterion(const TelemetryStore& store,
         if (reason.isEmpty() && !value) {
             if (needsEnum) {
                 if (const auto code = enumCode(*effective, reference.element)) {
-                    const bool recognized = store.definition(reference.index).enumMapping.contains(*code);
+                    const bool recognized = definition.enumMapping.contains(*code);
+                    row.insert("actualDisplay", enumDisplay(definition, *code));
                     value = FormulaEngine::TestingValue{recognized ? 1.0 : 0.0, {}};
                 } else reason = QStringLiteral("ENUM_VALUE_INVALID");
             } else if (reference.kind == SampleKind::Raw) {
-                if (const auto bits = rawBits(*effective, reference.element))
+                if (const auto bits = rawBits(*effective, reference.element)) {
                     value = FormulaEngine::TestingValue{static_cast<double>(*bits), bits};
-                else reason = QStringLiteral("RAW_UNAVAILABLE");
+                    row.insert("actualDisplay", QStringLiteral("0x%1 (%2)")
+                        .arg(QString::number(*bits, 16).toUpper(), QString::number(*bits)));
+                } else reason = QStringLiteral("RAW_UNAVAILABLE");
             } else if (const auto number = engineeringValue(*effective, reference.element)) {
                 value = FormulaEngine::TestingValue{*number, {}};
+                row.insert("actualDisplay", engineeringDisplay(definition, *effective, reference.element, *number));
             } else reason = QStringLiteral("INVALID_QUALITY");
         }
         if (maxAge > 0) row.insert("max_age_ms", maxAge);
         row.insert("reason", reason.isEmpty() ? QStringLiteral("READY") : reason);
-        if (historic.isObject()) row.insert("referenced_sample", historic);
+        if (historic.isObject()) {
+            // A prior sample or baseline is the operand, even if a newer value
+            // is present in the live diagnostic. Preserve it for archived runs.
+            auto operand = historic.toObject();
+            if (!definition.name.isEmpty()) row.insert("telemetryName", definition.name);
+            if (!row.contains("actualDisplay") && value)
+                row.insert("actualDisplay", QString::number(value->value, 'g', 16));
+            operand.insert("telemetryName", row.value("telemetryName"));
+            operand.insert("actualDisplay", row.value("actualDisplay"));
+            row.insert("referenced_sample", operand);
+        }
         diagnostics.append(row);
         return value;
     };
@@ -706,15 +741,19 @@ QJsonObject VerdictEngine::captureTestingBaseline(const TelemetryStore& store,
                     break;
                 }
                 if (!preceding) {
-                    diagnostics.append(QJsonObject{{"reference", reference.name},
-                        {"telemetry_id", reference.canonical}, {"reason", "BASELINE_MISSING"}});
+                    QJsonObject missing{{"reference", reference.name},
+                        {"telemetry_id", reference.canonical}, {"reason", "BASELINE_MISSING"}};
+                    const auto& definition = store.definition(reference.index);
+                    if (!definition.name.isEmpty()) missing.insert("telemetryName", definition.name);
+                    diagnostics.append(missing);
                     valid = false;
                     continue;
                 }
                 sample = &preceding->value;
                 stamp = &preceding->stamp;
             }
-            auto row = diagnostic(reference, *sample, *stamp, anchor);
+            const auto& definition = store.definition(reference.index);
+            auto row = diagnostic(reference, definition, *sample, *stamp, anchor);
             QString reason = sampleIssue(*sample, *stamp, row, {}, maxAge);
             const bool counter = RelativeVerdictEvaluator::isCounterIncrement(criterion);
             if (reason.isEmpty() && !row.contains(counter ? "raw" : "value"))
@@ -723,7 +762,11 @@ QJsonObject VerdictEngine::captureTestingBaseline(const TelemetryStore& store,
                 row.insert("reason", reason);
                 diagnostics.append(row);
                 valid = false;
-            } else baselines.insert(reference.canonical, row);
+            } else {
+                if (row.contains("value"))
+                    row.insert("actualDisplay", engineeringDisplay(definition, *sample, reference.element, row.value("value").toDouble()));
+                baselines.insert(reference.canonical, row);
+            }
         }
     }
     return {{"valid", valid}, {"baseline", baselines}, {"diagnostics", diagnostics},

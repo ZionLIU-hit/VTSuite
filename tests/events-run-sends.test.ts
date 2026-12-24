@@ -16,11 +16,12 @@ test('run folding follows the newest send, keeps manual sends and correlated ala
     event(4, { runId: undefined }), event(5, { type: 'test.run.abnormal' }),
     event(6, { runId: undefined, details: { runId: 'run-1' } }),
   ]);
-  const { rows, runs } = groupRunSends(groups, 'business');
+  const { rows, runs } = groupRunSends(groups, 'send');
   assert.equal(runs.size, 3);
   assert.deepEqual(rows.map(row => 'groups' in row ? row.groups.map(g => g.latest.seq) : row.latest.seq),
     [[6, 1], 5, 4, [3], [2]]);
   assert.equal(groupRunSends(groups, 'alert').rows, groups);
+  assert.equal(groupRunSends(groups, 'business').rows, groups);
   assert.equal(groupRunSends(groups, 'diagnostic').rows, groups);
 });
 

@@ -51,13 +51,13 @@ test('expanded plan shows all rules, anchor, timing, manual gate and branch over
   assert.match(html, /分支甲.*判读准则.*连续满足 0.3 s.*时限 5 s.*分支乙 · 已选中.*速度 &lt; 10/s);
 });
 
-test('unlimited trigger waits do not change result or branch-only deadlines', () => {
+test('trigger and verdict defaults are unlimited without changing branch-only deadlines', () => {
   for (const timeout_ms of [undefined, 0]) {
     const html = renderToStaticMarkup(React.createElement(PlanRules, { plan: {
       step_id: 's', dispatch: { mode: 'CONDITION', timeout_ms, criteria_group: { atoms: [atom] } },
-      expectation: { atoms: [atom] },
+      expectation: { atoms: [atom], timeout_ms, stable_for_ms: 1000 },
     } }));
-    assert.match(html, /步骤触发.*不限时.*判读准则.*时限 15 s/s);
+    assert.match(html, /步骤触发.*不限时.*判读准则.*连续满足 1 s.*不限时/s);
   }
   const branches = renderToStaticMarkup(React.createElement(PlanRules, { plan: {
     step_id: 's', branches: [{ branch_id: 'a', criteria_group: { atoms: [atom] } }],

@@ -36,8 +36,16 @@ function samples(atoms: Row[], diagnostics: unknown) {
     const fields = evidenceIdentity(typeof ref === 'object' && ref ? ref
       : typeof ref === 'string' ? {...entry, reference:ref, telemetry_id:ref} : entry);
     if (fields.telemetryId) {
+      const qualified = /^([^/]+)\/([^/]*)\/(.+)$/.exec(fields.telemetryId);
+      if (qualified && (!fields.sourceId || fields.sourceId === qualified[1]) && (!fields.packetId || fields.packetId === qualified[2])) {
+        fields.sourceId = qualified[1];
+        fields.packetId = qualified[2];
+        fields.telemetryId = qualified[3];
+      }
       const key = JSON.stringify([fields.sourceId,fields.packetId,fields.telemetryId]);
-      variables.set(key, { ...fields, telemetryId: fields.telemetryId });
+      const name = [entry.telemetryName, variables.get(key)?.name, entry.telemetry_name, ref?.name]
+        .find(value => typeof value === 'string' && value.trim() && value !== fields.telemetryId);
+      variables.set(key, { ...fields, telemetryId: fields.telemetryId, ...(name ? {name} : {}) });
       if (/^[1-9]\d*$/.test(String(entry.receive_time_ns)) && entry.value != null && typeof entry.value !== 'object') {
         const time = BigInt(entry.receive_time_ns);
         if (time >= (values.get(key)?.time ?? 0n)) values.set(key, {id: fields.telemetryId, value: String(entry.value), time});
@@ -48,8 +56,17 @@ function samples(atoms: Row[], diagnostics: unknown) {
   collect(atoms);
   collect(normalizeHistoryEvidence(diagnostics));
   const all = [...variables.values()];
-  return { variables: all.filter(v => v.packetId || v.sourceId || !all.some(other => other.telemetryId === v.telemetryId && (other.packetId || other.sourceId))),
-    values };
+  const bindings = new Map<string, number>();
+  const names = new Map<string, string>();
+  for (const v of all) {
+    if (v.packetId || v.sourceId) bindings.set(v.telemetryId, (bindings.get(v.telemetryId) ?? 0) + 1);
+    else if (v.name) names.set(v.telemetryId, v.name);
+  }
+  const resolved = all.filter(v => v.packetId || v.sourceId || !bindings.has(v.telemetryId));
+  for (const v of resolved) {
+    if (!v.name && bindings.get(v.telemetryId) === 1 && names.has(v.telemetryId)) v.name = names.get(v.telemetryId);
+  }
+  return { variables: resolved, values };
 }
 
 function describeTrigger(dispatch?: Dispatch, branches?: Row[]) {
@@ -107,7 +124,7 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
     requirement.push('连续满足 ' + seconds(group.stable_for_ms));
     if (j && step.stableElapsedMs != null) notes.push('连续满足 ' + seconds(step.stableElapsedMs));
   }
-  if (group.timeout_ms > 0) requirement.push('限时 ' + seconds(group.timeout_ms));
+  if (atoms.length) requirement.push(group.timeout_ms ? '限时 ' + seconds(group.timeout_ms) : '不限时');
   if (j?.reason === 'EXPECTATION_TIMEOUT') notes.push('判读超时');
   else if (j?.reason) notes.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));
   if (unstarted) {

@@ -10,6 +10,7 @@ import { groupRunSends, runKey, useRunBoundaries, useRunNames } from './run-send
 import { EventDock, resizeEventHeight } from './event-dock.js';
 import { EventTable } from './event-table.js';
 import { SendPackets } from './send-packets.js';
+import { verdictView } from './verdict.js';
 export interface EventPanelProps { active?: boolean; modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
 /** Reusable public Event Store view. It owns no telecommand history database. */
 export function EventPanel(props: EventPanelProps) {
@@ -135,7 +136,7 @@ function ModelEvents(props: EventPanelProps) {
       <div className={'vte-body' + (active ? ' has-detail' : '')}>
         <div className="vte-timeline" aria-label={sendTable ? '发令记录列表' : '统一事件时间线'}>
           {error && <p role="alert">{error}</p>}
-          <EventTable sendTable={sendTable}>
+          <EventTable sendTable={sendTable} verdictTable={category === 'verdict'}>
             <tbody>{rows.map(row => 'groups' in row
               ? <RunSendRows key={'run-' + row.runId} batch={row} {...boundaries.get(row.runId)}
                   specificationName={runNames.get(runKey(modelId, row.runId))}
@@ -163,16 +164,20 @@ function ModelEvents(props: EventPanelProps) {
 const filters = [['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']];
 function EventDetails({ event, phases }: { event: VTSuiteEvent; phases: VTSuiteEvent[] }) {
   const view = presentEvent(event);
+  const verdict = verdictView(event);
   const command = isSend(event) ? sendEventRow(event) : null;
   const stamp = command ?? rowTimestamp(event);
+  const confirmed = verdict?.confirmed ? rowTimestamp({ ...event, details: undefined, timestampUtc: verdict.confirmed }) : undefined;
   const target = command ? [command.endpoint, command.address].filter(Boolean).join(' · ') : view.target;
   return <><strong>{command?.name ?? view.name}</strong><dl>
-    {command && <><dt>编号</dt><dd>{command.code}</dd></>}
+    {(command || verdict) && <><dt>编号</dt><dd>{command?.code ?? verdict?.code}</dd></>}
     <dt>时间</dt><dd>{stamp.date} {stamp.time}</dd>
-    <dt>{command ? '接口' : '目标'}</dt><dd>{target}</dd>
+    {confirmed?.utc && confirmed.utc !== stamp.utc && <><dt>确认</dt><dd>{confirmed.date} {confirmed.time}</dd></>}
+    <dt>{command ? '接口' : verdict ? '来源' : '目标'}</dt><dd>{target}</dd>
+    {verdict?.run && <><dt>{event.source === 'testing' ? '试验' : '准则'}</dt><dd>{verdict.run}</dd></>}
     <dt>结果</dt><dd>{view.status}</dd></dl>
     {command && <SendPackets event={event}/>}
-    {!!view.parameters.length && <table className="vte-parameters"><thead><tr><th>参数</th><th>实际值</th></tr></thead><tbody>{view.parameters.map(([name, value]) => <tr key={name}><td>{name}</td><td>{businessValue(value)}</td></tr>)}</tbody></table>}
+    {!!view.parameters.length && <table className="vte-parameters"><thead><tr><th>{verdict ? '遥测变量' : '参数'}</th><th>{verdict ? '实测值' : '实际值'}</th></tr></thead><tbody>{view.parameters.map(([name, value], index) => <tr key={index}><td>{name}</td><td>{businessValue(value)}</td></tr>)}</tbody></table>}
     {view.reason && <p role="status">{view.reason}</p>}
     {command ? <details className="vte-phases"><summary>请求记录 · {phases.length}</summary>
       {event.requestId && <small>{event.requestId}</small>}

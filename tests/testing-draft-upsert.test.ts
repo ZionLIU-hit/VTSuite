@@ -11,8 +11,20 @@ test('trigger limits default to unlimited and stay separate from verdict deadlin
   assert.equal(build(0)[0].dispatch.timeout_ms, 0);
   assert.equal(build(0.25)[0].dispatch.timeout_ms, 250);
   assert.equal(build(15)[0].dispatch.timeout_ms, 15000);
-  assert.equal(build()[0].expectation.timeout_ms, 15000);
+  assert.equal(build(15)[0].expectation.timeout_ms, 0);
   assert.throws(() => build(-1), /触发条件等待上限/);
+});
+
+test('verdict limits preserve positive milliseconds, including values below one second', () => {
+  const build = (timeoutSeconds?: number) => buildSpecificationFromSimpleDraft('test', {
+    name: '结果判读', steps: [{ name: '判读', expect: { telemetry: 'A', value: 1 }, timeoutSeconds, stableSeconds: 0.05 }],
+  }).steps as Array<{ expectation: { timeout_ms: number; stable_for_ms: number } }>;
+  for (const [seconds, ms] of [[undefined, 0], [0, 0], [0.25, 250], [15, 15000]] as const) {
+    const { expectation } = build(seconds)[0];
+    assert.equal(expectation.timeout_ms, ms);
+    assert.equal(expectation.stable_for_ms, 50);
+  }
+  for (const invalid of [-1, NaN, Infinity]) assert.throws(() => build(invalid), /结果判读时限/);
 });
 
 test('buildSpecificationFromSimpleDraft creates steps and inline process monitors in one call', () => {

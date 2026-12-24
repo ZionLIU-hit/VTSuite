@@ -71,6 +71,18 @@ test('review marks only the conditional wait as unlimited when its limit is omit
   }
 });
 
+test('review shows unlimited result waits separately from the saved trigger limit', () => {
+  for (const timeout_ms of [undefined, 0]) {
+    const step = { ...verdict, dispatch: { mode: 'CONDITION', timeout_ms: 250, criteria_group: verdict.expectation },
+      expectation: { ...verdict.expectation, timeout_ms, stable_for_ms: 4000 } };
+    const html = renderToStaticMarkup(React.createElement(ReviewDetails, {
+      step, index: 0, name: '结果等待', issues: [], checked: true, showTargets: false,
+    }));
+    assert.match(html, /等待上限 0\.25 s.*结果判读.*不限时 · 连续满足 4 s/s);
+    assert.doesNotMatch(html, /判读时限 0 s/);
+  }
+});
+
 test('row details keep parameters, trigger, result formula and encoded bytes available for inspection', () => {
   const step = { ...command, dispatch: { mode: 'CONDITION', timeout_ms: 3000, after_condition_delay_ms: 500, criteria_group: verdict.expectation },
     expectation: { timeout_ms: 15000, stable_for_ms: 100, atoms: [{ kind: 'FORMULA' as const, expression: 'test2 > test1' }] } };

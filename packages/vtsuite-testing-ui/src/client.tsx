@@ -47,6 +47,8 @@ import { saveRunMeta, type RunPurpose } from './run-meta.js';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { IndependentMonitor } from './independent-monitor.js';
 import { ReportController } from './report-controller.js';
+import { ProcessArchive } from './process-history.js';
+import type { RenderReportPlot } from '../../vtsuite-library-ui/src/report-types.js';
 import { ReportPreview } from './report-preview.js';
 import reportStyles from './report-preview.css';
 import rulePickerStyles from './monitor-rule-picker.css';
@@ -153,13 +155,14 @@ function mount(ctx: Context) {
     (id, snapshot) => validateInlineRules(snapshot, profile => validateProfile(id, profile)));
   const select = () => library.windows.config ? library.showOwnedPanel(PANEL) : ctx.layout.selectPanel(PANEL);
   const selectMonitor = () => library.windows.config ? library.showOwnedPanel(MONITOR_PANEL) : ctx.layout.selectPanel(MONITOR_PANEL);
+  const renderPlot: RenderReportPlot = (run, item) => {
+    if (!workbench.renderReportPlot) throw new Error('历史查询插件未加载。');
+    return workbench.renderReportPlot(run,item);
+  };
   const reports = new ReportController({
     call: id => c.call(id), show: selectMonitor,
     notify: (id, message, error) => c.patch(error ? {error:message} : {notice:message}, id),
-    renderPlot: (run, item) => {
-      if (!workbench.renderReportPlot) throw new Error('历史查询插件未加载。');
-      return workbench.renderReportPlot(run,item);
-    },
+    renderPlot,
   });
   let monitorModalState: MonitorModalState | undefined;
   const monitorModalListeners = new Set<() => void>();
@@ -649,6 +652,7 @@ function mount(ctx: Context) {
     const report = useSyncExternalStore(reports.subscribe,reports.get);
     const [view, setView] = useState<'steps'|'process'|'library'>('steps');
     const watchRules = view === 'library';
+    const archivePlot = useMemo(()=>({modelId:state.modelId,render:renderPlot}),[state.modelId]);
     const sampleCall = useMemo(() => async (method:string, args:Json, signal?:AbortSignal) => {
       const service = ctx.get('remote.vtsuiteTm') as {request(op:string, args:Json, signal?:AbortSignal):Promise<unknown>} | undefined;
       if (!service) throw Error('遥测显示插件未启用。');
@@ -695,6 +699,7 @@ function mount(ctx: Context) {
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
           : <div className="vt-console-tests" hidden={watchRules}>
+            <ProcessArchive.Provider value={archivePlot}>
             <Running processView={view === 'process'} onSteps={() => setView('steps')} sampleCall={sampleCall} activeView={!watchRules}
             onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
@@ -715,6 +720,7 @@ function mount(ctx: Context) {
               links.history?.fromEvent({ ...event, modelId });
               ctx.layout.selectPanel('vtsuite-history' as MainPanelId);
             } : undefined}/>
+            </ProcessArchive.Provider>
           </div>}
         {modelId && watchRules && <IndependentMonitor key={modelId} controller={judge} modelId={modelId}
           active={visible} openReport={run => { if (c.getSnapshot().modelId === modelId) reports.open([run]); }}

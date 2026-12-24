@@ -22,7 +22,7 @@ export type FrozenPublication = { specification_id: string; publication_revision
 function expectationLines(group?: Expectation) {
   const lines = describeExpectation(group);
   if (group?.stable_for_ms) lines.push('连续满足 ' + group.stable_for_ms + ' ms');
-  if (group?.timeout_ms) lines.push('时限 ' + group.timeout_ms + ' ms');
+  if (lines.length) lines.push(group?.timeout_ms ? '时限 ' + group.timeout_ms + ' ms' : '不限时');
   return lines;
 }
 

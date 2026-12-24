@@ -110,6 +110,9 @@ export type EndStrategy = {
   durationMs?: number;
   timeoutSeconds?: number;
   timeoutMs?: number;
+  startDelayMs?: number;
+  stableForMs?: number;
+  afterConditionDelayMs?: number;
   criteriaGroup?: Expectation;
   criteria_group?: Expectation;
 };
@@ -124,6 +127,8 @@ export type Abnormal = Json & { abnormalId: string; stepId?: string; code?: stri
 export type Run = Json & {
   runId: string; mode: 'EXECUTE' | 'JUDGE'; status: string; name?: string; specificationId?: string; publicationRevision?: number;
   sendCommands?: boolean; activePhase?: string; monitorFailed?: boolean;
+  postMonitorPhase?: 'START_DELAY' | 'WAITING_CONDITION' | 'STABILIZING' | 'AFTER_CONDITION_DELAY';
+  postMonitorStableElapsedMs?: number;
   endStrategy?: EndStrategy; postMonitorElapsedMs?: number; postMonitorRemainingMs?: number;
   stepId?: string; currentStepIndex?: number; elapsedMs?: number; t0ElapsedMs?: number; f0ElapsedMs?: number;
   steps: RunStep[]; abnormals: Abnormal[];

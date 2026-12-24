@@ -21,6 +21,41 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void testVerdictTimelineFiltersBeforePagingAndKeepsDiagnosticMirrors() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore events(temp.filePath("runtime"));
+    const auto add = [&](const QString& type, const QString& status, QJsonObject details) {
+      return events.append({{"modelId","m"},{"source","testing"},{"runId","r"},{"type",type},
+        {"status",status},{"severity","info"},{"details",details}});
+    };
+    const QJsonObject evidence{{"criteria", QJsonArray{QJsonObject{{"telemetry_id","A"},{"actual_value",0}}}}};
+    const QJsonObject alarm{{"rule_name","电压"},{"event_id","edge-1"},{"evidence",evidence}};
+    add("tm.verdict.alarm_started", "ALARM_STARTED", alarm);
+    const auto mirror = add("test.run.abnormal", "ALARM", {{"code","PROCESS_MONITOR_ALARM"},{"verdict_event_id","edge-1"}});
+    add("tm.verdict.alarm_recovered", "ALARM_RECOVERED", {{"rule_name","电压"},{"related_event_id","edge-1"}});
+    add("tm.verdict.alarm_started", "ALARM_STARTED", {{"rule_name","电压"},{"event_id","edge-2"}});
+    add("tm.verdict.step_passed", "STEP_PASSED", {{"test_monitor_scope","STEP"},{"evidence",evidence}});
+    add("tm.verdict.step_failed", "STEP_FAILED", {{"test_monitor_scope","STEP"}});
+    add("test.run.abnormal", "ALARM", {{"code","PROCESS_MONITOR_ALARM"}});
+    add("test.run.abnormal", "ALARM", {{"code","TELEMETRY_INTERRUPTION"}});
+    const auto rows = [&](const QString& category, int limit = 100, int after = 0) {
+      return events.query("m", {{"category",category},{"limit",limit},{"after",after}}).value("events").toArray();
+    };
+    QCOMPARE(rows("business").size(), 7);
+    QCOMPARE(rows("diagnostic").size(), 1);
+    QCOMPARE(rows("diagnostic").first().toObject()["eventId"], mirror["eventId"]);
+    const auto verdicts = rows("verdict");
+    QCOMPARE(verdicts.size(), 6);
+    QCOMPARE(verdicts.at(0).toObject().value("details").toObject(), alarm);
+    QCOMPARE(verdicts.at(3).toObject().value("details").toObject().value("evidence").toObject(), evidence);
+    QCOMPARE(rows("send").size(), 0);
+    QCOMPARE(rows("alert").size(), 6);
+    const auto page = rows("alert", 2);
+    QCOMPARE(page.last().toObject().value("status").toString(), QString("ALARM_RECOVERED"));
+    QCOMPARE(rows("alert", 1, page.last().toObject().value("seq").toInt()).first().toObject()
+      .value("details").toObject().value("event_id").toString(), QString("edge-2"));
+  }
   void cancelledBeforeAuthorizationIsNotASend() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

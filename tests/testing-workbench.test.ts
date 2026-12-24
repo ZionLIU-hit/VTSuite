@@ -102,6 +102,7 @@ test('creating a draft from telemetry discards the previous publication selectio
   assert.equal(state.publication, undefined);
   assert.deepEqual(state.publications, []);
   assert.equal(state.draft?.steps[0].expectation?.atoms.length, 2);
+  assert.equal(state.draft?.steps[0].expectation?.timeout_ms, 0);
 });
 
 test('changing a branch to a command clears the old branch execution mode', () => {

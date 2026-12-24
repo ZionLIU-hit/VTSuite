@@ -465,21 +465,53 @@ def result_counts(items):
             f'{values["PASS"] / total:.2%}' if total else "—")
 
 
-def report_xlsx(runs, path):
+def chapter_notes(report, run):
+    """Keep the author's line breaks, with common notes only once per chapter."""
+    lines, seen = [], set()
+    for source in (report.get("notes"), run.get("notes")):
+        for line in text(source).strip().splitlines():
+            key = line.strip()
+            if key and key in seen:
+                continue
+            lines.append(line)
+            seen.add(key)
+    return "\n".join(lines).strip()
+
+
+def report_category(run, item):
+    if (text(item.get("ruleId")).strip() or run["kind"] == "monitoring"
+            or text(item.get("id")).startswith("monitor-")):
+        return "过程判读"
+    return "测试步骤"
+
+
+def report_figures(item):
+    if not item.get("png"):
+        return
+    title = (item.get("options") or {}).get("title") or item["name"]
+    yield int(item["png"]), title, item.get("caption")
+    for figure in item.get("extraFigures") or []:
+        yield int(figure["png"]), figure.get("title") or title, figure.get("caption")
+
+
+def report_xlsx(report, path):
+    runs = report["runs"]
     summary = [(r["name"], r["runId"], r["status"], *result_counts(r["items"]),
-                r.get("startedAtUtc"), r.get("finishedAtUtc"), r.get("databasePath"), r.get("evidenceSha256")) for r in runs]
+                r.get("startedAtUtc"), r.get("finishedAtUtc"), r.get("databasePath"), r.get("evidenceSha256"),
+                chapter_notes(report, r)) for r in runs]
     details = ((r["name"], r["runId"], i["id"], i["name"], i["actual"], REPORT_VERDICTS[i["verdict"]],
-                i.get("startNs"), i.get("endNs"), i.get("warning"), "是" if i["selected"] else "否")
+                i.get("startNs"), i.get("endNs"), i.get("warning"), "是" if i["selected"] else "否",
+                report_category(r, i), i.get("ruleGroup"))
                for r in runs for i in r["items"] if not i.get("plotOnly"))
     anomalies = ((r["name"], r["runId"], note) for r in runs for note in r.get("anomalies", []))
     write_workbook([
         ("运行汇总", ("名称", "运行编号", "状态", *REPORT_VERDICTS.values(), "通过率",
-                    "开始时间 UTC", "结束时间 UTC", "数据库", "证据 SHA-256"), summary),
+                    "开始时间 UTC", "结束时间 UTC", "数据库", "证据 SHA-256", "备注"), summary),
         ("判读明细", ("名称", "运行编号", "判读编号", "判读项", "测试结果", "结论",
-                    "起始时间 ns", "结束时间 ns", "数据提示", "纳入报告"), details),
+                    "起始时间 ns", "结束时间 ns", "数据提示", "纳入报告", "类别", "判读分组"), details),
         ("异常记录", ("名称", "运行编号", "异常内容"), anomalies)
-    ], ((28, 36, 16, 10, 10, 10, 10, 10, 10, 10, 12, 28, 28, 60, 68),
-        (26, 36, 26, 30, 52, 17, 25, 25, 45, 12), (26, 36, 72)), path)
+    ], ((28, 36, 16, 10, 10, 10, 10, 10, 10, 10, 12, 28, 28, 60, 68, 50),
+        (26, 36, 26, 30, 52, 17, 25, 25, 45, 12, 14, 30), (26, 36, 72)), path)
 
 
 def check_package(path):
@@ -723,12 +755,17 @@ def render_report(report, inputs, destination):
     col_twips = [round(total_twips * w / 100) for w in weights]
     col_twips[-1] += total_twips - sum(col_twips)
 
-    def record_table(run, detail_items):
-        # Only actual test entries contribute to the result, even when excluded from the detail view.
-
-        # 5 header rows + detail rows (at least 1) + 3 footer rows
-        body_count = max(len(detail_items), 1)
-        tbl = doc.add_table(rows=5 + body_count + 3, cols=9)
+    def record_table(run, detail_items, notes):
+        # Keep source order within each category, with independent row numbers.
+        groups = {"测试步骤": [], "过程判读": []}
+        for item in detail_items:
+            groups[report_category(run, item)].append(item)
+        sections = [(name, items) for name, items in groups.items() if items]
+        if not sections:
+            categories = {report_category(run, i) for i in run["items"] if not i.get("plotOnly")}
+            sections = [(next(iter(categories)) if len(categories) == 1 else report_category(run, {}), [])]
+        footer_base = 4 + len(sections) + max(len(detail_items), 1)
+        tbl = doc.add_table(rows=footer_base + 3, cols=9)
         configure_table(tbl, col_twips)
 
         # Row 0: Table title
@@ -750,18 +787,26 @@ def render_report(report, inputs, destination):
         write_cell(prepare_cell(tbl.rows[3], 0, 1, col_twips, "D9D9D9"), ["设置初始状态"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
         write_cell(prepare_cell(tbl.rows[3], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
-        # Row 4: Step table column headers
-        tbl.rows[4]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-        for start, end, label in ((0, 0, "序号"), (1, 2, "触发条件"), (3, 4, "测试步骤"), (5, 7, "测试结果"), (8, 8, "测试结果说明")):
-            write_cell(prepare_cell(tbl.rows[4], start, end, col_twips, "D9D9D9"), [label], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
-
-        # Detail rows
-        if detail_items:
-            for idx, item in enumerate(detail_items):
-                row = tbl.rows[5 + idx]
+        cursor = 4
+        for category, items in sections:
+            process = category == "过程判读"
+            result = "判读结果" if process else "测试结果"
+            columns = ((0, 0, "序号"), (1, 2, "判读分组" if process else "触发条件"),
+                       (3, 4, category), (5, 7, result), (8, 8, result + "说明"))
+            header = tbl.rows[cursor]
+            cursor += 1
+            if len(sections) == 1:
+                header._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+            for start, end, label in columns:
+                write_cell(prepare_cell(header, start, end, col_twips, "D9D9D9"), [label],
+                           WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True, keep_next=True)
+            for idx, item in enumerate(items):
+                row = tbl.rows[cursor]
+                cursor += 1
                 row_shade = "FDECEC" if item["verdict"] == "FAIL" else None
                 write_cell(prepare_cell(row, 0, 0, col_twips, row_shade), [str(idx + 1)], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
-                write_cell(prepare_cell(row, 1, 2, col_twips, row_shade), [item.get("trigger") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                context = item.get("ruleGroup" if process else "trigger")
+                write_cell(prepare_cell(row, 1, 2, col_twips, row_shade), [context or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
                 write_cell(prepare_cell(row, 3, 4, col_twips, row_shade), [item["name"]], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
                 write_cell(prepare_cell(row, 5, 7, col_twips, row_shade),
@@ -770,9 +815,13 @@ def render_report(report, inputs, destination):
                 status_text, status_color, status_bold = verdict_display.get(
                     item["verdict"], (labels.get(item["verdict"], str(item["verdict"])), "000000", False)
                 )
+                if process and item.get("processAlert") and item["verdict"] == "INFO":
+                    status_text, status_color, status_bold = "曾异常", "915F0B", True
                 note_parts = []
                 if item.get("png"):
-                    note_parts.append(f'曲线见图 {item["png"]}')
+                    extra = item.get("extraFigures")
+                    end = f'–{extra[-1]["png"]}' if extra else ""
+                    note_parts.append(f'曲线见图 {item["png"]}{end}')
                 if item.get("warning"):
                     note_parts.append(item["warning"])
                 if item.get("caption") and not item.get("png"):
@@ -782,8 +831,8 @@ def render_report(report, inputs, destination):
                     status_lines.append([(extra, 9.0, "4B6275", False)])
                 status_align = WD_ALIGN_PARAGRAPH.LEFT if note_parts else WD_ALIGN_PARAGRAPH.CENTER
                 write_cell(prepare_cell(row, 8, 8, col_twips, row_shade), status_lines, status_align, 9.5)
-        else:
-            row = tbl.rows[5]
+        if not detail_items:
+            row = tbl.rows[cursor]
             write_cell(prepare_cell(row, 0, 0, col_twips), ["—"], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
             write_cell(prepare_cell(row, 1, 2, col_twips), ["—"], WD_ALIGN_PARAGRAPH.CENTER, 9.5)
             write_cell(prepare_cell(row, 3, 4, col_twips), ["无明细记录"], WD_ALIGN_PARAGRAPH.LEFT, 9.5, "4B6275")
@@ -812,10 +861,9 @@ def render_report(report, inputs, destination):
         conclusion_lines = [[(conclusion, 9.5, conclusion_color, conclusion_bold)]]
         if run.get("anomalies"):
             conclusion_lines.append([("异常说明：" + "；".join(run["anomalies"]), 9.0, "903636", False)])
-        if run.get("notes"):
-            conclusion_lines.append([("备注：" + run["notes"], 9.0, "4B6275", False)])
+        if notes:
+            conclusion_lines.append([("备注：" + notes, 9.0, "4B6275", False)])
 
-        footer_base = 5 + body_count
         write_cell(prepare_cell(tbl.rows[footer_base], 0, 1, col_twips, "D9D9D9"), ["测试结论"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True, keep_next=True)
         write_cell(prepare_cell(tbl.rows[footer_base], 2, 8, col_twips), conclusion_lines, WD_ALIGN_PARAGRAPH.LEFT, 9.5, keep_next=True)
 
@@ -828,49 +876,52 @@ def render_report(report, inputs, destination):
     for chapter, run in enumerate(runs, 1):
         heading = f'{chapter}.  {run["name"]}' if len(runs) > 1 else run["name"]
         add_line(heading, size=14, color="000000", bold=True, new_page=(chapter > 1 or appending), keep=True, before=2, after=4)
-        if chapter == 1 and report.get("notes"):
-            add_line(report["notes"], size=10, color="333333", keep=True, after=4)
+        notes = chapter_notes(report, run)
         selected_items = [item for item in run["items"] if item["selected"]]
         detail_items = [item for item in selected_items if not item.get("plotOnly")]
-        if detail_items or not selected_items or any(not item.get("plotOnly") for item in run["items"]):
-            record_table(run, detail_items)
+        if not run["items"] or any(not item.get("plotOnly") for item in run["items"]):
+            record_table(run, detail_items, notes)
         else:
             if run.get("status") in ("STOPPED", "ABORTED", "ERROR", "FAIL"):
                 add_line("运行状态  " + run["status"], size=10, color="903636")
             for note in run.get("anomalies", []):
                 add_line(note, size=10, color="903636")
-            if run.get("notes"):
-                add_line(run["notes"], size=10, color="333333")
+            if notes:
+                add_line("备注：" + notes, size=10, color="333333")
         for item in selected_items:
             if item.get("plotOnly") and (item.get("warning") or not item.get("png")):
                 warning = item.get("warning") or "未获取曲线，请检查区间内的历史数据。"
                 add_line(item["name"] + "  " + warning, size=10, color="915F0B", after=4)
 
         # Option A: full-width telemetry plots immediately below the table
-        plotted = [item for item in selected_items if item.get("png")]
+        plotted = [(item, figure) for item in selected_items for figure in report_figures(item)]
         if plotted:
             add_line("附图（遥测实测曲线）", size=11.5, color="000000", bold=True, keep=True, before=8, after=4)
-        for item in plotted:
-            index = int(item["png"])
+        for position, (item, (index, label, caption)) in enumerate(plotted):
             image = inputs / f"{index}.png"
             with image.open("rb") as stream:
                 if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise ValueError("曲线图像格式无效。")
-            label = (item.get("options") or {}).get("title") or item["name"]
-            add_line(f"图 {index}  {label}", size=10.5, color="000000", bold=True, keep=True, align=WD_ALIGN_PARAGRAPH.CENTER, before=4, after=3)
+            if not caption and not item.get("plotOnly"):
+                caption = f'{item["actual"]} · {verdict_display.get(item["verdict"], (labels.get(item["verdict"], ""),))[0]}'
+            heading = add_line(f"图 {index}  {label}", size=10.5, color="000000", bold=True, keep=True,
+                               align=WD_ALIGN_PARAGRAPH.CENTER, before=4, after=3)
+            heading.paragraph_format.keep_together = True
             p = doc.add_paragraph()
-            p.paragraph_format.keep_with_next = bool(item.get("caption")) or not item.get("plotOnly")
+            p.paragraph_format.keep_with_next = bool(caption)
+            p.paragraph_format.keep_together = True
+            p.paragraph_format.line_spacing = 1.0
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(3)
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             shape = p.add_run().add_picture(str(image), width=content_width)
-            max_height = page_height - top_margin - bottom_margin - Cm(2.8)
+            # Reserve the section heading only on the first figure. Size each
+            # independent plot to page width unless its height would overflow.
+            reserved = 25 + (20 if caption else 0) + (28 if position == 0 else 0)
+            max_height = page_height - top_margin - bottom_margin - Pt(reserved)
             if 0 < max_height < shape.height:
                 shape.width = round(shape.width * max_height / shape.height)
                 shape.height = max_height
-            caption = item.get("caption")
-            if not caption and not item.get("plotOnly"):
-                caption = f'{item["actual"]} · {verdict_display.get(item["verdict"], (labels.get(item["verdict"], ""),))[0]}'
             if caption:
                 add_line(caption, size=9.5, color="4B6275", align=WD_ALIGN_PARAGRAPH.CENTER, after=6)
 
@@ -883,7 +934,7 @@ def render_report(report, inputs, destination):
     check_package(destination)
     Document(str(destination))
     if report.get("xlsx"):
-        report_xlsx(runs, destination.with_suffix(".xlsx"))
+        report_xlsx(report, destination.with_suffix(".xlsx"))
 
 
 if __name__ == "__main__":

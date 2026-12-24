@@ -339,6 +339,7 @@ private slots:
     {
         TelemetryDefinition reading;
         reading.id = QStringLiteral("Bus.Current");
+        reading.name = QStringLiteral("母线电流");
         TelemetryStore store;
         QString error;
         QVERIFY2(store.initialize({reading}, &error), qPrintable(error));
@@ -360,6 +361,9 @@ private slots:
         QCOMPARE(result.value("state").toString(), QStringLiteral("INDETERMINATE"));
         QCOMPARE(result.value("diagnostics").toArray().first().toObject().value("reason").toString(),
                  QStringLiteral("NOT_RECEIVED"));
+        QCOMPARE(result.value("diagnostics").toArray().first().toObject().value("telemetryName").toString(),
+                 QStringLiteral("母线电流"));
+        QVERIFY(!result.value("diagnostics").toArray().first().toObject().contains("actualDisplay"));
 
         update(1, 21, DataQuality::Valid);
         result = VerdictEngine::evaluateTestingCriterion(store, criterion);
@@ -373,6 +377,11 @@ private slots:
             .value("referenced_sample").toObject();
         QCOMPARE(previous.value("frame_sequence").toString(), QStringLiteral("1"));
         QCOMPARE(previous.value("frame_ordinal").toInt(), 2);
+        QCOMPARE(previous.value("actualDisplay").toString(), QStringLiteral("21"));
+        QCOMPARE(result.value("diagnostics").toArray().last().toObject().value("actualDisplay").toString(),
+                 QStringLiteral("21"));
+        QCOMPARE(result.value("diagnostics").toArray().first().toObject().value("actualDisplay").toString(),
+                 QStringLiteral("22"));
 
         auto rejected = VerdictEngine::evaluateTestingCriterion(store, criterion,
             QJsonObject{{"waterline_sequence", QString::number(store.totalValueUpdates())}});
@@ -382,6 +391,7 @@ private slots:
             QJsonObject{{"now_ns", "1005000000"}, {"max_age_ms", 1}});
         QCOMPARE(stale.value("diagnostics").toArray().first().toObject().value("reason").toString(),
                  QStringLiteral("STALE"));
+        QVERIFY(!stale.value("diagnostics").toArray().first().toObject().contains("actualDisplay"));
 
         for (quint64 sequence = 4; sequence <= 13; ++sequence)
             update(sequence, static_cast<double>(sequence), DataQuality::Valid);
@@ -426,6 +436,9 @@ private slots:
         raw.dataType = TelemetryDataType::UInt64;
         TelemetryDefinition state;
         state.id = QStringLiteral("State");
+        state.name = QStringLiteral("工作状态");
+        state.scale = 0.25;
+        state.enumMapping.insert(1, QStringLiteral("未就绪"));
         state.enumMapping.insert(2, QStringLiteral("就绪"));
         TelemetryDefinition absent;
         absent.id = QStringLiteral("Absent");
@@ -468,10 +481,30 @@ private slots:
             QJsonObject{{"kind", "STRUCTURED"}, {"telemetry_ref", raw.id}, {"op", "greater"},
                         {"value_source", "RAW"}, {"value", "0xFFFFFFFFFFFFFFFE"}});
         QCOMPARE(rawCriterion.value("state").toString(), QStringLiteral("TRUE"));
+        QCOMPARE(rawCriterion.value("diagnostics").toArray().first().toObject().value("actualDisplay").toString(),
+                 QStringLiteral("0xFFFFFFFFFFFFFFFF (18446744073709551615)"));
         const auto enumCriterion = VerdictEngine::evaluateTestingCriterion(store,
             QJsonObject{{"kind", "STRUCTURED"}, {"telemetry_ref", state.id}, {"op", "enum_equal"},
                         {"value_source", "RAW"}, {"value", "2"}});
         QCOMPARE(enumCriterion.value("state").toString(), QStringLiteral("TRUE"));
+        const auto measured = [&](const QJsonObject& condition) {
+            return VerdictEngine::evaluateTestingCriterion(store, condition).value("diagnostics").toArray().first().toObject();
+        };
+        const QJsonObject wrongTarget{{"telemetry_ref", state.id}, {"op", "enum_equal"},
+            {"value", 1}, {"enum_label", "未就绪"}};
+        const auto actual = measured(wrongTarget);
+        QCOMPARE(actual.value("telemetryName").toString(), state.name);
+        QCOMPARE(actual.value("reason").toString(), QStringLiteral("CONDITION_UNMET"));
+        QCOMPARE(actual.value("actualDisplay").toString(), QStringLiteral("就绪（2）"));
+        QCOMPARE(actual.value("value").toDouble(), 0.5);
+        QCOMPARE(actual.value("raw").toString(), QStringLiteral("2"));
+        QCOMPARE(measured({{"telemetry_ref", state.id}, {"op", "equal"}, {"value", 0.5}})
+            .value("actualDisplay").toString(), QStringLiteral("0.5"));
+        stateSample.rawInteger = QStringLiteral("7");
+        stateSample.rawValue = 7;
+        batch.updates = {stateSample};
+        store.applyBatch(batch);
+        QCOMPARE(measured(wrongTarget).value("actualDisplay").toString(), QStringLiteral("7"));
 
         const QJsonObject counterCriterion{{"kind", "STRUCTURED"}, {"telemetry_ref", raw.id},
                                            {"op", "counter_increment"}, {"telemetry_width_bits", 64}};
@@ -636,6 +669,9 @@ private slots:
         for (const auto& criterion : {formula, relative}) {
             const auto evaluation = VerdictEngine::evaluateTestingCriterion(store, criterion, captured);
             QCOMPARE(evaluation.value("state").toString(), QStringLiteral("TRUE"));
+            if (criterion == formula)
+                QCOMPARE(evaluation.value("diagnostics").toArray().first().toObject().value("actualDisplay").toString(),
+                         QStringLiteral("255"));
             const auto unavailable = VerdictEngine::evaluateTestingCriterion(store, criterion);
             QCOMPARE(unavailable.value("state").toString(), QStringLiteral("INDETERMINATE"));
         }

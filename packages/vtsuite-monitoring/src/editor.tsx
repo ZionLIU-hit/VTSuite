@@ -175,7 +175,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  </section>
  {plot ? <PlotEditor rule={rule} update={updateRule} browse={browsePlots}/> : <>
  <CriteriaTable definitions={picker.definitions()} title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
- <ReportSettings scope={rule.rule_id} value={rule.report}
+ <ReportSettings processRule={!!single && rule.judgement_interval.requirement !== 'RECORD_CHANGES'} scope={rule.rule_id} value={rule.report}
    calculated={rule.assertion.criteria.some((item:Json)=>item.calculation?.telemetry_ids?.length)} onChange={value=>updateRule(r=>r.report=value)}
    browse={select=>{
      const modelId=s.modelId;

@@ -41,7 +41,7 @@ function Rule({ label, group, timing, limit }: {
 }
 
 function Verdict({ group }: { group?: Expectation }) {
-  return <Rule label="判读准则" group={group} limit={'时限 ' + formatDuration(group?.timeout_ms ?? 15000)}/>;
+  return <Rule label="判读准则" group={group} limit={group?.timeout_ms ? '时限 ' + formatDuration(group.timeout_ms) : '不限时'}/>;
 }
 
 export function PlanRules({ plan, target, selected }: { plan: Plan; target?: RunStep; selected?: string }) {

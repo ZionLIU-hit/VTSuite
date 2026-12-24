@@ -11,8 +11,10 @@ export async function exportReport(request: Request, input: ReportExport): Promi
   const metadata = JSON.stringify({ ...input, runs: input.runs.map(run => ({
     // Computation metadata belongs to the local renderer only. The upload
     // carries the rendered PNG and the original report fields.
-    ...run, items: run.items.map(({ calculations, directVariables, rawVariables, ...item }) => ({
+    ...run, items: run.items.map(({ calculations, directVariables, rawVariables, extraFigures, ...item }) => ({
       ...item, png: item.selected && item.plot && item.png ? images.push(item.png) : undefined,
+      extraFigures: item.selected && item.plot && item.png && extraFigures?.length
+        ? extraFigures.map(fig => ({...fig, png:images.push(fig.png)})) : undefined,
     })),
   })) });
   const { uploadId } = await request('test.report.begin', {});

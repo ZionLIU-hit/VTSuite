@@ -25,6 +25,12 @@
 using namespace vtsuite;
 
 namespace {
+QJsonObject equalsOneGroup() {
+  const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"value_source", "ENGINEERING"},
+    {"op", "equal"}, {"value", 1}};
+  return {{"atoms", QJsonArray{atom}}};
+}
+
 QJsonObject monitoringRule(const QString& id, bool enabled = true, const QString& requirement = "HOLD",
                            const QString& action = "ALARM") {
   return {{"rule_id", id}, {"name", id}, {"enabled", enabled}, {"severity", "CRITICAL"},
@@ -135,6 +141,15 @@ struct Fixture {
   }
   QJsonObject state(const QString& runId) {
     return call("test.run.snapshot", {{"runId", runId}}).value("run").toObject();
+  }
+  void setOfflineStep(const QJsonObject& step) {
+    tm.call("tm.protocol.open", arguments({{"resourceId", ResourceScope::id("tm-src", "")}}));
+    publication["specification"] = QJsonObject{{"name", "Timing"}, {"steps", QJsonArray{step}}};
+    publication["frozen_steps"] = QJsonArray{};
+  }
+  int sample(const QString& hex) {
+    return tm.call("tm.decode", arguments({{"resourceId", ResourceScope::id("tm-src", "")},
+      {"apply", true}, {"hex", hex}})).value("decoded").toInt();
   }
   // The timing fixture has no interfaces, telemetry sources or frozen commands.
   QString startTextDelays(int delayMs, int count = 1) {
@@ -1131,6 +1146,243 @@ private slots:
     const auto runId = fixture.call("test.execute.start", start).value("run").toObject().value("runId").toString();
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
     QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("BASELINE_MISSING"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void enumDiagnosticSurvivesArchive() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    QFile file(fixture.directory.filePath("tm.json"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QJsonObject field{{"id", "A"}, {"name", "工作状态"}, {"dataType", "UInt8"}, {"streamPosition", 0},
+      {"declaredLength", 1}, {"enumMapping", QJsonObject{{"1", "待机"}, {"2", "就绪"}}}};
+    const QJsonObject protocol{{"schemaVersion", "2.0"}, {"protocolId", "test-tm"}, {"protocolName", "Test TM"},
+      {"telemetry", QJsonArray{field}}};
+    QVERIFY(file.write(QJsonDocument(protocol).toJson()) > 0);
+    file.close();
+    const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "enum_equal"},
+      {"value", 1}, {"enum_label", "待机"}};
+    fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"},
+      {"expectation", QJsonObject{{"atoms", QJsonArray{atom}}, {"timeout_ms", 150}}}});
+    QCOMPARE(fixture.sample("02"), 1);
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    const auto evidence = [](const QJsonObject& run) {
+      return run.value("steps").toArray().first().toObject().value("diagnostics").toArray().first().toObject();
+    };
+    const auto actual = evidence(fixture.state(id));
+    QCOMPARE(actual.value("telemetryName").toString(), QStringLiteral("工作状态"));
+    QCOMPARE(actual.value("actualDisplay").toString(), QStringLiteral("就绪（2）"));
+    QCOMPARE(actual.value("criterionState").toString(), QStringLiteral("FALSE"));
+    QCOMPARE(actual.value("target").toInt(), 1);
+    TestRecords records;
+    const ResourceScope scope(fixture.arguments());
+    records.archive(scope, fixture.archives.first().toObject(), fixture.publication);
+    QCOMPARE(evidence(records.call("test.record.get", {{"runId", id}}, scope)), actual);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void expectationTimingPreflight() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    TestSpecifications specs(fixture.tc, fixture.tm, fixture.secret);
+    const auto check = [&](const QString& id, QJsonValue timeout) {
+      auto expectation = equalsOneGroup();
+      expectation["stable_for_ms"] = 20000;
+      expectation["timeout_ms"] = timeout;
+      const QJsonObject step{{"step_id", "check"}, {"step_name", "Check"}, {"step_kind", "VERDICT"}, {"expectation", expectation}};
+      fixture.setOfflineStep(step);
+      auto draft = fixture.publication.value("specification").toObject();
+      draft["specification_id"] = id;
+      draft["name"] = id;
+      const auto save = fixture.arguments({{"specification", draft}});
+      specs.call("test.spec.saveDraft", save, ResourceScope(save));
+      const auto params = fixture.arguments({{"specificationId", id}});
+      return specs.call("test.spec.preflight", params, ResourceScope(params)).value("preflight").toObject().value("errors").toArray();
+    };
+    QCOMPARE(check("missing-limit", QJsonValue::Undefined), QJsonArray{});
+    QCOMPARE(check("zero-limit", 0), QJsonArray{});
+    QCOMPARE(check("finite-limit", 30000), QJsonArray{});
+    for (const auto limit : {-1.0, 1.5, 15000.0}) {
+      const auto errors = check(QString("invalid-%1").arg(int(limit + 2)), limit);
+      QVERIFY(!errors.isEmpty());
+      QCOMPARE(errors.first().toObject().value("code").toString(), QStringLiteral("TEST_EXPECTATION_TIME_INVALID"));
+    }
+  }
+  void expectationWaitLimit_data() {
+    QTest::addColumn<int>("limitMs");
+    QTest::newRow("omitted") << -1;
+    QTest::newRow("unlimited") << 0;
+    QTest::newRow("finite") << 150;
+  }
+  void expectationWaitLimit() {
+    QFETCH(int, limitMs);
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto expectation = equalsOneGroup();
+    expectation["stable_for_ms"] = 100;
+    if (limitMs >= 0) expectation["timeout_ms"] = limitMs;
+    fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", expectation}});
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    if (limitMs > 0) {
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("FAIL"), 3000);
+      QCOMPARE(fixture.state(id).value("abnormals").toArray().first().toObject().value("code").toString(),
+        QStringLiteral("EXPECTATION_TIMEOUT"));
+    } else {
+      QTRY_VERIFY_WITH_TIMEOUT(fixture.state(id).value("elapsedMs").toInteger() >= 200, 3000);
+      QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("RUNNING"));
+      QCOMPARE(fixture.sample("01"), 1);
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
+      QVERIFY(fixture.state(id).value("steps").toArray().first().toObject().value("stableElapsedMs").toInteger() >= 100);
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  const auto rows = fixture.events.query("test-model", {{"category","verdict"}}).value("events").toArray();
+    QCOMPARE(rows.size(), 1);
+    const auto row = rows.first().toObject();
+    QCOMPARE(row.value("runId").toString(), id);
+    QCOMPARE(row.value("status").toString(), limitMs > 0 ? QStringLiteral("STEP_FAILED") : QStringLiteral("STEP_PASSED"));
+    QCOMPARE(row.value("details").toObject().value("test_monitor_scope").toString(), QStringLiteral("STEP"));
+    QCOMPARE(fixture.events.query("test-model", {{"category","alert"}}).value("events").toArray().size(), limitMs > 0 ? 1 : 0);
+  }
+
+  void repeatedAlarmsAreDistinctInTheRunTimeline() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", ResourceScope::id("tm-src", "")}}));
+    fixture.publication["specification"] = QJsonObject{{"name","Monitor only"},{"steps", QJsonArray{}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    fixture.publication["monitoring_snapshot"] = QJsonObject{{"profile", monitoringProfile(QJsonArray{monitoringRule("height")})}};
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs({{"endStrategy",QJsonObject{{"mode","MANUAL"}}}}))
+      .value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("activePhase").toString(), QStringLiteral("POST_MONITOR"), 3000);
+    for (const auto hex : {"01","11","12","01","11","01"}) QCOMPARE(fixture.sample(hex), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("abnormals").toArray().size(), 2, 3000);
+    fixture.call("test.run.finishMonitoring", {{"runId", id}});
+    for (const auto category : {"business","alert","verdict"}) {
+      const auto events = fixture.events.query("test-model", {{"category",category}}).value("events").toArray();
+      int alarms = 0, recoveries = 0;
+      QSet<QString> identities;
+      for (const auto& item : events) {
+        const auto event = item.toObject();
+        QVERIFY(event.value("type") != "test.run.abnormal");
+        if (event.value("status") == "ALARM_STARTED") ++alarms;
+        else if (event.value("status") == "ALARM_RECOVERED") ++recoveries;
+        else continue;
+        QCOMPARE(event.value("runId").toString(), id);
+        const auto detail = event.value("details").toObject();
+        QCOMPARE(detail.value("rule_name").toString(), QStringLiteral("height"));
+        identities.insert(detail.value("event_id").toString());
+      }
+      QCOMPARE(alarms, 2);
+      QCOMPARE(recoveries, 2);
+      QCOMPARE(identities.size(), 4);
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void observedCommandWaitHasIndependentLimit() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto spec = fixture.publication.value("specification").toObject();
+    auto command = spec.value("steps").toArray().first().toObject();
+    command["expectation"] = QJsonObject{{"timeout_ms", 0}};
+    spec["steps"] = QJsonArray{command};
+    fixture.publication["specification"] = spec;
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.state(id).value("elapsedMs").toInteger() >= 100, 3000);
+    QCOMPARE(fixture.state(id).value("activePhase").toString(), QStringLiteral("WAIT_COMMAND"));
+    fixture.call("test.judge.stop", {{"runId", id}});
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void endStrategyTimingAndQueue() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    fixture.setOfflineStep({{"step_id", "note"}, {"step_kind", "TEXT"}});
+    QJsonObject strategy{{"mode", "UNTIL_CONDITION"}, {"criteriaGroup", equalsOneGroup()}};
+    const auto item = fixture.call("test.queue.add", fixture.pubArgs({{"sendCommands", false},
+      {"endStrategy", strategy}})).value("item").toObject();
+    const auto queued = item.value("queueItemId");
+    for (const auto* key : {"startDelayMs", "stableForMs", "afterConditionDelayMs"}) {
+      QCOMPARE(item.value("endStrategy").toObject().value(key).toInteger(-1), 0);
+      for (const auto invalid : {-1.0, 0.5, 604800001.0}) {
+        auto bad = strategy;
+        bad[key] = invalid;
+        QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", queued}, {"endStrategy", bad}}),
+          QStringLiteral("INVALID_END_STRATEGY"));
+      }
+    }
+    strategy["startDelayMs"] = 200;
+    strategy["timeoutMs"] = 200;
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", queued}, {"endStrategy", strategy}}),
+      QStringLiteral("INVALID_END_STRATEGY"));
+    strategy["stableForMs"] = 200;
+    strategy["timeoutMs"] = 399;
+    QCOMPARE(fixture.failure("test.queue.updateSelection", {{"queueItemId", queued}, {"endStrategy", strategy}}),
+      QStringLiteral("INVALID_END_STRATEGY"));
+    strategy["timeoutMs"] = 1000;
+    strategy["afterConditionDelayMs"] = 900;
+    fixture.call("test.queue.updateSelection", {{"queueItemId", queued}, {"endStrategy", strategy}});
+    QCOMPARE(fixture.sample("01"), 1);
+    const auto run = fixture.call("test.judge.start", {{"queueItemId", queued}}).value("run").toObject();
+    const auto id = run.value("runId").toString();
+    for (const auto* key : {"startDelayMs", "stableForMs", "afterConditionDelayMs", "timeoutMs"})
+      QCOMPARE(run.value("endStrategy").toObject().value(key), strategy.value(key));
+    const auto phase = [&] { return fixture.state(id).value("postMonitorPhase").toString(); };
+    QTRY_COMPARE_WITH_TIMEOUT(phase(), QStringLiteral("START_DELAY"), 3000);
+    QVERIFY(fixture.state(id).value("postMonitorRemainingMs").toInteger() > 0);
+    QTRY_COMPARE_WITH_TIMEOUT(phase(), QStringLiteral("STABILIZING"), 3000);
+    QVERIFY(fixture.state(id).value("postMonitorElapsedMs").toInteger() >= 200);
+    QVERIFY(fixture.state(id).contains("postMonitorStableElapsedMs"));
+    QCOMPARE(fixture.sample("00"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(phase(), QStringLiteral("WAITING_CONDITION"), 3000);
+    QVERIFY(!fixture.state(id).contains("postMonitorStableElapsedMs"));
+    const auto retryAt = fixture.state(id).value("postMonitorElapsedMs").toInteger();
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(phase(), QStringLiteral("AFTER_CONDITION_DELAY"), 3000);
+    QVERIFY(fixture.state(id).value("postMonitorElapsedMs").toInteger() >= retryAt + 199);
+    QVERIFY(fixture.state(id).value("postMonitorRemainingMs").toInteger() > 0);
+    QCOMPARE(fixture.sample("00"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QVERIFY(fixture.state(id).value("postMonitorElapsedMs").toInteger() >= retryAt + 1099);
+    QCOMPARE(fixture.state(id).value("postMonitorRemainingMs").toInteger(-1), 0);
+    const auto verdicts = fixture.events.query("test-model", {{"category","verdict"}}).value("events").toArray();
+    QCOMPARE(verdicts.size(), 1);
+    QCOMPARE(verdicts.first().toObject().value("status").toString(), QStringLiteral("END_TRIGGERED"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void endStrategyRejectsLateMatch() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    fixture.setOfflineStep({{"step_id", "note"}, {"step_kind", "TEXT"}});
+    const QJsonObject strategy{{"mode", "UNTIL_CONDITION"}, {"criteriaGroup", equalsOneGroup()}, {"timeoutMs", 150}};
+    const auto run = fixture.call("test.judge.start", fixture.pubArgs({{"endStrategy", strategy}})).value("run").toObject();
+    const auto id = run.value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("postMonitorPhase").toString(), QStringLiteral("WAITING_CONDITION"), 3000);
+    // Simulate the scheduler returning after the deadline with a newly true value.
+    QTest::qSleep(180);
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(id).value("failureCode").toString(), QStringLiteral("POST_MONITOR_TIMEOUT"));
+    const auto alarms = fixture.events.query("test-model", {{"category","alert"}}).value("events").toArray();
+    QCOMPARE(alarms.size(), 1);
+    QCOMPARE(alarms.first().toObject().value("status").toString(), QStringLiteral("STEP_FAILED"));
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void endDelayKeepsMonitoring() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    fixture.setOfflineStep({{"step_id", "note"}, {"step_kind", "TEXT"}});
+    fixture.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile", monitoringProfile(QJsonArray{monitoringRule("global")})}};
+    const QJsonObject strategy{{"mode", "UNTIL_CONDITION"}, {"criteriaGroup", equalsOneGroup()},
+      {"timeoutMs", 0}, {"afterConditionDelayMs", 500}};
+    const auto run = fixture.call("test.judge.start", fixture.pubArgs({{"endStrategy", strategy}})).value("run").toObject();
+    const auto id = run.value("runId").toString();
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("postMonitorPhase").toString(), QStringLiteral("AFTER_CONDITION_DELAY"), 3000);
+    QCOMPARE(fixture.sample("64"), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.state(id).value("monitorFailed").toBool(), 3000);
+    QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("RUNNING"));
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(id).value("failureCode").toString(), QStringLiteral("PROCESS_MONITOR_FAILED"));
     QCOMPARE(fixture.sentCount, 0);
   }
   void triggerWaitLimit_data() {

@@ -82,7 +82,7 @@ function registerTools(ctx: Context, service: TestingService) {
   register('upsert_draft', 'draft.upsert', '用简洁声明式结构一次创建或更新测试细则草稿（同时支持顺序步骤与内嵌过程监视），保存后自动返回预检结果。只写草稿，不发布、不发令。', {
     draft: {
       type: 'object', additionalProperties: true, required: true,
-      description: '简化细则定义：{ name, version?, folder?, specificationId?, steps?: [{ name, kind?, command?, trigger?, triggerTimeoutSeconds?, expect?, delaySeconds?, timeoutSeconds?, stableSeconds?, plot? }], monitors?: [{ name, telemetry, op?, value?, tolerance?, requirement?, onFail?, plot? }] }。triggerTimeoutSeconds 为触发条件等待上限，省略或填 0 表示不限时。timeoutSeconds 仅适用于结果判读。',
+      description: '简化细则定义：{ name, version?, folder?, specificationId?, steps?: [{ name, kind?, command?, trigger?, triggerTimeoutSeconds?, expect?, delaySeconds?, timeoutSeconds?, stableSeconds?, plot? }], monitors?: [{ name, telemetry, op?, value?, tolerance?, requirement?, onFail?, plot? }] }。triggerTimeoutSeconds 为触发条件等待上限，timeoutSeconds 为结果判读时限。两者按秒独立设置，省略或填 0 表示不限时。',
     },
     expectedRevision: { type: 'string', description: '更新已有草稿时可传入上次读取的 revision。' },
     preflight: { type: 'boolean', description: '保存后是否自动执行预检，默认 true。' },

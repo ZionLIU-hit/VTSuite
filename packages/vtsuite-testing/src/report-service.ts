@@ -17,7 +17,9 @@ type Upload = {
   timer: NodeJS.Timeout; busy: boolean;
 };
 type Snapshot = Omit<ReportExport, 'runs'> & {
-  runs: (Omit<ReportRun, 'items'> & { items: (Omit<ReportRun['items'][number], 'png'> & { png?: number })[] })[];
+  runs: (Omit<ReportRun, 'items'> & { items: (Omit<ReportRun['items'][number], 'png'|'extraFigures'> & {
+    png?: number; extraFigures?: {png:number; title:string; caption?:string}[];
+  })[] })[];
 };
 type Call = (method: string, args: Args, signal: AbortSignal) => Promise<Args>;
 
@@ -168,6 +170,13 @@ export class ReportService {
         if (item.plotOnly !== undefined)
           check(typeof item.plotOnly === 'boolean' && (!item.plotOnly || item.verdict === 'INFO'), '仅绘图条目不能带判读结论。');
         if (item.png !== undefined) check(item.png === ++images && item.selected && item.plot, '图像与报告条目不匹配。');
+        if (item.extraFigures !== undefined) {
+          check(!!item.png && Array.isArray(item.extraFigures), '附图缺少对应的主图。');
+          for (const fig of item.extraFigures) {
+            check(fig && fig.png === ++images && typeof fig.title === 'string'
+              && (fig.caption == null || typeof fig.caption === 'string'), '附图与报告条目不匹配。');
+          }
+        }
         if (item.selected && item.plot && !item.png && !item.warning) item.warning = item.plotOnly
           ? '未获取曲线，请检查区间内的历史数据。' : '未获取曲线，仅导出判读结果。';
       }

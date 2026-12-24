@@ -8,6 +8,8 @@ export interface ReportVariable {
   telemetryId: string; name?: string; sourceId?: string; packetId?: string; unit?: string;
 }
 export interface ReportOptions {
+  /** STEP predicate variables only. Omitted selects all, an empty list selects none. */
+  plotVariableKeys?: string[];
   plotLayout?: 'separate'|'overlay';
   stepIds?: string[];
   curveMode?: CurveMode;
@@ -20,7 +22,7 @@ export const reportVerdictLabels = {
   SKIPPED_BY_SELECTION: '未选择', SKIPPED: '已跳过', INFO: '记录',
 } as const;
 export interface ReportItem {
-  plotOnly?: boolean;
+  plotOnly?: boolean; processAlert?: boolean;
   calculations?: ReportCalculation[]; directVariables?: ReportVariable[]; rawVariables?: ReportVariable[];
   id: string; name: string; verdict: keyof typeof reportVerdictLabels;
   ruleId?: string; ruleGroup?: string; runTime?: boolean;
@@ -28,6 +30,7 @@ export interface ReportItem {
   variables: ReportVariable[]; thresholds?: number[]; violationNs?: string;
   options?: ReportOptions; selected: boolean; plot: boolean;
   png?: string; warning?: string; caption?: string;
+  extraFigures?: {png: string; title: string; caption?: string}[];
   trigger?: string;
 }
 export interface ReportRun {

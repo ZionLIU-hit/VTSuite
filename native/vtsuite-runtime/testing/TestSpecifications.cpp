@@ -1075,10 +1075,9 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   };
   auto checkExpectation = [&](const QJsonObject& expectation, const QString& id, const QString& field, bool validateTiming = true) {
     if (expectation.isEmpty()) return;
-    const int timeout = expectation.value("timeout_ms").toInt(15000);
-    const int stable = expectation.value("stable_for_ms").toInt();
-    if (validateTiming && (timeout < 0 || stable < 0 || stable > timeout))
-      errors.append(problem("TEST_EXPECTATION_TIME_INVALID", "持续满足时间必须在预期超时范围内。", id, field));
+    if (validateTiming && !TestingRunner::validExpectationTiming(expectation))
+      errors.append(problem("TEST_EXPECTATION_TIME_INVALID",
+        "结果判读时间必须是非负整数毫秒。等待上限为 0 表示不限时，否则不能短于持续满足时间。", id, field));
     if ((expectation.contains("atoms") && !expectation.value("atoms").isArray()) ||
         (expectation.contains("criteria") && !expectation.value("criteria").isArray()))
       errors.append(problem("TEST_CRITERION_INVALID", "判据组应包含判据列表。", id, field));
@@ -1683,11 +1682,11 @@ QJsonObject TestSpecifications::import(const QString& method, const QJsonObject&
         report("TEST_IMPORT_TIME_INVALID", "期望时间需要秒数、T0:秒数或 F:秒数。", "dispatch");
         dispatch = timing({});
       }
-      int timeout = selected.format == "FLIGHT" ? 1500000 : 10000;
+      int timeout = 0;
       if (!timeoutText.isEmpty()) {
         const auto parsed = timing(timeoutText);
-        if (parsed.isEmpty() || parsed.value("anchor") != "PREVIOUS_STEP" || parsed.value("delay_ms").toInteger() <= 0)
-          report("TEST_IMPORT_TIMEOUT_INVALID", "超时需要填写正秒数。", "expectation");
+        if (parsed.isEmpty() || parsed.value("anchor") != "PREVIOUS_STEP")
+          report("TEST_IMPORT_TIMEOUT_INVALID", "等待上限需要填写非负秒数，0 或留空表示不限时。", "expectation");
         else timeout = parsed.value("delay_ms").toInt();
       }
       if (selected.format == "FLIGHT") {

@@ -2,6 +2,7 @@
   content: ''; display: block; width: var(--vtc-drag-extent, 0); height: 0;
 }
 .vte-panel .vte-send-table th { user-select: none; padding-right: 11px; }
+.vte-panel .vte-send-table td[data-recovered=true] { color: var(--dsw-alias-state-success-label, #16805d); }
 .vte-send-table .vtc-width-handle {
   position: absolute; inset: 0 0 0 auto; width: 9px; cursor: col-resize; touch-action: none;
 }

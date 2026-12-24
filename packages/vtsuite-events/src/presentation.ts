@@ -1,7 +1,12 @@
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteEvent } from './types.js';
+import { verdictDetails, verdictTime, verdictView } from './verdict.js';
 const states: Record<string, string> = {
   ALARM: '告警',
+  STEP_PASSED: '步骤通过', STEP_FAILED: '步骤失败', STEP_INCOMPLETE: '步骤未完成', END_TRIGGERED: '结束条件触发',
+  VIOLATION_STARTED: '异常开始', ASSERTION_TRANSITION: '判据状态变化', CONFIRMATION_TRANSITION: '确认状态变化',
+  STATE_CHANGED: '状态变化', TELEMETRY_UPDATE_REMINDER_STARTED: '遥测未更新',
+  TELEMETRY_UPDATE_REMINDER_RECOVERED: '遥测更新恢复', TELEMETRY_UPDATE_REMINDER_ENDED: '更新提醒结束',
   TELEMETRY_VALUE_CHANGED:'遥测值变化',TELEMETRY_STATE_CHANGED:'状态变化',PROMPT_STARTED:'提示开始',PROMPT_RECOVERED:'提示恢复',PROMPT_OCCURRED:'一次性提示',EVENT_STARTED:'条件记录开始',EVENT_ENDED:'条件记录结束',RULE_COMPLETED:'规则完成',VIOLATION_LOGGED:'异常记录',VIOLATION_ENDED:'异常恢复',SESSION_COMPLETED:'监视完成',ALARM_OCCURRED:'一次性告警',SESSION_STARTED:'监视开始',SESSION_PAUSED:'监视暂停',SESSION_RESUMED:'监视继续',SESSION_STOPPED:'监视停止',ALARM_STARTED:'告警触发',ALARM_RECOVERED:'告警恢复',ALARM_ACKNOWLEDGED:'告警已确认',RULE_PASSED:'判读通过',RULE_FAILED:'判读失败',VALUE_CHANGED:'值变化',COUNTER_INCREASED:'计数增加',JUDGEMENT_CYCLE_STARTED:'判读区间开始',JUDGEMENT_CYCLE_ENDED:'判读区间结束',
 
   PENDING_AUTH: '等待人工审核', AUTH_CONFIRMED: '人工审核已确认', AUTH_REJECTED: '人工拒绝发送',
@@ -13,6 +18,16 @@ export function eventStatus(status: string, details?: Record<string, unknown>) {
   if (evidence?.mode === 'PLOT_ONLY' || evidence?.requirement === 'PLOT_ONLY') {
     if (status === 'JUDGEMENT_CYCLE_STARTED') return '开始绘图';
     if (status === 'JUDGEMENT_CYCLE_ENDED') return '结束绘图';
+  }
+  if (status === 'STEP_FAILED' && evidence?.reason === 'POST_MONITOR_TIMEOUT') return '结束等待超时';
+  if (status === 'JUDGEMENT_CYCLE_ENDED') {
+    const outcomes: Record<string,string> = { PASS: '区间结束 · 通过', FAIL: '区间结束 · 失败', RECORDED: '记录完成', ABNORMAL_ACTIVE: '结束时异常', STOPPED: '主动停止' };
+    return outcomes[String(evidence?.result)] || states[status];
+  }
+  if (status === 'CONFIRMATION_TRANSITION') {
+    const phases: Record<string,string> = { ABNORMAL_STARTED: '异常确认中', ABNORMAL_CANCELLED: '异常确认取消', ABNORMAL_INTERRUPTED: '异常确认中断',
+      RECOVERY_STARTED: '恢复确认中', RECOVERY_CANCELLED: '恢复确认取消', RECOVERY_INTERRUPTED: '恢复确认中断' };
+    return phases[String(evidence?.confirmation_phase)] || states[status];
   }
   return states[status] ?? status;
 }
@@ -41,9 +56,11 @@ function eventCommandCode(details: Record<string, unknown>) {
 
 export function presentEvent(event: VTSuiteEvent) {
   const details = event.details ?? {};
-  if(event.type.startsWith('tm.verdict.')) {
-    const evidence=details.evidence as Record<string,unknown>|undefined;
-    return {name:String(details.rule_name||event.summary),time:new Date(String(details.occurred_at_utc||event.timestampUtc)).toLocaleString(),status:eventStatus(event.status, details),target:String(details.profile_id??'—'),parameters:Object.entries(evidence??{}),commandHex:'',wireHex:'',wireLabel:'',reason:String(evidence?.reason??'')};
+  const verdict = verdictView(event);
+  if (verdict) {
+    return { name: verdict.name, time: new Date(eventTimeMs(event)).toLocaleString(),
+      status: eventStatus(verdict.kind, verdictDetails(event)), target: verdict.source,
+      parameters: verdict.parameters, commandHex:'', wireHex:'', wireLabel:'', reason: verdict.reason };
   }
   const target = details.target ?? event.target;
   const endpoint = target && typeof target === 'object' ? target as Record<string, unknown> : undefined;
@@ -86,11 +103,12 @@ export function isSend(event: VTSuiteEvent) {
 
 // The event type identifies its origin. A failed send stays a send even
 // when also returned by the runtime's cross-category alert filter.
-export function eventKind({ type }: Pick<VTSuiteEvent, 'type'>) {
+export function eventKind({ type, details }: Pick<VTSuiteEvent, 'type' | 'details'>) {
   if (type.startsWith('tc.send.')) return 'send';
   if (type.startsWith('tm.verdict.alarm') || type === 'tm.source.startFailed'
       || type === 'tm.source.interrupted' || type === 'tm.recording.failed') return 'alert';
-  if (type.startsWith('tm.verdict.')) return 'verdict';
+  if (type.startsWith('tm.verdict.')) return details?.event_class === 'ALARM' ? 'alert' : 'verdict';
+  if (type === 'test.run.abnormal' && details?.code === 'PROCESS_MONITOR_ALARM') return 'alert';
   if (type.startsWith('test.run.')) return 'test';
   if (type === 'report.exported') return 'report';
   return 'diagnostic';
@@ -129,9 +147,14 @@ const localDate = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-
 const localTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
 });
-export function rowTimestamp(event: VTSuiteEvent) {
+export function eventTimeMs(event: VTSuiteEvent) {
   const ns = String(event.details?.sentAtNs ?? '');
-  const timestamp = new Date(isSend(event) && /^\d{16,19}$/.test(ns) ? Number(ns.slice(0, -6)) : event.timestampUtc);
+  if (isSend(event) && /^\d{16,19}$/.test(ns)) return Number(ns.slice(0, -6));
+  const verdict = verdictDetails(event);
+  return (verdict && verdictTime(verdict)) ?? Date.parse(event.timestampUtc);
+}
+export function rowTimestamp(event: VTSuiteEvent) {
+  const timestamp = new Date(eventTimeMs(event));
   return Number.isFinite(timestamp.getTime())
     ? { date: localDate.format(timestamp), time: localTime.format(timestamp), utc: timestamp.toISOString() }
     : { date: '时间无效', time: '—', utc: undefined };

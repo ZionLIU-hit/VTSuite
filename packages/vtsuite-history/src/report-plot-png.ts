@@ -127,7 +127,10 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   const axes = reportAxes(data,item);
   if (!axes.some(rows => rows.some(row => row.points.length))) throw new Error('指定的时间窗内没有有效样本。');
   const canvas = document.createElement('canvas');
-  const width = 978, left = 115, right = width - 32, plotWidth = right - left;
+  // Use the landscape report's printable aspect ratio for stacked panels.
+  const width = axes.length >= 4 ? 1510 : axes.length === 3 ? 1210 : 978;
+  const fontScale = width >= 1500 ? 1.28 : width >= 1200 ? 1.15 : 1;
+  const left = Math.round(115 * fontScale), right = width - 32, plotWidth = right - left;
   const rowHeight = axes.length === 1 ? 325 : axes.length === 2 ? 232 : 186;
   const height = 127 + axes.reduce((size, rows) => size + rowHeight + (rows.length - 1) * 22, 0);
   const scale = Math.min(2, 8192 / height);
@@ -141,7 +144,7 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   ctx.textBaseline = 'middle';
   const text = (value: string, x: number, y: number, color = muted, size = 15,
     align: CanvasTextAlign = 'left', maxWidth = width, bold = false) => {
-    ctx.font = (bold ? '600 ' : '') + size + 'px "Microsoft YaHei", "Segoe UI", sans-serif';
+    ctx.font = (bold ? '600 ' : '') + Math.round(fontScale * size) + 'px "Microsoft YaHei", "Segoe UI", sans-serif';
     ctx.fillStyle = color;
     ctx.textAlign = align;
     ctx.fillText(value, x, y, maxWidth);
@@ -157,14 +160,15 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   const commands = options.showCommands === false ? [] : run.commands
     .filter(c => /^\d+$/.test(c.timeNs) && BigInt(c.timeNs) >= from && BigInt(c.timeNs) < to)
     .sort((a, b) => Number(BigInt(a.timeNs) - BigInt(b.timeNs)));
-  text(options.title || item.name, 18, 24, ink, 21, 'left', 535, true);
+  const legend = width - 978;
+  text(options.title || item.name, 18, 24, ink, 21, 'left', 535 + legend, true);
   if (options.showWindow !== false) {
-    ctx.fillStyle = '#d4e9ff'; ctx.fillRect(568, 17, 18, 14);
-    text(item.plotOnly ? '绘图区间' : '判读区间', 591, 24);
+    ctx.fillStyle = '#d4e9ff'; ctx.fillRect(legend + 568, 17, 18, 14);
+    text(item.plotOnly ? '绘图区间' : '判读区间', legend + 591, 24);
   }
-  if (levels.length) { line(675, 24, 702, 24, threshold, [6, 3]); text('阈值', 707, 24); }
-  if (problem != null) { line(765, 24, 792, 24, violation, [3, 2]); text('越界', 797, 24); }
-  if (commands.length) { line(855, 24, 882, 24, '#7352a3', [4, 4]); text('发令', 887, 24); }
+  if (levels.length) { line(legend + 675, 24, legend + 702, 24, threshold, [6, 3]); text('阈值', legend + 707, 24); }
+  if (problem != null) { line(legend + 765, 24, legend + 792, 24, violation, [3, 2]); text('越界', legend + 797, 24); }
+  if (commands.length) { line(legend + 855, 24, legend + 882, 24, '#7352a3', [4, 4]); text('发令', legend + 887, 24); }
   let commandEnd = left - 1;
   for (const cmd of commands) {
     const anchor = x(BigInt(cmd.timeNs));
@@ -184,10 +188,10 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
       const y = top - 19 - (rows.length - 1 - j) * 22;
       const name = s.name + (s.unit ? ' (' + s.unit + ')' : '');
       line(left, y, left + 20, y, color);
-      text(name, left + 28, y, color, 17, 'left', 380, true);
+      text(name, left + 28, y, color, 17, 'left', plotWidth * .50 - 32, true);
       const rangeText = points.length ? '窗内最小 ' + label(low) + '    最大 ' + label(high) : '无有效样本';
       text(rangeText + (j === 0 && thresholds.length ? '     阈值 ' + thresholds.map(label).join(' / ') : ''),
-        right, y, muted, 15, 'right', 420);
+        right, y, muted, 15, 'right', plotWidth * .49);
     });
     const low = Math.min(...rows.map(r => r.low)), high = Math.max(...rows.map(r => r.high));
     if (!Number.isFinite(low)) return;

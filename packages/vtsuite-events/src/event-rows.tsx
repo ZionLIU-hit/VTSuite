@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { eventKind, eventStatus, isSend, rowTimestamp, sendEventRow } from './presentation.js';
 import { eventRunName, type EventGroup, type RunSends } from './run-sends.js';
 import type { VTSuiteEvent } from './types.js';
+import { verdictDetails, verdictView } from './verdict.js';
 
 const badges = {
   send: ['发令', 'M2 8 18 2l-6 16-3-7-7-3Zm7 3 9-9'],
@@ -85,20 +86,22 @@ export const EventRow = React.memo(function EventRow({ event, selected, flagged,
   event: VTSuiteEvent; nested?: boolean; selected: boolean; flagged: boolean; onSelect(event: VTSuiteEvent): void;
 }) {
   const command = isSend(event) ? sendEventRow(event) : null;
+  const details = verdictDetails(event);
+  const verdict = verdictView(event, details);
   const date = command ?? rowTimestamp(event);
-  const code = command?.code ?? String(event.details?.rule_id || event.stepId || '—');
-  const name = command?.name ?? String(event.details?.rule_name || event.summary);
-  const endpoint = command?.endpoint ?? (event.source === 'monitoring' ? '监视' : event.source === 'testing' ? '测试细则' : event.source);
-  const result = command?.status ?? eventStatus(event.status, event.details);
-  const generated = event.type.startsWith('tm.verdict.') && event.summary === name + ' · ' + event.status;
-  const content = command?.hex ?? (name === event.summary || generated ? '—' : event.summary);
-  const severity = event.severity === 'error' || ['FAIL', 'ERROR', 'RULE_FAILED', 'LOCAL_SEND_FAILED'].includes(event.status)
+  const code = command?.code ?? verdict?.code ?? String(event.details?.rule_id || event.stepId || '—');
+  const name = command?.name ?? verdict?.name ?? String(event.details?.rule_name || event.summary);
+  const endpoint = command?.endpoint ?? verdict?.source ?? (event.source === 'monitoring' ? '监视' : event.source === 'testing' ? '测试细则' : event.source);
+  const result = command?.status ?? eventStatus(verdict?.kind ?? event.status, details ?? event.details);
+  const content = command?.hex ?? verdict?.content ?? (name === event.summary ? '—' : event.summary);
+  const severity = event.severity === 'error' || ['FAIL', 'ERROR', 'RULE_FAILED', 'STEP_FAILED', 'LOCAL_SEND_FAILED'].includes(event.status)
     ? 'error' : flagged || event.status === 'STATE_UNCERTAIN' ? 'warning' : event.severity;
   return <tr data-run-command={nested || undefined} aria-selected={selected} onClick={() => onSelect(event)}>
     <Identity date={date} kind={eventKind(event)} code={code}/>
     <td><button title={name}>{name}</button></td>
-    <td title={[endpoint, command?.address].filter(Boolean).join(' · ')}>{endpoint}</td>
+    <td title={[endpoint, command?.address ?? verdict?.run].filter(Boolean).join(' · ')}>{endpoint}</td>
     <td title={content + (event.detailsDeferred ? '　点击查看报文详情' : '')}>{command ? <>{content !== '—' && <small className="vte-layer">{command.layer}</small>}<code>{content}</code></> : content}</td>
-    <td title={command?.reason ?? event.summary} data-severity={severity}>{result}</td>
+    <td title={command?.reason ?? (verdict ? verdict.reason || result : event.summary)} data-severity={severity}
+      data-recovered={verdict?.kind.endsWith('_RECOVERED') || undefined}>{result}</td>
   </tr>;
 });

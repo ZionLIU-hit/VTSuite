@@ -211,6 +211,14 @@ function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; 
   return { rule, report };
 }
 
+function timeoutMilliseconds(seconds: number, label: string) {
+  const ms = Math.round(seconds * 1000);
+  if (!Number.isFinite(seconds) || seconds < 0 || !Number.isSafeInteger(ms))
+    throw new RangeError(label + '必须是有效的非负秒数。');
+  // Rounding a positive sub-millisecond limit to zero would silently remove it.
+  return seconds === 0 ? 0 : Math.max(1, ms);
+}
+
 export function buildSpecificationFromSimpleDraft(modelId: string, input: SimpleDraftInput): Json {
   const steps = (input.steps ?? []).map((item, index) => {
     const triggerAtoms = toCriteriaList(item.trigger);
@@ -222,11 +230,7 @@ export function buildSpecificationFromSimpleDraft(modelId: string, input: Simple
       delay_ms: Math.max(0, Math.round((item.delaySeconds ?? 0) * 1000)),
     };
     if (triggerAtoms.length) {
-      const seconds = item.triggerTimeoutSeconds ?? 0;
-      const ms = Math.round(seconds * 1000);
-      if (!Number.isFinite(seconds) || seconds < 0 || !Number.isSafeInteger(ms))
-        throw new RangeError('触发条件等待上限必须是有效的非负秒数。');
-      dispatch.timeout_ms = seconds === 0 ? 0 : Math.max(1, ms);
+      dispatch.timeout_ms = timeoutMilliseconds(item.triggerTimeoutSeconds ?? 0, '触发条件等待上限');
       dispatch.criteria_group = { logic: 'AND', atoms: triggerAtoms };
     }
     const step: Json = {
@@ -255,7 +259,7 @@ export function buildSpecificationFromSimpleDraft(modelId: string, input: Simple
       const report = normalizePlot(item.plot);
       step.expectation = {
         logic: item.expectLogic ?? 'AND',
-        timeout_ms: Math.max(1000, Math.round((item.timeoutSeconds ?? 15) * 1000)),
+        timeout_ms: timeoutMilliseconds(item.timeoutSeconds ?? 0, '结果判读时限'),
         ...(item.stableSeconds && item.stableSeconds > 0 ? { stable_for_ms: Math.round(item.stableSeconds * 1000) } : {}),
         atoms: expectAtoms,
         ...(report ? { report } : {}),

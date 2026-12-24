@@ -1,6 +1,6 @@
 import { atomsOf } from './review-text.js';
 import { CriterionLine, ReviewDefinitions, telemetryLabel } from './telemetry-label.js';
-import { describeEnd, endTimeoutMs, specificationEnd } from './end-strategy.js';
+import { describeEnd, endTimingText, specificationEnd } from './end-strategy.js';
 import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
@@ -180,7 +180,7 @@ function Criteria({ value, title, timing, fallback }: {
 
 function ResultCriteria({ value }: { value?: Expectation }) {
   if (!atomsOf(value).length) return null;
-  const timing = [value?.timeout_ms != null && '判读时限 ' + formatDuration(value.timeout_ms),
+  const timing = [value?.timeout_ms ? '判读时限 ' + formatDuration(value.timeout_ms) : '不限时',
     !!value?.stable_for_ms && '连续满足 ' + formatDuration(value.stable_for_ms)].filter(Boolean).join(' · ');
   return <section><Criteria title="结果判读" value={value} timing={timing}/></section>;
 }
@@ -544,7 +544,7 @@ function VersionReview({
             <strong>结束步</strong>
             {end.mode === 'UNTIL_CONDITION' ? <>
               <div><Criteria value={end.criteriaGroup}/></div>
-              <span>{endTimeoutMs(end) ? '等待上限 ' + formatDuration(endTimeoutMs(end)) : '不限时'}</span>
+              <span>{endTimingText(end)}</span>
             </> : <span>{describeEnd(end)}</span>}
           </div>}
         </div>
