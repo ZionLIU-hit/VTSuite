@@ -201,7 +201,7 @@ test('a step with no useful telemetry has no history link or fabricated negative
   assert.doesNotMatch(html, /查历史|vt-run-scale|-2 s/);
 });
 
-test('command identity stays with business detail and sample timestamps stay with timing', () => {
+test('readings omit the redundant write summary but keep command timing and samples', () => {
   const at = '2026-12-13T13:08:13.045Z';
   const html = timeline({ stepId: 's', kind: 'COMMAND', phase: 'EXPECTATION', status: 'PASS',
     startedAtUtc: at, sentCommands: [{commandId:'TC_004',sentAtNs:ns(at)}],
@@ -209,9 +209,24 @@ test('command identity stays with business detail and sample timestamps stay wit
   const [business, ...times] = html.split('</header>')[1].split('vt-run-times');
   const timing = times.join('');
   assert.match(timing, /<details[^>]*><summary>样本明细/);
-  assert.match(visibleText(business), /发令 1 TC_004 本机已写入.*判读 1.*当前值 1/);
+  assert.doesNotMatch(business, /vt-run-evidence|TC_004|本机已写入/);
+  assert.match(visibleText(business), /判读 1.*当前值 1/);
   assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
   assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*样本 1.*第 103 帧 时龄 24 ms/);
+});
+
+test('commands without readings, missing receipts and failure reasons retain their detail', () => {
+  const startedAtUtc = '2026-12-13T13:08:13.045Z';
+  const sent = { commandId: 'TC_004', sentAtNs: ns(startedAtUtc) };
+  const step = { stepId: 's', kind: 'COMMAND', startedAtUtc, status: 'PASS', sentCommands: [sent] };
+  assert.match(visibleText(timeline(step)), /发令 1 TC_004 本机已写入.*本机发令 1 条/);
+  const failed = { ...step, status: 'FAIL', message: '未收到设备响应', diagnostics: [missing] };
+  const received = visibleText(timeline(failed, { status: 'FAIL' }));
+  assert.match(received, /未收到设备响应.*结束前未收到遥测.*本机发令 1 条/);
+  assert.doesNotMatch(received, /本机已写入/);
+  const unconfirmed = visibleText(timeline({ ...failed, sentCommands: [{ commandId: 'TC_005' }] }, { status: 'FAIL' }));
+  assert.match(unconfirmed, /未收到设备响应.*发令 1 TC_005/);
+  assert.doesNotMatch(unconfirmed, /本机已写入|本机发令/);
 });
 
 test('a live countdown stays next to the name and only new metadata is shown below it', () => {

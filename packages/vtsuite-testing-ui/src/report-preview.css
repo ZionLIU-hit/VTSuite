@@ -107,7 +107,7 @@
 }
 .vtr-preview .vtr-control-panel {
   background: #f8fafc; border-bottom: 1px solid #e5e7eb; padding: 10px 16px; font-size: 12px;
-  display: grid; gap: 8px;
+  display: grid; gap: 8px; min-height: 0; overflow-y: auto;
 }
 .vtr-preview .vtr-plot-controls :is(button,input:not([type=checkbox]),select) {
   background: white; border-color: #d1d5db; min-height: 0; height: 26px; padding: 0 8px;
@@ -202,7 +202,6 @@
 }
 .vtr-preview :is(figure > p,.vtr-empty) {background: var(--tint); padding: 12px; text-align: center;}
 .vtr-preview figure > .vtr-warning {padding: 2px; background: none; font-size: 12px;}
-.vtr-preview .vtr-plot-labels {padding: 0 16px 8px; font-size: 12px;}
 .vtr-preview .vtr-main .vtr-plot-labels > label > input {height: 26px; min-height: 0;}
 .vtr-preview .vtr-chip {max-width: 100%; overflow-wrap: anywhere;}
 .vtr-preview .vtr-chip label {flex: none;}
@@ -272,8 +271,79 @@
   .vtr-meta {max-width: 100%;}
   .vtr-meta > span:first-child {white-space: normal;}
 }
-@container vtr-detail (max-width: 400px) {
+@media (max-width: 450px) {
   .vtr-preview .vtr-variables {grid-template-columns: 1fr;}
   .vtr-preview .vtr-browse {grid-area: auto; justify-self: start;}
   .vtr-preview .vtr-plot-controls > button {margin-left: 0;}
+}
+
+/* Keep the original report image at its natural aspect ratio. The tool
+   panel shares the left column with the entries, leaving the chart the
+   full height of the right column. Both lists scroll independently. */
+.vtr-preview .vtr-enlarge {display: none;}
+.vtr-preview .vtr-large {display: none;}
+@supports selector(:popover-open) {
+  .vtr-preview .vtr-enlarge {display: inline-flex; align-items: center; flex: none; color: var(--accent); min-height: 24px; padding: 0 8px;}
+  .vtr-preview .vtr-large:popover-open {
+    display: flex; flex-direction: column; position: fixed; inset: 0; margin: auto; width: 98vw; height: 98vh;
+    padding: 0; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--ink);
+  }
+  .vtr-large::backdrop {background: #0f172a66;}
+  .vtr-large-tools {display: flex; align-items: center; gap: 16px; padding: 6px 12px; background: var(--tint); border-bottom: 1px solid var(--line);}
+  .vtr-large-tools strong {margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+  .vtr-large-tools label {flex: none;}
+  .vtr-large-scroll {min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain;}
+  .vtr-large-scroll img {display: block; width: 100%; height: 100%; object-fit: contain;}
+  .vtr-large:has(input:checked) .vtr-large-scroll img {width: auto; height: auto; max-width: none; max-height: none; margin-inline: auto;}
+}
+@media (min-width: 721px) {
+  .vtr-preview:has(figure) {height: min(1200px, 98vh); max-height: 98vh; width: min(1690px, 96vw);}
+  .vtr-preview fieldset.vtr-main:has(.vtr-control-panel) {
+    grid-template-columns: 260px minmax(0,1fr); grid-template-rows: minmax(96px,max-content) max-content minmax(0,1fr);
+    background: var(--tint);
+  }
+  .vtr-preview .vtr-main:has(.vtr-control-panel) > main {grid-area: 1 / 2 / -1 / 3; border-left: 1px solid var(--line);}
+  .vtr-preview .vtr-main:has(.vtr-control-panel) > aside {border-right: 0;}
+  .vtr-preview .vtr-control-panel {
+    grid-area: 2 / 1; padding: 10px 9px; border-top: 1px solid var(--line);
+    max-height: min(64vh, 480px); grid-auto-rows: max-content; gap: 8px;
+  }
+  .vtr-preview .vtr-control-panel .vtr-plot-controls {gap: 8px 2px; justify-content: space-between;}
+  .vtr-preview .vtr-control-panel .vtr-flags {gap: 4px;}
+  .vtr-preview .vtr-control-panel .vtr-flags label {gap: 3px;}
+  .vtr-preview .vtr-plot-controls > button {padding: 0 5px; min-width: 62px;}
+  .vtr-preview .vtr-margins {justify-content: space-between; width: 100%; padding: 0;}
+  .vtr-preview .vtr-margins::after {display: none;}
+  .vtr-preview .vtr-variables {grid-template-columns: minmax(0,1fr); gap: 8px;}
+  .vtr-preview .vtr-variables .vtr-variable-actions {gap: 5px;}
+  .vtr-preview .vtr-variables .vtr-variable-actions button {padding: 0 3px;}
+  .vtr-preview .vtr-variables .vtr-browse {grid-area: auto; width: 100%;}
+  .vtr-preview .vtr-variable-list {max-height: clamp(84px, 100vh - 468px, 204px);}
+  /* Reserve several visible report entries when a short window holds a long run. */
+  .vtr-main:has(.vtr-row ~ .vtr-row ~ .vtr-row ~ .vtr-row) .vtr-variable-list {
+    max-height: clamp(84px, 100vh - 650px, 204px);
+  }
+  .vtr-preview .vtr-variables[data-repeat-labels=false] .vtr-variable-list:has(label:nth-child(8)) {
+    display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px;
+  }
+  .vtr-preview:has(.vtr-settings,.vtr-feedback) .vtr-control-panel {max-height: 38vh;}
+  .vtr-preview:has(.vtr-settings,.vtr-feedback) .vtr-variable-list {max-height: 84px;}
+  .vtr-preview .vtr-variable-choices .vtr-variable-list > label {padding: 0 5px; gap: 4px;}
+  .vtr-preview .vtr-plot-labels {grid-template-columns: 1fr; gap: 6px;}
+  .vtr-preview .vtr-summary {padding: 7px 12px;}
+  .vtr-preview main > figure {padding: 6px 10px;}
+  .vtr-preview:has(figure) > header {padding: 4px 14px;}
+}
+@media (min-width: 990px) {
+  .vtr-preview[open]:has(figure):not(:has(.vtr-settings,.vtr-feedback)) {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: auto minmax(230px,1fr) auto;
+  }
+  .vtr-preview:has(figure) > :is(header,.vtr-main) {grid-column: 1 / -1;}
+  .vtr-preview:has(figure):not(:has(.vtr-settings,.vtr-feedback)) .vtr-output {background: var(--tint); padding: 6px 12px;}
+}
+@media (max-width: 720px) {
+  .vtr-preview fieldset.vtr-main:has(.vtr-control-panel) {
+    grid-template-rows: minmax(88px, 22%) minmax(86px, 26%) minmax(238px,1fr); flex-basis: 490px;
+  }
+  .vtr-preview .vtr-control-panel {grid-auto-rows: max-content;}
 }

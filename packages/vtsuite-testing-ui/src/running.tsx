@@ -543,16 +543,18 @@ export function Running({
                       step={step} steps={displayed.steps} read={readPlan}/></details>}
                   <RunEvidence run={displayed} step={step} rows={rows} brief={brief}
                       history={onHistory && stepTimes(displayed,step) ? history : undefined}/>
-                  <dl className="vt-run-times">
-                    {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
-                      <dt>延时实测</dt><dd>{seconds(step.delayWaitMs)}</dd></div>}
-                    {(from || to) && <div><dt>步骤起止</dt>
-                      <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
-                    {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
-                    {(judgeFrom || judgeTo) && <div><dt>判读起止</dt>
-                      <dd><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
-                  </dl>
-                  <SampleTimes rows={rows} day={day}/>
+                  <div className="vt-run-timing">
+                    <dl className="vt-run-times">
+                      {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
+                        <dt>延时实测</dt><dd>{seconds(step.delayWaitMs)}</dd></div>}
+                      {(from || to) && <div><dt>步骤起止</dt>
+                        <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
+                      {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
+                      {(judgeFrom || judgeTo) && <div><dt>判读起止</dt>
+                        <dd><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
+                    </dl>
+                    <SampleTimes rows={rows} day={day}/>
+                  </div>
                 </div>}
               </section>;
             })}
@@ -808,6 +810,8 @@ function RunEvidence({ run, step, rows, brief, history }: {
     {message && message !== '—' && message !== brief && <div className="vt-run-message">{message}</div>}
     {hasCommands && commands.map((item, index) => {
       const command = asJson(item);
+      // A timed write already appears in CommandTime below the readings.
+      if (!observed && criteria.length && timestampFromNs(command.sentAtNs)) return null;
       const code = displayCommandCode(readable(command.commandId ?? command.command_id), command.vtcNode || command.vtcControl);
       const name = readable(command.commandName ?? command.command_name);
       const recorded = observed ? command.receiveTimeNs : command.sentAtNs ?? command.bytesWritten;

@@ -65,6 +65,11 @@ test('report membership and plotting use separate controls, disabled for unavail
   assert.match(plotted, /<input type="checkbox" aria-label="出图 test1"[^>]*checked=""/);
   assert.match(plotted, /正在读取步骤时段的遥测数据/);
   assert.match(plotted, /计划出图 1 张/);
+  // Plot controls should leave the full height of the detail pane for the graph.
+  assert.match(plotted, /<\/aside><div class="vtr-control-panel">/);
+  assert.match(plotted, /<main>.*<figure /s);
+  assert.doesNotMatch(plotted.slice(plotted.indexOf('<main>')), /class="vtr-control-panel"|class="vtr-plot-labels"/);
+  assert.doesNotMatch(html, /class="vtr-control-panel"|放大查看/);
   assert.doesNotMatch(plotted, /取消出图|vtr-plot-toggle/);
   assert.match(preview({...run,databasePath:undefined}), /disabled="" aria-label="出图 test1"/);
   assert.match(preview({...run,items:[{...run.items[0],selected:false,plot:true}]}), /请先勾选此项，纳入结果表/);

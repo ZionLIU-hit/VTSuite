@@ -435,6 +435,35 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
           </section>;
         })}
       </aside>
+      {run && item && figure && <div className="vtr-control-panel">
+        <div className="vtr-tools vtr-plot-controls">
+          <div className="vtr-margins">
+            {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
+              <input type="number" value={options[field] ?? (item.plotOnly ? 0 : 5)} min={0} max={86400} step="any"
+                onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> s</label>)}
+          </div>
+          {item.plotOnly && <label>曲线布局<select aria-label="曲线布局" value={options.plotLayout ?? 'separate'}
+            onChange={e => option({plotLayout:e.target.value === 'overlay' ? 'overlay' : 'separate'})}>
+            <option value="separate">上下分图</option><option value="overlay">同图叠加</option>
+          </select></label>}
+          {!item.plotOnly && !!item.calculations?.length && <CurveModeSelect value={options.curveMode}
+            onChange={curveMode => option({curveMode})}/>}
+          <div className="vtr-flags">
+            {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
+              !(item.plotOnly && field === 'showThresholds') && <label key={field}><input type="checkbox" checked={options[field] !== false}
+                onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
+          </div>
+          {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
+        </div>
+        <ReferencePicker key={runIndex + '-' + index} item={item}
+          browse={browseComparison}
+          update={data => updateItem(runIndex, index, data)}/>
+        <div className="vtr-plot-labels">
+          <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
+          {!item.plotOnly && <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
+            onChange={e => option({group: e.target.value})}/></label>}
+        </div>
+      </div>}
       <main ref={main}>
         {run && <>
           {item ? <>
@@ -446,36 +475,13 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                 <div className="vtr-meta">
                   {interval && <span>{windowName}时段　{interval}</span>}
                   {info.database && <span title={'遥测记录　'+info.database}>{info.database}</span>}
+                  {image?.png && <button type="button" className="vtr-enlarge" {...{popovertarget: id + '-large'}}>放大查看</button>}
                 </div>
               </div>
               {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
               {item.warning && <p className="vtr-warning">{item.warning}</p>}
             </div>
             {figure ? <>
-              <div className="vtr-control-panel">
-                <div className="vtr-tools vtr-plot-controls">
-                  <div className="vtr-margins">
-                    {(['beforeSec', 'afterSec'] as const).map((field, n) => <label key={field}>{n ? '向后' : '向前'}
-                      <input type="number" value={options[field] ?? (item.plotOnly ? 0 : 5)} min={0} max={86400} step="any"
-                        onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> s</label>)}
-                  </div>
-                  {item.plotOnly && <label>曲线布局<select aria-label="曲线布局" value={options.plotLayout ?? 'separate'}
-                    onChange={e => option({plotLayout:e.target.value === 'overlay' ? 'overlay' : 'separate'})}>
-                    <option value="separate">上下分图</option><option value="overlay">同图叠加</option>
-                  </select></label>}
-                  {!item.plotOnly && !!item.calculations?.length && <CurveModeSelect value={options.curveMode}
-                    onChange={curveMode => option({curveMode})}/>}
-                  <div className="vtr-flags">
-                    {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
-                      !(item.plotOnly && field === 'showThresholds') && <label key={field}><input type="checkbox" checked={options[field] !== false}
-                        onChange={e => option({[field]: e.target.checked})}/>{label}</label>)}
-                  </div>
-                  {image?.png && <button onClick={refreshPlot}>刷新曲线</button>}
-                </div>
-                <ReferencePicker key={runIndex + '-' + index} item={item}
-                  browse={browseComparison}
-                  update={data => updateItem(runIndex, index, data)}/>
-              </div>
               {figure.pages.length > 1 && <div className="vtr-pages">
                 <button type="button" disabled={!page} onClick={()=>setPageIndex(page-1)}>上一张</button>
                 <span>第 {page+1} / {figure.pages.length} 张　{shown?.variables.length} 个变量</span>
@@ -493,17 +499,22 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                       </div>
                     </div>
                     {image.warning && <p className="vtr-warning" role="status">{image.warning}</p>}
+                    <div id={id + '-large'} className="vtr-large" {...{popover:'auto'}} role="dialog" aria-label="曲线大图">
+                      <div className="vtr-large-tools">
+                        <strong>曲线预览{figure.pages.length > 1 && <> · 第 {page+1} / {figure.pages.length} 张</>}</strong>
+                        <label><input type="checkbox"/>原图大小</label>
+                        <button type="button" {...{popovertarget: id + '-large', popovertargetaction:'hide'}}>关闭大图</button>
+                      </div>
+                      <div className="vtr-large-scroll">
+                        <img alt={displayName(item.name,'') + ' ' + windowName + '时段曲线大图'} src={'data:image/png;base64,' + image.png}/>
+                      </div>
+                    </div>
                     <figcaption>{image.caption || (item.plotOnly ? '曲线将加入报告' : '曲线将随结果一起导出')}</figcaption>
                   </> : <div className="vtr-plot-error" role="status">
                     <strong>未生成曲线</strong><span>{image.warning}</span>
                     {!!figure.item.variables.length && <button type="button" onClick={refreshPlot}>重新出图</button>}
                   </div>}
               </figure>
-              <div className="vtr-plot-labels">
-                <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
-                {!item.plotOnly && <label title="同组且时间窗和阈值兼容的曲线自动合并">分组<input value={options.group ?? ''} placeholder="自动" maxLength={64}
-                  onChange={e => option({group: e.target.value})}/></label>}
-              </div>
               {figure.indices.length > 1 && <small>合并曲线 · {figure.indices.map(i => run.items[i].name).join('、')}</small>}
             </> : !item.plotOnly && plotAction(run, item) && <small>{plotAction(run, item)}</small>}
           </> : <p className="vtr-empty">该次运行没有判读条目。</p>}
