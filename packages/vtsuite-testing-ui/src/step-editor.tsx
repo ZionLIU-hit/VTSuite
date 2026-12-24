@@ -1,4 +1,6 @@
 import type { BinDiagnostics, BinIssue } from './bin-diagnostics.js';
+import { counterChoices, counterChoice, modeForChoice } from '../../vtsuite-monitoring/src/counter.js';
+import { counterAtom } from './model.js';
 import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
 import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/src/pending.js';
 import { availableBindings, endpointLabel, envelopeLabel, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
@@ -7,6 +9,8 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EditorCard, GroupOptions, Timing } from './editor-card.js';
 import { formatSeconds } from './duration.js';
 import { useResourceFocus, telemetryDragType, readTelemetryDrop, telemetryCatalog } from './resource-focus.js';
+import { telemetryLabel } from './telemetry-label.js';
+import { TelemetryCombo } from './telemetry-combo.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import { CommandPicker, commandKey, type CommandCatalog } from './command-shelf.js';
 import { SecondsField } from './seconds-field.js';
@@ -25,12 +29,17 @@ export type EditorResources = { binDiagnostics?: BinDiagnostics; commandActions?
 const blankExpectation = (): Expectation => ({ mode: 'STRUCTURED', logic: 'AND', timeout_ms: 10000, stable_for_ms: 0, atoms: [] });
 const ops: [string, string][] = [
   ['equal', '='], ['not_equal', '≠'], ['greater', '>'], ['greater_equal', '≥'], ['less', '<'], ['less_equal', '≤'],
-  ['approximately_equal', '≈'], ['between', '∈'], ['outside', '∉'], ['counter_increment', '计数增加'],
+  ['approximately_equal', '≈'], ['between', '∈'], ['outside', '∉'], ...counterChoices,
 ];
 const opHints: Record<string, string> = {
   approximately_equal: '约等于', between: '在区间内（含边界）', outside: '在区间外',
-  enum_equal: '等于对查码值', counter_increment: '计数增加，按遥测原码位宽回绕',
+  enum_equal: '等于对查码值', counter_increment: '精确增加 N，按遥测原码位宽回绕',
+  'counter_increment:any': '计数增加，相对基线的计数增量大于零',
+  'counter_increment:none': '计数不增加，相对基线的计数增量等于零',
 };
+function operationKey(atom: Atom) {
+  return atom.op === 'counter_increment' ? counterChoice(atom.increment_mode) : atom.op === 'enum_equal' ? 'equal' : atom.op ?? 'equal';
+}
 const triggerModes: [string, string][] = [['IMMEDIATE', '立即'], ['DELAY', '延时'], ['CONDITION', '遥测条件']];
 function target(value: string) {
   if (value !== '' && !/^0x/i.test(value) && Number.isFinite(Number(value))) return Number(value);
@@ -63,32 +72,7 @@ export function useCriterionRowEditor() {
   };
   return { editing, edit, leaveRow };
 }
-function identityKey(ref: ReturnType<typeof telemetryIdentity>) {
-  return JSON.stringify([ref.sourceId, ref.packetId, ref.telemetryId]);
-}
 export const RowEditor = React.createContext<{ editing?: Editing; edit(value?: Editing): void; definitions?: Json[] }>({ edit() {} });
-
-// Most command steps need no telemetry labels. Resolve them lazily once
-// per immutable protocol snapshot, even when StepEditor remounts.
-const duplicateLabels = new WeakMap<Json[], Map<string, string>>();
-function telemetryNames(definitions: Json[]) {
-  const cached = duplicateLabels.get(definitions);
-  if (cached) return cached;
-  const entries = telemetryCatalog(definitions);
-  const ids = new Set<string>(), duplicates = new Set<string>();
-  for (const { id } of entries) {
-    if (ids.has(id)) duplicates.add(id);
-    ids.add(id);
-  }
-  const result = new Map<string, string>();
-  for (const row of entries) {
-    if (!duplicates.has(row.id)) continue;
-    const ref = telemetryIdentity(telemetryAtom(row.definition));
-    result.set(identityKey(ref), [row.name, row.detail].filter(Boolean).join(' · '));
-  }
-  duplicateLabels.set(definitions, result);
-  return result;
-}
 
 export function StepEditor({ step, update, resources, definitions, browse, close }: {
   step: Step; update(step: Step): void; resources: EditorResources; definitions: Json[]; browse?: TelemetryPicker; close?(): void;
@@ -182,11 +166,12 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
   const group = dispatch.criteria_group ?? blankExpectation();
   const changeGroup = (criteria_group: Expectation) => patch({ criteria_group });
   const condition = dispatch.mode === 'CONDITION';
+  const waitLimit = dispatch.timeout_ms ?? 0;
   return <EditorCard title="步骤触发" group="trigger" className="vt-test-trigger" resourceKey={id}
     open={condition} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
       <SelectField label="触发方式" value={dispatch.mode ?? 'IMMEDIATE'} options={triggerModes}
         onChange={mode => patch({ mode, anchor: mode === 'DELAY' ? 'PREVIOUS_STEP' : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : 0,
-          ...(mode === 'CONDITION' ? {} : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
+          ...(mode === 'CONDITION' ? { timeout_ms: waitLimit } : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
       {dispatch.mode === 'DELAY' && <>
         <SelectField label="时间锚点" value={dispatch.anchor ?? 'TEST_STARTED'} options={ [['TEST_STARTED', '试验开始'], ['PREVIOUS_STEP', '上一步完成'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
         <Timing label={'延时 ' + formatSeconds(dispatch.delay_ms ?? 0) + 's'}>
@@ -195,9 +180,12 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
       </>}
       {condition && <>
         <GroupOptions value={group} update={changeGroup} timing={false}/>
-        <Timing label={'延时 ' + formatSeconds(dispatch.after_condition_delay_ms ?? 0) + 's · 上限 ' + formatSeconds(dispatch.timeout_ms ?? 15000) + 's'}>
+        <Timing label={'延时 ' + formatSeconds(dispatch.after_condition_delay_ms ?? 0) + 's · ' + (waitLimit === 0 ? '不限时' : '上限 ' + formatSeconds(waitLimit) + 's')}>
           <SecondsField label="条件满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms} onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
-          <SecondsField label="触发条件等待上限" minimumMs={1} value={dispatch.timeout_ms ?? 15000} onChange={timeout_ms => patch({ timeout_ms })}/>
+          <div>
+            <SecondsField label="触发条件等待上限" minimumMs={0} value={waitLimit} onChange={timeout_ms => patch({ timeout_ms })}/>
+            <small>0 表示不限时</small>
+          </div>
         </Timing>
       </>}
     </>}>
@@ -415,26 +403,27 @@ const displayValue = (value: unknown) => value == null || value === '' ? '待填
 
 export function RuleSummary({ atom }: { atom: Atom }) {
   const { definitions } = React.useContext(RowEditor);
-  const detail = definitions && telemetryNames(definitions).get(identityKey(telemetryIdentity(atom)));
+  const { primary, secondary } = telemetryLabel(atom, definitions ?? []);
   if (atom.kind === 'FORMULA') {
     const expression = atom.expression?.replace(/`[^`/]+\/[^`/]*\/([^`]+)`/g, '$1');
     return <><small>公式</small><span className="vt-rule-expression">{expression || '待填写'}</span></>;
   }
   const raw = atom.value_source === 'RAW';
   const op = atom.op ?? 'equal';
+  const choice = operationKey(atom);
   const tolerance = atom.tolerance_mode === 'percentage'
     ? (atom.relative_tolerance == null ? '待填写' : Number((atom.relative_tolerance * 100).toPrecision(12)) + '%')
     : displayValue(atom.absolute_tolerance);
   const value = op === 'enum_equal' && atom.enum_label ? displayValue(atom.value) + ' · ' + atom.enum_label
-    : op === 'counter_increment' ? displayValue(atom.increment ?? atom.counter_increment ?? 1)
+    : op === 'counter_increment' ? atom.increment_mode === 'any' ? 'Δ > 0' : atom.increment_mode === 'none' ? 'Δ = 0' : displayValue(atom.increment ?? atom.counter_increment ?? 1)
     : op === 'between' || op === 'outside'
       ? '[' + displayValue(raw ? atom.raw_lower ?? atom.lower : atom.lower) + ', ' + displayValue(raw ? atom.raw_upper ?? atom.upper : atom.upper) + ']'
       : displayValue(raw ? atom.raw_target ?? atom.value : atom.value);
   return <>
-    <span className="vt-rule-name" title={[telemetryIdentity(atom).telemetryId, detail].filter(Boolean).join(" · ")}>{telemetryIdentity(atom).telemetryId || '待选遥测'}
-      {detail && <small className="vt-rule-source">{detail}</small>}</span>
+    <span className="vt-rule-name" title={[primary, secondary].filter(Boolean).join(' · ')}>
+      <span>{primary}</span>{secondary && <small className="vt-criterion-id">{secondary}</small>}</span>
     <small>{op === 'enum_equal' ? '对查' : raw || op === 'counter_increment' ? '原码' : '工程值'}</small>
-    <span className="vt-rule-op" title={opHints[op]}>{op === 'enum_equal' ? '=' : op === 'counter_increment' ? 'Δ =' : ops.find(([key]) => key === op)?.[1] || op}</span>
+    <span className="vt-rule-op" title={opHints[choice] ?? opHints[op]}>{choice === 'counter_increment' ? 'Δ =' : ops.find(([key]) => key === choice)?.[1] || op}</span>
     <span title={op === 'approximately_equal' ? value + ' ± ' + tolerance : String(value)}>{value}{op === 'approximately_equal' && ' ± ' + tolerance}</span>
   </>;
 }
@@ -462,13 +451,8 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
   const change = (newAtoms: Atom[]) => update(withAtoms(expectation, newAtoms));
   const rebind = (index: number, updated: Atom) => change(atoms.map((atom, n) => n === index ? updated : atom));
   const patch = (index: number, changeAtom: Partial<Atom>) => change(atoms.map((atom, n) => n === index ? { ...atom, ...changeAtom } : atom));
-  const { references, suggestions, formulaSuggestions } = useMemo(() => {
-    if (current < 0) return { references: [], suggestions: [], formulaSuggestions: [] };
-    const references = telemetryCatalog(definitions).map(item => telemetryIdentity(telemetryAtom(item.definition)));
-    return { references, suggestions: [...new Set(references.map(def => def.telemetryId))],
-      formulaSuggestions: references.map(def => def.sourceId && def.packetId
-        ? [def.sourceId, def.packetId, def.telemetryId].join('/') : def.telemetryId) };
-  }, [definitions, current >= 0]);
+  const references = useMemo(() => current < 0 ? [] :
+    telemetryCatalog(definitions).map(item => item.definition.identity as ReturnType<typeof telemetryIdentity>), [definitions, current >= 0]);
   const activeAtom = atoms[current];
   const enumOptions = useMemo(() => {
     if (!activeAtom || activeAtom.kind === 'FORMULA' || activeAtom.value_source === 'RAW') return [];
@@ -500,7 +484,10 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
   }, [editing, current]);
   const finish = (index: number) => {
     edit(undefined);
-    requestAnimationFrame(() => root.current?.querySelectorAll<HTMLButtonElement>('[data-edit-criterion]')[index]?.focus());
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        root.current?.querySelectorAll<HTMLButtonElement>('[data-edit-criterion]')[index]?.focus();
+    });
   };
   const actions = <div className="vt-test-actions vt-rule-add">
       <button onClick={() => add(telemetryAtom({}))}>＋ 单参</button>
@@ -536,14 +523,12 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
         <RuleSummary atom={atom}/>
       </button> : <>
       {atom.kind === 'FORMULA' ? <div className="vt-test-formula">
-        <FormulaField atom={atom} suggestions={formulaSuggestions} validate={validate} onChange={expression => patch(index, { expression })}/>
+        <FormulaField atom={atom} definitions={definitions} validate={validate} onChange={expression => patch(index, { expression })}/>
         <label className="vt-test-check"><input type="checkbox" checked={!!atom.partial_logic} onChange={event => patch(index, { partial_logic: event.target.checked })}/>允许部分逻辑短路</label>
       </div> : <div className="vt-test-criterion-fields" data-op={atom.op}>
         <div className="vt-criterion-source">
-          <TextField label="遥测标识" placeholder={heading ? '待选遥测' : '遥测标识'} value={telemetryIdentity(atom).telemetryId} suggestions={suggestions} onChange={telemetryId => {
-            const matches = references.filter(reference => reference.telemetryId === telemetryId);
-            rebind(index, rebindTelemetry(atom, matches.length === 1 ? matches[0] : { telemetryId, sourceId: '', packetId: '' }));
-          }}/>
+          <TelemetryCombo definitions={definitions} label="遥测标识" value={telemetryIdentity(atom).telemetryId}
+            display={telemetryLabel(atom, definitions)} onSelect={(ref, name) => rebind(index, rebindTelemetry(atom, ref, name))}/>
           {browse && <button type="button" aria-label="浏览选取遥测" title="浏览选取遥测"
             onClick={() => browse(picks => insert(picks, 'replace'), 30, '选择单参遥测')}>浏览…</button>}
         </div>
@@ -551,15 +536,17 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
           <select disabled aria-label="值类型" title="计数增加按原码和遥测位宽计算"><option>原码</option></select>
         </label> : <SelectField label="值类型" value={atom.value_source ?? 'ENGINEERING'} options={ [['ENGINEERING', '工程值'], ['RAW', '原码']] }
           onChange={value_source => rebind(index, switchValueSource(atom, value_source as 'ENGINEERING' | 'RAW'))}/>}
-        <label className="vt-test-field"><span>运算符</span><select title={opHints[atom.op ?? ''] || '运算符'}
-          value={atom.op === 'enum_equal' ? 'equal' : atom.op ?? 'equal'} onChange={event => {
+        <label className="vt-test-field"><span>运算符</span><select title={opHints[operationKey(atom)] || '运算符'}
+          value={operationKey(atom)} onChange={event => {
             const op = event.currentTarget.value;
+            const mode = modeForChoice(op);
+            if (mode) return rebind(index, counterAtom(atom, mode));
             const match = op === 'equal' && enumOptions.find(([code]) => code === String(atom.value));
             patch(index, {
             op: match ? 'enum_equal' : op, enum_label: match ? String(match[1]) : undefined,
             ...(op === 'approximately_equal' && !atom.tolerance_mode ? { tolerance_mode: 'absolute' } : {}),
-            ...(op === 'counter_increment' && atom.increment == null && atom.counter_increment == null
-              ? { increment: 1, counter_increment: 1 } : {}),
+            ...(atom.op === 'counter_increment' ? { increment_mode: undefined, increment: undefined, counter_increment: undefined,
+              value_source: 'ENGINEERING', value: '', wrap_modulus: undefined, telemetry_width_bits: undefined } : {}),
         }); }}>
           {atom.op && atom.op !== 'enum_equal' && !ops.some(([id]) => id === atom.op) && <option value={atom.op}>{atom.op}</option>}
           {ops.map(([id, symbol]) => <option key={id} value={id} title={opHints[id]} aria-label={opHints[id]}>{symbol}</option>)}
@@ -571,7 +558,9 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
           <TextField label="上限" placeholder="上限" value={String((atom.value_source === 'RAW' ? atom.raw_upper ?? atom.upper : atom.upper) ?? '')}
             onChange={upper => patch(index, { upper, ...(atom.value_source === 'RAW' ? { raw_upper: upper } : {}) })} onBlur={value => patch(index, { upper: atom.value_source === 'RAW' ? value : target(value) })}/>
         </div> : atom.op === 'counter_increment' ?
-          <NumberField label="增加次数" minimum={1} value={Number(atom.increment ?? atom.counter_increment ?? 1)} onChange={increment => patch(index, { increment, counter_increment: increment })}/> :
+          atom.increment_mode === 'any' || atom.increment_mode === 'none'
+          ? <small title={opHints[operationKey(atom)]}>{atom.increment_mode === 'any' ? 'Δ > 0' : 'Δ = 0'}</small>
+          : <NumberField label="增加次数" minimum={1} value={Number(atom.increment ?? atom.counter_increment ?? 1)} onChange={increment => patch(index, { increment, counter_increment: undefined })}/> :
           enumOptions.length > 0 && (atom.op === 'equal' || atom.op === 'enum_equal' || !atom.op) ?
           <label className="vt-test-field"><span>目标值</span>
             <select aria-label="目标值" value={String(atom.value ?? '')} onChange={event => {
@@ -603,7 +592,10 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
         (!telemetryIdentity(atom).sourceId || !telemetryIdentity(atom).packetId) &&
         <div className="vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。
           {browse && <button onClick={() => browse(selection => {
-            if (selection[0]) rebind(index, rebindTelemetry(atom, telemetryIdentity(telemetryAtom(selection[0]))));
+            if (selection[0]) {
+              const pick = telemetryAtom(selection[0]);
+              rebind(index, rebindTelemetry(atom, telemetryIdentity(pick), pick.telemetry_name));
+            }
           }, 1, '选择遥测绑定')}>选择绑定…</button>}
         </div>}
       </>}
@@ -616,7 +608,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
       onChange={report => update({ ...expectation, report })}/>}
   </div>;
 }
-function FormulaField({ atom, suggestions, validate, onChange }: { atom: Atom; suggestions: string[]; validate?: CriterionValidator; onChange(expression: string): void }) {
+function FormulaField({ atom, definitions, validate, onChange }: { atom: Atom; definitions: Json[]; validate?: CriterionValidator; onChange(expression: string): void }) {
   const expression = atom.expression ?? '';
   const input = useRef<HTMLTextAreaElement>(null);
   const [picked, pick] = useState('');
@@ -647,14 +639,16 @@ function FormulaField({ atom, suggestions, validate, onChange }: { atom: Atom; s
   return <>
     <label className="vt-test-field"><span>表达式</span><textarea ref={input} value={expression} onChange={event => onChange(event.target.value)}
       placeholder="abs(参数.value - 参数.pre1) < 0.2"/></label>
-    {!!suggestions.length && <div className="vt-test-step-row vt-test-insert">
-      <TextField label="插入遥测引用" value={picked} suggestions={suggestions} onChange={pick}/>
+    <div className="vt-test-step-row vt-test-insert">
+      <TelemetryCombo label="插入遥测引用" value={picked} definitions={definitions}
+        onSelect={({ sourceId, packetId, telemetryId }) => pick(sourceId && packetId
+          ? [sourceId, packetId, telemetryId].join('/') : telemetryId)}/>
       <SelectField label="取值" value={suffix} onChange={setSuffix} options={[
         ['value', '当前工程值'], ['raw', '当前原码'], ['baseline', '发令前基线'],
         ...Array.from({ length: 9 }, (_, index) => ['pre' + (index + 1), '前第 ' + (index + 1) + ' 条有效样本'] as [string, string]),
       ]}/>
       <button disabled={!picked.trim()} onClick={insert}>插入引用</button>
-    </div>}
+    </div>
     <details className="vt-test-hint"><summary>公式用法</summary>
       <code>.value</code> 当前值　<code>.pre1～.pre9</code> 历史样本　<code>.baseline</code> 发令前基线　<code>INENUM()</code> 枚举
     </details>

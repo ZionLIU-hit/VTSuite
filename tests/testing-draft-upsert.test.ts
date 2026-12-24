@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildSpecificationFromSimpleDraft } from '../packages/vtsuite-testing/src/draft-upsert.js';
 
+test('trigger limits default to unlimited and stay separate from verdict deadlines', () => {
+  const trigger = { telemetry: 'A', value: 1 };
+  const build = (triggerTimeoutSeconds?: number) => buildSpecificationFromSimpleDraft('test', {
+    name: '触发等待', steps: [{ name: '等待', trigger, triggerTimeoutSeconds, expect: trigger }],
+  }).steps as Array<{ dispatch: { timeout_ms: number }; expectation: { timeout_ms: number } }>;
+  assert.equal(build()[0].dispatch.timeout_ms, 0);
+  assert.equal(build(0)[0].dispatch.timeout_ms, 0);
+  assert.equal(build(0.25)[0].dispatch.timeout_ms, 250);
+  assert.equal(build(15)[0].dispatch.timeout_ms, 15000);
+  assert.equal(build()[0].expectation.timeout_ms, 15000);
+  assert.throws(() => build(-1), /触发条件等待上限/);
+});
+
 test('buildSpecificationFromSimpleDraft creates steps and inline process monitors in one call', () => {
   const spec = buildSpecificationFromSimpleDraft('model-1', {
     name: '快速开机着陆测试',

@@ -1401,9 +1401,12 @@ bool VerdictEngine::validateExpressionAgainstProtocol(
                 .arg(ownerId);
             return false;
         }
-        if (RelativeVerdictEvaluator::isCounterIncrement(expression)) {
-            const double increment = expression.value(QStringLiteral("increment"))
-                .toDouble(1.0);
+        if (RelativeVerdictEvaluator::isCounterIncrement(expression) && !CounterIncrement::validMode(CounterIncrement::mode(expression))) {
+            if (error) *error = QStringLiteral("计数增加模式必须是 exact、any 或 none。");
+            return false;
+        }
+        if (RelativeVerdictEvaluator::isCounterIncrement(expression) && CounterIncrement::mode(expression) == "exact") {
+            const double increment = CounterIncrement::target(expression).toDouble(1.0);
             if (!std::isfinite(increment) || increment < 1.0
                 || std::floor(increment) != increment) {
                 if (error) *error = QStringLiteral(

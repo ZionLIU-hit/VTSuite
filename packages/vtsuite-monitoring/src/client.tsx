@@ -1,3 +1,4 @@
+import { TelemetrySearch } from '../../vtsuite-library-ui/src/telemetry-search.js';
 import { eventStatus } from '../../vtsuite-events/src/presentation.js';
 import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
@@ -17,6 +18,7 @@ import { readMonitorReport, MonitorCompletions } from './report-items.js';
 import { monitoringRemote } from './remote.js';
 import { MonitorController, type MonitorState } from './controller.js';
 import { copy, independent, persistableProfile, modes, criteriaSummary, intervalSummary, type Json } from './model.js';
+import { criterionView, WithId } from './criterion-view.js';
 import { Modal, Choice, ProfileEditor, DialogErrorContext, type Picker } from './editor.js';
 import styles from './styles.css';
 
@@ -364,6 +366,7 @@ function mount(ctx: Context) {
     const activeDoc = tab === 'templates' ? template?.profile : profile;
     const allRules: Json[] = activeDoc?.groups?.flatMap((g: Json) => (g.rules ?? []).map((r: Json) => ({ ...r, group: g.name }))) ?? [];
     const selectedRule = allRules.find((r: Json) => r.rule_id === ruleId);
+    const definitions = picker.definitions();
 
     const openDocEditor = (selectedRuleId?: string) => {
       if (tab === 'templates' && template) {
@@ -501,19 +504,21 @@ function mount(ctx: Context) {
                   </tr>
                 </thead>
                 <tbody>
-                  {allRules.map((r: Json) => (
-                    <tr key={r.rule_id} className={ruleId === r.rule_id ? 'selected' : ''}
+                  {allRules.map((r: Json) => {
+                    const views = ((r.assertion?.criteria ?? []) as Json[]).map(v => criterionView(v, definitions));
+                    return <tr key={r.rule_id} className={ruleId === r.rule_id ? 'selected' : ''}
                       onClick={() => setRuleId(r.rule_id)}
                       onDoubleClick={() => openDocEditor(r.rule_id)}>
                       <td title={`${r.group} / ${r.name}`}>{r.group} / {r.name}</td>
                       <td>{modes.find(m => m[0] === r.judgement_interval?.requirement)?.[1] ?? '—'}</td>
                       <td title={intervalSummary(r)}>{intervalSummary(r)}</td>
-                      <td title={(r.assertion?.criteria ?? []).map((v: Json) => criteriaSummary(v)).join(' · ')}>
-                        {(r.assertion?.criteria ?? []).map((v: Json) => criteriaSummary(v)).join(' · ') || '—'}
+                      <td title={views.map(v => v.title).join(' · ')}>
+                        {views.length ? views.map((v, i) =>
+                          <React.Fragment key={i}>{i > 0 && ' · '}<WithId text={v.summary} detail={v.detail}/></React.Fragment>) : '—'}
                       </td>
                       {tab === 'profiles' && <td>{r.enabled ? '已启用' : '已禁用'}</td>}
-                    </tr>
-                  ))}
+                    </tr>;
+                  })}
                 </tbody>
               </table>
             ) : (
@@ -535,7 +540,10 @@ function mount(ctx: Context) {
             </header>
             {selectedRule.description && <p className="vtsm-muted">{selectedRule.description}</p>}
             <div className="vtsm-rule-criteria-list">
-              {(selectedRule.assertion?.criteria ?? []).map((v: Json) => <div key={v.criterion_id}>{criteriaSummary(v)}</div>)}
+              {(selectedRule.assertion?.criteria ?? []).map((v: Json) => {
+                const view = criterionView(v, definitions);
+                return <div key={v.criterion_id}><WithId text={view.summary} detail={view.detail}/></div>;
+              })}
             </div>
           </section>
         )}
@@ -550,7 +558,7 @@ function mount(ctx: Context) {
           <main className="vtsm-content">{renderDetail()}</main>
         </div>
         <w.EventLog active={visible} modelId={s.modelId} modelCode={model?.code}/>
-        {s.editor && <ProfileEditor controller={c} state={s} picker={picker}/>}
+        {s.editor && <TelemetrySearch.Provider value={links.telemetrySelection?.search}><ProfileEditor controller={c} state={s} picker={picker}/></TelemetrySearch.Provider>}
         {s.composer && <Composer controller={c} state={s}/>}
         {s.dialog && <Dialogs controller={c} state={s} openReport={w.report ? openReport : undefined} definitions={picker.definitions()} sources={shared.sources.filter(source => source.modelId === s.modelId)}/>}
       </div>

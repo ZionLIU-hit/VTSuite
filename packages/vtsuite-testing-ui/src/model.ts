@@ -1,10 +1,12 @@
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+import type { IncrementMode } from '../../vtsuite-monitoring/src/counter.js';
 
 export type Json = Record<string, unknown>;
 export type Phase = 'author' | 'review' | 'run';
 export type StepKind = 'COMMAND' | 'VERDICT' | 'TEXT' | 'CONDITIONAL_SINGLE' | 'CALL' | 'JUMP';
 export type Atom = Json & {
   kind: 'STRUCTURED' | 'FORMULA';
+  telemetry_name?: string;
   telemetry_ref?: string | { telemetryId: string; sourceId: string; packetId: string };
   source_id?: string;
   packet_id?: string;
@@ -15,6 +17,8 @@ export type Atom = Json & {
   absolute_tolerance?: number;
   relative_tolerance?: number;
   counter_increment?: number;
+  increment?: number;
+  increment_mode?: IncrementMode;
   expression?: string;
   partial_logic?: boolean;
 };
@@ -259,13 +263,14 @@ export function telemetryIdentity(atom: Atom): TelemetryIdentity {
 }
 export function telemetryAtom(definition: Json): Atom {
   const identity = asJson(definition.identity);
-  return { kind: 'STRUCTURED', ...bindTelemetry({
+  const name = String(definition.name || definition.displayName || '').trim();
+  return { ...(name ? { telemetry_name: name } : {}), kind: 'STRUCTURED', ...bindTelemetry({
     telemetryId: String(identity.telemetryId ?? definition.telemetryId ?? definition.id ?? ''),
     sourceId: String(identity.sourceId ?? definition.sourceId ?? ''),
     packetId: String(identity.packetId ?? definition.packetId ?? ''),
   }), value_source: 'ENGINEERING', op: 'equal', value: '' };
 }
-export function rebindTelemetry(atom: Atom, next: TelemetryIdentity): Atom {
+export function rebindTelemetry(atom: Atom, next: TelemetryIdentity, name?: string): Atom {
   const previous = telemetryIdentity(atom);
   const updated: Atom = { ...atom, ...bindTelemetry(next) };
   if (previous.telemetryId !== next.telemetryId || previous.sourceId !== next.sourceId || previous.packetId !== next.packetId) {
@@ -274,9 +279,11 @@ export function rebindTelemetry(atom: Atom, next: TelemetryIdentity): Atom {
       updated.value = '';
       delete updated.enum_label;
     }
+    delete updated.telemetry_name;
     delete updated.wrap_modulus;
     delete updated.telemetry_width_bits;
   }
+  if (name) updated.telemetry_name = name;
   return updated;
 }
 
@@ -288,7 +295,7 @@ export function bindPickedTelemetry(atoms: Atom[], definitions: Json[], editingI
   if (mode === 'replace') {
     if (editing?.kind !== 'STRUCTURED' || !picks.length) return atoms;
     const result = atoms.slice();
-    result[editingIndex] = rebindTelemetry(editing, telemetryIdentity(picks[0]));
+    result[editingIndex] = rebindTelemetry(editing, telemetryIdentity(picks[0]), picks[0].telemetry_name);
     return result.concat(picks.slice(1));
   }
   let preferred: Atom | undefined;
@@ -297,14 +304,15 @@ export function bindPickedTelemetry(atoms: Atom[], definitions: Json[], editingI
     const selected = telemetryIdentity(picks[0]);
     if (!previous.telemetryId.trim() || (previous.telemetryId === selected.telemetryId &&
       (!previous.sourceId || !previous.packetId) && (previous.sourceId !== selected.sourceId || previous.packetId !== selected.packetId))) {
-      preferred = rebindTelemetry(editing, selected);
+      preferred = rebindTelemetry(editing, selected, picks[0].telemetry_name);
       next++;
     }
   }
   const bound = atoms.map((atom, index) => {
     if (index === editingIndex && preferred) return preferred;
     if (next >= picks.length || atom.kind === 'FORMULA' || telemetryIdentity(atom).telemetryId.trim()) return atom;
-    return rebindTelemetry(atom, telemetryIdentity(picks[next++]));
+    const pick = picks[next++];
+    return rebindTelemetry(atom, telemetryIdentity(pick), pick.telemetry_name);
   });
   return bound.concat(picks.slice(next));
 }
@@ -373,6 +381,14 @@ export function publicationCommands(frozenSteps: Json[]): FrozenCommand[] {
     const branches = (entry.compiled_branches ?? []) as Json[];
     return [...commands, ...branches.flatMap(branch => (branch.compiled_commands ?? []) as FrozenCommand[])];
   });
+}
+export function counterAtom(atom: Atom, mode: IncrementMode): Atom {
+  const next: Atom = { ...switchValueSource(atom, 'RAW'), op: 'counter_increment', increment_mode: mode };
+  delete next.value;
+  delete next.increment;
+  delete next.counter_increment;
+  if (mode === 'exact') next.increment = atom.increment ?? atom.counter_increment ?? 1;
+  return next;
 }
 export function switchValueSource(atom: Atom, valueSource: 'ENGINEERING' | 'RAW'): Atom {
   const updated: Atom = { ...atom, value_source: valueSource, value: '' };

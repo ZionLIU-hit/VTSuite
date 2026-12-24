@@ -1,5 +1,6 @@
 import type { Step, Expectation } from '../../vtsuite-testing-ui/src/model.js';
 import { describeExpectation, summarizeDispatch } from '../../vtsuite-testing-ui/src/review-text.js';
+import { formatDuration } from '../../vtsuite-testing-ui/src/duration.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -25,14 +26,19 @@ function expectationLines(group?: Expectation) {
   return lines;
 }
 
-function presentation(step: Step) {
+export function deliveryStepPresentation(step: Step) {
+  const dispatch = step.dispatch;
+  const conditions = describeExpectation(dispatch?.criteria_group);
+  // Trigger groups can still carry legacy verdict timing that the runner ignores.
+  if (dispatch?.mode === 'CONDITION' || conditions.length)
+    conditions.push('等待上限 ' + (dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时'));
   return {
-    dispatch: summarizeDispatch(step.dispatch),
-    conditions: expectationLines(step.dispatch?.criteria_group ?? undefined),
+    dispatch: summarizeDispatch(dispatch),
+    conditions,
     expectations: expectationLines(step.expectation),
     branches: step.payload?.conditional_branches?.map(branch => ({
       name: branch.name || branch.branch_id,
-      conditions: expectationLines(branch.criteria_group ?? branch.dispatch?.criteria_group ?? undefined),
+      conditions: describeExpectation(branch.criteria_group ?? branch.dispatch?.criteria_group),
       expectations: expectationLines(branch.expectation),
     })),
   };
@@ -102,7 +108,7 @@ export async function exportDelivery(snapshot: FrozenPublication, directory: str
     }
     const plan = { ...snapshot.specification, publication: { publication_revision: revision },
       steps: snapshot.specification.steps.map(step => ({ ...step, business_presentation: {
-        ...presentation(step), published_bins: byStep.get(step.step_id) ?? [],
+        ...deliveryStepPresentation(step), published_bins: byStep.get(step.step_id) ?? [],
       } })) };
     const manifest = { specification_id: snapshot.specification_id, specification_name: name,
       publication_revision: revision, exported_at: new Date().toISOString(), commands,

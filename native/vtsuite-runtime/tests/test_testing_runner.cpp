@@ -1133,6 +1133,66 @@ private slots:
     QCOMPARE(fixture.state(runId).value("failureCode").toString(), QStringLiteral("BASELINE_MISSING"));
     QCOMPARE(fixture.sentCount, 0);
   }
+  void triggerWaitLimit_data() {
+    QTest::addColumn<int>("limitMs");
+    QTest::newRow("omitted") << -1;
+    QTest::newRow("unlimited") << 0;
+    QTest::newRow("finite") << 50;
+  }
+  void triggerWaitLimit() {
+    QFETCH(int, limitMs);
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"value_source", "ENGINEERING"},
+      {"op", "equal"}, {"value", 1}};
+    QJsonObject dispatch{{"mode", "CONDITION"}, {"criteria_group", QJsonObject{{"atoms", QJsonArray{atom}}}}};
+    if (limitMs >= 0) dispatch["timeout_ms"] = limitMs;
+    const QJsonObject step{{"step_id", "wait"}, {"step_name", "Wait"}, {"step_kind", "TEXT"}, {"dispatch", dispatch}};
+    fixture.publication["specification"] = QJsonObject{{"name", "Trigger wait"}, {"steps", QJsonArray{step}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    const auto runId = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    if (limitMs > 0) {
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("FAIL"), 3000);
+      QCOMPARE(fixture.state(runId).value("abnormals").toArray().first().toObject().value("code").toString(),
+               QStringLiteral("DISPATCH_TIMEOUT"));
+    } else {
+      QTRY_VERIFY_WITH_TIMEOUT(fixture.state(runId).value("elapsedMs").toInteger() >= 100, 3000);
+      QCOMPARE(fixture.state(runId).value("currentStep").toObject().value("phase").toString(), QStringLiteral("DISPATCH"));
+      fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", resource}, {"apply", true}, {"hex", "01"}}));
+      QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+  void counterTriggerRequiresANewSample() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const auto resource = ResourceScope::id("tm-src", "");
+    fixture.tm.call("tm.protocol.open", fixture.arguments({{"resourceId", resource}}));
+    const auto sample = [&](const QString& hex) {
+      return fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", resource}, {"apply", true}, {"hex", hex}})).value("decoded").toInt();
+    };
+    const auto step = [](const QString& mode) {
+      const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "counter_increment"},
+        {"value_source", "RAW"}, {"increment_mode", mode}};
+      return QJsonObject{{"step_id", mode}, {"step_name", mode}, {"step_kind", "TEXT"},
+        {"dispatch", QJsonObject{{"mode", "CONDITION"}, {"timeout_ms", 0},
+          {"criteria_group", QJsonObject{{"atoms", QJsonArray{atom}}}}}}};
+    };
+    fixture.publication["specification"] = QJsonObject{{"name", "Counter triggers"},
+      {"steps", QJsonArray{step("none"), step("any")}}};
+    fixture.publication["frozen_steps"] = QJsonArray{};
+    QCOMPARE(sample("FF"), 1);
+    const auto runId = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.state(runId).value("elapsedMs").toInteger() >= 100, 3000);
+    QCOMPARE(fixture.state(runId).value("stepId").toString(), QStringLiteral("none"));
+    QCOMPARE(sample("FF"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("stepId").toString(), QStringLiteral("any"), 3000);
+    QCOMPARE(sample("02"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 0);
+  }
   void offlineSamplesFollowPhaseBoundaries() {
     Fixture fixture;
     QVERIFY(fixture.setup());

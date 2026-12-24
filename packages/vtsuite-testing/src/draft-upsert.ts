@@ -2,14 +2,20 @@ import { randomUUID } from 'node:crypto';
 
 type Json = Record<string, unknown>;
 
-export type SimpleCriterionInput = {
+type CounterInput = {
+  incrementMode?: 'exact' | 'any' | 'none';
+  increment_mode?: 'exact' | 'any' | 'none';
+  counterIncrement?: number;
+  increment?: number;
+};
+
+export type SimpleCriterionInput = CounterInput & {
   telemetry: string;
   op?: string;
   value?: number | string | [number, number];
   valueSource?: 'ENGINEERING' | 'RAW';
   tolerance?: number;
   relativeTolerance?: number;
-  counterIncrement?: number;
 };
 
 export type SimpleStepInput = {
@@ -43,7 +49,7 @@ export type SimpleMonitorInput = {
   name: string;
   enabled?: boolean;
   plot?: boolean | 'always' | 'on_fail' | 'never';
-} & ({
+} & (CounterInput & {
   requirement?: 'HOLD' | 'REACH' | 'SINGLE' | 'RECORD_CHANGES';
   telemetry: string;
   op?: string;
@@ -78,6 +84,7 @@ const OP_MAP: Record<string, string> = {
   not_in: 'out_of_range', out_of_range: 'out_of_range',
   approx: 'approximately_equal', '≈': 'approximately_equal', approximately_equal: 'approximately_equal',
   delta: 'counter_delta', counter_delta: 'counter_delta',
+  counter_increment: 'counter_increment',
 };
 
 const MONITOR_OP_MAP: Record<string, string> = {
@@ -93,8 +100,26 @@ function normalizePlot(plot?: boolean | 'always' | 'on_fail' | 'never'): Json | 
   return { plotMode: mode };
 }
 
+function counterFields(input: CounterInput & { value?: SimpleCriterionInput['value'] }): Json {
+  const mode = input.incrementMode ?? input.increment_mode ?? 'exact';
+  if (mode !== 'any' && mode !== 'none' && mode !== 'exact') throw new Error('请选择有效的计数判断方式。');
+  const fields: Json = { op: 'counter_increment', value_source: 'RAW', increment_mode: mode };
+  if (mode === 'exact') {
+    const count = input.increment ?? input.counterIncrement ?? input.value ?? 1;
+    const n = typeof count === 'string' ? Number(count) : count;
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('增加次数必须是正整数。');
+    fields.increment = n;
+  }
+  return fields;
+}
+
+function criterionOp(input: CounterInput & { op?: string }): string {
+  const counter = input.incrementMode ?? input.increment_mode ?? input.counterIncrement ?? input.increment;
+  return (input.op ?? (counter !== undefined ? 'counter_increment' : '==')).trim().toLowerCase();
+}
+
 function toAtom(input: SimpleCriterionInput): Json {
-  const rawOp = (input.op ?? '==').trim().toLowerCase();
+  const rawOp = criterionOp(input);
   const op = OP_MAP[rawOp] ?? input.op ?? '==';
   const atom: Json = {
     kind: 'STRUCTURED',
@@ -102,6 +127,7 @@ function toAtom(input: SimpleCriterionInput): Json {
     op,
     value_source: input.valueSource ?? 'ENGINEERING',
   };
+  if (op === 'counter_increment') return { ...atom, ...counterFields(input) };
   if (Array.isArray(input.value) && input.value.length === 2) {
     atom.min_value = input.value[0];
     atom.max_value = input.value[1];
@@ -149,7 +175,7 @@ function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; 
       assertion: { logic: 'AND', criteria }, report,
     }, report };
   }
-  const normalizedOp = OP_MAP[(input.op ?? '==').trim().toLowerCase()] ?? '==';
+  const normalizedOp = OP_MAP[criterionOp(input)] ?? '==';
   const monitorOp = MONITOR_OP_MAP[normalizedOp] ?? 'equal';
   const criterion: Json = {
     criterion_id: `crit-${index + 1}-${randomUUID().slice(0, 8)}`,
@@ -157,13 +183,15 @@ function toMonitorRule(input: SimpleMonitorInput, index: number): { rule: Json; 
     value_source: 'ENGINEERING',
     op: monitorOp,
   };
-  if (Array.isArray(input.value) && input.value.length === 2) {
+  if (normalizedOp === 'counter_increment') {
+    Object.assign(criterion, counterFields(input), { target_configured: true });
+  } else if (Array.isArray(input.value) && input.value.length === 2) {
     criterion.lower = input.value[0];
     criterion.upper = input.value[1];
   } else if (input.value !== undefined) {
     criterion.value = input.value;
   }
-  if (input.tolerance !== undefined) {
+  if (input.tolerance !== undefined && normalizedOp !== 'counter_increment') {
     criterion.op = 'approximately_equal';
     criterion.tolerance_mode = 'absolute';
     criterion.absolute_tolerance = input.tolerance;
@@ -194,7 +222,11 @@ export function buildSpecificationFromSimpleDraft(modelId: string, input: Simple
       delay_ms: Math.max(0, Math.round((item.delaySeconds ?? 0) * 1000)),
     };
     if (triggerAtoms.length) {
-      dispatch.timeout_ms = Math.max(1000, Math.round((item.triggerTimeoutSeconds ?? 30) * 1000));
+      const seconds = item.triggerTimeoutSeconds ?? 0;
+      const ms = Math.round(seconds * 1000);
+      if (!Number.isFinite(seconds) || seconds < 0 || !Number.isSafeInteger(ms))
+        throw new RangeError('触发条件等待上限必须是有效的非负秒数。');
+      dispatch.timeout_ms = seconds === 0 ? 0 : Math.max(1, ms);
       dispatch.criteria_group = { logic: 'AND', atoms: triggerAtoms };
     }
     const step: Json = {

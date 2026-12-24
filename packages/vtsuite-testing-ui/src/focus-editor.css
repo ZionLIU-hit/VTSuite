@@ -107,7 +107,7 @@
 }
 @container criterion (min-width: 426px) {
   .vt-test-inspector-body .vt-test-criterion[data-op=counter_increment] > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-    grid-template-columns: minmax(0,1.45fr) 5.8em 6.8em minmax(0,1fr);
+    grid-template-columns: minmax(0,1.45fr) 5.8em 7.8em minmax(0,1fr);
   }
 }
 .vt-test-inspector-body .vt-test-criterion-fields :is(input,select),
@@ -129,7 +129,19 @@
 .vt-rule-read .vt-rule-name { font-weight: 500; }
 .vt-rule-read .vt-rule-op { color: var(--vt-test-accent); font-weight: 500; }
 .vt-rule-read small { color: var(--vt-test-muted); font-size: 13px; }
-.vt-rule-read .vt-rule-source { margin-left: 5px; font-weight: 400; }
+/* Keep the variable name at reading size, with its stable ID beneath it. */
+.vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > .vt-rule-name:has(small) {
+  display: flex; flex-direction: column; justify-content: center; height: 40px; line-height: 18px;
+}
+.vt-rule-name > *, .vt-telemetry-combo > small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vt-test-shell small.vt-criterion-id { color: var(--vt-test-muted); font: 400 12px/15px var(--vt-test-code); }
+.vt-telemetry-combo { position: relative; }
+.vt-telemetry-combo > small { position: absolute; bottom: 3px; inset-inline: 8px; pointer-events: none; }
+.vt-test-inspector-body .vt-test-criterion-fields .vt-telemetry-combo[data-caption] > input {
+  height: 40px; padding-bottom: 15px;
+}
+.vt-test-inspector-body .vt-test-criterion-fields .vt-telemetry-combo[data-caption]:not(:has(> small)) > input { padding-bottom: 0; }
+.vt-test-insert > .vt-telemetry-combo { max-width: 300px; }
 .vt-rule-read .vt-rule-expression { font-family: var(--vt-test-code); }
 .vt-test-inspector-body .vt-test-criterion[data-kind=FORMULA] > button.vt-rule-read {
   grid-template-columns: auto minmax(0,1fr);

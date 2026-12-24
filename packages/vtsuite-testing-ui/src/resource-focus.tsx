@@ -6,7 +6,7 @@ export const ResourceFocus = createContext<string>('');
 export const useResourceFocus = () => useContext(ResourceFocus);
 
 export const telemetryDragType = 'application/x-vtsuite-test-telemetry';
-type ShelfItem = { definition: Json; key: string; id: string; name: string; detail: string; search: string };
+export type ShelfItem = { original: Json; definition: Json; key: string; id: string; name: string; detail: string; search: string };
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const catalogs = new WeakMap<Json[], ShelfItem[]>();
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -34,8 +34,9 @@ export function telemetryCatalog(definitions: Json[]): ShelfItem[] {
       if (packetId && !packets.has(packetId)) packets.set(packetId, packets.size + 1);
       const packet = text(definition.packetName) || (uuid.test(packetId) ? '分包 ' + packets.get(packetId) : packetId) || text(definition.subsystem);
       const detail = [source, packet].filter(Boolean).join(' · ');
-      entries.set(key, { key, id, name: name === id ? '' : name, detail, definition: { ...definition, identity },
-        search: [id, name, detail, text(definition.subsystem)].join(' ').toLocaleLowerCase() });
+      entries.set(key, { original: definition, key, id, name: name === id ? '' : name, detail, definition: { ...definition, identity },
+        search: [id, name, detail, text(definition.subsystem), text(definition.variableName), text(definition.sourceSymbol),
+          text(definition.originalId), ...(Array.isArray(definition.aliases) ? definition.aliases : [])].join(' ').toLocaleLowerCase() });
     }
   }
   const catalog = [...entries.values()].filter((item): item is ShelfItem => !!item);

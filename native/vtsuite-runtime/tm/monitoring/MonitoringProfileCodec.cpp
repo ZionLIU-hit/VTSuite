@@ -1,4 +1,5 @@
 #include "MonitoringProfileCodec.h"
+#include "testverdict/CounterIncrement.h"
 #include "core/TelemetryRawComparison.h"
 
 #include <QJsonArray>
@@ -89,7 +90,8 @@ bool parseCriteria(const QJsonArray& array, QVector<MonitoringCriterion>* criter
         criterion.rawUpper = item.value(QStringLiteral("raw_upper")).toString();
         criterion.value = item.value(QStringLiteral("value")).toDouble();
         if (criterion.op == "counter_increment") {
-            criterion.value = item.value("increment").toDouble();
+            criterion.incrementMode = CounterIncrement::mode(item);
+            criterion.value = CounterIncrement::target(item).toDouble();
             criterion.valueSource = item.value("value_source").toString("RAW");
         }
         const QJsonArray enumValues = item.value(QStringLiteral("values")).toArray();
@@ -102,10 +104,12 @@ bool parseCriteria(const QJsonArray& array, QVector<MonitoringCriterion>* criter
         criterion.absoluteTolerance = item.value(QStringLiteral("absolute_tolerance")).toDouble();
         criterion.relativeTolerance = item.value(QStringLiteral("relative_tolerance")).toDouble();
         criterion.valueLabel = item.value(QStringLiteral("enum_label")).toString();
-        if (item.contains(QStringLiteral("target_configured"))) {
+        if (criterion.op == "counter_increment" && criterion.incrementMode != "exact") {
+            criterion.targetConfigured = true;
+        } else if (item.contains(QStringLiteral("target_configured"))) {
             criterion.targetConfigured = item.value(QStringLiteral("target_configured")).toBool();
         } else if (criterion.op == "counter_increment") {
-            criterion.targetConfigured = item.contains("increment");
+            criterion.targetConfigured = !CounterIncrement::target(item).isUndefined();
         } else if (criterion.valueSource == QStringLiteral("RAW")) {
             criterion.targetConfigured = criterion.op == QStringLiteral("between") || criterion.op == QStringLiteral("outside")
                 ? !criterion.rawLower.isEmpty() && !criterion.rawUpper.isEmpty() : !criterion.rawTarget.isEmpty();
@@ -151,9 +155,10 @@ bool validCriterion(const MonitoringCriterion& criterion, QString* error,
             return fail(error, prefix + QStringLiteral("包含仅适用于变化事件的配置。"));
     if (criterion.op == "counter_increment") {
         if (criterion.contentType != "STANDARD" || !criterion.calculation.isEmpty()
-            || criterion.valueSource != "RAW" || !criterion.targetConfigured
-            || !std::isfinite(criterion.value) || criterion.value < 1
-            || criterion.value > 9007199254740991.0 || std::floor(criterion.value) != criterion.value)
+            || criterion.valueSource != "RAW" || !CounterIncrement::validMode(criterion.incrementMode)
+            || (criterion.incrementMode == "exact" && (!criterion.targetConfigured
+                || !std::isfinite(criterion.value) || criterion.value < 1
+                || criterion.value > 9007199254740991.0 || std::floor(criterion.value) != criterion.value)))
             return fail(error, prefix + QStringLiteral("的计数增加须使用单项原码，增加次数须为正整数。"));
         return true;
     }

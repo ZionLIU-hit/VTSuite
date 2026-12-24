@@ -1,4 +1,5 @@
 #include "TestSpecificationJsonCodec.h"
+#include "CounterIncrement.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -165,7 +166,9 @@ bool validateExpression(const QJsonObject& expression, QString* error)
                         "delta_equal 的 telemetry_width_bits 必须位于 1 到 64。"));
                 }
             } else if (op == QStringLiteral("counter_increment")) {
-                const QJsonValue increment = expression.value(QStringLiteral("increment"));
+                if (!CounterIncrement::validMode(CounterIncrement::mode(expression)))
+                    return fail(error, QStringLiteral("计数增加模式必须是 exact、any 或 none。"));
+                const QJsonValue increment = CounterIncrement::target(expression);
                 if (!increment.isUndefined()) {
                     const double number = increment.toDouble(-1.0);
                     if (!increment.isDouble() || !std::isfinite(number)

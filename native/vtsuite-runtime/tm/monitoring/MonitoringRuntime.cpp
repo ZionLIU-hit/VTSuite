@@ -6,6 +6,7 @@
 #include "../history/simple/StateTransitionCore.h"
 #include "../testverdict/VerdictEngine.h"
 #include "../testverdict/RelativeVerdict.h"
+#include "../testverdict/CounterIncrement.h"
 #include "../testverdict/TelemetryCalculation.h"
 #include <cmath>
 #include "MonitoringProfileCodec.h"
@@ -547,7 +548,7 @@ bool MonitoringRuntime::start(const MonitoringProfile& profile, QString* error,
                     }
                     if (criterion.op == "counter_increment") {
                         const quint64 mask = incrementMask(telemetry_->definition(index));
-                        if (!mask || static_cast<quint64>(criterion.value) > mask)
+                        if (!mask || (criterion.incrementMode == "exact" && static_cast<quint64>(criterion.value) > mask))
                             return fail(error, QStringLiteral("规则“%1”的计数增加须使用无符号单值遥测，且增加次数不得超出原码位宽：%2").arg(rule.name, id));
                     }
                     if (criterion.contentType == QStringLiteral("CHANGE_EVENT")
@@ -978,7 +979,8 @@ QString MonitoringRuntime::evaluateCriteria(const MonitoringRule& rule,
                 if (clock && incrementRaw(telemetry_->runtimeValue(index), mask, &raw)) {
                     const auto baseline = clock->increments.value(criterion.criterionId);
                     const quint64 delta = (raw - baseline.raw) & mask;
-                    truth = delta == static_cast<quint64>(criterion.value) ? "TRUE" : "FALSE";
+                    const auto target = criterion.incrementMode == "exact" ? static_cast<quint64>(criterion.value) : 0;
+                    truth = CounterIncrement::matches(criterion.incrementMode, delta, target) ? "TRUE" : "FALSE";
                 }
             }
             else if (criterion.calculation.isEmpty()) truth = expressionState(criterion.expression(), rule);

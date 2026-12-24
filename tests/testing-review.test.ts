@@ -59,6 +59,17 @@ test('an edited draft cannot reuse a published snapshot or an earlier preflight'
   assert.match(html, /disabled="">批准并固化发布/);
 });
 
+test('review marks only the conditional wait as unlimited when its limit is omitted or zero', () => {
+  for (const timeout_ms of [undefined, 0]) {
+    const step = { ...verdict, dispatch: { mode: 'CONDITION', timeout_ms, criteria_group: verdict.expectation } };
+    const html = renderToStaticMarkup(React.createElement(ReviewDetails, {
+      step, index: 0, name: '条件触发', issues: [], checked: true, showTargets: false,
+    }));
+    assert.match(html, /步骤触发.*等待上限 不限时.*结果判读.*判读时限 10 s/s);
+    assert.doesNotMatch(html, /等待上限 (0|15) s/);
+  }
+});
+
 test('row details keep parameters, trigger, result formula and encoded bytes available for inspection', () => {
   const step = { ...command, dispatch: { mode: 'CONDITION', timeout_ms: 3000, after_condition_delay_ms: 500, criteria_group: verdict.expectation },
     expectation: { timeout_ms: 15000, stable_for_ms: 100, atoms: [{ kind: 'FORMULA' as const, expression: 'test2 > test1' }] } };

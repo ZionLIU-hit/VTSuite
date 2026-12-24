@@ -154,7 +154,7 @@ export function reasonText(row: Json) {
   if (name === 'ANCHOR_UNAVAILABLE') return '等待 ' + textOf(row.anchor) + ' 锚点';
   return textOf(row.message ?? row.detail) || ({
     NOT_RECEIVED: '未接收', INVALID_QUALITY: '解码质量无效', BEFORE_WATERLINE: '等待发令后的新样本',
-    BASELINE_MISSING: '发令前基线缺失', ENUM_VALUE_INVALID: '枚举值无效', RAW_UNAVAILABLE: '无法读取原码',
+    WAITING_FOR_COUNTER_SAMPLE: '等待基线后的新计数样本', BASELINE_MISSING: '发令前基线缺失', ENUM_VALUE_INVALID: '枚举值无效', RAW_UNAVAILABLE: '无法读取原码',
     READY: '样本可用', CONDITION_UNMET: '条件未满足', UNBOUND: '遥测未绑定', COUNTER_INPUT_INVALID: '计数器输入无效',
   } as Record<string, string>)[name] || name || '—';
 }

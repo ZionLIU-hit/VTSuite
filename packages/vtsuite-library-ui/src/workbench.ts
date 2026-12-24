@@ -31,6 +31,9 @@ export interface VTSuiteWorkbench {
     remote?: boolean;
     subscribe?(listener: () => void): () => void;
     definitions(modelId?: string): Record<string, any>[];
+    search?: ((query: string) => Promise<Record<string, any>[]>) & {
+      remember?(definition: Record<string, any>): void;
+    };
     historyContext?(): Promise<{ protocolHash: string; variables: Record<string, unknown>[] }>;
     beginHistoryReplay?(): HistoryReplayDisplaySession;
     browse(request: TelemetryBrowseRequest): string | void;

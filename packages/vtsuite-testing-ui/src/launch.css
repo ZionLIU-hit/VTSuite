@@ -124,7 +124,7 @@
   grid-template-columns: minmax(180px, 1fr) 84px var(--operator-width, 64px) var(--target-width, 140px);
   gap: 8px; font-size: 13px;
 }
-.vt-end-conditions .vt-test-criterion[data-op=counter_increment] { --operator-width: 94px; }
+.vt-end-conditions .vt-test-criterion[data-op=counter_increment] { --operator-width: 106px; }
 .vt-end-conditions .vt-test-criterion:is([data-op=between],[data-op=outside]) { --target-width: 194px; }
 .vt-end-conditions .vt-test-criterion .vt-test-tolerance { grid-column: 1 / -1; }
 .vt-end-conditions .vt-test-criterion .vt-test-range { grid-column: auto; }

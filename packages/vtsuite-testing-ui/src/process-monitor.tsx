@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
+import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
 import { REQ_LABELS } from './companion-monitoring.js';
 import { isLive, type Call, type Run } from './model.js';
 import { changeText, loadRuleSet, processRows, variableKey, type ProcessRow, type RuleSet } from './process-runtime.js';
@@ -34,8 +35,7 @@ function EventDetail({row}:{row:ProcessRow}) {
         <span>{row.plotOnly && e.kind.endsWith('_STARTED') ? '绘图区间开始' :
           row.plotOnly && e.kind.endsWith('_ENDED') ? '绘图区间结束' : names[e.kind] || e.message || e.kind}</span>
         <span>{row.plotOnly ? '' : v.previous_value != null || v.previous_display != null ? changeText(e) :
-          (v.criteria ?? []).map((c:Json)=>c.actual_display != null || c.actual_value != null ?
-            (c.telemetry_id || c.telemetry_name || '计算值')+'='+(c.actual_display ?? c.actual_value) : '').filter(Boolean).join('，')
+          (v.criteria ?? []).map((c:Json)=>sampleText(c, '计算值', true)).filter(Boolean).join('，')
           || v.indeterminate_reason_text || e.message || ''}</span>
       </div>;
     })}

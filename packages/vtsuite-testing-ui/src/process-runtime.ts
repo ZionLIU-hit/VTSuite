@@ -1,6 +1,7 @@
 import { asJson, isLive, type Call, type Run } from './model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
+import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
 import { variablesFor, thresholdsFor } from '../../vtsuite-monitoring/src/report-items.js';
 import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 
@@ -106,10 +107,7 @@ export function processRows(rules:MonitorRule[], events:Json[], status:string, f
         if (!plotOnly && (v.result === 'FAIL' || v.result === 'ABNORMAL_ACTIVE')) alarm = true;
       }
       if (!plotOnly && !recording && v.criteria?.length) {
-        const readings = list(v.criteria).flatMap(c => {
-          const actual = c.actual_display ?? c.actual_value;
-          return actual != null && c.has_valid_sample !== false ? [(c.telemetry_id || c.telemetry_name || '计算值')+'='+actual] : [];
-        });
+        const readings = list(v.criteria).filter(c => c.has_valid_sample !== false).map(c => sampleText(c)).filter(Boolean);
         if (readings.length) measured = readings.join('，');
       }
     }

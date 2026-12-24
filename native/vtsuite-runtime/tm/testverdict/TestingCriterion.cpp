@@ -1,4 +1,5 @@
 #include "VerdictEngine.h"
+#include "CounterIncrement.h"
 
 #include "TestSpecificationJsonCodec.h"
 #include "core/TelemetryRawComparison.h"
@@ -151,7 +152,11 @@ std::optional<qint64> enumTarget(const QJsonValue& value)
 
 std::optional<quint64> counterIncrement(const QJsonObject& criterion)
 {
-    const auto increment = criterion.value("increment");
+    // Legacy step atoms used the operator name as the count field.
+    if (CounterIncrement::mode(criterion) == "exact" && !criterion.contains("increment")
+        && criterion.contains("counter_increment"))
+        return unsignedValue(criterion.value("counter_increment"));
+    const auto increment = CounterIncrement::target(criterion);
     return unsignedValue(increment.isUndefined() ? QJsonValue(1) : increment);
 }
 
@@ -207,8 +212,11 @@ quint64 counterModulus(const QJsonObject& criterion, int width)
 
 QString counterIssue(const QJsonObject& criterion, const TelemetryDefinition& definition)
 {
+    const auto mode = CounterIncrement::mode(criterion);
+    if (!CounterIncrement::validMode(mode))
+        return QStringLiteral("计数增加模式必须是 exact、any 或 none。");
     const auto increment = counterIncrement(criterion);
-    if (!increment || *increment == 0)
+    if (mode == "exact" && (!increment || *increment == 0))
         return QStringLiteral("计数判据的增加次数必须为正整数。");
     const int width = counterWidth(definition);
     if (!width)
@@ -224,7 +232,7 @@ QString counterIssue(const QJsonObject& criterion, const TelemetryDefinition& de
     const auto modulus = counterModulus(criterion, width);
     if (width < 64 && modulus > RelativeVerdictEvaluator::modulusForWidth(width))
         return QStringLiteral("回绕模数超出 %1 位遥测的取值范围。").arg(width);
-    if (modulus > 0 && *increment >= modulus)
+    if (mode == "exact" && modulus > 0 && *increment >= modulus)
         return QStringLiteral("计数判据的增加次数必须小于回绕模数 %1。").arg(modulus);
     return {};
 }
@@ -493,6 +501,11 @@ QJsonObject validateCriterion(const TelemetryStore& store, const QJsonObject& cr
                 else TestSpecificationJsonCodec::validateCriterionExpression(normalized, &error);
             }
             compiled = criterion;
+            if (op == "counter_increment" && CounterIncrement::mode(criterion) != "exact") {
+                compiled.remove("increment");
+                compiled.remove("counter_increment");
+                compiled.remove("value");
+            }
             compiled.insert("kind", "STRUCTURED");
             compiled.insert("telemetry_id", reference.canonical);
         }
@@ -600,17 +613,31 @@ QJsonObject VerdictEngine::evaluateTestingCriterion(const TelemetryStore& store,
         const auto value = resolve(reference, usesEnum);
         if (value) {
             if (counter) {
-                const auto before = unsignedValue(baselines.value(reference.canonical).toObject().value("raw"));
+                const auto baseline = baselines.value(reference.canonical).toObject();
+                const auto before = unsignedValue(baseline.value("raw"));
+                const auto baselineSequence = unsignedValue(baseline.value("sample_sequence"));
+                const auto mode = CounterIncrement::mode(criterion);
                 const auto increment = counterIncrement(criterion);
                 const auto& definition = store.definition(reference.index);
                 const auto modulus = counterModulus(criterion, counterWidth(definition));
-                if (before && increment && value->exactInteger &&
+                // Trigger checks intentionally accept cached ordinary telemetry.
+                // The baseline itself cannot establish that a counter stayed still.
+                if (before && mode != "exact" && (!baselineSequence ||
+                    store.sampleStamp(reference.index).sequence <= *baselineSequence)) {
+                    auto row = diagnostics.last().toObject();
+                    row.insert("reason", "WAITING_FOR_COUNTER_SAMPLE");
+                    diagnostics.replace(diagnostics.size() - 1, row);
+                } else if (before && increment && value->exactInteger &&
                     (!modulus || (*before < modulus && *value->exactInteger < modulus))) {
                     const quint64 latest = *value->exactInteger;
                     // Unsigned subtraction naturally wraps modulo 2^64.
                     const quint64 delta = modulus && latest < *before
                         ? modulus - (*before - latest) : latest - *before;
-                    state = delta == *increment ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+                    state = CounterIncrement::matches(mode, delta, *increment) ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+                    auto row = diagnostics.last().toObject();
+                    row.insert("increment_mode", mode);
+                    row.insert("delta", QString::number(delta));
+                    diagnostics.replace(diagnostics.size() - 1, row);
                 } else {
                     auto row = diagnostics.last().toObject();
                     row.insert("reason", before ? QStringLiteral("COUNTER_INPUT_INVALID")
@@ -637,7 +664,10 @@ QJsonObject VerdictEngine::evaluateTestingCriterion(const TelemetryStore& store,
             row.insert("reason", QStringLiteral("CONDITION_UNMET"));
             if (!formulaCriterion(criterion)) {
                 row.insert("operator", criterion.value("op"));
-                row.insert("target", criterion.value("raw_target").isUndefined()
+                if (RelativeVerdictEvaluator::isCounterIncrement(criterion)) {
+                    if (CounterIncrement::mode(criterion) == "exact")
+                        row.insert("target", QString::number(counterIncrement(criterion).value_or(1)));
+                } else row.insert("target", criterion.value("raw_target").isUndefined()
                     ? criterion.value("value") : criterion.value("raw_target"));
             }
             diagnostics.replace(i, row);

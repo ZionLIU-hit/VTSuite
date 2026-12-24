@@ -114,6 +114,80 @@ test('remote telemetry chooser completes or cancels exactly once in initiating w
   assert.deepEqual(seen, ['cancel', 'x']);
 });
 
+test('detached telemetry search ranks exact matches without navigating or caching suggestions', async t => {
+  const { testing, telemetry } = fixture();
+  let focused = 0;
+  const prior = (globalThis as any).window;
+  (globalThis as any).window = { focus: () => { focused++; } };
+  t.after(() => {
+    if (prior === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prior;
+  });
+  const exact = { id: 'TM_1', name: '温度', variableName: 'boardTemp', aliases: ['机箱'],
+    packetBindings: [{ sourceId: 'A', packetId: '1' }, { sourceId: 'B', packetId: '2' }],
+    enumEntries: [{ value: 1, label: '正常' }] };
+  const items = [...Array.from({ length: 200 }, (_, index) => ({ id: 'TM_1_' + index })),
+    { id: 'alias', name: 'TM_1' }, { id: 'variable', variableName: 'tm_1' }, exact];
+  telemetry.workbench.telemetrySelection = {
+    definitions(modelId) { assert.equal(modelId, 'A'); return items; },
+    browse() { assert.fail('search must not open the telemetry chooser'); },
+  };
+  assert.equal(telemetry.links.telemetrySelection?.search, undefined);
+  const remote = testing.links.telemetrySelection!;
+  const search = remote.search!;
+  const query = async (term: string) => {
+    const result = search(term);
+    await telemetry.poll(); await testing.poll();
+    return result;
+  };
+  assert.deepEqual(await search('   '), []);
+  const matches = await query('tm_1');
+  assert.equal(matches.length, 51);
+  assert.deepEqual(matches.slice(0, 3).map(row => row.id), ['TM_1', 'alias', 'variable']);
+  const [definition] = await query('  TEMP   温度 机箱 ');
+  assert.deepEqual(definition, exact);
+  assert.deepEqual(remote.definitions(), []);
+  search.remember!(definition);
+  assert.deepEqual(remote.definitions(), [exact]);
+  assert.equal(focused, 0);
+  assert.deepEqual(telemetry.messages, []);
+  assert.deepEqual(testing.messages, []);
+});
+
+test('selected definitions retain distinct packet identities and stale results cannot enter a new model or window', async () => {
+  const { state, main, telemetry } = fixture();
+  const items = [{ telemetryId: 'A', sourceId: 'one', packetId: '1' },
+    { telemetryId: 'A', sourceId: 'two', packetId: '2' }];
+  telemetry.workbench.telemetrySelection = { definitions: () => items, browse() {} };
+  const remote = main.links.telemetrySelection!, search = remote.search!;
+  const query = async () => {
+    const result = search('A');
+    await telemetry.poll(); await main.poll();
+    return result;
+  };
+  const matches = await query();
+  for (const row of matches) search.remember!(row);
+  assert.deepEqual(remote.definitions(), items);
+  state.modelRevision++;
+  search.remember!(matches[0]);
+  assert.deepEqual(remote.definitions(), []);
+  const next = await query();
+  state.windows[0].windowId = 'replacement';
+  search.remember!(next[0]);
+  assert.deepEqual(remote.definitions(), []);
+});
+
+test('a size limit never turns two matching telemetry definitions into one auto-selectable result', async () => {
+  const { main, telemetry } = fixture();
+  const items = [{ id: 'one', name: '重名' }, { id: 'two', name: '重名', description: '量'.repeat(180000) }];
+  telemetry.workbench.telemetrySelection = { definitions: () => items, browse() {} };
+  const remote = main.links.telemetrySelection!;
+  const rejected = assert.rejects(remote.search!('重名'), /细化搜索词/);
+  await telemetry.poll(); await main.poll();
+  await rejected;
+  assert.deepEqual(remote.definitions(), []);
+});
+
 test('report chooser can send archive references without a live protocol or caching them as live definitions', async () => {
   const { testing, telemetry } = fixture();
   const chosen: string[] = [];

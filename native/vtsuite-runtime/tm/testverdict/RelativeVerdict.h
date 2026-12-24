@@ -2,6 +2,7 @@
 
 #include "../core/TelemetryStore.h"
 #include "../application/ServiceTypes.h"
+#include "CounterIncrement.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -53,6 +54,7 @@ using RelativeBaseline = RelativeSample;
 struct RelativeEvaluation
 {
     QString operation = QStringLiteral("delta_equal");
+    QString incrementMode;
     bool usable = false;
     bool matched = false;
     bool waitingForFreshSample = false;
@@ -65,7 +67,7 @@ struct RelativeEvaluation
 
     QJsonObject toJson(const RelativeBaseline& baseline) const
     {
-        return {{QStringLiteral("op"), operation},
+        QJsonObject result{{QStringLiteral("op"), operation},
                 {QStringLiteral("telemetry_id"), observed.telemetryId},
                 {QStringLiteral("baseline_anchor"), QStringLiteral("BeforeCommandSend")},
                 {QStringLiteral("baseline"), baseline.toJson()},
@@ -87,6 +89,9 @@ struct RelativeEvaluation
                 {QStringLiteral("matched"), matched},
                 {QStringLiteral("waiting_for_fresh_sample"), waitingForFreshSample},
                 {QStringLiteral("message"), message}};
+        if (!incrementMode.isEmpty()) result.insert("increment_mode", incrementMode);
+        if (incrementMode == "any") result.remove("target_value");
+        return result;
     }
 };
 
@@ -240,7 +245,14 @@ public:
         result.observed = observed;
         result.operation = isCounterIncrement(expression)
             ? QStringLiteral("counter_increment") : QStringLiteral("delta_equal");
-        const QJsonValue incrementValue = expression.value(QStringLiteral("increment"));
+        if (isCounterIncrement(expression)) {
+            result.incrementMode = CounterIncrement::mode(expression);
+            if (!CounterIncrement::validMode(result.incrementMode)) {
+                result.message = QStringLiteral("计数增加模式必须是 exact、any 或 none。");
+                return result;
+            }
+        }
+        const QJsonValue incrementValue = CounterIncrement::target(expression);
         result.targetDelta = isCounterIncrement(expression)
             ? (incrementValue.isUndefined() ? 1.0
                                             : incrementValue.toDouble(
@@ -267,18 +279,19 @@ public:
             result.message = QStringLiteral("counter_increment 无法从无符号遥测定义推导模数。 ");
             return result;
         }
-        if (isCounterIncrement(expression)
+        if (result.incrementMode == "exact"
             && (result.targetDelta <= 0.0
                 || std::floor(result.targetDelta) != result.targetDelta)) {
             result.message = QStringLiteral("counter_increment 的 increment 必须为正整数。 ");
             return result;
         }
-        if (isCounterIncrement(expression)
+        if (result.incrementMode == "exact"
             && result.targetDelta >= static_cast<double>(result.wrapModulus)) {
             result.message = QStringLiteral(
                 "counter_increment 的 increment 不得大于或等于计数器模数。 ");
             return result;
         }
+        if (result.incrementMode == "none" || result.incrementMode == "any") result.targetDelta = 0;
         double targetValue = baseline.rawValue + result.targetDelta;
         if (result.wrapModulus != 0) {
             targetValue = std::fmod(targetValue, static_cast<double>(result.wrapModulus));
@@ -298,7 +311,9 @@ public:
         result.actualDelta = actual;
         result.usable = true;
         const double scale = qMax(1.0, qMax(std::abs(actual), std::abs(result.targetDelta)));
-        result.matched = std::abs(actual - result.targetDelta) <= 1.0e-9 * scale;
+        result.matched = result.incrementMode == "any" ? actual > 0
+            : result.incrementMode == "none" ? actual == 0
+            : std::abs(actual - result.targetDelta) <= 1.0e-9 * scale;
         result.message = result.matched ? QStringLiteral("相对变化满足预期增量。 ")
                                         : QStringLiteral("相对变化尚未满足预期增量。 ");
         return result;
@@ -548,7 +563,8 @@ public:
         QJsonObject result = terminalResponse(store);
         result.insert(QStringLiteral("evidence"), evaluation.toJson(baseline));
         result.insert(QStringLiteral("matched"), evaluation.matched);
-        result.insert(QStringLiteral("target_value"), evaluation.targetValue);
+        if (evaluation.incrementMode != "any")
+            result.insert(QStringLiteral("target_value"), evaluation.targetValue);
         result.insert(QStringLiteral("observed_value"), observed.rawValue);
         result.insert(QStringLiteral("delta"), evaluation.actualDelta);
         result.insert(QStringLiteral("wrap_modulus"), evaluation.wrapModulus == 0
@@ -561,13 +577,12 @@ private:
     QJsonObject terminalResponse(const TelemetryStore& store, const QString& error = {}) const
     {
         QJsonValue target = expression.value(QStringLiteral("delta"));
+        const auto mode = isCounterExpression() ? CounterIncrement::mode(expression) : QString{};
         if (baselineCaptured) {
-            double targetValue = baseline.rawValue
-                + expression.value(QStringLiteral("delta")).toDouble(
-                    expression.value(QStringLiteral("expected_delta")).toDouble(
-                        isCounterExpression()
-                            ? expression.value(QStringLiteral("increment")).toDouble(1.0)
-                            : 0.0));
+            const auto delta = isCounterExpression()
+                ? (mode == "exact" ? CounterIncrement::target(expression).toDouble(1.0) : 0.0)
+                : expression.value("delta").toDouble(expression.value("expected_delta").toDouble());
+            double targetValue = baseline.rawValue + delta;
             const int index = store.indexForReference(
                 expression.value(QStringLiteral("telemetry_id")).toString());
             if (index >= 0) {
@@ -598,6 +613,8 @@ private:
                            {QStringLiteral("batch_sequence"),
                             static_cast<qint64>(lastBatchSequence)},
                            {QStringLiteral("target_value"), target}};
+         if (!mode.isEmpty()) result.insert("increment_mode", mode);
+         if (mode == "any") result.remove("target_value");
          if (!error.isEmpty()) result.insert(QStringLiteral("error"), error);
          if (!observationIssue.isEmpty())
              result.insert(QStringLiteral("observation_issue"), observationIssue);

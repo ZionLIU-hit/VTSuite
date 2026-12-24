@@ -508,15 +508,37 @@ private slots:
             update(maximum);
             const auto baseline = VerdictEngine::captureTestingBaseline(store, QJsonArray{rule});
             QVERIFY(baseline.value("valid").toBool());
+            // A dispatch trigger has a captured baseline but intentionally no
+            // general sample waterline. It still needs a new counter sample.
+            auto trigger = baseline;
+            trigger.remove("waterline_sequence");
+            const auto match = [&](const QString& mode) {
+                auto condition = rule;
+                condition["increment_mode"] = mode;
+                condition["increment"] = -1; // stale target from an earlier mode
+                return VerdictEngine::evaluateTestingCriterion(store, condition, trigger).value("state").toString();
+            };
+            QCOMPARE(match("none"), QStringLiteral("INDETERMINATE"));
+            QCOMPARE(match("any"), QStringLiteral("INDETERMINATE"));
             auto evaluate = [&] {
                 return VerdictEngine::evaluateTestingCriterion(store, rule, baseline).value("state").toString();
             };
             QCOMPARE(evaluate(), QStringLiteral("INDETERMINATE")); // No fresh sample.
+            update(maximum);
+            QCOMPARE(match("none"), QStringLiteral("TRUE"));
+            QCOMPARE(match("any"), QStringLiteral("FALSE"));
             update(0);
             QCOMPARE(evaluate(), QStringLiteral("TRUE"));
+            QCOMPARE(match("any"), QStringLiteral("TRUE"));
+            QCOMPARE(match("none"), QStringLiteral("FALSE"));
             update(1);
             QCOMPARE(evaluate(), QStringLiteral("FALSE"));
             if (maximum > 1) {
+                QCOMPARE(match("any"), QStringLiteral("TRUE"));
+                rule["counter_increment"] = 2;
+                QCOMPARE(evaluate(), QStringLiteral("TRUE"));
+                rule.remove("counter_increment");
+                rule["increment_mode"] = "exact";
                 rule["increment"] = 2;
                 QCOMPARE(evaluate(), QStringLiteral("TRUE"));
             }
@@ -576,6 +598,8 @@ private slots:
         field.bitFieldSigned = true;
         reject({});
         field.bitFieldSigned = false;
+        reject({{"increment_mode", "bad"}});
+        reject({{"increment_mode", "none"}, {"telemetry_width_bits", 3}});
         reject({{"increment", 0}});
         reject({{"increment", 0.5}});
         reject({{"wrap_modulus", 0}});
@@ -615,6 +639,29 @@ private slots:
             const auto unavailable = VerdictEngine::evaluateTestingCriterion(store, criterion);
             QCOMPARE(unavailable.value("state").toString(), QStringLiteral("INDETERMINATE"));
         }
+    }
+
+    void relativeCounterModesMatchOnlyFreshModularChanges()
+    {
+        TelemetryDefinition field;
+        field.dataType = TelemetryDataType::UInt8;
+        RelativeSample baseline;
+        baseline.sequence = 1;
+        baseline.quality = DataQuality::Valid;
+        baseline.rawValue = 255;
+        auto current = baseline;
+        QJsonObject criterion{{"op", "counter_increment"}, {"increment_mode", "none"}, {"increment", 0}};
+        const auto evaluate = [&] { return RelativeVerdictEvaluator::evaluate(criterion, baseline, current, field); };
+        QVERIFY(evaluate().waitingForFreshSample);
+        ++current.sequence;
+        QVERIFY(evaluate().matched);
+        current.rawValue = 1;
+        QVERIFY(!evaluate().matched);
+        criterion["increment_mode"] = "any";
+        QVERIFY(evaluate().matched);
+        QVERIFY(!evaluate().toJson(baseline).contains("target_value"));
+        current.quality = DataQuality::Invalid;
+        QVERIFY(!evaluate().usable);
     }
 
     void testingBaselineUsesLastSampleStrictlyBeforeTheObservedCommand()

@@ -10,6 +10,49 @@ const required = <T>(value: T | undefined) => {
 };
 const focus = () => { if (typeof window !== 'undefined') window.focus(); };
 
+// Match on the window that owns the live protocol. Keep one extra result so
+// the 50-row chooser can indicate that the user should refine the search.
+function matchingDefinitions(definitions: Json[], query: string) {
+  if (typeof query !== 'string') throw new Error('无效的遥测搜索词。');
+  const term = query.trim().toLocaleLowerCase();
+  if (!term) return [];
+  if (term.length > 256) throw new Error('遥测搜索词过长，请缩短后重试。');
+  const words = term.split(/\s+/u);
+  const limit = 51;
+  const buckets: Json[][] = [[], [], [], []];
+  for (const row of definitions) {
+    const id = String(row.id ?? row.telemetryId ?? row.identity?.telemetryId ?? '').toLocaleLowerCase();
+    if (!id) continue;
+    const names = [id, row.name, row.displayName, row.variableName].map(s => String(s ?? '').toLocaleLowerCase());
+    const text = [...names, row.sourceName, row.packetName, row.subsystem, row.sourceSymbol, row.originalId,
+      row.sourceId, row.packetId, ...(Array.isArray(row.aliases) ? row.aliases : [])].join(' ').toLocaleLowerCase();
+    if (!words.every(word => text.includes(word))) continue;
+    const rank = id === term ? 0 : names.includes(term) ? 1 : names.some(s => s.startsWith(term)) ? 2 : 3;
+    if (buckets[rank].length < limit) buckets[rank].push(row);
+  }
+  // Keep full definitions, including enum tables and all packet bindings.
+  // Leave headroom under the bridge message limit for the reply envelope.
+  const encoder = new TextEncoder();
+  let remaining = 512 * 1024;
+  const hits: Json[] = [];
+  for (const row of buckets.flat().slice(0, limit)) {
+    remaining -= encoder.encode(JSON.stringify(row)).byteLength + 1;
+    // A partial list could turn an ambiguous name into an automatic selection.
+    if (remaining < 0) throw new Error('匹配的遥测定义过大，请细化搜索词或使用浏览遥测。');
+    hits.push(row);
+  }
+  return hits;
+}
+
+function definitionKey(row: Json) {
+  const id = row.id ?? row.telemetryId ?? row.identity?.telemetryId;
+  if (!id) return;
+  const bindings = row.packetBindings?.length
+    ? row.packetBindings.map((binding: Json) => [binding.sourceId, binding.packetId]) : undefined;
+  return JSON.stringify([id, row.sourceIds?.length ? row.sourceIds : row.sourceId ?? (bindings ? '' : row.identity?.sourceId),
+    bindings ?? row.packetId ?? row.identity?.packetId]);
+}
+
 /** Only send UI intents. The receiving workbench applies its own live callback,
  * which performs the same validation and navigation as an in-window action. */
 export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string, error: boolean) => void) {
@@ -25,15 +68,23 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
   // the entire protocol, or reuse rows across a model or owner change.
   const listeners = new Set<() => void>();
   let rows: Json[] = [], selectionKey = '';
-  const currentSelection = () => model() + ':' + library.windowContext().modelRevision + ':' +
-    (library.detachedWindow(panelForAction.telemetryBrowse)?.windowId ?? 'main');
+  const currentSelection = () => {
+    const { backendInstanceId, modelRevision } = library.windowContext();
+    return JSON.stringify([backendInstanceId, model(), modelRevision,
+      library.detachedWindow(panelForAction.telemetryBrowse)?.windowId ?? 'main']);
+  };
   const definitions = () => {
     if (selectionKey !== currentSelection()) { rows = []; selectionKey = currentSelection(); }
     return rows;
   };
   const remember = (values: Json[]) => {
-    const map = new Map(definitions().map(item => [item.id, item]));
-    for (const item of values) if (item.id) map.set(item.id, item);
+    const map = new Map(definitions().map(item => [definitionKey(item), item]));
+    for (const item of values) {
+      const key = definitionKey(item);
+      if (!key) continue;
+      map.delete(key);
+      map.set(key, item);
+    }
     rows = [...map.values()].slice(-1024);
     for (const listener of listeners) listener();
   };
@@ -54,8 +105,22 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
   const invoke = (action: WindowAction, payload: Json) => {
     void send(action, payload).then(() => notify('已转交目标窗口。', false), error => notify(reason(error), true));
   };
+  const suggestions = new WeakMap<Json, string>();
   const remoteSelection: NonNullable<VTSuiteWorkbench['telemetrySelection']> = {
     remote: true, definitions,
+    search: Object.assign(async (query: string) => {
+      const term = query.trim();
+      if (!term) return [];
+      const key = currentSelection();
+      const matches: Json[] = await send('telemetrySearch', { query: term });
+      if (stopped || key !== currentSelection()) return [];
+      for (const row of matches) suggestions.set(row, key);
+      return matches;
+    }, {
+      remember(definition: Json) {
+        if (!stopped && suggestions.get(definition) === currentSelection()) remember([definition]);
+      },
+    }),
     subscribe: fn => {
       listeners.add(fn);
       const off = library.subscribe(fn);
@@ -96,7 +161,7 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
   const apply = (msg: WindowMessage) => {
     const { action, modelId, payload: p } = msg;
     if (stopped || modelId !== model() || !local(action)) throw new Error('型号或目标窗口已变化，未转入。');
-    if (action !== 'testingDestination') focus();
+    if (action !== 'testingDestination' && action !== 'telemetrySearch') focus();
     switch (action) {
       case 'historyAppend': return required(w.history).append(p.rows);
       case 'historyEvent': return required(w.history).fromEvent(p.event);
@@ -120,6 +185,11 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
       case 'telecommandResource':
         if (!['edit','copy','create','import'].includes(p.action)) throw new Error('无效的遥控资源操作。');
         return required(w.telecommandResource)(p.action, p.resourceId, p.name);
+      case 'telemetrySearch': {
+        const items = required(w.telemetrySelection).definitions(modelId);
+        if (!items.length) throw new Error('请先在遥测显示中加载协议。');
+        return matchingDefinitions(items, p.query);
+      }
       case 'telemetryBrowse': {
         const selection = required(w.telemetrySelection);
         if (!p.comparison && !selection.definitions(modelId).length) throw new Error('请先在遥测显示中加载协议。');

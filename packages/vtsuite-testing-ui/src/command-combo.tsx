@@ -41,50 +41,7 @@ export function CommandCombo({ label, selected, title, items, onSelect, loading 
     ? comboResults(items, term) : { rows: [], more: false }, [items, open, pending, loading, term]);
   const highlight = useMemo(() => nameHighlighter(pending ? '' : term), [pending, term]);
 
-  useBrowserLayout(() => {
-    const anchor = input.current!;
-    if (!open) {
-      if (document.activeElement === anchor) anchor.select();
-      return;
-    }
-    const root = popup.current!;
-    // Top-layer popovers escape the scrollable inspector, including nested branch cards.
-    root.setAttribute('popover', 'manual');
-    root.showPopover?.();
-    const place = () => {
-      const box = anchor.getBoundingClientRect();
-      const width = Math.min(Math.max(480, box.width), window.innerWidth - 16);
-      const below = window.innerHeight - box.bottom;
-      const above = below < 280 && box.top > below;
-      root.style.width = width + 'px';
-      root.style.left = Math.max(8, Math.min(box.left, window.innerWidth - width - 8)) + 'px';
-      root.style.maxHeight = Math.min(340, (above ? box.top : below) - 12) + 'px';
-      root.style.top = above ? 'auto' : box.bottom + 4 + 'px';
-      root.style.bottom = above ? window.innerHeight - box.top + 4 + 'px' : 'auto';
-    };
-    place();
-    const visibility = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) anchor.blur();
-    });
-    visibility.observe(anchor);
-    const scroll = (event: Event) => {
-      if (event.target instanceof Node && !root.contains(event.target)) place();
-    };
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', scroll, true);
-    return () => {
-      visibility.disconnect();
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', scroll, true);
-      if (root.hidePopover && root.matches(':popover-open')) root.hidePopover();
-    };
-  }, [open]);
-  useBrowserLayout(() => {
-    if (active < 0) {
-      const list = popup.current?.querySelector('[role=listbox]');
-      if (list) list.scrollTop = 0;
-    } else popup.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
-  }, [active, term]);
+  useComboPopup(input, popup, open, active, term);
 
   const edit = (value: string | null) => {
     setDraft(value);
@@ -136,4 +93,52 @@ export function CommandCombo({ label, selected, title, items, onSelect, loading 
         : more ? '仅显示前 ' + limit + ' 条，继续输入以缩小范围' : '没有匹配的指令'}</div>}
     </div>}
   </div>;
+}
+
+export function useComboPopup(input: React.RefObject<HTMLInputElement | null>, popup: React.RefObject<HTMLDivElement | null>,
+  open: boolean, active: number, term: string) {
+  useBrowserLayout(() => {
+    const anchor = input.current!;
+    if (!open) {
+      if (document.activeElement === anchor) anchor.select();
+      return;
+    }
+    const root = popup.current!;
+    // Top-layer popovers escape the scrollable inspector, including nested branch cards.
+    root.setAttribute('popover', 'manual');
+    root.showPopover?.();
+    const place = () => {
+      const box = anchor.getBoundingClientRect();
+      const width = Math.min(Math.max(480, box.width), window.innerWidth - 16);
+      const below = window.innerHeight - box.bottom;
+      const above = below < 280 && box.top > below;
+      root.style.width = width + 'px';
+      root.style.left = Math.max(8, Math.min(box.left, window.innerWidth - width - 8)) + 'px';
+      root.style.maxHeight = Math.min(340, (above ? box.top : below) - 12) + 'px';
+      root.style.top = above ? 'auto' : box.bottom + 4 + 'px';
+      root.style.bottom = above ? window.innerHeight - box.top + 4 + 'px' : 'auto';
+    };
+    place();
+    const visibility = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) anchor.blur();
+    });
+    visibility.observe(anchor);
+    const scroll = (event: Event) => {
+      if (event.target instanceof Node && !root.contains(event.target)) place();
+    };
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', scroll, true);
+    return () => {
+      visibility.disconnect();
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', scroll, true);
+      if (root.hidePopover && root.matches(':popover-open')) root.hidePopover();
+    };
+  }, [open]);
+  useBrowserLayout(() => {
+    if (active < 0) {
+      const list = popup.current?.querySelector('[role=listbox]');
+      if (list) list.scrollTop = 0;
+    } else popup.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [active, term]);
 }

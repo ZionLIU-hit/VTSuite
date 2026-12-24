@@ -1333,6 +1333,17 @@ struct TestingRunner::Impl {
   bool timedOut(const Run& run, const QJsonObject& options, int defaultMs = 15000) const {
     return run.timeNs() - run.phaseStartedNs >= options.value("timeout_ms").toInt(defaultMs) * NsPerMs;
   }
+  bool dispatchTimedOut(const Run& run, const QJsonObject& dispatch, qint64 startedNs) const {
+    // Anchors and branch selection share the step's trigger limit. Keep the
+    // legacy guard for steps which have no trigger condition.
+    if (dispatch.value("mode") != "CONDITION" && atoms(dispatch.value("criteria_group").toObject()).isEmpty())
+      return timedOut(run, dispatch);
+    const auto limit = dispatch.value("timeout_ms");
+    if (limit.isUndefined() || limit.isNull()) return false;
+    const auto ms = limit.toInteger(-1);
+    require(ms >= 0, "PUBLICATION_INVALID", "触发条件等待上限必须是非负整数毫秒。");
+    return ms > 0 && (run.timeNs() - startedNs) / NsPerMs >= ms;
+  }
   std::optional<qint64> dispatchDeadline(const Run& run, const QJsonObject& dispatch) const {
     const auto anchor = dispatch.value("anchor").toString("TEST_STARTED");
     std::optional<qint64> origin = 0;
@@ -1348,7 +1359,7 @@ struct TestingRunner::Impl {
     if (!until) {
       const auto anchor = dispatch.value("anchor").toString();
       replaceCurrent(run, {{"diagnostics", QJsonArray{QJsonObject{{"reason", "ANCHOR_UNAVAILABLE"}, {"anchor", anchor}}}}});
-      if (timedOut(run, dispatch)) failStep(run, "ANCHOR_UNAVAILABLE", QStringLiteral("等待 %1 时间锚点超时。").arg(anchor));
+      if (dispatchTimedOut(run, dispatch, run.phaseStartedNs)) failStep(run, "ANCHOR_UNAVAILABLE", QStringLiteral("等待 %1 时间锚点超时。").arg(anchor));
       return false;
     }
     const auto checkedAt = run.timeNs();
@@ -1369,7 +1380,7 @@ struct TestingRunner::Impl {
     if (evaluate(run, group, run.dispatchContext, diagnostics) != "TRUE") {
       run.dispatchReadyNs = -1;
       replaceCurrent(run, {{"diagnostics", diagnostics}});
-      if (run.timeNs() - qMax(run.phaseStartedNs, *until) >= dispatch.value("timeout_ms").toInt(15000) * NsPerMs)
+      if (dispatchTimedOut(run, dispatch, qMax(run.phaseStartedNs, *until)))
         failStep(run, "DISPATCH_TIMEOUT", "等待触发判据超时。");
       return false;
     }
@@ -1409,7 +1420,7 @@ struct TestingRunner::Impl {
     }
     replaceCurrent(run, {{"diagnostics", diagnostics}});
     if (selected.isEmpty() || unknown) {
-      if (timedOut(run, run.current().value("dispatch").toObject())) failStep(run, "BRANCH_TIMEOUT", "未在有效期内唯一确定发令分支。");
+      if (dispatchTimedOut(run, run.current().value("dispatch").toObject(), run.phaseStartedNs)) failStep(run, "BRANCH_TIMEOUT", "未在有效期内唯一确定发令分支。");
       return false;
     }
     if (run.confirmed && !run.branch.isEmpty() && selected.value("branch_id") != run.branch.value("branch_id")) {

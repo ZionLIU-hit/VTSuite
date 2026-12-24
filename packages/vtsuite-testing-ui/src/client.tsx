@@ -1,3 +1,4 @@
+import { ReviewDefinitions } from './telemetry-label.js';
 import { validateInlineRules } from './process-rule-editor.js';
 import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
@@ -28,6 +29,7 @@ import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js
 import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { useBinDiagnostics } from './bin-diagnostics.js';
 import { Authoring } from './authoring.js';
+import { TelemetrySearch } from './telemetry-combo.js';
 import { SpecGroups } from './spec-groups.js';
 import { useSpecMenu } from './spec-menu.js';
 import { Dialog, downloadRecord, Empty } from './components.js';
@@ -532,20 +534,22 @@ function mount(ctx: Context) {
             <button className="vt-test-primary" disabled={state.busy} onClick={() => c.newDraft()}>新建细则</button>
             <button disabled={state.busy} onClick={showImport}>导入细则…</button>
           </>}>从左侧列表选择草稿进行编制，或选择已发布的细则查看和执行。</Empty>
-          : editing ? <Authoring key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+          : editing ? <TelemetrySearch.Provider value={telemetry?.search}>
+            <Authoring key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} browseRule={processRuleBrowser(state, c.getSnapshot, telemetry, select)}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
             target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}
             showMonitor={!!state.showMonitor} onShowMonitor={showMonitor => c.patch({ showMonitor })}/>
-          : <Review browsing={browsing} onViewingRelease={browsing ? undefined : viewingRelease => c.patch({ viewingRelease })} resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
+          </TelemetrySearch.Provider>
+          : <ReviewDefinitions.Provider value={definitions}><Review browsing={browsing} onViewingRelease={browsing ? undefined : viewingRelease => c.patch({ viewingRelease })} resources={resources} specification={state.draft} dirty={state.dirty} preflight={state.preflight} diff={state.diff}
             publications={state.publications} publication={state.publication} busy={state.busy}
             onAuthor={() => setPhase('author')} onCheck={() => void c.check()}
             onLocate={browsing ? undefined : target => c.locate(target)} onApprove={() => void c.publish()}
             noteError={state.error} onDeleteVersion={row => c.deleteVersion(row)} onSaveNote={(row, note) => c.saveVersionNote(row, note)} onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onExportDelivery={exportDelivery}
-            onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
+            onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/></ReviewDefinitions.Provider>}
         {eventLog}
       </main>
       {agentOpen && <NativeAgentPane attachContext={attachContext} controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}

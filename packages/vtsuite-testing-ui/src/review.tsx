@@ -1,3 +1,4 @@
+import { CriterionLine } from './telemetry-label.js';
 import { describeEnd, endTimeoutMs, specificationEnd } from './end-strategy.js';
 import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
@@ -156,7 +157,7 @@ function Criteria({ value, result, fallback }: { value?: Expectation | null; res
   const lines = describeExpectation(value);
   if (!lines.length) return fallback ?? null;
   return <>
-    {lines.map((line, index) => <div className="vt-review-criterion" key={index}>{line}</div>)}
+    {lines.map((line, index) => <div className="vt-review-criterion" key={index}><CriterionLine group={value} index={index} text={line}/></div>)}
     {result && value && !!lines.length && <small>
       {value.timeout_ms != null && '判读时限 ' + formatDuration(value.timeout_ms)}
       {!!value.stable_for_ms && '　连续满足 ' + formatDuration(value.stable_for_ms)}
@@ -227,7 +228,8 @@ function Metadata({ payload, resources, commands, showTargets }: {
 function CriterionSummary({ group, fallback }: { group?: Expectation | null; fallback?: string }) {
   const count = group?.atoms?.length || (Array.isArray(group?.criteria) ? group.criteria.length : 0);
   if (count > 1) return <span className="vt-review-logic">{group?.logic === 'OR' ? '任一满足' : '全部满足'} · {count} 条判据</span>;
-  return summarizeExpectation(group) || fallback || <span className="vt-review-na">—</span>;
+  const summary = summarizeExpectation(group);
+  return summary ? <CriterionLine group={group} index={0} text={summary}/> : fallback || <span className="vt-review-na">—</span>;
 }
 
 function ActionLabel({ name, payload }: { name: string; payload?: Payload }) {
@@ -257,7 +259,7 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
         {timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
         {conditional && <>
           <Criteria value={dispatch?.criteria_group} fallback="未设置触发条件"/>
-          {dispatch?.timeout_ms != null && <small>等待上限 {formatDuration(dispatch.timeout_ms)}</small>}
+          <small>等待上限 {dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时'}</small>
         </>}
       </section>}
       {command && <Parameters payload={step.payload ?? {}} commands={commands} loader={loader}/>}

@@ -13,7 +13,7 @@ function valueText(value: unknown) {
 }
 
 // Keep the display in sync with TestSpecifications::criteriaAtoms, including old single-rule drafts.
-function atomsOf(group?: Expectation | null): Atom[] {
+export function atomsOf(group?: Expectation | null): Atom[] {
   if (!group) return [];
   if (Array.isArray(group.atoms) && group.atoms.length) return group.atoms;
   if (Array.isArray(group.criteria) && group.criteria.length) return group.criteria;
@@ -40,7 +40,11 @@ function condition(atom: Atom) {
   if (typeof id !== 'string' || !id.trim()) return '尚未选择遥测参数';
   const name = telemetryName(id.trim());
   const op = atom.op || '';
-  if (op === 'counter_increment') return `${name} Δ = ${valueText(atom.increment ?? 1)}`;
+  if (op === 'counter_increment') {
+    if (atom.increment_mode === 'any') return name + ' 计数增加（Δ > 0）';
+    if (atom.increment_mode === 'none') return name + ' 计数不增加（Δ = 0）';
+    return `${name} Δ = ${valueText(atom.increment ?? atom.counter_increment ?? 1)}`;
+  }
   const raw = atom.value_source === 'RAW' && !op.startsWith('enum_');
   const subject = name + (raw ? '(原码)' : '');
   if (op === 'between' || op === 'outside') {

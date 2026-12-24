@@ -8,6 +8,7 @@ export const panelForAction = {
   testingDestination: 'vtsuite-testing',
   testingCommands: 'vtsuite-testing',
   telemetryBrowse: 'vtsuite-telemetry',
+  telemetrySearch: 'vtsuite-telemetry',
   telemetryResource: 'vtsuite-telemetry',
   telecommandResource: 'vtsuite-telecommand',
 } as const;

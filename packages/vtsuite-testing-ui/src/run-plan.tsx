@@ -1,3 +1,4 @@
+import { CriterionLine } from './telemetry-label.js';
 import React, { useEffect, useState } from 'react';
 import { describeExpectation, summarizeDispatch, type Call, type Branch, type Expectation, type RunStep, type Step } from './model.js';
 import { formatDuration } from './duration.js';
@@ -23,7 +24,7 @@ export function planReader(call: Call, runId: string) {
 }
 
 function Rule({ label, group, timing, limit }: {
-  label: string; group?: Expectation | null; timing?: string; limit?: number;
+  label: string; group?: Expectation | null; timing?: string; limit?: string;
 }) {
   const lines = describeExpectation(group);
   const stable = group?.stable_for_ms;
@@ -32,28 +33,30 @@ function Rule({ label, group, timing, limit }: {
     <span>{label}</span>
     <div>
       {timing && <span>{timing}</span>}
-      {lines.map((line, i) => <span key={i}>{line}</span>)}
+      {lines.map((line, i) => <span key={i}><CriterionLine group={group} index={i} text={line}/></span>)}
       {!!stable && <small>连续满足 {formatDuration(stable)}</small>}
-      {limit != null && <small>时限 {formatDuration(limit)}</small>}
+      {limit && <small>{limit}</small>}
     </div>
   </div>;
 }
 
 function Verdict({ group }: { group?: Expectation }) {
-  return <Rule label="判读准则" group={group} limit={group?.timeout_ms ?? 15000}/>;
+  return <Rule label="判读准则" group={group} limit={'时限 ' + formatDuration(group?.timeout_ms ?? 15000)}/>;
 }
 
 export function PlanRules({ plan, target, selected }: { plan: Plan; target?: RunStep; selected?: string }) {
   const dispatch = plan.dispatch;
   const branches = plan.branches ?? [];
-  const conditional = dispatch?.mode === 'CONDITION' || !!describeExpectation(dispatch?.criteria_group).length || !!branches.length;
+  const conditional = dispatch?.mode === 'CONDITION' || !!describeExpectation(dispatch?.criteria_group).length;
+  const waitLimit = conditional && !dispatch?.timeout_ms ? '不限时'
+    : conditional || branches.length ? '时限 ' + formatDuration(dispatch?.timeout_ms ?? 15000) : undefined;
   const timing = summarizeDispatch(dispatch);
   const trigger = branches.length && timing === '立即执行' ? '等待唯一分支满足' : timing;
   const flags = [plan.require_manual_confirm && '人工确认', plan.establishes_anchor && '建立 ' + plan.establishes_anchor,
     plan.target_step_id && ('跳转至 ' + (target?.name || '目标步骤'))].filter(Boolean);
   return <div className="vt-run-plan" aria-label="固化步骤设定">
     <Rule label="步骤触发" group={dispatch?.criteria_group}
-      timing={[trigger, ...flags].join(' · ')} limit={conditional ? dispatch?.timeout_ms ?? 15000 : undefined}/>
+      timing={[trigger, ...flags].join(' · ')} limit={waitLimit}/>
     {!branches.length && <Verdict group={plan.expectation}/>}
     {branches.map((branch, index) => {
       const group = branch.expectation && Object.keys(branch.expectation).length ? branch.expectation : plan.expectation;

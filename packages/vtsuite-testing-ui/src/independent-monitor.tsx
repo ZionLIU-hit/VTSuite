@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
+import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
 import { criteriaSummary, intervalSummary, modes, truthText, type Json } from '../../vtsuite-monitoring/src/model.js';
 import { readMonitorReport } from '../../vtsuite-monitoring/src/report-items.js';
 import type { ReportRun } from '../../vtsuite-library-ui/src/report-types.js';
@@ -79,10 +80,7 @@ export function IndependentMonitor({controller: c, modelId, active, openReport, 
         <tbody>{profile.groups.flatMap((g:Json) => g.rules.map((rule:Json) => {
           const row = rows.get(rule.rule_id);
           const mode = modes.find(([key]) => key === rule.judgement_interval.requirement)?.[1];
-          const measured = (row?.evidence?.criteria ?? []).map((sample:Json) => {
-            const value = sample.actual_display ?? sample.actual_value;
-            return value != null ? (sample.telemetry_id || sample.telemetry_name || '') + '=' + value : '';
-          }).filter(Boolean).join('，');
+          const measured = (row?.evidence?.criteria ?? []).map((sample:Json) => sampleText(sample, '')).filter(Boolean).join('，');
           return <tr key={rule.rule_id} data-alarm={!!row?.activeAlarm}>
             <td><small>{g.name}</small>{rule.name}</td>
             <td><small>{mode}</small>{intervalSummary(rule)}</td>

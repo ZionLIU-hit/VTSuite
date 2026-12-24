@@ -59,6 +59,55 @@ class MonitoringModesCounterTest:public QObject
 {
     Q_OBJECT
 private slots:
+    void incrementModes_data()
+    {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<int>("latest");
+        QTest::addColumn<bool>("pass");
+        QTest::newRow("same") << QString("none") << 255 << true;
+        QTest::newRow("changed") << QString("none") << 2 << false;
+        QTest::newRow("no-change") << QString("any") << 255 << false;
+        QTest::newRow("wrap") << QString("any") << 2 << true;
+    }
+    void incrementModes()
+    {
+        QFETCH(QString, mode);
+        QFETCH(int, latest);
+        QFETCH(bool, pass);
+        QString error;
+        TelemetryStore store;
+        TelemetryDefinition field;
+        field.id = "VALUE";
+        field.dataType = TelemetryDataType::UInt8;
+        QVERIFY(store.initialize({field}, &error));
+        auto profile = makeProfile("CHECK_ONCE");
+        auto& c = profile.groups[0].rules[0].assertionCriteria[0];
+        c.op = "counter_increment";
+        c.valueSource = "RAW";
+        c.incrementMode = mode;
+        c.targetConfigured = false;
+        c.value = 999;
+        MonitoringProfile decoded;
+        QVERIFY2(MonitoringProfileCodec::fromJsonObject(MonitoringProfileCodec::toJsonObject(profile), &decoded, &error), qPrintable(error));
+        const auto expr = decoded.groups[0].rules[0].assertionCriteria[0].expression();
+        QCOMPARE(expr.value("increment_mode").toString(), mode);
+        QVERIFY(!expr.contains("increment") && !expr.contains("value"));
+        MonitoringRuntime runtime(&store, nullptr);
+        QVERIFY2(runtime.start(decoded, &error), qPrintable(error));
+        sample(&store, 255);
+        runtime.evaluateNow();
+        runtime.evaluateNow();
+        QVERIFY(!runtime.allRulesCompleted());
+        QCOMPARE(runtime.snapshots()[0].assertionTruth, QString("INDETERMINATE"));
+        sample(&store, latest);
+        runtime.evaluateNow();
+        QCOMPARE(runtime.snapshots()[0].state, pass ? MonitoringRuleState::Passed : MonitoringRuleState::Failed);
+        const auto row = runtime.snapshots()[0].latestEvidence.value("criteria").toArray().first().toObject();
+        QCOMPARE(row.value("increment_mode").toString(), mode);
+        QCOMPARE(row.value("actual_display").toString(), latest == 255 ? QString("0") : QString("3"));
+        c.incrementMode = "invalid";
+        QVERIFY(!MonitoringProfileCodec::validate(profile, &error));
+    }
     void incrementWaitsForFreshRawSampleAndWraps()
     {
         QString error;

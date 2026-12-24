@@ -1,5 +1,6 @@
 import React from 'react';
 import { methods } from '../../vtsuite-monitoring/src/model.js';
+import { counterSummary } from '../../vtsuite-monitoring/src/counter.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import type { TelemetryPicker } from './step-editor.js';
@@ -71,7 +72,7 @@ export function summarizeCriteriaGroup(group: Json, recordChanges = false): stri
     }
     const val = c.value_source === 'RAW' ? (c.raw_target ?? c.value ?? '待设') : (c.value ?? c.target_value ?? '待设');
     if (op === 'counter_delta') return `${tm} 相邻计数变化 ${OP_SYMBOLS[String(c.delta_operator ?? 'less_equal')] ?? '≤'} ${val}`;
-    if (op === 'counter_increment') return `${tm} 计数增加 ${c.increment ?? c.counter_increment ?? c.value ?? 1}`;
+    if (op === 'counter_increment') return tm + ' ' + counterSummary(c.increment_mode, c.increment ?? c.counter_increment ?? c.value ?? 1);
     let text = `${tm} ${sym} ${val}`;
     if (op === 'enum_equal' && c.enum_label) text += ' · ' + String(c.enum_label);
     if (op === 'approximately_equal' || op === 'approximately_not_equal') {

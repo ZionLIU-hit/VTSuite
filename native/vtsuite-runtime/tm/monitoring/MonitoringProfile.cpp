@@ -170,7 +170,8 @@ QJsonObject MonitoringCriterion::expression() const
     }
     if (op == QStringLiteral("counter_increment")) {
         object.insert("value_source", "RAW");
-        if (targetConfigured) object.insert("increment", value);
+        if (incrementMode != "exact") object.insert("increment_mode", incrementMode);
+        else if (targetConfigured) object.insert("increment", value);
         else object.insert("target_configured", false);
         return object;
     }

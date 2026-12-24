@@ -1142,6 +1142,10 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     if (kind == "VERDICT" && criteriaAtoms(expectation).isEmpty())
       errors.append(problem("TEST_EXPECTATION_REQUIRED", "判读步骤至少需要一条预期判据。", id, "expectation"));
     const auto dispatchCriteria = dispatch.value("criteria_group").toObject();
+    const auto triggerLimit = dispatch.value("timeout_ms");
+    if ((dispatchMode == "CONDITION" || !criteriaAtoms(dispatchCriteria).isEmpty()) &&
+        !triggerLimit.isUndefined() && !triggerLimit.isNull() && triggerLimit.toInteger(-1) < 0)
+      errors.append(problem("TEST_DISPATCH_TIME_INVALID", "触发条件等待上限必须是非负整数毫秒。", id, "dispatch"));
     if (dispatchMode == "CONDITION" && criteriaAtoms(dispatchCriteria).isEmpty())
       errors.append(problem("TEST_DISPATCH_CRITERION_REQUIRED", "条件触发需要填写判发条件。", id, "dispatch"));
     checkExpectation(dispatchCriteria, id, "dispatch", false);

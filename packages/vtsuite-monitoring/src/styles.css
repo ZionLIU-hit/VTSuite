@@ -741,6 +741,7 @@
 .vtsm-chip button { min-height:24px; background:transparent; border:0; padding:1px 6px; }
 .vtsm-chip button:first-child { text-overflow:ellipsis; overflow:hidden; }
 .vtsm-chip button:last-child { flex-shrink:0; }
+.vtsm-variable-id { font-size: .89em; font-weight: 400; color: var(--sm-muted, #64748b); }
 .vtsm-updown { display:flex; gap:4px; }
 .vtsm-change-fields { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .vtsm-change-fields > div { display:grid; grid-template-columns: 8em minmax(0,1fr) 1.6em; align-items:center; gap: 6px; }

@@ -1,8 +1,9 @@
+import { counterChoices, counterSummary } from './counter.js';
 export type Json = Record<string, any>;
 export const copy = <T,>(v: T): T => structuredClone(v);
 export const uid = (kind: string) => kind + '-' + crypto.randomUUID();
 export const modes = [['CHECK_ONCE','单次判读'],['REACH','区间内达标'],['HOLD','持续监视'],['RECORD_CHANGES','仅记录变化'],['PLOT_ONLY','仅绘图']];
-export const operations = [['equal','='],['not_equal','≠'],['greater','>'],['greater_equal','≥'],['less','<'],['less_equal','≤'],['between','范围内'],['outside','范围外'],['counter_increment','计数增加'],['counter_delta','相邻计数变化']];
+export const operations = [['equal','='],['not_equal','≠'],['greater','>'],['greater_equal','≥'],['less','<'],['less_equal','≤'],['between','范围内'],['outside','范围外'],...counterChoices,['counter_delta','相邻计数变化']];
 export const methods = [['SINGLE','单个遥测'],['SUM','求和'],['DIFFERENCE','作差'],['NORM','模长'],['ABS','绝对值'],['MAX','最大值'],['MIN','最小值'],['SPREAD','多变量一致性']];
 export function newCriterion(d?: Json): Json { return { criterion_id:uid('criterion'),telemetry_id:d?.id ?? '',telemetry_name:d?.name ?? '',telemetry_type:d?.dataType ?? '',op:'greater_equal',target_configured:false,value_source:'ENGINEERING',content_type:'STANDARD',tolerance_mode:'none' }; }
 export function newRule(d?:Json):Json {return {rule_id:uid('rule'),name:d?.name || '新监视规则',description:'',enabled:true,severity:'WARNING',alarm_action:'ALARM',alarm_direction:'WHEN_FALSE',judgement_interval:{requirement:'CHECK_ONCE',start:{type:'IMMEDIATE',entry_window_ms:500,logic:'AND',criteria:[]},end:{type:'SESSION_END',duration_ms:50000,logic:'AND',criteria:[]}},assertion:{logic:'AND',criteria:d?[newCriterion(d)]:[]},timing:{start_delay_ms:0,continuous_satisfaction_ms:0,abnormal_confirm_ms:0,recovery_confirm_ms:0}};}
@@ -31,7 +32,7 @@ export function criteriaSummary(c:Json):string {
   const subject = c.calculation ? methods.find(m=>m[0]===c.calculation.method)?.[1]+'('+c.calculation.telemetry_ids.join(', ')+')' : c.telemetry_name||c.telemetry_id;
   if (c.content_type==='PLOT_ONLY') return subject;
   if (c.content_type==='CHANGE_EVENT') return subject+' 变化事件';
-  if (c.op==='counter_increment') return subject+' 计数增加 '+(c.target_configured===false?'待设置':c.increment);
+  if (c.op==='counter_increment') return subject+' '+counterSummary(c.increment_mode,c.target_configured===false?'待设置':c.increment??c.counter_increment??c.value??1);
   if (c.op==='counter_delta') return subject+' 相邻计数变化 '+operations.find(op=>op[0]===(c.delta_operator??'less_equal'))?.[1]+' '+c.value;
   const target=c.target_configured===false?'待设置':c.value_source==='RAW'?c.raw_target??`${c.raw_lower} ～ ${c.raw_upper}`:c.op==='between'||c.op==='outside'?`${c.lower} ～ ${c.upper}`:c.value??c.values?.join('、')??'';
   const operator=operations.find(op=>op[0]===c.op)?.[1]??({approximately_equal:'=',approximately_not_equal:'≠',enum_equal:'=',enum_in:'属于'} as Json)[c.op]??c.op;
@@ -130,6 +131,9 @@ export function normalizeCriterion(input:Json,record=false,definition?:Json,defi
  if(value.minimum_event_interval_ms!==undefined&&!Number.isInteger(value.minimum_event_interval_ms))throw new Error('最小事件间隔必须为整数毫秒。');
  if(value.counter?.wrap_bits!==undefined&&(!Number.isInteger(value.counter.wrap_bits)||value.counter.wrap_bits<0||value.counter.wrap_bits>53))throw new Error('计数回绕位宽必须为 0–53 的整数。');
  if(value.calculation?.maximum_skew_ms!==undefined&&(!Number.isInteger(value.calculation.maximum_skew_ms)||value.calculation.maximum_skew_ms< -1||value.calculation.maximum_skew_ms>86400000))throw new Error('最大采样时差必须为 -1–86400000 ms 的整数。');
+ if(record||value.content_type==='CHANGE_EVENT'||value.op!=='counter_increment'){
+   delete value.increment_mode;delete value.increment;delete value.counter_increment;
+ }
  if(record||value.content_type==='CHANGE_EVENT'){
    if(method)throw new Error('变化事件需要直接绑定单个遥测变量。');
    if(value.minimum_delta!==undefined&&isDiscrete(definition))throw new Error('最小变化量仅适用于数值遥测。');
@@ -142,13 +146,18 @@ export function normalizeCriterion(input:Json,record=false,definition?:Json,defi
     const width=Number(definition?.bitWidth)||Number(/^UInt(8|16|32|64)$/i.exec(type)?.[1]);
     if((type&&!/^(?:UInt(?:8|16|32|64)|BitField|Enum)$/i.test(type)) || definition?.bitFieldSigned || definition?.elementCount>1)
       throw new Error('计数增加须使用单个无符号整数遥测。');
-    const count=Number(value._input_value??value.increment);
-    if(!Number.isSafeInteger(count)||count<1)throw new Error('增加次数必须是正整数。');
-    if(width>0&&count>=2**width)throw new Error('增加次数必须小于计数器模数（2 的 '+width+' 次方）。');
+    const mode=value.increment_mode??'exact';
+    if(mode==='exact'){
+      const count=Number(value._input_value??value.increment??value.counter_increment);
+      if(!Number.isSafeInteger(count)||count<1)throw new Error('增加次数必须是正整数。');
+      if(width>0&&count>=2**width)throw new Error('增加次数必须小于计数器模数（2 的 '+width+' 次方）。');
+      value.increment=count;
+    }else if(mode==='any'||mode==='none')delete value.increment;
+    else throw new Error('请选择有效的计数判断方式。');
+    delete value.counter_increment;
     for (const key of ['_input_value','_input_lower','_input_upper','value','values','lower','upper','raw_target','raw_lower','raw_upper','enum_label','counter','delta_operator','relative_tolerance','absolute_tolerance'])delete value[key];
-    return {...value,increment:count,value_source:'RAW',target_configured:true,tolerance_mode:'none'};
+    return {...value,value_source:'RAW',target_configured:true,tolerance_mode:'none'};
   }
-  delete value.increment;
   if(value.op==='counter_delta'&&method)throw new Error('相邻计数变化只支持单个遥测。');
  if(method){value.telemetry_name=methods.find(m=>m[0]===method)?.[1]??method;value.telemetry_type='Double';}
  const range=value.op==='between'||value.op==='outside';
@@ -188,6 +197,7 @@ export function switchOperand(draft:Json,method:string):Json {
  const current=draft.value.calculation?.method??'SINGLE',drafts={...draft.operandDrafts,[current]:copy(draft.value)};
  let value=copy(drafts[method]??draft.value);
  if(!drafts[method]){const ids=value.calculation?.telemetry_ids??(value.telemetry_id?[value.telemetry_id]:[]);if(method==='SINGLE'){delete value.calculation;value.telemetry_id=ids[0]??'';}else{value.calculation={method,telemetry_ids:ids};value.telemetry_id='';value.content_type='STANDARD';if(['counter_delta','counter_increment'].includes(value.op)){value.op='equal';value.value_source='ENGINEERING';value.target_configured=false;delete value.increment;delete value._input_value;delete value.counter;delete value.delta_operator;}}if(method==='SPREAD')value.op='less_equal';}
+ if(method!=='SINGLE'){delete value.increment_mode;delete value.counter_increment;}
  return {...draft,operandDrafts:drafts,value};
 }
 export function selectionBasket(current:string[],incoming:string[],max:number):string[]{const ids=[...new Set([...current,...incoming])];if(max&&ids.length>max)throw new Error('最多选择 '+max+' 项遥测，请先移除已有选择。');return ids;}

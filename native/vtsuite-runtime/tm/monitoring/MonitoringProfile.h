@@ -43,6 +43,7 @@ struct MonitoringCriterion
     // Per-reference semantic protocol fields captured when the profile is bound.
     // Display-only fields such as name and description are intentionally omitted.
     QJsonObject telemetryDefinitionSnapshot;
+    QString incrementMode = QStringLiteral("exact");
 
     QJsonObject expression() const;
     QStringList telemetryIds() const;

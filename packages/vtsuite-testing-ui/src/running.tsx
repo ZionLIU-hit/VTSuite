@@ -727,13 +727,15 @@ function reading(step: RunStep, entry: Json) {
   const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
   const fallback = Array.isArray(criteria) && typeof entry.criterionIndex === 'number' ? criteria[entry.criterionIndex] : undefined;
   const criterion = asJson(entry.criterion ?? fallback);
-  const name = shortReference(entry.name) || shortReference(entry.reference) || shortReference(evidenceIdentity(entry).telemetryId)
-    || shortReference(entry.telemetry_ref);
+  const id = shortReference(evidenceIdentity(entry).telemetryId) || shortReference(entry.reference)
+    || shortReference(entry.telemetry_ref) || shortReference(typeof criterion.telemetry_ref === 'string'
+      ? criterion.telemetry_ref : asJson(criterion.telemetry_ref).telemetryId);
+  const name = shortReference(criterion.telemetry_name) || shortReference(entry.telemetry_name) || shortReference(entry.name) || id;
   const raw = textOf(sample.raw ?? entry.raw);
   const engineering = textOf(sample.value ?? entry.value ?? entry.actual ?? entry.currentValue);
   const useRaw = criterion.value_source === 'RAW';
   const value = useRaw ? raw : engineering;
-  return { criterion, name, raw, value, useRaw };
+  return { criterion, name, id, raw, value, useRaw };
 }
 
 function hasHistoryReference(value: unknown): boolean {
@@ -813,7 +815,7 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
       </div>;
     })}
     {rows.map((entry, index) => {
-      const { criterion, name, raw, value, useRaw } = reading(step, entry);
+      const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
       const missing = entry.reason === 'NOT_RECEIVED';
       const invalid = entry.reason === 'STALE' || entry.reason === 'INVALID_QUALITY' || entry.reason === 'BEFORE_WATERLINE';
       const expression = readable(criterion.expression ?? entry.expression);
@@ -826,7 +828,8 @@ function RunEvidence({ run, step, rows, brief }: { run: Run; step: RunStep; rows
       return <div key={index} className="vt-run-evidence">
         <span className="vt-run-criterion">{phase} {typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</span>
         {(rule || (!missing && !invalid && value)) && <div className="vt-run-condition">
-          {rule && <strong>{rule}</strong>}
+          {rule && <strong>{rule}{!expression && id && id !== name && <small className="vt-criterion-id"> · {id}</small>}</strong>}
+          {entry.delta != null && criterion.op === 'counter_increment' && <span>实测增量 <b>{textOf(entry.delta)}</b></span>}
           {!missing && !invalid && value && <span>{expression && name ? name : useRaw ? '当前原码' : '当前值'} <b>{value}</b></span>}
         </div>}
         {reason && reason !== '—' && !(rows.length === 1 && (brief === reason || brief === name + ' · ' + reason)) && <span className="vt-run-result" data-match={missing || invalid ? undefined : entry.criterionState}>{expression && missing && name ? name + ' ' : ''}{reason}</span>}

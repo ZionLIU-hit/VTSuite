@@ -15,7 +15,7 @@ const render = (step: Step) => renderToStaticMarkup(React.createElement(StepEdit
 test('trigger, command and telemetry editors group related fields with their actions', () => {
   const html = render({ ...makeStep('COMMAND'), dispatch: { mode: 'CONDITION', criteria_group: { atoms: [atom] } } });
   assert.match(html, /vt-test-step-identity.*步骤名称.*步型/s);
-  assert.match(html, /触发方式.*延时 0s · 上限 15s.*条件满足后延时.*触发条件等待上限/s);
+  assert.match(html, /触发方式.*延时 0s · 不限时.*条件满足后延时.*触发条件等待上限（s）.*?value="0".*?0 表示不限时/s);
   assert.match(html, /data-criterion-group="trigger".*data-criterion-index="0".*data-edit-criterion.*TM_001.*工程值.*=.*1.*移除第 1 条判据/s);
   assert.match(html, /vt-test-action.*指令来源.*发送接口.*封装.*vt-test-payload.*协议指令/s);
   assert.doesNotMatch(html, /标准通道|动力学通道|目标通道/);
@@ -25,6 +25,17 @@ test('trigger, command and telemetry editors group related fields with their act
   assert.match(html, /浏览协议指令/);
   assert.doesNotMatch(html, /vt-test-shelf/);
   assert.doesNotMatch(html, /<strong>单参数判据|查看编码预览/);
+});
+
+test('zero trigger wait is unlimited while saved limits and pure delays retain their times', () => {
+  const trigger = (timeout_ms: number) => render({ ...makeStep('COMMAND'), dispatch: {
+    mode: 'CONDITION', after_condition_delay_ms: 250, timeout_ms, criteria_group: { atoms: [atom] },
+  } });
+  assert.match(trigger(0), /延时 0\.25s · 不限时.*触发条件等待上限（s）.*?value="0".*?0 表示不限时/s);
+  assert.match(trigger(15000), /延时 0\.25s · 上限 15s.*触发条件等待上限（s）.*?value="15".*?0 表示不限时/s);
+  const delay = render({ ...makeStep('COMMAND'), dispatch: { mode: 'DELAY', delay_ms: 15000 } });
+  assert.match(delay, /延时 15s/);
+  assert.doesNotMatch(delay, /等待上限|不限时/);
 });
 
 test('branch summaries preserve range, tolerance, counter, formula and accessible removal buttons', () => {
