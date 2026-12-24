@@ -64,7 +64,10 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
     browse(request) {
       const { completed, cancelled, ...options } = request;
       void send('telemetryBrowse', options).then(reply => {
-        if (reply?.rows) { remember(reply.rows); focus(); completed(reply.rows); }
+        if (reply?.rows) {
+          if (!options.comparison) remember(reply.rows);
+          focus(); completed(reply.rows);
+        }
         else cancelled(reply?.restore);
       }, error => { cancelled(false); notify(reason(error), true); });
     },
@@ -119,10 +122,10 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
         return required(w.telecommandResource)(p.action, p.resourceId, p.name);
       case 'telemetryBrowse': {
         const selection = required(w.telemetrySelection);
-        if (!selection.definitions(modelId).length) throw new Error('请先在遥测显示中加载协议。');
+        if (!p.comparison && !selection.definitions(modelId).length) throw new Error('请先在遥测显示中加载协议。');
         return new Promise((resolve, reject) => {
           const options: TelemetryBrowseRequest = {
-            max: p.max, ids: p.ids, initial: p.initial, allowEmpty: p.allowEmpty, title: p.title,
+            max: p.max, ids: p.ids, initial: p.initial, allowEmpty: p.allowEmpty, title: p.title, comparison: p.comparison,
             completed: rows => resolve({ rows }), cancelled: restore => queueMicrotask(() => resolve({ restore })),
           };
           const error = selection.browse(options);

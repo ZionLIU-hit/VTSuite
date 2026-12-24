@@ -1,0 +1,49 @@
+.vt-pr {display:flex;flex-direction:column;min-width:0;min-height:0;flex:none;color:var(--vt-test-text);font-size:13px}
+.vt-pr.expanded {flex:1}
+.vt-pr-tools,.vt-pr-plot-head,.vt-pr-legend {display:flex;gap:6px;align-items:center;min-width:0;padding:5px 12px}
+.vt-pr-tools>span,.vt-pr-plot-head>small {margin-left:auto;color:var(--vt-test-muted);white-space:nowrap}
+.vt-test-runtime .vt-pr button {background:transparent;border:1px solid transparent;box-shadow:none;padding:3px 7px;font-size:13px;min-height:24px;height:auto;color:inherit}
+.vt-test-runtime .vt-pr button:hover,.vt-test-runtime .vt-pr-tools button[aria-pressed=true],.vt-test-runtime .vt-pr-show[aria-pressed=true] {background:color-mix(in srgb,var(--vt-test-accent) 10%,transparent);color:var(--vt-test-accent)}
+.vt-pr-tools button span {font-variant-numeric:tabular-nums;margin-left:4px;font-size:12px}
+.vt-pr-list {flex:1;min-height:0;overflow:auto;padding:0 12px 6px}
+.vt-pr-list p,.vt-pr-chart [role=status] {text-align:center;color:var(--vt-test-muted);padding:18px 4px}
+.vt-pr-list table {width:100%;border-collapse:separate;border-spacing:0;min-width:550px;table-layout:fixed;font-size:13px}
+.vt-pr-list :is(td,th) {text-align:left;padding:7px 9px;vertical-align:middle;border-bottom:1px solid var(--vt-test-line);overflow-wrap:anywhere;line-height:1.5}
+.vt-pr-list th {position:sticky;top:0;z-index:1;color:var(--vt-test-muted);background:var(--vt-test-panel);font-weight:500}
+.vt-pr-list th:first-child {width:23%}
+.vt-pr-list th:nth-child(2) {width:25%}
+.vt-pr-list th:nth-child(4) {width:82px}
+.vt-pr-list th:nth-child(5) {width:64px}
+.vt-pr-list td small {display:block;color:var(--vt-test-muted);font-size:12px;line-height:1.6;font-variant-numeric:tabular-nums}
+.vt-test-runtime .vt-pr-list button[aria-expanded] {display:block;text-align:left;width:100%;font-weight:600;white-space:normal;padding:0 0 1px}
+.vt-pr-list td:first-child small {padding-left:14px}
+.vt-pr-list tr[data-active=true] strong {color:var(--vt-test-good)}
+.vt-pr-list tr[data-alarm=true] strong,.vt-pr-list tr[data-alarm=true] td:nth-child(4) small {color:var(--vt-test-bad)}
+.vt-pr-events {background:var(--vt-test-panel);border-radius:4px;padding:10px 12px;max-height:240px;overflow:auto}
+.vt-pr-event {display:grid;grid-template-columns:110px 100px 1fr;gap:8px;padding-top:5px;font-variant-numeric:tabular-nums}
+.vt-pr-event time {color:var(--vt-test-muted)}
+.vt-pr-plot {display:flex;flex-direction:column;min-height:0;height:clamp(150px,29vh,310px);border-top:1px solid var(--vt-test-line);background:var(--vt-test-bg)}
+.vt-pr.expanded .vt-pr-plot {height:44%;flex:none}
+.vt-pr .vt-pr-plot.collapsed {height:auto}
+.vt-pr-plot-head {padding-block:4px;gap:12px}
+.vt-pr-plot-head>span,.vt-pr-plot-head>select {text-overflow:ellipsis;white-space:nowrap;overflow:hidden;max-width:55%;min-width:0}
+.vt-pr-plot-head>strong {white-space:nowrap}
+.vt-pr-plot-head button {color:var(--vt-test-accent)!important}
+.vt-pr-lanes {display:flex;min-height:0;flex:1;flex-direction:column;overflow:auto}
+.vt-pr-lanes .vt-pr-chart {min-height:112px}
+.vt-pr .vt-pr-plot:has(.vt-pr-chart:nth-child(2)):not(.collapsed) {height:clamp(220px,42vh,420px)}
+.vt-pr.expanded .vt-pr-plot:has(.vt-pr-chart:nth-child(2)):not(.collapsed) {height:57%}
+.vt-pr-chart {display:flex;flex:1;min-height:0;flex-direction:column;font-variant-numeric:tabular-nums}
+.vt-pr-legend {overflow:auto;padding-block:0;min-height:24px;white-space:nowrap;font-size:12px;color:var(--vt-test-muted)}
+.vt-test-runtime .vt-pr-legend button {display:flex;gap:6px;align-items:center;font-size:12px;padding:0 5px}
+.vt-pr-legend i {display:inline-block;width:14px;height:3px;border-radius:2px}
+.vt-pr-legend button[aria-pressed=false] {opacity:.5;text-decoration:line-through}
+.vt-pr-grid {position:relative;flex:1;min-height:0;margin:10px 20px 26px 91px;color:var(--vt-test-muted);font-size:11px}
+.vt-pr-grid svg {position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;overflow:visible}
+.vt-pr-grid>span {position:absolute;right:calc(100% + 8px);transform:translateY(-50%)}
+.vt-pr-axis {position:absolute;display:flex;justify-content:space-between;top:calc(100% + 4px);width:100%}
+@container run-main (max-width:600px) {
+  .vt-pr-tools>span,.vt-pr-plot-head>small {display:none}
+  .vt-pr-plot-head button {margin-left:auto}
+  .vt-pr-tools {overflow:auto}
+}

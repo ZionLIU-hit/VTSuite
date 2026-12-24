@@ -5,7 +5,7 @@ import type { readReportPlot } from './report-plot.js';
 type Data = Awaited<ReturnType<typeof readReportPlot>>;
 type Series = Data['series'][number];
 type Point = {time: bigint; value: number; cut: boolean; range?: [number, number]};
-const colors = ['#1267b4', '#008477', '#7048aa', '#b05a24'];
+const colors = ['#1267b4', '#008477', '#7048aa', '#b05a24', '#bb2862', '#4b7919', '#83583d', '#216b88'];
 const ink = '#162f48', muted = '#465d75', threshold = '#aa5812', violation = '#b52234';
 const numeric = (value?: string | number) => value == null || value === '' ? NaN : Number(value);
 const label = (value: number) => Number(value.toPrecision(8)).toString();
@@ -49,24 +49,25 @@ export function reportSamples(series: Series, {from, to, start, end}: Data['wind
   if (isolated) {
     // Isolated points have no connecting line. Keep the vertical envelope for each output pixel.
     const buckets = new Map<number, [number, number]>();
+    const readings = series.rawOnly ? isolated.raw : isolated.engineering;
     for (let i = 0; i < isolated.count; i++) {
-      const value = isolated.engineering[i];
+      const value = readings[i];
       if (!Number.isFinite(value)) continue;
       const offset = Number(isolated.originNs - from) + isolated.timeOffsetsNs[i];
       const column = Math.floor(offset * 1600 / Number(to - from));
       const pair = buckets.get(column);
       if (!pair) buckets.set(column, [i, i]);
-      else if (value < isolated.engineering[pair[0]]) pair[0] = i;
-      else if (value > isolated.engineering[pair[1]]) pair[1] = i;
+      else if (value < readings[pair[0]]) pair[0] = i;
+      else if (value > readings[pair[1]]) pair[1] = i;
     }
     for (const pair of buckets.values()) for (const i of new Set(pair)) {
       const point = isolated.pointAt(i);
-      if (point.quality === 'VALID') add(BigInt(point.receiveNs), isolated.engineering[i], true);
+      if (point.quality === 'VALID') add(BigInt(point.receiveNs), readings[i], true);
     }
   } else {
     let previous: HistoricalPlotPoint | undefined;
     for (const p of series.points as HistoricalPlotPoint[]) {
-      const value = series.isState && Number.isFinite(numeric(p.raw)) ? numeric(p.raw) : numeric(p.engineering);
+      const value = series.rawOnly || series.isState && Number.isFinite(numeric(p.raw)) ? numeric(p.raw) : numeric(p.engineering);
       if ((p.quality && p.quality !== 'VALID') || !Number.isFinite(value)) {
         previous = undefined;
         warnings.add('无效样本已断开');
@@ -91,14 +92,30 @@ export function reportSamples(series: Series, {from, to, start, end}: Data['wind
   return {points, low, high, states};
 }
 
+// Freeze the grouping before drawing. States have independent label maps and
+// raw codes are not engineering units, so neither shares a numeric scale.
+export function reportAxes(data:Data, item:ReportItem) {
+  const axes = new Map<string, Array<ReturnType<typeof reportSamples> & {series:Series; color:string}>>();
+  data.series.forEach((s, index) => {
+    const samples = reportSamples(s, data.window, data.warnings);
+    // A small residual must remain legible beside large, same-unit inputs.
+    const key = item.directVariables && !s.isState && !s.rawOnly
+      ? (s.computed ? 'result:' : 'input:') + (s.unit ?? '').trim() : 'single:' + index;
+    const rows = axes.get(key) ?? [];
+    rows.push({series:s, ...samples, color:colors[index % colors.length]});
+    axes.set(key, rows);
+  });
+  return [...axes.values()];
+}
+
 export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
-  const {series, window: {from, to, start, end}, warnings} = data;
-  const rows = series.map(s => ({series: s, ...reportSamples(s, data.window, warnings)}));
-  if (!rows.some(row => row.points.length)) throw new Error('指定的时间窗内没有有效样本。');
+  const {window: {from, to, start, end}} = data;
+  const axes = reportAxes(data,item);
+  if (!axes.some(rows => rows.some(row => row.points.length))) throw new Error('指定的时间窗内没有有效样本。');
   const canvas = document.createElement('canvas');
   const width = 978, left = 115, right = width - 32, plotWidth = right - left;
-  const rowHeight = rows.length === 1 ? 325 : rows.length === 2 ? 232 : 186;
-  const height = 127 + rowHeight * rows.length;
+  const rowHeight = axes.length === 1 ? 325 : axes.length === 2 ? 232 : 186;
+  const height = 127 + axes.reduce((size, rows) => size + rowHeight + (rows.length - 1) * 22, 0);
   const scale = Math.min(2, 8192 / height);
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
@@ -144,16 +161,23 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   }
   const timeTicks = ticksFor(Number(from - start) / 1e9, Number(to - 1n - start) / 1e9, 7);
   const tickX = (seconds: number) => x(start + BigInt(Math.round(seconds * 1e9)));
-  rows.forEach(({series: s, low, high, states, points}, i) => {
-    const color = colors[i % colors.length];
-    const top = 93 + rowHeight * i, bottom = top + rowHeight - 49;
+  let nextTop = 93;
+  axes.forEach((rows, i) => {
+    const top = nextTop + (rows.length - 1) * 22, bottom = top + rowHeight - 49;
+    nextTop = top + rowHeight;
     const thresholds = i === 0 ? levels : [];
-    const name = s.name + (s.unit ? ' (' + s.unit + ')' : '');
-    text(name, left, top - 19, color, 17, 'left', 390, true);
-    const rangeText = points.length ? '窗内最小 ' + label(low) + '    最大 ' + label(high) : '无有效样本';
-    text(rangeText + (thresholds.length ? '     阈值 ' + thresholds.map(label).join(' / ') : ''),
-      right, top - 19, muted, 15, 'right', 420);
-    if (!points.length) return;
+    rows.forEach(({series:s, low, high, points, color}, j) => {
+      const y = top - 19 - (rows.length - 1 - j) * 22;
+      const name = s.name + (s.unit ? ' (' + s.unit + ')' : '');
+      line(left, y, left + 20, y, color);
+      text(name, left + 28, y, color, 17, 'left', 380, true);
+      const rangeText = points.length ? '窗内最小 ' + label(low) + '    最大 ' + label(high) : '无有效样本';
+      text(rangeText + (j === 0 && thresholds.length ? '     阈值 ' + thresholds.map(label).join(' / ') : ''),
+        right, y, muted, 15, 'right', 420);
+    });
+    const low = Math.min(...rows.map(r => r.low)), high = Math.max(...rows.map(r => r.high));
+    if (!Number.isFinite(low)) return;
+    const states = rows[0].states;
     const lo = Math.min(low, ...thresholds), hi = Math.max(high, ...thresholds);
     const pad = (hi - lo) * .1 || Math.abs(lo) * .05 || 1;
     const y = (v: number) => bottom - (v - lo + pad) * (bottom - top) / (hi - lo + 2 * pad);
@@ -183,21 +207,23 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
     }
     if (problem != null && problem >= from && problem < to)
       line(x(problem), top, x(problem), bottom, violation, [3, 2]);
-    ctx.beginPath();
-    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round';
-    let lastY = 0;
-    points.forEach((p, n) => {
-      const px = x(p.time), py = y(p.value);
-      if (!n || p.cut) ctx.moveTo(px, py);
-      else if (s.isState) ctx.lineTo(px, lastY);
-      ctx.lineTo(px, py);
-      if (p.range) {ctx.moveTo(px, y(p.range[0])); ctx.lineTo(px, y(p.range[1]));}
-      if ((!n || p.cut) && (n === points.length - 1 || points[n+1].cut)) {
-        ctx.fillStyle = color; ctx.fillRect(px - 1.75, py - 1.75, 3.5, 3.5);
-      }
-      lastY = py;
-    });
-    ctx.stroke();
+    for (const {series:s, points, color} of rows) {
+      ctx.beginPath();
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+      let lastY = 0;
+      points.forEach((p, n) => {
+        const px = x(p.time), py = y(p.value);
+        if (!n || p.cut) ctx.moveTo(px, py);
+        else if (s.isState) ctx.lineTo(px, lastY);
+        ctx.lineTo(px, py);
+        if (p.range) {ctx.moveTo(px, y(p.range[0])); ctx.lineTo(px, y(p.range[1]));}
+        if ((!n || p.cut) && (n === points.length - 1 || points[n+1].cut)) {
+          ctx.fillStyle = color; ctx.fillRect(px - 1.75, py - 1.75, 3.5, 3.5);
+        }
+        lastY = py;
+      });
+      ctx.stroke();
+    }
   });
   for (const tick of timeTicks) {
     const cx = tickX(tick);

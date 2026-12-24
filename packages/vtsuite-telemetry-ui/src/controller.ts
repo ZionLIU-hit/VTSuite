@@ -154,6 +154,7 @@ export function appendSampleBatches(existing: PlotSample[], batches: Definition[
 interface ActiveSelection extends TelemetryBrowseRequest {
   keys: string[];
   catalog: Map<string, Definition>;
+  archivedKeys?: Set<string>;
   protocolVersion?: string;
   protocolId?: string;
   message?: string;
@@ -232,6 +233,58 @@ export class TelemetryController {
   private stamps = new Map<string, string>(); private resourceSync = new Map<string,string>(); private plotCursors = new Map<string,Map<string,string>>(); private plotOrigins = new Map<string,Map<string,string>>(); private activePlotPages = new Map<string,Set<string>>(); private issueRequest = 0;
   private readonly valueCacheCapacity = 12000;
   private panelOwned: boolean;
+  // Independent of cached model snapshots, paused tables and historical replay.
+  private receiving?: boolean;
+  private readonly receptionMaxAge = 8000;
+  private receptionAt = 0;
+  private receptionRequest = 0;
+  private detachedRead?: AbortController;
+  private detachedReadAt = -Infinity;
+  getReception = () => this.receiving;
+  private setReception(value: unknown) {
+    const next = typeof value === 'boolean' ? value : undefined;
+    this.receptionAt = Date.now();
+    if (this.receiving === next) return;
+    this.receiving = next;
+    this.emit();
+  }
+  async readReception(method: 'tm.runtime.status' | 'tm.source.status', modelId: string, signal?: AbortSignal) {
+    // Ignore requests started by a previous model's source editor after a handoff.
+    if (modelId !== this.selectedId || !(this.isPanelOwner() || (signal && signal === this.detachedRead?.signal)))
+      return this.request(method, {}, modelId, signal);
+    const id = ++this.receptionRequest;
+    const started = Date.now();
+    const current = () => !this.disposed && id === this.receptionRequest && modelId === this.selectedId && !signal?.aborted;
+    try {
+      const status = await this.request(method, {}, modelId, signal);
+      if (current()) this.setReception(status.status === 'OK' && Date.now() - started <= this.receptionMaxAge
+        ? status.running : undefined);
+      return status;
+    } catch (error) {
+      if (current()) this.setReception(undefined);
+      throw error;
+    }
+  }
+  // Reuse the owner's status updates. Only a detached panel needs a read-only
+  // status check from the main navigation rail, never a second workspace poll.
+  checkReception() {
+    const now = Date.now();
+    if (now - this.receptionAt > this.receptionMaxAge && this.receiving !== undefined) this.setReception(undefined);
+    if (this.disposed || this.standalone || this.panelOwned || !this.selectedId) return;
+    const ready = this.library.detachedWindow?.('vtsuite-telemetry')?.ready;
+    if (!ready || (this.detachedRead && now - this.detachedReadAt > this.receptionMaxAge)) {
+      this.detachedRead?.abort();
+      this.detachedRead = undefined;
+      this.setReception(undefined);
+      return;
+    }
+    if (this.detachedRead || now - this.detachedReadAt < 1500) return;
+    this.detachedReadAt = now;
+    const read = this.detachedRead = new AbortController();
+    return this.readReception('tm.source.status', this.selectedId, read.signal)
+      .catch(() => { /* Unknown until the next successful read. */ })
+      .finally(() => { if (read === this.detachedRead) this.detachedRead = undefined; });
+  }
   private viewEpoch = 0;
   private readonly preferenceWrites = new Map<string, Promise<void>>();
   isPanelOwner() { return this.panelOwned && !this.disposed; }
@@ -296,6 +349,11 @@ export class TelemetryController {
       }
       const previousId = this.selectedId, old = this.states.get(previousId);
       this.panelOwned = owns;
+      this.receptionRequest++;
+      this.receiving = undefined;
+      this.detachedRead?.abort();
+      this.detachedRead = undefined;
+      this.detachedReadAt = -Infinity;
       this.resetReads(previousId);
       if (old) this.states.set(previousId, { ...old, selectionRequest: undefined, values: {}, plotSamples: [], plotStreams: {} });
       this.selectedId = id;
@@ -472,7 +530,7 @@ export class TelemetryController {
   private async refreshRuntimeAndPages(modelId: string) {
     const epoch = this.viewEpoch;
     const protocol = this.getSnapshot().protocol;
-    const status = await this.request('tm.runtime.status', {}, modelId);
+    const status = await this.readReception('tm.runtime.status', modelId);
     if (!this.activeView(modelId, epoch) || this.getSnapshot().protocol !== protocol) return;
     this.patch({ status }, modelId);
     const state = this.states.get(modelId) ?? initial(modelId);
@@ -1595,15 +1653,29 @@ export class TelemetryController {
     const labels = selectionLabels(state);
     const catalog = new Map<string, Definition>();
     const byId = new Map<string, string[]>();
+    const excluded = new Set(request.comparison?.excluded.map(v => refKey(identity(v))));
+    const archivedKeys = request.comparison ? new Set<string>() : undefined;
     for (const definition of state.definitions) {
       for (const ref of definitionReferences(definition)) {
         const key = refKey(ref);
-        if (catalog.has(key)) continue;
+        if (catalog.has(key) || excluded.has(key)) continue;
         catalog.set(key, { ...definition, ...labels(definition, ref), identity: ref });
-        const matches = byId.get(ref.telemetryId) ?? [];
-        matches.push(key);
-        byId.set(ref.telemetryId, matches);
       }
+    }
+    // This extra catalog exists only for a single report selection. Do not
+    // load an old protocol, register its bindings or replace live definitions.
+    for (const variable of request.comparison?.archived ?? []) {
+      const ref = identity(variable), key = refKey(ref);
+      if (!ref.telemetryId || catalog.has(key) || excluded.has(key)) continue;
+      archivedKeys!.add(key);
+      catalog.set(key, { id: ref.telemetryId, name: variable.name || ref.telemetryId,
+        unit: variable.unit, identity: ref, sourceName: ref.sourceId, packetName: ref.packetId });
+    }
+    for (const [key, definition] of catalog) {
+      const id = definition.identity.telemetryId;
+      const matches = byId.get(id) ?? [];
+      matches.push(key);
+      byId.set(id, matches);
     }
     const keys = new Set<string>();
     let message = '';
@@ -1619,8 +1691,8 @@ export class TelemetryController {
     const initialIds = new Set([...keys].map(key => catalog.get(key)!.identity.telemetryId));
     for (const id of request.ids) if (!initialIds.has(id)) preload({ telemetryId: id, sourceId: '', packetId: '' });
     if (request.max > 0 && keys.size > request.max) message = '最多选择 ' + request.max + ' 项遥测，请移除多余选项。';
-    if (!catalog.size) message = '请先加载遥测协议后再浏览选取。';
-    this.patch({ selectionRequest: { ...request, keys: [...keys], catalog, message,
+    if (!catalog.size) message = request.comparison ? '没有可添加的对比曲线。' : '请先加载遥测协议后再浏览选取。';
+    this.patch({ selectionRequest: { ...request, keys: [...keys], catalog, archivedKeys, message,
       protocolVersion: state.protocol?.version, protocolId: state.protocol?.resourceId },
       page: 'live', packet: '', comparison: undefined, query: '', selected: [], activeCell: undefined });
     return true;
@@ -1860,5 +1932,5 @@ export class TelemetryController {
     await this.addPlotPage(type, selected);
   }
   hasUnsavedChanges() { return this.preferenceWrites.size > 0 || [...this.states.values()].some(s => s.editor?.dirty || s.editor?.importDraft || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
-  dispose() { this.cancelSelection(false); this.disposed = true; for (const controller of this.valueAbort.values()) controller.abort(); this.off(); this.listeners.clear(); }
+  dispose() { this.cancelSelection(false); this.disposed = true; this.detachedRead?.abort(); for (const controller of this.valueAbort.values()) controller.abort(); this.off(); this.listeners.clear(); }
 }

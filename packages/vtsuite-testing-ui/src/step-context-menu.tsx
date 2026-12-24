@@ -12,12 +12,13 @@ interface StepMenuProps {
   canMoveDown?: boolean;
   close(): void;
   insertAt(index: number, kind?: StepKind): void;
+  groupRows?(): void;
   duplicate(): void;
   remove(): void;
   reorder(direction: -1 | 1): void;
 }
 
-export function StepContextMenu({ target, index, count, close, rules, insertAt, duplicate, remove, reorder,
+export function StepContextMenu({ target, index, count, close, rules, insertAt, groupRows, duplicate, remove, reorder,
   selectedCount = 1, canMoveUp = index > 0, canMoveDown = index + 1 < count }: StepMenuProps) {
   const noun = rules ? '规则' : '步骤';
   const subject = selectedCount > 1 ? ' ' + selectedCount + (rules ? ' 条规则' : ' 个步骤') : noun;
@@ -80,6 +81,7 @@ export function StepContextMenu({ target, index, count, close, rules, insertAt, 
       <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index))}>在上方新增{noun}</button>
       <button type="button" role="menuitem" onClick={() => finish(() => insertAt(index + 1))}>在下方新增{noun}</button>
       <button type="button" role="menuitem" onClick={() => finish(duplicate)}>复制{subject}</button>
+      {groupRows && <button type="button" role="menuitem" onClick={() => finish(groupRows)}>分组…</button>}
       <div role="separator"/>
       <button type="button" role="menuitem" disabled={!canMoveUp} onClick={() => finish(() => reorder(-1))}>上移{subject}</button>
       <button type="button" role="menuitem" disabled={!canMoveDown} onClick={() => finish(() => reorder(1))}>下移{subject}</button>

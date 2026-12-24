@@ -111,3 +111,15 @@ test('insert after the selection in its group without changing a referenced prof
   assert.deepEqual(groups[1].rules,[source[1].rules[0],rule,source[1].rules[1]]);
   assert.deepEqual(source[1].rules,[{rule_id:'b'},{rule_id:'c'}]);
 });
+
+test('the embedded rule editor shares step sizing without restyling standalone monitoring dialogs', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../packages/vtsuite-testing-ui/src/step-config.css', import.meta.url), 'utf8');
+  const selectors = css.split('\n').filter(line => line.includes('.vtsm-'));
+  assert.ok(selectors.length > 0);
+  for (const line of selectors) assert.match(line, /\.vt-test-inspector-body\b.*\.vtsm-/, line);
+  assert.match(css, /\.vt-test-step-identity[^{}]+\{[^}]*min-height:\s*var\(--step-control-height\)/);
+  assert.match(css, /\.vtsm-dialog :is\(input[^{}]+\{[^}]*min-height:\s*var\(--step-control-height\)/);
+  assert.match(css, /\.vtsm-rule-form\s*\{[^}]*--label-width:\s*var\(--step-label\)/);
+  assert.match(css, /\.vtsm-criteria-scroll\s*\{[^}]*height:\s*auto/);
+});

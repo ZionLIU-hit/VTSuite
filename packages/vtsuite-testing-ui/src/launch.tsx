@@ -2,6 +2,7 @@ import { describeEnd, validateEnd, EndStrategyField, specificationEnd, hasEnable
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PresetSecondsField } from './seconds-field.js';
+import {stepGroups} from './step-groups.js';
 import { selectionIssue } from './launch-selection.js';
 import { CommandBytes, Dialog, NumberField, SelectField, TextField } from './components.js';
 import { publicRef, stepKinds, type Call, type EndStrategy, type FrozenCommand, type Json, type Publication, type QueueItem, type Run } from './model.js';
@@ -130,6 +131,7 @@ function LaunchSetup({
   call, startExecution, close, queued, started,
 }: Omit<LaunchDialogProps, 'publication'> & { publication: Awaited<ReturnType<typeof loadLaunchPublication>> }) {
   const steps = publication.specification.steps;
+  const headings = useMemo(()=>new Map(stepGroups(steps).map(g=>[g.start,g.name])),[steps]);
   const [selected, setSelected] = useState(() => {
     const preset = item?.selectedSteps ?? initialSelectedSteps;
     const requested = preset ? new Set(preset) : undefined;
@@ -234,9 +236,11 @@ function LaunchSetup({
       {mode === 'judge' ? <div className="vt-test-form-grid">
         {monitorOnly ? <strong>仅过程判读</strong> : judgeSubset ? <div><strong>仅复测失败步骤</strong>
           {steps.filter(step => selected.has(step.step_id)).map(step =>
-            <div key={step.step_id}>{step.sequence}. {step.step_name || stepKinds[step.step_kind]}</div>)}
+            <div key={step.step_id}>{step.sequence}. {step.step_name || stepKinds[step.step_kind]}
+              {step.step_group?.name && <small> · {step.step_group.name}</small>}</div>)}
           {!selected.size && <p role="alert">此版本未找到对应的失败步骤。</p>}
-        </div> : <SelectField label="起始步骤" value={startStepId} options={steps.map(step => [step.step_id, step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind])])}
+        </div> : <SelectField label="起始步骤" value={startStepId} options={steps.map(step => [step.step_id, step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind])
+          + (step.step_group?.name ? ' · '+step.step_group.name : '')])}
           onChange={setStartStepId}/>}
         <label className="vt-test-check"><input type="checkbox" checked={mirror} onChange={event => useMirror(event.target.checked)}/>接收 UDP 指令镜像</label>
         {mirror && <>
@@ -249,7 +253,9 @@ function LaunchSetup({
           <span>{issue.message}</span>
           {issue.index != null && <button type="button" onClick={() => marked.current?.focus()}>定位</button>}
         </div>}
-        <div className="vt-test-step-checks">{steps.map((step, index) => <label key={step.step_id} className="vt-test-check">
+        <div className="vt-test-step-checks">{steps.map((step, index) => <React.Fragment key={step.step_id}>
+          {headings.has(index) && <div className="vt-launch-group">{headings.get(index)}</div>}
+          <label className="vt-test-check" data-grouped={!!step.step_group || undefined}>
           <input type="checkbox" ref={issue?.index === index ? marked : undefined}
             aria-invalid={issue?.index === index || undefined} checked={selected.has(step.step_id)} onChange={event => {
             const next = new Set(selected);
@@ -259,7 +265,7 @@ function LaunchSetup({
           }}/><span className="vt-test-step-index">{step.sequence}</span><span>{step.step_name || stepKinds[step.step_kind]}</span>
           {step.establishes_anchor === 'T0' && <span className="vt-test-flag">T0</span>}
           {step.require_manual_confirm && <span className="vt-test-flag">人工确认</span>}
-        </label>)}</div>
+        </label></React.Fragment>)}</div>
       </>}
       <div className="vt-test-form-grid" style={{ marginBottom: 8 }}>
         {!monitorOnly && <label className="vt-test-check vt-test-full">

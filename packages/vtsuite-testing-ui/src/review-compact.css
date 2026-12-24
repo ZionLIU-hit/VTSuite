@@ -104,3 +104,14 @@
 .vt-test-step-select .vt-bin-issue[data-tone=warn] { color: var(--dsw-alias-state-warning-primary, #ae6508); }
 
 .vt-test-shell button.vt-version-remove { color: var(--vt-test-danger, #b42318); }
+
+.vt-test-review .vt-test-review-steps .vt-review-group > td {
+  padding: 5px 10px;
+  font-weight: 600;
+  color: var(--vt-test-accent);
+  background: color-mix(in srgb, var(--vt-test-accent) 7%, var(--vt-test-bg));
+  overflow-wrap: anywhere;
+}
+.vt-review-summary[data-grouped] > td:first-child {
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--vt-test-accent) 28%, transparent);
+}

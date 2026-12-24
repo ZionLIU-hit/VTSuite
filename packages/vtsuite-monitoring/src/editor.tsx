@@ -137,7 +137,8 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   </div>
  </section>
  <CriteriaTable title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
- <ReportSettings scope={rule.rule_id} value={rule.report} onChange={value=>updateRule(r=>r.report=value)}
+ <ReportSettings scope={rule.rule_id} value={rule.report}
+   calculated={rule.assertion.criteria.some((item:Json)=>item.calculation?.telemetry_ids?.length)} onChange={value=>updateRule(r=>r.report=value)}
    browse={select=>{
      const modelId=s.modelId;
      c.patch({browsing:true});
@@ -365,6 +366,8 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
     <button disabled={!ids.length} onClick={()=>{setSelected(0);setIds([]);}}>清空已选</button>
    </div>
   </div>
+  {method==='SPREAD' && <small>最大值减最小值。选择两个遥测时，比较两者差值的绝对值。</small>}
+  {method==='DIFFERENCE' && <small>按已选顺序用第一项减第二项。限制绝对差值可选“多变量一致性”。</small>}
   {change?<div className="vtsm-change-fields">
    {([['minimum_delta','最小变化量'],['minimum_event_interval_ms','最小事件间隔']] as const).map(([key,label])=>
     <div key={key}>

@@ -1,10 +1,14 @@
 import type { ComponentType } from 'react';
+import type { ReportVariable } from './report-types.js';
 import type { EventPanelProps } from '../../vtsuite-events/src/client.js';
 import type { LibraryController } from './client.js';
 export interface TelemetryBrowseRequest {
   max: number;
   ids: string[];
   initial?: Record<string, unknown>[];
+  // A report may outlive the loaded protocol. Only transfer references to the
+  // telemetry owner, which combines them with its local definitions for this pick.
+  comparison?: { archived: ReportVariable[]; excluded: ReportVariable[] };
   title?: string;
   allowEmpty?: boolean;
   completed(definitions: Record<string, any>[]): void;

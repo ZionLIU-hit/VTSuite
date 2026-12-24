@@ -1,4 +1,5 @@
-import type { ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
+import { curveCriteria } from '../../vtsuite-library-ui/src/criterion-curves.js';
+import type { ReportCalculation, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 import { criteriaSummary, methods, modes, type Json } from './model.js';
 import type { MonitorController } from './controller.js';
 
@@ -10,7 +11,7 @@ function ns(...times: unknown[]): string | undefined {
   }
 }
 
-function variablesFor(criteria: Json[]): ReportVariable[] {
+export function variablesFor(criteria: Json[]): ReportVariable[] {
   const found = new Map<string, ReportVariable>();
   for (const c of criteria) {
     const ids = c.calculation?.telemetry_ids ?? (c.telemetry_id ? [c.telemetry_id] : []);
@@ -26,7 +27,7 @@ function variablesFor(criteria: Json[]): ReportVariable[] {
   return [...found.values()];
 }
 
-function thresholdsFor(criteria: Json[]): number[] {
+export function thresholdsFor(criteria: Json[]): number[] {
   if (criteria.length !== 1) return [];
   const c = criteria[0];
   if (c.calculation || c.value_source === 'RAW' || c.content_type === 'CHANGE_EVENT'
@@ -90,13 +91,32 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
     !ended ? '未记录周期结束' : reasons[evidence.cycle_end_reason], evidence.indeterminate_reason_text]
     .filter(Boolean).join('，') || '无实测记录';
   const index = event.cycle_index || evidence.cycle_index;
-  const variables = variablesFor(criteria);
+  // A short-circuited judgement can omit operands from its event. Plot every
+  // frozen criterion, keeping the event samples solely for the measured text.
+  const plotted = frozen.length ? frozen.map(d => {
+    const sample = criteria.find(c => d.criterion_id ? d.criterion_id === c.criterion_id :
+      d.telemetry_id && d.telemetry_id === c.telemetry_id);
+    return {...sample, ...d};
+  }) : criteria;
+  const variables = variablesFor(plotted);
+  const directVariables = variablesFor(plotted.filter(c => !c.calculation));
+  const rawVariables = variablesFor(plotted.filter(c => !c.calculation && c.value_source === 'RAW'));
+  const calculations: ReportCalculation[] = plotted.flatMap(c => {
+    if (!c.calculation || c.value_source === 'RAW') return [];
+    const [criterion] = curveCriteria([c]);
+    if (!criterion) return [];
+    const {method, telemetry_ids, maximum_skew_ms} = criterion.calculation;
+    return [{method, inputs:variablesFor([c]), maxSkewMs:maximum_skew_ms,
+      maximumDataAgeMs:rule.timing?.maximum_data_age_ms, criterion,
+      label:(methods.find(([key]) => key === method)?.[1] || method) + '(' + telemetry_ids.join(', ') + ')'}];
+  });
   const plot = selected && (options?.plot === 'always' || (options?.plot !== 'never' &&
     (verdict === 'FAIL' || !!violation || result === 'ABNORMAL_ACTIVE')));
   return {id, name: (event.rule_name || rule.name || cycle.ruleId) + (index > 1 ? '（第 ' + index + ' 次）' : ''),
     ...(testing ? {ruleId:cycle.ruleId, ruleGroup:[rule.sourceName || event.profile_name, rule.groupName].filter(Boolean).join(' / ')} : {}),
     verdict, startNs, endNs, variables, requirement, actual, options, selected, plot,
-    thresholds: record ? [] : thresholdsFor(criteria),
+    directVariables, ...(rawVariables.length ? {rawVariables} : {}), ...(calculations.length ? {calculations} : {}),
+    thresholds: record ? [] : thresholdsFor(plotted),
     violationNs: ns(violation?.observed_at_utc, violation?.occurred_at_utc)};
 }
 

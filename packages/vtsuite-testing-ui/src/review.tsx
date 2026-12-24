@@ -3,6 +3,7 @@ import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
+import {stepGroups} from './step-groups.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Status, frozenInterfaceName } from './components.js';
 import { formatDuration } from './duration.js';
@@ -287,7 +288,7 @@ function ReviewRow(props: RowProps & { expanded: boolean; toggle(): void }) {
   const first = issues[0];
   const kind = step.expanded_call ? 'CALL' : step.step_kind;
   return <>
-    <tr className="vt-review-summary" onClick={toggle} data-open={expanded}>
+    <tr className="vt-review-summary" data-grouped={!!step.step_group || undefined} onClick={toggle} data-open={expanded}>
       <td><button type="button" aria-expanded={expanded} aria-label={(expanded ? '收起' : '展开') + '第 ' + (index + 1) + ' 步'}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{index + 1}</button></td>
       <td><strong>{step.step_name || '未命名步骤'}</strong>
@@ -410,6 +411,13 @@ function VersionReview({
   const blocked = !!release?.read_only_snapshot || !!invalidFiles;
   const hasStatus = !!check || !!byStep?.size;
   const visibleStep = (index: number) => !affected || !onlyProblems || issues.has(index);
+  // Filtering to problematic steps may hide a group's first step.
+  const headings = new Map<number,string>();
+  for (const group of stepGroups(steps)) {
+    let first=group.start;
+    while (first<=group.end && !visibleStep(first)) first++;
+    if (first<=group.end) headings.set(first,group.name);
+  }
   return <section className="vt-test-stage vt-test-review" aria-label={browsing ? '细则预览' : '审核固化'} aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
@@ -499,7 +507,9 @@ function VersionReview({
               <thead><tr><th>步骤</th><th>名称</th><th>触发时机</th><th>动作 / 指令</th><th>预期判据</th>{hasStatus && <th>{release ? '引用检查' : '预检'}</th>}</tr></thead>
               <ReviewLayouts.Provider value={(release ?? check)?.review_layouts}>
               <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
-                visibleStep(index) && <ReviewRow key={step.step_id || index} step={step} index={index} name={action(step, steps, resources)}
+                visibleStep(index) && <React.Fragment key={step.step_id || index}>
+                {headings.has(index) && <tr className="vt-review-group"><td colSpan={hasStatus ? 6 : 5}>{headings.get(index)}</td></tr>}
+                <ReviewRow step={step} index={index} name={action(step, steps, resources)}
                   expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
                     const next = new Set(previous);
                     if (next.has(step.step_id)) next.delete(step.step_id); else next.add(step.step_id);
@@ -507,6 +517,7 @@ function VersionReview({
                   })}
                   resources={resources} loader={loader} frozen={frozenByStep.get(step.step_id)} issues={issues.get(index) ?? []}
                   checked={hasStatus} showTargets={true} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>
+                </React.Fragment>
               )}</tbody>
               </ReviewLayouts.Provider>
             </table>}

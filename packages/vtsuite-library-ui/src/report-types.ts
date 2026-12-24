@@ -1,7 +1,14 @@
+import type { CurveMode } from './criterion-curves.js';
+export type { CurveMode } from './criterion-curves.js';
+export interface ReportCalculation {
+  method:string; inputs:ReportVariable[]; maxSkewMs?:number; label:string;
+  maximumDataAgeMs?:number; criterion:Record<string,any>;
+}
 export interface ReportVariable {
   telemetryId: string; name?: string; sourceId?: string; packetId?: string; unit?: string;
 }
 export interface ReportOptions {
+  curveMode?: CurveMode;
   include?: boolean; plot?: 'always'|'failure'|'never'; beforeSec?: number; afterSec?: number;
   title?: string; group?: string; variables?: ReportVariable[];
   showThresholds?: boolean; showWindow?: boolean; showCommands?: boolean;
@@ -11,6 +18,7 @@ export const reportVerdictLabels = {
   SKIPPED_BY_SELECTION: '未选择', SKIPPED: '已跳过', INFO: '记录',
 } as const;
 export interface ReportItem {
+  calculations?: ReportCalculation[]; directVariables?: ReportVariable[]; rawVariables?: ReportVariable[];
   id: string; name: string; verdict: keyof typeof reportVerdictLabels;
   ruleId?: string; ruleGroup?: string; runTime?: boolean;
   requirement: string; actual: string; startNs?: string; endNs?: string;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReportRun } from '../packages/vtsuite-library-ui/src/report-types.js';
-import { comparisonChoices, prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
+import { comparisonSelection, prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
 import { readReportRun, stepReportItem } from '../packages/vtsuite-testing-ui/src/report-run.js';
 import type { Call } from '../packages/vtsuite-testing-ui/src/model.js';
 
@@ -88,11 +88,19 @@ test('comparison browse keeps source and packet identity and excludes existing c
   const variable = {sourceId:'A', packetId:'P', telemetryId:'TEMP'};
   const second = {...variable, packetId:'Q'};
   const other = {...variable, sourceId:'B'};
-  const choices = comparisonChoices([{id:'TEMP', name:'温度', packetBindings:[
-    {sourceId:'A', packetId:'P'}, {sourceId:'A', packetId:'Q'}, {sourceId:'B', packetId:'P'}]}],
-    [variable, second, other, {telemetryId:'HISTORY'}],
-    {...run.items[0], variables:[variable], options:{variables:[second]}});
-  assert.deepEqual(choices, [{identity:other, name:'温度', id:'TEMP'}, {telemetryId:'HISTORY', id:'HISTORY', name:'HISTORY'}]);
+  const completed: unknown[] = [];
+  const request = comparisonSelection([variable, second, other, other, {telemetryId:'HISTORY'}],
+    {...run.items[0], variables:[variable], options:{variables:[second]}},
+    (rows, restore) => completed.push({rows, restore}));
+  assert.deepEqual(request.comparison, { archived:[other, {telemetryId:'HISTORY'}], excluded:[variable, second] });
+  assert.equal(request.max, 30);
+  request.completed([{ identity: variable }, { identity: other, name:'温度' }, { identity: other, name:'温度' }]);
+  request.cancelled();
+  assert.deepEqual(completed.slice(), [{rows: [{...other, name:'温度', unit:''}], restore:true}]);
+  const cancel = comparisonSelection([], run.items[0], (rows, restore) => completed.push({rows, restore}));
+  cancel.cancelled(false);
+  cancel.completed([{ identity: other }]);
+  assert.deepEqual(completed.slice(1), [{rows:[],restore:false}]);
 });
 
 test('text-only detail keeps actual, requirement and conclusion without invoking plot generation', async () => {

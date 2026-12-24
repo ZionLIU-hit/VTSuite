@@ -138,11 +138,12 @@ function mount(root: Context) {
     const stopRecovery = standalone ? () => {} : watchRecordingRecovery(library, call);
     let hiddenTicks = 0;
     const timer = setInterval(() => {
-      if (!controller.isPanelOwner()) return;
       if (document.visibilityState === 'hidden') {
         hiddenTicks = (hiddenTicks + 1) % 5;
         if (hiddenTicks !== 0) return;
       } else hiddenTicks = 0;
+      void controller.checkReception();
+      if (!controller.isPanelOwner()) return;
       void controller.poll(false, ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL);
     }, 400);
     if (controller.isPanelOwner()) void controller.refresh();
@@ -155,12 +156,17 @@ function mount(root: Context) {
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tm-agent'> & PropsRenderFactories) {
     const state = useTm(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);
     const visible = usePanelVisible();
+    const receiving = useSyncExternalStore(controller.subscribe, controller.getReception);
     const picking = state.selectionRequest;
     useEffect(() => {
       if (!picking) return;
       const escape = (e: KeyboardEvent) => {
         if (e.key === 'Escape' && !e.defaultPrevented && !controller.getSnapshot().modal &&
-            !document.querySelector('.vtm-context, dialog[open][aria-modal=true]')) controller.cancelSelection();
+            !document.querySelector('.vtm-context, dialog[open][aria-modal=true]')) {
+          // A single Escape must not also close the native dialog restored on return.
+          e.preventDefault();
+          controller.cancelSelection();
+        }
       };
       window.addEventListener('keydown', escape);
       return () => window.removeEventListener('keydown', escape);
@@ -192,8 +198,8 @@ function mount(root: Context) {
         }}/>
       <div className={'vtm-shell ' + (state.agentExpanded ? 'with-agent' : '')}><main className="vtm-workspace vt-message-anchor"
       data-testid="telemetry-live-workspace" data-history-replay={state.historyReplay ? 'true' : 'false'}
-      style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><WorkbenchHeader kind="telemetry" model={model?.name} actionsClassName="vtm-menubar"
-        context={<span className={'vtm-live-badge ' + (state.historyReplay || state.status?.running ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span>}><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
+      style={state.historyReplay ? { paddingBottom: 118, boxSizing: 'border-box' } : undefined}><WorkbenchHeader kind="telemetry" receiving={receiving} model={model?.name} actionsClassName="vtm-menubar"
+        context={<span className={'vtm-live-badge ' + (state.historyReplay || receiving ? 'active' : '')}>{state.historyReplay ? '历史回放' : state.paused ? '显示暂停' : 'LIVE'}</span>}><details><summary>文件</summary><div className="vtm-dropdown" onClick={event => {
       if (event.target instanceof Element && event.target.closest('button')) event.currentTarget.closest('details')?.removeAttribute('open');
     }}><button onClick={() => controller.patch({ modal: { kind: 'open' } })}>加载协议集…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol')}>新建遥测协议…</button><button disabled={!model} onClick={() => void createModelProtocol('tm_protocol_set')}>新建遥测协议集…</button><ProtocolImportButton disabled={!model}/><hr/><button disabled={!state.protocol} onClick={() => controller.openEditor()}>编辑协议…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'save-as' } })}>另存为…</button><button disabled={!state.protocol} onClick={() => controller.patch({ modal: { kind: 'library-copy' } })}>复制协议文件…</button><button disabled={!state.protocol} onClick={() => void controller.unloadProtocol()}>取消加载协议</button><button disabled={!model} onClick={() => void controller.openExport(undefined, undefined, undefined, true)}>导出协议…</button><hr/><button disabled={state.metadata?.documentType !== 'vtm.protocol-set'} onClick={() => state.protocol && openProtocolSetSources(state.protocol.resourceId, state.metadata?.protocolSetName)}>协议集来源管理…</button><button disabled={!state.protocol} onClick={() => void controller.run('打开所在目录', async () => { await call('locate', { modelId: state.modelId, resourceId: state.protocol!.resourceId }); })}>打开所在目录</button></div></details><button className="vtm-toggle-action" aria-pressed={state.page === 'source'} onClick={() => controller.patch({ page: 'source' })}>接收与记录</button><button className="vtm-toggle-action" aria-pressed={state.agentExpanded} onClick={() => controller.patch({ agentExpanded: !state.agentExpanded })}>DSH Agent</button></WorkbenchHeader>
       <FloatingMessages key={state.modelId}>
@@ -319,7 +325,11 @@ function mount(root: Context) {
   </>));
   ctx.slots.inject('vtsuite.model-file-import', () => ctx.slots.register({ name: 'vtsuite.model-file-import', id: PANEL, order: 20 }, () =>
     <ProtocolImportButton fromLibrary/>));
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, ({ size }) => <FeatureMark kind="telemetry" size={size}/>));
+  function TelemetryRailMark({ size }: { size: number }) {
+    const receiving = useSyncExternalStore(controller.subscribe, controller.getReception);
+    return <FeatureMark kind="telemetry" size={size} receiving={receiving}/>;
+  }
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -89, label: '遥测' }, ({ size }) => <TelemetryRailMark size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, () => <Explorer controller={controller}/>));
   const MainWorkspace = retainedPanel(ctx, library, PANEL, Workspace);
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, children: { 'vtsuite.tm-agent': { kind: 'single', scope: 'session' } } }, ownedPanel(library, PANEL, MainWorkspace)));
@@ -567,12 +577,20 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const definitionIndex = useMemo(() => indexDefinitions(state.definitions), [state.definitions]);
   const crossPacketSearch = state.query.trim().length > 0;
   const highlight = useSearchHighlight(state.query);
-  const candidates = useMemo<Definition[]>(() => currentPage ? currentPage.references.flatMap(reference => {
-    const definition = definitionIndex.get(refKey(reference));
-    return definition ? [{ ...definition, identity: reference }] : [];
-  }) : state.definitions.flatMap(definition => definitionReferences(definition)
-    .filter(ref => crossPacketSearch || !state.packet || packetKey(ref, definition) === state.packet)
-    .map(reference => ({ ...definition, identity: reference }))), [currentPage, crossPacketSearch, definitionIndex, state.definitions, state.packet]);
+  const comparison = state.selectionRequest?.comparison ? state.selectionRequest.catalog : undefined;
+  const archivedKeys = state.selectionRequest?.archivedKeys;
+  const candidates = useMemo<Definition[]>(() => {
+    if (comparison) {
+      if (currentPage) return currentPage.references.flatMap(ref => comparison.get(refKey(ref)) ?? []);
+      return [...comparison.values()].filter(row => crossPacketSearch || !state.packet || packetKey(identity(row), row) === state.packet);
+    }
+    return currentPage ? currentPage.references.flatMap(reference => {
+      const definition = definitionIndex.get(refKey(reference));
+      return definition ? [{ ...definition, identity: reference }] : [];
+    }) : state.definitions.flatMap(definition => definitionReferences(definition)
+      .filter(ref => crossPacketSearch || !state.packet || packetKey(ref, definition) === state.packet)
+      .map(reference => ({ ...definition, identity: reference })));
+  }, [comparison, currentPage, crossPacketSearch, definitionIndex, state.definitions, state.packet]);
   const rows = useMemo(() => candidates.filter(telemetrySearch(state.query)), [candidates, state.query]);
   const rowHeight = Number(state.tableDisplay.rowHeight ?? 27);
   const fontSize = Number(state.tableDisplay.fontSize ?? 15);
@@ -608,10 +626,11 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const visibleKey = visibleRows.map(d => refKey(identity(d))).join('|');
   const prefetchKey = prefetchRows.map(d => refKey(identity(d))).join('|');
   useEffect(() => {
-    const hint = { prefetchReferences: prefetchRows.map(identity), viewportRevision: [state.page, state.packet, state.query, paired, start, end, logicalCount].join('|'), startIndex: start, endIndex: end, totalRows: logicalCount };
-    controller.visible(visibleRows.map(identity), consumerId, hint, state.modelId);
+    const liveRefs = (items: Definition[]) => items.map(identity).filter(ref => !archivedKeys?.has(refKey(ref)));
+    const hint = { prefetchReferences: liveRefs(prefetchRows), viewportRevision: [state.page, state.packet, state.query, paired, start, end, logicalCount].join('|'), startIndex: start, endIndex: end, totalRows: logicalCount };
+    controller.visible(liveRefs(visibleRows), consumerId, hint, state.modelId);
     return () => controller.visible([], consumerId, {}, state.modelId);
-  }, [controller, consumerId, state.modelId, state.page, state.packet, state.query, paired, start, end, logicalCount, visibleKey, prefetchKey]);
+  }, [controller, consumerId, state.modelId, state.page, state.packet, state.query, paired, start, end, logicalCount, visibleKey, prefetchKey, archivedKeys]);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
@@ -630,7 +649,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     previousScroll.current = 0;
     scrollDirection.current = 1;
     if (root.current) root.current.scrollTop = 0;
-  }, [state.page, state.packet, state.query]);
+  }, [state.page, state.packet, state.query, comparison]);
   useLayoutEffect(() => {
     const request = state.packetNavigation, el = root.current;
     if (!request || request.page !== state.page || !el?.clientWidth) return;
@@ -707,7 +726,10 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
   const renderRow = (definition: Definition | undefined, logicalIndex: number) => {
     if (!definition) return columns.map(column => <td className={liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex)} key={"empty-" + column.key}/>);
     const rowKey = refKey(identity(definition));
-    const value = state.values[rowKey];
+    const archived = archivedKeys?.has(rowKey);
+    const value = archived ? undefined : state.values[rowKey];
+    const binding = comparison && [archived && '归档', definition.sourceName || definition.identity.sourceId,
+      definition.packetName || definition.identity.packetId].filter(Boolean).join(' · ');
     return columns.map((column, columnIndex) => {
       const coordinate = {
         row: paired ? logicalIndex % logicalCount : logicalIndex,
@@ -725,12 +747,14 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         : value.quality === 'STALE' ? 'vtm-cell-quality-warning' : '';
       const stripeClass=liveRowStripe(paired ? logicalIndex % logicalCount : logicalIndex);
       const merged = column.key==='reading'||column.key==='codes' ? combinedCell(definition,value,column.key,logicalIndex) : undefined;
-      const cellText = merged?.text ?? displayCell(definition,value,column.key,logicalIndex);
+      const cellText = archived && column.key === 'reading' ? binding || '归档' :
+        merged?.text ?? displayCell(definition,value,column.key,logicalIndex);
       return <td key={rowKey + column.key} className={[stripeClass, rowSelected ? 'vtm-row-selected' : '', selected ? 'selected' : '', qualityClass].filter(Boolean).join(' ')}
         data-telemetry-id={identity(definition).telemetryId} data-telemetry-column={column.key}
         data-telemetry-value={cellText}
         data-telemetry-quality={String(value?.quality ?? '')}
-        title={merged?.title ?? cellText}
+        title={binding && (column.key === 'name' || column.key === 'id') ? cellText + '\n' + binding :
+          archived && column.key === 'reading' ? cellText : merged?.title ?? cellText}
         onClick={event => {
           if (!state.selectionRequest || event.button !== 0 || event.detail > 1 || event.altKey || event.shiftKey) return;
           if ((event.ctrlKey || event.metaKey) && state.selectionRequest.keys.includes(rowKey)) controller.removeSelection([rowKey]);
@@ -869,7 +893,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
         {indices.map(index => <tr key={index}>{renderRow(rows[index], index)}{paired && <><td className="vtm-gutter"/>{renderRow(rows[index + logicalCount], index + logicalCount)}</>}</tr>)}
         {end < logicalCount && <tr aria-hidden="true" style={{ height: (logicalCount - end) * rowHeight }}><td colSpan={columns.length * (paired ? 2 : 1) + (paired ? 1 : 0)}/></tr>}
       </tbody>
-    </table>{!rows.length && <div className="vtm-empty">{state.protocol ? '当前页面没有匹配的遥测。' : '从「文件」菜单加载协议集，或新建、导入遥测协议。'}</div>}</div>
+    </table>{!rows.length && <div className="vtm-empty">{state.protocol || comparison ? '当前页面没有匹配的遥测。' : '从「文件」菜单加载协议集，或新建、导入遥测协议。'}</div>}</div>
     {menu && <div className="vtm-context vtm-table-menu" role="menu"
       style={{ left: menu.x, top: menu.y, maxHeight: `calc(100vh - ${menu.y + 4}px)` }}
       onPointerDown={event => event.stopPropagation()}>
@@ -887,6 +911,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
             setMenu(undefined);
           }}>{['遥测 ID', '变量名', '公式', 'ID 与名称', '完整信息'][index]}</button>)}
         </ContextSubmenu>
+        {!state.selected.some(key => archivedKeys?.has(key)) && <>
         {state.selected.length === 1 && selectedRow && Object.keys(selectedRow.enumMapping ?? {}).length > 0
           && <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'view-enum', definition: selectedRow } }); setMenu(undefined); }}>查看对查值…</button>}
         {state.selected.length === 1 && selectedRow && <button role="menuitem" onClick={() => {
@@ -944,6 +969,7 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
           })}
           <button role="menuitem" onClick={() => { controller.patch({ modal: { kind: 'plot-templates' } }); setMenu(undefined); }}>加载绘图模板…</button>
         </ContextSubmenu>
+        </>}
       </>}
       {!menu.row && newTelemetryPageActions(controller).map(action => <button role="menuitem" key={action.label} onClick={() => {
         setMenu(undefined);

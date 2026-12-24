@@ -113,3 +113,20 @@ test('remote telemetry chooser completes or cancels exactly once in initiating w
   }
   assert.deepEqual(seen, ['cancel', 'x']);
 });
+
+test('report chooser can send archive references without a live protocol or caching them as live definitions', async () => {
+  const { testing, telemetry } = fixture();
+  const chosen: string[] = [];
+  let pending!: TelemetryBrowseRequest;
+  const archived = [{telemetryId:'TEMP', packetId:'历史分包', sourceId:'历史来源'}];
+  telemetry.workbench.telemetrySelection = { definitions: () => [], browse: request => { pending = request; } };
+  testing.links.telemetrySelection!.browse({max:30, ids:[], comparison:{archived, excluded:[]},
+    completed: rows => chosen.push(rows[0].id), cancelled: () => chosen.push('cancel')});
+  await telemetry.poll();
+  assert.deepEqual(pending.comparison?.archived, archived);
+  pending.completed([{id:'TEMP',identity:archived[0]}]);
+  await new Promise(resolve => setImmediate(resolve));
+  await testing.poll();
+  assert.deepEqual(chosen, ['TEMP']);
+  assert.deepEqual(testing.links.telemetrySelection!.definitions(), []);
+});

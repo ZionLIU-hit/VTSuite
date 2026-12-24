@@ -1,9 +1,13 @@
+import { criterionCurves, type CurvePoint } from '../../vtsuite-library-ui/src/criterion-curves.js';
+import type { HistoricalPlotPoint, HistoricalPlotSeries } from './history-plot.js';
 import { reportVerdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { RenderReportPlot, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 import type { HistoryCall, HistoryResult } from './remote.js';
 import { decodeHistoryViewport } from './history-viewport.js';
 import { paintReportPng, reportDate } from './report-plot-png.js';
 
+type FigureSeries = HistoricalPlotSeries & {rawOnly?:boolean; computed?:boolean};
+const keyOf = (v: ReportVariable) => JSON.stringify([v.sourceId ?? '', v.packetId ?? '', v.telemetryId]);
 type Column = ReportVariable & {id: string; recordingId: string; referenceSourceId?: string; isState?: boolean};
 type Request = (operation: string, args: Record<string, unknown>) => Promise<HistoryResult>;
 
@@ -48,6 +52,75 @@ async function resolveColumn(request: Request, directory: string, recordingId: s
   return matches[0];
 }
 
+// Viewport points may be the minima/maxima of independent time buckets. Use
+// full-resolution rows from the *same frozen query* before doing arithmetic.
+async function computedSeries(request:Request, queryId:string, recordingId:string, item:ReportItem,
+    bindings:Map<string,Column>, series:FigureSeries[], window:ReturnType<typeof reportWindow>, warnings:Set<string>) {
+  const calculations = item.calculations ?? [];
+  if (!calculations.length || !item.options?.curveMode || item.options.curveMode === 'inputs') return series;
+  const idOf = (v:ReportVariable) => bindings.get(keyOf(v))!.id;
+  const required = new Set(calculations.flatMap(calc => calc.inputs.map(idOf)));
+  const samples = new Map<string,CurvePoint[]>([...required].map(id => [id, []]));
+  const breaks = new Map(series.map(s => [s.variableId, new Set((s.points as HistoricalPlotPoint[])
+    .filter(p => p.breakBefore).map(p => p.receiveNs))]));
+  // Keep the epoch out of floating-point arithmetic while retaining whole-ms age tests.
+  const origin = window.from / 1000000n * 1000000n;
+  const cursors = new Set<string>();
+  let cursor = '';
+  for (;;) {
+    const page = await request('query.page', {queryId, sampling:'raw', valueMode:'decoded', limit:500,
+      deferTotal:true, afterCursor:cursor});
+    if (page.queryId !== queryId || !Array.isArray(page.rows)) throw new Error('计算曲线的历史分页与冻结查询不符。');
+    for (const row of page.rows) {
+      if (!/^\d+$/.test(row.timeNs) || (row.recordingId || row.session) && (row.recordingId || row.session) !== recordingId)
+        throw new Error('计算曲线的历史样本与录制来源不符。');
+      const ns = BigInt(row.timeNs);
+      if (ns < window.from || ns >= window.to) throw new Error('计算曲线的样本超出冻结区间。');
+      for (const id of Object.keys(row.values ?? {})) {
+        const points = samples.get(id), cell = row.values[id];
+        if (!points || !cell) continue;
+        if ((cell.recordingId || cell.session) && (cell.recordingId || cell.session) !== recordingId)
+          throw new Error('计算曲线的遥测样本与录制来源不符。');
+        const eng = cell.engineering ?? cell.engineering_value;
+        const valid = (cell.quality ?? cell.quality_text) === 'VALID' &&
+          (typeof eng === 'number' || typeof eng === 'string' && !!eng.trim()) && Number.isFinite(Number(eng));
+        if (!valid) warnings.add('无效或缺少工程值的样本已断开计算曲线');
+        points.push({t:Number(ns - origin) / 1e6, value:valid ? Number(eng) : undefined,
+          gap:!valid || !!cell.breakBefore || !!row.breakBefore || !!breaks.get(id)?.has(String(row.timeNs)),
+          source:cell.source ?? row.source, timeSegment:cell.timeSegment ?? row.timeSegment,
+          streamEpoch:cell.streamEpoch ?? row.streamEpoch, clockDomain:cell.clockDomain ?? row.clockDomain});
+      }
+    }
+    if (!page.hasMore) break;
+    cursor = String(page.nextCursor ?? '');
+    if (!cursor || cursors.has(cursor) || !page.rows.length) throw new Error('计算曲线的历史分页游标无效。');
+    cursors.add(cursor);
+  }
+  const retain = new Set([...(item.directVariables ?? []), ...item.options?.variables ?? []].map(idOf));
+  const output = item.options.curveMode === 'result' ? series.filter(s =>
+    !required.has(s.variableId) || retain.has(s.variableId)) : [...series];
+  for (const [i, calc] of calculations.entries()) {
+    const inputs = new Map(calc.inputs.map(v => [v.telemetryId, samples.get(idOf(v))!]));
+    const [curve] = criterionCurves([calc.criterion], inputs, calc.maximumDataAgeMs);
+    if (!curve?.points.some(p => p.value != null)) {
+      warnings.add(calc.label + ' 无有效计算样本，请核对工程值、来源和采样时差');
+      continue;
+    }
+    const points:HistoricalPlotPoint[] = [];
+    let cut = true;
+    for (const p of curve.points) {
+      if (p.value == null) { cut = true; continue; }
+      points.push({receiveNs:String(origin + BigInt(Math.round(p.t * 1e6))), engineering:String(p.value),
+        quality:'VALID', breakBefore:cut || p.gap});
+      cut = false;
+    }
+    const units = new Set(calc.inputs.map(v => bindings.get(keyOf(v))!.unit || v.unit || ''));
+    output.push({variableId:'computed:' + i, computed:true, name:curve.label, unit:curve.unit || (units.size === 1 ? [...units][0] : ''), points});
+  }
+  if (!output.length) throw new Error([...warnings].join('，') || '无有效计算样本。');
+  return output;
+}
+
 /** One short-lived frozen query per figure. Never select a history tab or mutate its source directory. */
 export async function readReportPlot(call: HistoryCall, run: ReportRun, item: ReportItem) {
   if (!run.modelId) throw new Error('运行记录缺少型号。');
@@ -67,10 +140,11 @@ export async function readReportPlot(call: HistoryCall, run: ReportRun, item: Re
     return result;
   };
   if (!item.variables.length) throw new Error('未选择绘图变量。');
-  const columns = new Map<string,Column>();
+  const columns = new Map<string,Column>(), bindings = new Map<string,Column>();
   for (const variable of item.variables) {
     const column = await resolveColumn(request, directory, recordingId, variable);
     columns.set(column.id, column);
+    bindings.set(keyOf(variable), column);
   }
   const variableIds = [...columns.keys()];
   const opened = await request('query.open', {
@@ -102,15 +176,17 @@ export async function readReportPlot(call: HistoryCall, run: ReportRun, item: Re
       throw new Error('历史图形与冻结数据不符。');
     if (result.gapCount) warnings.add('录制存在数据缺口');
     const decoded = await decodeHistoryViewport(result as Parameters<typeof decodeHistoryViewport>[0]);
-    const series = variableIds.map(id => {
+    const raw = new Set(item.rawVariables?.map(v => bindings.get(keyOf(v))?.id));
+    const series:FigureSeries[] = variableIds.map(id => {
       const entries = decoded.filter(s => s.variableId === id);
       if (entries.length !== 1 || entries[0].points.some(p => p.session && p.session !== recordingId))
         throw new Error('图形变量或录制来源与判读记录不符。');
       const entry = entries[0], column = columns.get(id)!;
-      return {...entry, name: entry.name || column.name || id, unit: entry.unit || column.unit,
-        isState: entry.isState || column.isState};
+      const rawOnly = raw.has(id);
+      return {...entry, name: (entry.name || column.name || id) + (rawOnly ? ' · 原码' : ''),
+        unit: rawOnly ? '' : entry.unit || column.unit, rawOnly, isState: entry.isState || column.isState};
     });
-    return {series, window, warnings};
+    return {series:await computedSeries(request, queryId, recordingId, item, bindings, series, window, warnings), window, warnings};
   } finally {
     await request('query.close', {queryId}).catch(() => warnings.add('未能释放历史查询'));
   }

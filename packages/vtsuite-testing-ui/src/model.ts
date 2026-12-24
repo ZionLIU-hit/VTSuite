@@ -40,7 +40,9 @@ export type Payload = Json & {
   publication_revision?: number;
 };
 export type Branch = Json & { branch_id: string; name?: string; dispatch?: Dispatch; criteria_group?: Expectation; payload?: Payload; expectation?: Expectation };
+export type StepGroup = {id:string; name:string};
 export type Step = Json & {
+  step_group?: StepGroup;
   step_id: string;
   sequence: number;
   step_kind: StepKind;
@@ -164,8 +166,70 @@ export function changeStepKind(step: Step, kind: StepKind): Step {
 export const makeSpecification = (modelId: string, name = ''): Specification => ({
   schema_version: '2.0', specification_id: newId('spec'), name, model_id: modelId, version: '1.0', review_status: 'DRAFT', steps: [],
 });
+// Resolve automatic labels for copies and split runs without mutating the
+// original group. Manual naming is validated by the authoring dialog.
+export function availableGroupName(base:string, names:Set<string>) {
+  let name=base;
+  for (let i=2;names.has(name);i++) name=base+' '+i;
+  names.add(name);
+  return name;
+}
+
+// Groups are annotations on contiguous runs, never executable rows. Keep the
+// first run's identity when an edit divides it. A split in a read-only expanded
+// publication must also get the same identity on every render.
+export function normalizeStepGroups(steps:Step[], previous?:Step[]):Step[] {
+  if (!steps.some(s=>s.step_group !== undefined)) return steps;
+  const used = new Set(steps.map(s=>s.step_group?.id));
+  const names = new Set(steps.map(s=>String(s.step_group?.name ?? '').trim()));
+  const seen = new Set<string>();
+  const known = previous && new Set(previous.map(s=>s.step_id));
+  let out = steps;
+  const replace = (i:number, group?:StepGroup) => {
+    if (out === steps) out = steps.slice();
+    const step = {...steps[i]};
+    if (group) step.step_group = {...group};
+    else delete step.step_group;
+    out[i] = step;
+  };
+  let active:StepGroup|undefined, original:string|undefined;
+  for (let i=0;i<steps.length;i++) {
+    const group = steps[i].step_group;
+    // Inserting a new command or batch inside a group extends it. Existing
+    // steps explicitly removed from the group must stay outside.
+    if (active && known && !group && !known.has(steps[i].step_id)) {
+      let end=i+1;
+      while (end<steps.length && !steps[end].step_group && !known.has(steps[end].step_id)) end++;
+      if (steps[end]?.step_group?.id === original) {
+        for (;i<end;i++) replace(i,active);
+        i--;
+        continue;
+      }
+    }
+    if (!group || typeof group.id !== 'string' || !group.id.trim() ||
+        typeof group.name !== 'string' || !group.name.trim()) {
+      if (group !== undefined) replace(i);
+      active=undefined; original=undefined;
+      continue;
+    }
+    if (!active || original !== group.id) {
+      original=group.id;
+      let id=original, name=group.name.trim();
+      if (seen.has(id)) {
+        name=availableGroupName(name,names);
+        id='step-group-split-'+steps[i].step_id;
+        while (used.has(id)) id+='-';
+        used.add(id);
+      }
+      seen.add(original);
+      active={id,name};
+    }
+    if (active.id !== group.id || active.name !== group.name) replace(i,active);
+  }
+  return out;
+}
 export const withSteps = (spec: Specification, steps: Step[]): Specification => ({
-  ...spec, steps: steps.map((step, index) => ({ ...step, sequence: index + 1 })),
+  ...spec, steps: normalizeStepGroups(steps,spec.steps).map((step, index) => ({ ...step, sequence: index + 1 })),
 });
 export const publicRef = (publication: Publication) => ({
   specificationId: publication.specification_id, publicationRevision: publication.publication_revision,

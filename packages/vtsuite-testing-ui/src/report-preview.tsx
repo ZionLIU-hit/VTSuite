@@ -2,10 +2,9 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { reportVerdictLabels as verdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
 import type { ExportReport, RenderReportPlot, ReportExport, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 
-import { addReportVariables, reportVariable, reportVariableKey as identity } from '../../vtsuite-library-ui/src/judgement-output.js';
-import type { Json } from './model.js';
-import { TelemetryBrowser } from './telemetry-browser.js';
-import { telemetryCatalog } from './resource-focus.js';
+import { addReportVariables, CurveModeSelect, reportVariableKey as identity } from '../../vtsuite-library-ui/src/judgement-output.js';
+import type { TelemetryBrowseRequest, VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
+import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 
 type Locations = {sources: {id: string; displayName: string; path: string}[]; defaultRoot: string};
 type PreviewProps = {
@@ -15,7 +14,8 @@ type PreviewProps = {
   onClose(): void;
   locations?: Locations;
   variables?: ReportVariable[];
-  definitions?: Json[];
+  telemetry?: VTSuiteWorkbench['telemetrySelection'];
+  restore?(): void;
   onOpen?(path: string, folder: boolean): void;
 };
 type Figure = {item: ReportItem; indices: number[]};
@@ -55,6 +55,7 @@ function figuresFor(run: ReportRun): Figure[] {
     const key = JSON.stringify([
       group ? ['group', group] : ['auto', item.ruleId, variables.map(identity), opts.title?.trim()],
       item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
+      opts.curveMode ?? 'inputs', item.rawVariables?.map(identity),
       opts.showWindow !== false, opts.showCommands !== false, opts.showThresholds !== false,
       thresholds, thresholds.length && variables.length ? identity(variables[0]) : null,
       // Invalid entries must never inherit another curve simply by sharing a group label.
@@ -63,7 +64,10 @@ function figuresFor(run: ReportRun): Figure[] {
     const existing = groups.get(key);
     if (existing) {
       existing.indices.push(index);
+      existing.item.directVariables = unique([...(existing.item.directVariables ?? existing.item.variables),
+        ...(item.directVariables ?? item.variables)]);
       existing.item.variables = unique([...existing.item.variables, ...variables]);
+      if (item.calculations?.length) existing.item.calculations = [...existing.item.calculations ?? [], ...item.calculations];
       if (group) existing.item.options = {...existing.item.options, title: group};
     } else {
       groups.set(key, {indices: [index], item: {...item, variables}});
@@ -154,21 +158,24 @@ function Counts({items}: {items: ReportItem[]}) {
   </div>;
 }
 
-// Keep archived references selectable when the original protocol is no longer loaded.
-export function comparisonChoices(definitions: Json[], archived: ReportVariable[], item: ReportItem) {
-  const used = new Set(plotVariables(item).map(identity));
-  const rows = new Map<string, Json>();
-  for (const entry of telemetryCatalog(definitions)) {
-    // The dialog receives one row per binding. Avoid expanding all bindings again.
-    const { packetBindings, sourceIds, ...definition } = entry.definition;
-    const v = reportVariable(definition);
-    if (v && !used.has(identity(v))) rows.set(identity(v), definition);
-  }
-  for (const v of archived) {
-    const key = identity(v);
-    if (!used.has(key) && !rows.has(key)) rows.set(key, {...v, id: v.telemetryId, name: v.name || telemetryLabel(v.telemetryId)});
-  }
-  return [...rows.values()];
+// Merge the archive with the current protocol in the telemetry owner, including
+// when that workspace is in another window. Never transfer the full protocol.
+export function comparisonSelection(archived: ReportVariable[], item: ReportItem,
+  done: (rows: ReportVariable[], restore: boolean) => void): TelemetryBrowseRequest {
+  const excluded = plotVariables(item);
+  const used = new Set(excluded.map(identity));
+  let finished = false;
+  const finish = (rows: ReportVariable[], restore = true) => {
+    if (finished) return;
+    finished = true;
+    done(rows, restore);
+  };
+  return {
+    ids: [], max: 30, title: '选择对比曲线',
+    comparison: { archived: unique(archived).filter(v => !used.has(identity(v))), excluded },
+    completed: rows => finish(addReportVariables([], rows).filter(v => !used.has(identity(v)))),
+    cancelled: restore => finish([], restore),
+  };
 }
 
 function ReferencePicker({item, browse, update}: {
@@ -177,7 +184,7 @@ function ReferencePicker({item, browse, update}: {
   const references = item.options?.variables ?? [];
   const linked = new Set(item.variables.map(identity));
   return <div className="vtr-variables">
-    <span>图中遥测</span>
+    <span>{item.calculations?.length ? '输入与对比遥测' : '图中遥测'}</span>
     {plotVariables(item).map(v => <span key={identity(v)} className="vtr-chip"
       title={[telemetryLabel(v.telemetryId), displayName(v.packetId || '', ''), displayName(v.sourceId || '', '')].filter(Boolean).join(' · ')}>
       {telemetryLabel(v.name || v.telemetryId)}
@@ -189,7 +196,7 @@ function ReferencePicker({item, browse, update}: {
   </div>;
 }
 
-export function ReportPreview({runs: initial, renderPlot, onExport, onClose, locations, variables = [], definitions = [], onOpen}: PreviewProps) {
+export function ReportPreview({runs: initial, renderPlot, onExport, onClose, locations, variables = [], telemetry, restore, onOpen}: PreviewProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const [runs, setRuns] = useState(() => initial.map(run => ({...run,
@@ -222,7 +229,8 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const windowName = stepTime ? '步骤' : item?.runTime ? '运行' : '判读';
   const interval = item && range(dateNs(item.startNs), dateNs(item.endNs), info.date);
   const flat = useMemo(() => runs.flatMap(r => r.items), [runs]);
-  const [choices, setChoices] = useState<Json[]>();
+  const visible = usePanelVisible();
+  const [browsing, setBrowsing] = useState(false);
   const groups = useMemo(() => runs.map(figuresFor), [runs]);
   const plotCount = groups.reduce((n, group) => n + group.length, 0);
   const figure = groups[runIndex]?.find(group => group.indices.includes(index));
@@ -248,9 +256,9 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
 
   useEffect(() => {
     const current = dialog.current;
-    if (!current?.open) current?.showModal();
+    if (visible && !browsing && current?.isConnected && !current.open) current.showModal();
     return () => {if (current?.open) current.close();};
-  }, []);
+  }, [visible, browsing]);
   useEffect(() => {
     if (!figure) return;
     let active = true;
@@ -277,6 +285,18 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const options = item?.options ?? {};
   const option = (changes: ReportItem['options']) => updateItem(runIndex, index, {...item, options: {...options, ...changes}});
   const show = (r: number, i: number) => {setRunIndex(r); setIndices(current => current.map((old, k) => k === r ? i : old));};
+  function browseComparison() {
+    if (!telemetry) { setError('请先启用遥测显示。'); return; }
+    const request = comparisonSelection([...run.items.flatMap(plotVariables), ...variables], item, (rows, goBack) => {
+      setBrowsing(false);
+      if (rows.length) option({ variables: [...options.variables ?? [], ...rows] });
+      if (goBack) restore?.();
+    });
+    setError('');
+    setBrowsing(true);
+    const failure = telemetry.browse(request);
+    if (failure) { request.cancelled(false); setError(failure); }
+  }
   async function save() {
     if (busy) return;
     const name = append ? target.trim() : filename.trim() || fileStem(runs[0], title);
@@ -308,7 +328,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       setBusy('');
     }
   }
-  return <><dialog className="vtr-preview" data-compact={!figure && flat.length <= 4 && runs.length === 1} ref={dialog} aria-labelledby={id} aria-busy={!!busy}
+  return <dialog className="vtr-preview" data-compact={!figure && flat.length <= 4 && runs.length === 1} ref={dialog} aria-labelledby={id} aria-busy={!!busy}
     onCancel={e => {e.preventDefault(); if (!busy) onClose();}}>
     <header><h2 id={id}>报告预览</h2>{flat.length > 1 && <Counts items={flat}/>}
       <button className="vtr-close" aria-label="关闭" onClick={onClose} disabled={!!busy}>×</button></header>
@@ -363,6 +383,8 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                   <input type="number" value={options[field] ?? 5} min={0} max={86400} step="any"
                     onChange={e => option({[field]: Math.min(86400, Math.max(0, Number(e.target.value) || 0))})}/> 秒</label>)}
                 </div>
+                {!!item.calculations?.length && <CurveModeSelect value={options.curveMode}
+                  onChange={curveMode => option({curveMode})}/>}
                 <div className="vtr-flags">
                 {([['showThresholds','阈值'], ['showWindow',windowName + '区间'], ['showCommands','发令']] as const).map(([field, label]) =>
                   <label key={field}><input type="checkbox" checked={options[field] !== false}
@@ -382,7 +404,7 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
                   </div>}
               </figure>
               <ReferencePicker key={runIndex + '-' + index} item={item}
-                browse={() => setChoices(comparisonChoices(definitions, [...run.items.flatMap(plotVariables), ...variables], item))}
+                browse={browseComparison}
                 update={data => updateItem(runIndex, index, data)}/>
               <div className="vtr-plot-labels">
                 <label>图名<input value={options.title ?? ''} placeholder={displayName(item.name, '图名')} maxLength={128} onChange={e => option({title: e.target.value})}/></label>
@@ -445,10 +467,5 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
       <button disabled={!!busy || !runs.length} className="vtr-primary" onClick={() => void save()}>
         {confirmAppend ? '确认追加' : append ? '追加报告' : runs.length > 1 ? '合并导出' : '生成 Word'}</button>
     </footer>
-  </dialog>
-  {choices && <TelemetryBrowser title="正在选择对比曲线" definitions={choices} onClose={() => setChoices(undefined)} onSelect={rows => {
-    if (rows.length) option({ variables: addReportVariables(options.variables ?? [], rows) });
-    setChoices(undefined);
-  }}/>}
-  </>;
+  </dialog>;
 }

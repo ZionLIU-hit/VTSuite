@@ -3,6 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Call } from '../packages/vtsuite-testing-ui/src/model.js';
+import { exportReport } from '../packages/vtsuite-testing-ui/src/report-upload.js';
 import { readReportRun } from '../packages/vtsuite-testing-ui/src/report-run.js';
 import { prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
 
@@ -81,4 +82,36 @@ test('reports identify single readings, derived values and actual counter increm
   ]}};
   const run = await readReportRun((async()=>({...archive,monitorEventTotal:1,monitorEvents:[measured]})) as Call,'m','run');
   assert.equal(run.items[1].actual,'A=18.5，ΔB=2，求和(C,D)=0');
+});
+
+test('calculation mode survives frozen rule, preview and export without uploading internal operands',async()=>{
+  const archivedRule = {...rule,assertion:{criteria:[{criterion_id:'c',calculation:{
+    method:'SUM', telemetry_ids:['A','B'], maximum_skew_ms:12
+  },privateMarker:'do not upload'}]}};
+  const measured = {...event,evidence:{...event.evidence,criteria:[{criterion_id:'c',actual_value:5}]}};
+  const run = await readReportRun((async()=>({...archive, monitorRuleTotal:1,monitorRules:[archivedRule],
+    monitorEventTotal:1,monitorEvents:[measured],reportByRule:{R1:{plot:'always',curveMode:'both'}}})) as Call,'m','run');
+  const html=renderToStaticMarkup(React.createElement(ReportPreview,{
+    runs:[run],renderPlot:async()=>({png:''}),onClose(){},onExport:async()=>({path:''})}));
+  assert.match(html,/aria-label="曲线内容".*value="both" selected=""/s);
+  let rendered=0;
+  const prepared=await prepareReport({runs:[run],filename:'test.docx'},async(_,item)=>{
+    assert.equal(item.options?.curveMode,'both');
+    assert.equal(item.calculations![0].method,'SUM');
+    assert.equal(item.calculations![0].maxSkewMs,12);
+    assert.equal(item.calculations![0].criterion.privateMarker,undefined);
+    assert.deepEqual(item.variables.map(v=>v.telemetryId),['A','B']);
+    rendered++;
+    return {png:'ZmFrZQ=='};
+  });
+  const files=['',''];
+  await exportReport(async(method,args)=>{
+    if(method==='test.report.begin') return {uploadId:'demo'};
+    if(method==='test.report.chunk') files[Number(args.file)]+=String(args.data);
+    return {};
+  },prepared);
+  assert.equal(rendered,1);
+  assert.doesNotMatch(files[0],/calculations|directVariables|rawVariables|privateMarker/);
+  assert.equal(JSON.parse(files[0]).runs[0].items[1].png,1);
+  assert.equal(files[1],'ZmFrZQ==');
 });

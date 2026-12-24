@@ -156,3 +156,15 @@
 .vt-end-review { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 10px 12px;
   background: var(--vt-test-panel); border-top: 1px solid var(--vt-test-line); overflow-wrap: anywhere; }
 .vt-end-review > strong { color: var(--vt-test-accent); }
+
+.vt-launch .vt-launch-group {
+  padding: 4px 8px;
+  font-weight: 600;
+  color: var(--vt-test-accent);
+  background: color-mix(in srgb, var(--vt-test-accent) 7%, var(--vt-test-bg));
+  overflow-wrap: anywhere;
+}
+.vt-launch .vt-test-step-checks .vt-test-check[data-grouped] {
+  padding-inline-start: 12px;
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--vt-test-accent) 28%, transparent);
+}

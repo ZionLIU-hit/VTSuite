@@ -47,7 +47,7 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
     setItems(data.configurations ?? data.items ?? data.receivers ?? []);
     setSets(data.protocolSets ?? []);
     setRevision(String(data.revision ?? ''));
-    const nextStatus = await controller.request('tm.source.status', {}, state.modelId);
+    const nextStatus = await controller.readReception('tm.source.status', state.modelId);
     controller.patch({ status: nextStatus }, state.modelId);
     setCapture(nextStatus.capture ?? state.status?.capture);
     setRecording(await controller.request('tm.recording.status', {}, state.modelId));

@@ -1,4 +1,5 @@
 import React from 'react';
+import { methods } from '../../vtsuite-monitoring/src/model.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import type { TelemetryPicker } from './step-editor.js';
@@ -13,6 +14,7 @@ export type MonitorRule = {
   label: string;
   name: string;
   groupName: string;
+  localGroup?: string;
   sourceName: string;
   enabled: boolean;
   report: ReportOptions;
@@ -53,7 +55,7 @@ export function summarizeCriteriaGroup(group: Json, recordChanges = false): stri
     const calc = asJson(c.calculation);
     const calcIds = Array.isArray(calc.telemetry_ids) ? calc.telemetry_ids.map(String) : [];
     const tm = calcIds.length
-      ? `${String(calc.method || '计算')}(${calcIds.join(', ')})`
+      ? `${methods.find(([k])=>k===calc.method)?.[1] || String(calc.method || '计算')}(${calcIds.join(', ')})`
       : String(c.telemetry_name || c.telemetry_id || '未选遥测');
     if (recordChanges || c.content_type === 'CHANGE_EVENT') return tm;
     const op = String(c.op ?? c.operator ?? 'equal');
@@ -152,6 +154,7 @@ export function summarizeMonitoringRules(snapshot: Json, profiles: Json[] = []):
         id: rule.rule_id,
         name,
         groupName: sourceGroup,
+        localGroup: groupName && groupName!=='未分组' && !(group.group_id==='referenced-rules' && groupName==='过程判读') ? groupName : undefined,
         sourceName,
         label: [sourceGroup, name].filter(Boolean).join(' / '),
         enabled: rule.enabled !== false,
@@ -207,11 +210,15 @@ type ReportProps = {
 };
 
 // The same rule can run in several disjoint stages. Its report settings are shared across those cycles.
+function calculated(rule: MonitorRule) {
+  const criteria=asJson(rule.raw.assertion).criteria;
+  return Array.isArray(criteria) && criteria.some(c=>asJson(c).calculation);
+}
 function MonitorReports({ rules, browse, onReportChange }: ReportProps & { rules: MonitorRule[] }) {
   const [selected, setSelected] = React.useState('');
   const rule = rules.find(r => r.id === selected) ?? rules[0];
   if (!rule) return null;
-  return <ReportSettings scope={rule.id} browse={browse} value={rule.report}
+  return <ReportSettings scope={rule.id} calculated={calculated(rule)} browse={browse} value={rule.report}
     onChange={report => onReportChange(rule.id, report)}>
     {rules.length > 1 && <SelectField label="监视规则" value={rule.id}
       options={rules.map(r => [r.id, r.label])} onChange={setSelected}/>}
@@ -286,7 +293,7 @@ export function GlobalMonitoring({
           note={modeAction}
           tools={<button type="button" className="vt-monitor-remove-btn" disabled={busy} onClick={() => onRemoveRule(activeRule.id)}>移除</button>}>
           <RuleSummary rule={activeRule} mode={modeAction}/>
-          <ReportSettings scope={activeRule.id} browse={browse} value={activeRule.report}
+          <ReportSettings scope={activeRule.id} calculated={calculated(activeRule)} browse={browse} value={activeRule.report}
             onChange={report => onReportChange(activeRule.id, report)}/>
         </EditorCard>
       ) : (

@@ -9,7 +9,9 @@ export type ReportReceipt = {
 export async function exportReport(request: Request, input: ReportExport): Promise<ReportReceipt> {
   const images: string[] = [];
   const metadata = JSON.stringify({ ...input, runs: input.runs.map(run => ({
-    ...run, items: run.items.map(item => ({
+    // Computation metadata belongs to the local renderer only. The upload
+    // carries the rendered PNG and the original report fields.
+    ...run, items: run.items.map(({ calculations, directVariables, rawVariables, ...item }) => ({
       ...item, png: item.selected && item.plot && item.png ? images.push(item.png) : undefined,
     })),
   })) });

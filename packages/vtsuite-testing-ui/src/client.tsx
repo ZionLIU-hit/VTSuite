@@ -3,7 +3,6 @@ import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/ret
 import { watchCommandChanges } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
-import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
 import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
@@ -57,10 +56,12 @@ import resourceStyles from './resource-focus.css';
 import drawerStyles from './command-drawer.css';
 import comboStyles from './command-combo.css';
 import pickerStyles from '../../vtsuite-telecommand-ui/src/picker-catalog.css';
-import browserStyles from './telemetry-browser.css';
 import { authoringSelection, processRuleBrowser } from './authoring-selection.js';
 import launchStyles from './launch.css';
 import runningStyles from './running.css';
+import groupStyles from './author-groups.css';
+import processStyles from './process-monitor.css';
+import { telemetryRemote } from '../../vtsuite-telemetry-ui/src/remote.js';
 import reviewStyles from './review.css';
 import reviewCompact from './review-compact.css';
 import { activeCommandSource, currentProtocols } from './command-options.js';
@@ -110,6 +111,7 @@ export async function apply(root: Context) {
   if (isStandaloneWindow()) {
     await root.remote.$mount(telecommandRemote);
     await root.remote.$mount(monitoringRemote);
+    await root.remote.$mount(telemetryRemote);
   }
   root.inject(['remote.vtsuiteTesting', 'vtsuiteWorkbench'], mount);
 }
@@ -170,7 +172,7 @@ function mount(ctx: Context) {
   let launchOpen = false;
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + '\n' + browserStyles + '\n' + selectionStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -640,19 +642,23 @@ function mount(ctx: Context) {
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
     const report = useSyncExternalStore(reports.subscribe,reports.get);
-    const [watchRules, setWatchRules] = useState(false);
+    const [view, setView] = useState<'steps'|'process'|'library'>('steps');
+    const watchRules = view === 'library';
+    const sampleCall = useMemo(() => async (method:string, args:Json, signal?:AbortSignal) => {
+      const service = ctx.get('remote.vtsuiteTm') as {request(op:string, args:Json, signal?:AbortSignal):Promise<unknown>} | undefined;
+      if (!service) throw Error('遥测显示插件未启用。');
+      return getResult(await service.request('api',rpcArgs({...args,modelId:state.modelId,method}),signal));
+    },[state.modelId]);
     const judge = useMemo(() => new MonitorController(async (operation, args) => {
       const service = ctx.get('remote.vtsuiteMonitoring') as { request(op: string, params: Json): Promise<unknown> } | undefined;
       if (!service) throw new Error('判读插件未启用。');
       return getResult(await service.request(operation, args));
     }, (id, runtime) => workbench.monitoring?.observe?.(id, runtime)), [state.modelId]);
     // Explorer navigation and newly launched runs must always reveal the selected test.
-    useEffect(() => setWatchRules(false), [state.monitorTarget, state.modelId]);
+    useEffect(() => setView('steps'), [state.modelId]);
+    useEffect(() => setView(previous => previous === 'library' ? 'steps' : previous), [state.monitorTarget]);
     const waiting = state.liveRuns.some(run => run.status === 'WAITING_CONFIRMATION');
     const runningCount = state.liveRuns.filter(run => isLive(run.status)).length;
-    const reportTelemetry = report.runs ? workbench.telemetrySelection : undefined;
-    const definitions = useSyncExternalStore(reportTelemetry?.subscribe ?? noSelection,
-      () => reportTelemetry?.definitions(state.modelId)) ?? [];
     const [agentOpen, setAgentOpen] = useState(false);
     const [eventsCollapsed, setEventsCollapsed] = useState(true);
     const modelId = state.modelId;
@@ -672,9 +678,10 @@ function mount(ctx: Context) {
       <main className="vt-test-main vt-message-anchor">
         <WorkbenchHeader kind="running" model={model?.name}>
             {modelId && <div className="vt-console-tabs" role="group" aria-label="运行台视图">
-              <button type="button" aria-pressed={!watchRules} onClick={() => setWatchRules(false)}>细则运行
+              <button type="button" aria-pressed={view === 'steps'} onClick={() => setView('steps')}>细则运行
                 {waiting ? <strong>待确认</strong> : runningCount > 0 && <small>{runningCount}</small>}</button>
-              <button type="button" aria-pressed={watchRules} onClick={() => setWatchRules(true)}>独立判读</button>
+              <button type="button" aria-pressed={view === 'process'} onClick={() => setView('process')}>过程判读</button>
+              <button type="button" aria-pressed={watchRules} onClick={() => setView('library')}>独立判读</button>
             </div>}
             <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
         <FloatingMessages>
@@ -683,7 +690,8 @@ function mount(ctx: Context) {
         </FloatingMessages>
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
           : <div className="vt-console-tests" hidden={watchRules}>
-            <Running onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
+            <Running processView={view === 'process'} onSteps={() => setView('steps')} sampleCall={sampleCall} activeView={!watchRules}
+            onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
             onExportRecord={(runId, format) => c.act(async (id, request) => {
               if (id !== modelId) return;
@@ -712,7 +720,11 @@ function mount(ctx: Context) {
           }}/>}
         {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
-      {report.runs && <ReportPreview key={report.serial} definitions={definitions} runs={report.runs} locations={report.locations}
+      {report.runs && <ReportPreview key={report.serial} runs={report.runs} locations={report.locations}
+        telemetry={links.telemetrySelection} restore={() => {
+          if (library.isPanelOwner(MONITOR_PANEL) && reports.get().serial === report.serial &&
+              c.getSnapshot().modelId === modelId) selectMonitor();
+        }}
         renderPlot={reports.renderPlot} onExport={reports.save} onClose={reports.close}
         onOpen={report.locations?.sources.length ? (target, folder) => {
           const normalized = target.replaceAll('\\','/');

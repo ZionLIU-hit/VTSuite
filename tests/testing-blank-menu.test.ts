@@ -36,6 +36,23 @@ test('populated and empty lists expose the same keyboard-accessible menu surface
   }
 });
 
+test('grouping stays accessible in both authoring tabs and leaves the end step outside the list', () => {
+  const steps = [makeStep('TEXT'),makeStep('TEXT')].map(s=>({...s,step_group:{id:'g',name:'上电准备'}}));
+  const specification = {...withSteps(makeSpecification('model','test'),steps),monitoring_snapshot:{
+    profile:{groups:[{group_id:'rg',name:'电压检查',rules:[{rule_id:'r',name:'电压判读'}]}]},
+  }};
+  for (const showMonitor of [false,true]) {
+    const html = renderToStaticMarkup(React.createElement(Authoring, {
+      specification, showMonitor, dirty:false, busy:false, definitions:[],
+      resources:{protocols:[],bins:[],firmware:[]}, loadMonitoringProfiles:async()=>[],
+      onUpdate(){}, onSave(){}, onNew(){}, onImport(){}, onReview(){}, onRemove(){},
+    }));
+    assert.match(html,/新建分组或移动选中项.*分组.*vt-author-group.*aria-expanded="true".*管理分组/s);
+    if (showMonitor) assert.match(html,/电压检查.*电压判读/s);
+    else assert.match(html,/上电准备.*vt-author-member.*vt-author-member.*<\/ol>.*vt-end-row/s);
+  }
+});
+
 test('authoring starts with both drawers closed and step controls outside the document bar', () => {
   for (const busy of [false, true]) {
     const html = renderToStaticMarkup(React.createElement(Authoring, {
@@ -49,8 +66,8 @@ test('authoring starts with both drawers closed and step controls outside the do
     assert.doesNotMatch(bar, /编辑步骤|插入步骤/);
     assert.doesNotMatch(workspace, /class="vt-command-drawer"/);
     const tools = workspace.split('class="vt-test-step-tools"')[1].split('</div>')[0];
-    assert.match(tools, /插入步骤.*批量插入指令.*复制.*删除.*上移步骤.*下移步骤/s);
-    assert.equal(tools.match(/disabled=""/g)?.length, busy ? 6 : 1);
+    assert.match(tools, /插入步骤.*批量插入指令.*分组.*复制.*删除.*上移步骤.*下移步骤/s);
+    assert.equal(tools.match(/disabled=""/g)?.length, busy ? 7 : 1);
     assert.match(workspace, /vt-test-step-column.*vt-test-step-tools.*vt-test-step-list.*vt-test-step-config/s);
   }
 });

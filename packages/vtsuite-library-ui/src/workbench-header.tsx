@@ -9,16 +9,17 @@ const titles: Record<Feature, string> = {
 
 type HeaderProps = {
   kind: Feature;
+  receiving?: boolean;
   model?: string;
   context?: React.ReactNode;
   children: React.ReactNode;
   actionsClassName?: string;
 };
 
-export function WorkbenchHeader({ kind, model, context, children, actionsClassName = '' }: HeaderProps) {
+export function WorkbenchHeader({ kind, receiving, model, context, children, actionsClassName = '' }: HeaderProps) {
   return <header className="vt-workspace-header" data-feature={kind}>
     <div className="vt-workspace-identity">
-      <FeatureMark kind={kind} size={20}/>
+      <FeatureMark kind={kind} size={20} receiving={receiving}/>
       <h1>{titles[kind]}</h1>
       <span className="vt-workspace-model" title={model}>{model || '未选择型号'}</span>
       {context}

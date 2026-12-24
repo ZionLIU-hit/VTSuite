@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { ReportOptions, ReportVariable } from './report-types.js';
+import type { CurveMode, ReportOptions, ReportVariable } from './report-types.js';
 
 type Definition = Record<string, unknown>;
 type Props = {
@@ -8,6 +8,7 @@ type Props = {
   browse?(complete: (definitions: Definition[]) => void): void;
   children?: React.ReactNode;
   scope?: string;
+  calculated?: boolean;
 };
 const field: React.CSSProperties = { display: 'grid', minWidth: 0, gap: 3 };
 const row: React.CSSProperties = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 12px' };
@@ -54,7 +55,15 @@ function Margin({ label, value = 5, onChange }: { label: string; value?: number;
   </label>;
 }
 
-export function ReportSettings({ value, onChange, browse, children, scope }: Props) {
+export function CurveModeSelect({value, onChange}: {value?:CurveMode; onChange(mode:CurveMode):void}) {
+  return <select aria-label="曲线内容" value={value ?? 'inputs'} onChange={e=>onChange(e.target.value as CurveMode)}>
+    <option value="inputs">原始变量同图</option>
+    <option value="result">仅计算结果</option>
+    <option value="both">原始变量和计算结果</option>
+  </select>;
+}
+
+export function ReportSettings({ value, onChange, browse, children, scope, calculated }: Props) {
   const settings = value ?? {};
   const update = (patch: ReportOptions) => onChange({ ...settings, ...patch });
   const included = settings.include !== false;
@@ -76,6 +85,9 @@ export function ReportSettings({ value, onChange, browse, children, scope }: Pro
           onChange={event => update({ plot: event.target.value as ReportOptions['plot'] })}>
           {Object.entries(modes).map(([mode, text]) => <option key={mode} value={mode}>{text}</option>)}
         </select>}
+        {calculated && <label style={row}>曲线内容
+          <CurveModeSelect value={settings.curveMode} onChange={curveMode=>update({curveMode})}/>
+        </label>}
         {!included ? <small>仍计入报告汇总，不写入明细表。</small> :
           plot === 'never' && <small>保留判读项、测试结果和结论。</small>}
       </div>

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { TelemetryController, refKey, type Definition } from '../packages/vtsuite-telemetry-ui/src/controller.js';
+import { telemetrySearch } from '../packages/vtsuite-telemetry-ui/src/telemetry-search.js';
 import { SelectionBasket } from '../packages/vtsuite-telemetry-ui/src/selection-basket.js';
 import type { LibraryController } from '../packages/vtsuite-library-ui/src/client.js';
 
@@ -20,6 +21,44 @@ function setup() {
     cancelled(restore?: boolean) { cancels.push(restore); } };
   return { c, results, cancels, request, switchModel(id: string) { selectedId = id; emit(); } };
 }
+
+test('report selection extends only the shared basket catalog and omits existing bindings', t => {
+  const { c, request, results } = setup(); t.after(() => c.dispose());
+  const excluded = [{sourceId:'仪器一', packetId:'工程包', telemetryId:'A'}];
+  const archived = [{sourceId:'旧档案', packetId:'状态包', telemetryId:'B', name:'温度参考'},
+    {sourceId:'仪器二', packetId:'工程包', telemetryId:'A', name:'旧温度'}];
+  const live = [{ id:'A', name:'温度', variableName:'TempMain', unit:'℃', packetBindings: [
+    {sourceId:'仪器一', packetId:'工程包'}, {sourceId:'仪器二', packetId:'工程包'},
+  ] }];
+  c.patch({definitions: live});
+  c.beginSelection({...request, comparison:{archived, excluded}});
+  const pick = c.getSnapshot().selectionRequest!;
+  assert.equal(pick.catalog.size, 2);
+  assert.deepEqual([...pick.catalog.values()].filter(telemetrySearch('温度 工程 仪器二 ℃ main')).map(d => d.name), ['温度']);
+  assert.equal(pick.catalog.has(refKey(excluded[0])), false);
+  assert.deepEqual([...pick.archivedKeys!], [refKey(archived[0])]);
+  assert.strictEqual(c.getSnapshot().definitions, live);
+  c.addSelection([refKey(archived[1])]);
+  c.finishSelection(refKey(archived[0]));
+  assert.deepEqual(results[0].map(d => d.name), ['温度', '温度参考']);
+  c.beginSelection(request);
+  assert.equal(c.getSnapshot().selectionRequest!.catalog.has(refKey(archived[0])), false);
+  assert.equal(c.getSnapshot().selectionRequest!.catalog.has(refKey(excluded[0])), true);
+});
+
+test('a report can select archive-only references with no loaded protocol', t => {
+  const { c, request, results } = setup(); t.after(() => c.dispose());
+  c.patch({definitions:[], protocol:undefined});
+  const archived = [{telemetryId:'HISTORY', packetId:'状态', sourceId:'旧仪器'}];
+  c.beginSelection({...request, comparison:{archived,excluded:[]}});
+  const pick = c.getSnapshot().selectionRequest!;
+  assert.equal(pick.message, '');
+  assert.ok(telemetrySearch('状态 history 旧仪器')([...pick.catalog.values()][0]));
+  c.finishSelection(refKey(archived[0]));
+  assert.deepEqual(results[0][0].identity, archived[0]);
+  assert.deepEqual(c.getSnapshot().definitions, []);
+  assert.equal(c.getSnapshot().protocol, undefined);
+});
 
 test('basket retains exact packet identities across search and page switches and confirms a double click once', t => {
   const { c, request, results, cancels } = setup(); t.after(() => c.dispose());

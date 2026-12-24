@@ -1,0 +1,29 @@
+.vt-test-step-list .vt-author-group {
+  display: flex; align-items: center; border-bottom: 1px solid var(--vt-test-line);
+  background: color-mix(in srgb, var(--vt-test-accent) 7%, var(--vt-test-panel));
+}
+.vt-test-step-list .vt-author-group > button {
+  min-height: 32px; display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; border: 0; border-radius: 0; background: transparent;
+}
+.vt-test-step-list .vt-author-group > button:hover { background: var(--vt-test-selection); }
+.vt-test-step-list .vt-author-group > button:first-child { min-width: 0; flex: 1; text-align: left; }
+.vt-author-group strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vt-author-group small { flex: none; margin-inline-start: auto; color: var(--vt-test-muted); }
+.vt-author-group svg { flex: none; color: var(--vt-test-accent); }
+.vt-author-group [aria-expanded=true] svg { transform: rotate(90deg); }
+.vt-test-step-list .vt-author-member { margin-inline-start: 13px; border-inline-start: 1px solid var(--vt-test-line); }
+.vt-test-dialog.vt-author-group-dialog { width: min(410px, 94vw); height: fit-content; }
+.vt-author-group-dialog .vt-test-dialog-body { display: grid; gap: 12px; padding: 16px; }
+.vt-author-group-dialog label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
+.vt-author-group-dialog :is(input,select) { width: 100%; min-width: 0; }
+.vt-author-group-dialog .vt-author-group-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.vt-author-group-actions button { flex: 1; padding-inline: 5px; white-space: nowrap; }
+.vt-author-group-dialog [role=alert] { color: var(--vt-test-bad); }
+.vt-author-group-dialog > footer { justify-content: flex-end; }
+.vt-test-step-column .vt-test-step-tools { container: author-tools / inline-size; }
+.vt-test-step-column .vt-test-step-tools > button { padding-inline: 2px; }
+@container author-tools (max-width: 258px) {
+  .vt-test-step-column .vt-test-step-tools > button { min-width: 19px; }
+  .vt-test-step-column .vt-test-step-tools .vt-tool-detail { display: none; }
+}

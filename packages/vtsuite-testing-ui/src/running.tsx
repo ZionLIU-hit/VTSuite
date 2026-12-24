@@ -1,4 +1,5 @@
 import { describeEnd } from './end-strategy.js';
+import { ProcessMonitor, type SampleCall } from './process-monitor.js';
 import { planReader, RunPlan } from './run-plan.js';
 import { RunColumns } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
@@ -37,13 +38,39 @@ export function preferredRun(runs: Run[], selectedRunId: string) {
     ?? runs[0];
 }
 
+// Key this control by the run. Completion, navigation or a change of run
+// discards a pending confirmation without acting on another session.
+function FinishMonitoringAction({ run, disabled, finish }: { run: Run; disabled: boolean; finish(): void }) {
+  const [confirming, setConfirming] = useState(false);
+  const mode = run.endStrategy?.mode;
+  const early = mode === 'UNTIL_CONDITION' || mode === 'FIXED_DURATION';
+  const label = early ? '提前结束监视' : '结束监视';
+  const close = () => setConfirming(false);
+  return <>
+    <button type="button" disabled={disabled} onClick={() => setConfirming(true)}>{label}…</button>
+    {confirming && <Dialog title={label} close={close} actions={<>
+      <button type="button" onClick={close}>取消</button>
+      <button type="button" className="vt-test-primary" disabled={disabled}
+        onClick={() => { close(); finish(); }}>确认结束</button>
+    </>}>
+      <p>结束「{runName(run)}」的过程监视，并按已有判读结果完成本次运行？</p>
+      {early && <p className="vt-test-muted">{mode === 'UNTIL_CONDITION'
+        ? '确认后将不再等待结束条件满足。' : '确认后将不再等待剩余监视时长。'}</p>}
+    </Dialog>}
+  </>;
+}
+
 export function Running({
-  modelId, call, initialRun, monitorTarget, refreshTick = 0, onMetaChange, catalog,
+  modelId, call, initialRun, monitorTarget, refreshTick = 0, onMetaChange, catalog, processView, onSteps, sampleCall, activeView = true,
   onExportRecord, onReport, reportPolicy, onReportPolicy, onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
   modelId: string;
   call: Call;
   initialRun?: Run;
+  processView?: boolean;
+  onSteps?(): void;
+  sampleCall?: SampleCall;
+  activeView?: boolean;
   monitorTarget?: MonitorTarget;
   refreshTick?: number;
   onMetaChange?(): void;
@@ -117,10 +144,19 @@ export function Running({
   const archived = record && recordId === record.summary.runId ? ({ ...record.run, ...record.summary, steps: record.steps, abnormals: abnormalPage?.runId === record.summary.runId ? abnormalPage.items : (record.abnormalities ?? []) } as Run) : undefined;
   const displayed = section === 'live' ? (active && active.runId === details?.runId
     ? details : active) : archived;
+  // Reuse the frozen publication already read for process monitoring. Never
+  // infer group membership from the active draft or an unrelated run.
+  const [stepGroups,setStepGroups] = useState<{runId:string; names:Map<string,string>}>();
+  const onGroups = React.useCallback((runId:string,groups:Record<string,string>)=>{
+    setStepGroups({runId,names:new Map(Object.entries(groups))});
+  },[]);
+  const groupNames = section === 'live' && stepGroups?.runId === displayed?.runId ? stepGroups?.names : undefined;
   const readPlan = useMemo(() => section === 'live' && displayed?.runId
     ? planReader(call, displayed.runId) : undefined, [call, section, displayed?.runId]);
   const focused = displayed?.steps?.find(step => step.stepId === displayed.stepId) ?? displayed?.steps?.[displayed?.currentStepIndex ?? 0] ?? displayed?.steps?.[0];
   const visible = usePanelVisible();
+  const postMonitor = section === 'live' && visible && displayed?.activePhase === 'POST_MONITOR' &&
+    (displayed.status === 'RUNNING' || displayed.status === 'PAUSED') ? displayed : undefined;
   // A retained detail belongs to the previous visit. Its elapsedMs can be
   // seconds behind even when runId and status have not changed. Only start
   // a new display clock after a fresh snapshot from this visit.
@@ -233,9 +269,13 @@ export function Running({
       setStopRun(undefined);
     } finally { clock.hold.current = false; }
   });
-  const finishMonitoring = (target = active) => target && void act(async () => {
-    const { run } = await call<{ run: Run }>('test.run.finishMonitoring', { runId: target.runId });
-    if (run) retainRun(run);
+  const finishMonitoring = () => postMonitor && void act(async () => {
+    ++controlEpoch.current;
+    clock.hold.current = true;
+    try {
+      const { run } = await call<{ run: Run }>('test.run.finishMonitoring', { runId: postMonitor.runId });
+      if (run) retainRun(run);
+    } finally { clock.hold.current = false; }
   });
   const getRecord = (runId: string, offset?: number) => call<RecordPage>('test.record.get', { runId, includeStepPlans: true, ...(offset != null ? { offset } : {}) });
   const readMoreAbnormals = () => record && void act(async () => {
@@ -328,6 +368,11 @@ export function Running({
     const step = displayed?.steps?.[index];
     if (!row || !step) return;
     setCollapsedSteps(prev => ({ ...prev, [step.stepId]: false }));
+    if (processView && onSteps) {
+      onSteps();
+      requestAnimationFrame(() => { row.scrollIntoView({block:'center'}); row.focus({preventScroll:true}); });
+      return;
+    }
     row.scrollIntoView({ block: 'center', inline: 'nearest' });
     row.focus({ preventScroll: true });
   };
@@ -386,6 +431,14 @@ export function Running({
               {syncing && <span className="vt-monitor-meta">同步计时…</span>}
               {!syncing && typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.elapsed}>{'运行 ' + seconds(displayed.elapsedMs)}</span>}
               {!syncing && typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.t0}>{'T0 ' + relativeSeconds((displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)}</span>}
+              {postMonitor && <span className="vt-monitor-meta" title={postMonitor.endStrategy && describeEnd(postMonitor.endStrategy)}>
+                {postMonitor.endStrategy?.mode === 'UNTIL_CONDITION' ? '等待结束条件'
+                  : postMonitor.endStrategy?.mode === 'FIXED_DURATION' ? '定时监视' : '持续监视'}
+                {!syncing && <span ref={clock.post}>{typeof postMonitor.postMonitorRemainingMs === 'number'
+                  ? '（剩余 ' + seconds(postMonitor.postMonitorRemainingMs) + '）'
+                  : typeof postMonitor.postMonitorElapsedMs === 'number'
+                    ? '（已持续 ' + seconds(postMonitor.postMonitorElapsedMs) + '）' : ''}</span>}
+              </span>}
             </div>
             <div className="vt-test-actions">
               {policy}
@@ -400,6 +453,8 @@ export function Running({
                 {displayed.status === 'WAITING_CONFIRMATION' && displayed.confirmation?.stepId &&
                   <button className="vt-test-primary" onClick={() => setConfirm(true)}>核对当前指令…</button>}
               </>}
+              {postMonitor && <FinishMonitoringAction key={modelId + '/' + postMonitor.runId} run={postMonitor}
+                disabled={busy || syncing} finish={finishMonitoring}/>}
               {section === 'live' && isLive(displayed.status) && <button className="vt-test-danger" disabled={busy} onClick={() => setStopRun(displayed)}>停止…</button>}
               {onReport && !isLive(displayed.status) && (section === 'record' || reportPolicy !== 'manual') &&
                 <button className="vt-test-primary" disabled={busy} onClick={() => void act(() => onReport([displayed.runId]))}>查看报告</button>}
@@ -419,20 +474,6 @@ export function Running({
             该发布版本已不存在，无法按原版回归或复测。可从运行档案修订细则，重新送审后再执行。
             {!showTriage && canRevise && <button type="button" disabled={busy} onClick={revise}>修订细则</button>}
           </div>}
-          {section === 'live' && isLive(displayed.status) && displayed.activePhase === 'POST_MONITOR' && (
-            <div className="vt-test-positive-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <span>
-                {displayed.endStrategy?.mode === 'UNTIL_CONDITION'
-                  ? '结束步 · 等待 ' + describeEnd(displayed.endStrategy) : '步骤已完成，正在继续监视'}
-                <span ref={clock.post}>{typeof displayed.postMonitorRemainingMs === 'number'
-                  ? '（剩余 ' + seconds(displayed.postMonitorRemainingMs) + '）'
-                  : typeof displayed.postMonitorElapsedMs === 'number'
-                    ? '（已持续 ' + seconds(displayed.postMonitorElapsedMs) + '）'
-                    : ''}</span>
-              </span>
-              <button type="button" className="vt-test-primary" disabled={busy} onClick={() => finishMonitoring(displayed)}>结束监视并完成</button>
-            </div>
-          )}
 
           {failure && <div className="vt-monitor-triage-bar" role="group" aria-label="异常处置">
             {failure.index >= 0
@@ -441,13 +482,14 @@ export function Running({
             {triageControls}
           </div>}
 
-          <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline">
+          <div ref={stepsArea} className="vt-monitor-layered vt-run-timeline"
+            style={processView || !displayed.steps?.length ? {display:'none'} : undefined}>
             {!!displayed.steps?.length && <RunColumns/>}
             {(displayed.steps ?? []).map((step, index) => {
               const tone = statusTone(stepState(displayed, step));
               const kind = step.kind === 'BRANCH' ? '分支发令'
                 : typeof step.kind === 'string' && Object.hasOwn(stepKinds, step.kind) ? stepKinds[step.kind as keyof typeof stepKinds] : '';
-              const isCurrent = isLive(displayed.status) && focused === step;
+              const isCurrent = displayed.activePhase !== 'POST_MONITOR' && isLive(displayed.status) && focused === step;
               const rows = evidenceRows(step.diagnostics);
               const from = instant(step.startedAtUtc);
               const to = instant(step.finishedAtUtc);
@@ -478,6 +520,7 @@ export function Running({
                 from && from.day + ' ' + from.clock + (to ? ' 至 ' + (to.day === from.day ? '' : to.day + ' ') + to.clock : ''),
               ].filter(Boolean).join(' · ');
               const label = stepLabel(displayed, step);
+              const groupName = groupNames?.get(step.stepId);
               return <section key={step.stepId} tabIndex={-1} data-run-step={index} data-unstarted={unstarted || undefined}
                 className={'vt-run-row' + (isCurrent ? ' is-current' : '')} data-tone={tone} aria-label={`第 ${index + 1} 步 ${kind}`}>
                 <header className="vt-run-summary">
@@ -487,6 +530,7 @@ export function Running({
                     <span className="vt-step-code">{index + 1}</span>
                     <span className="vt-run-kind" data-kind={step.kind}>{kind}</span>
                     <span className="vt-run-title">
+                      {groupName && <span className="vt-run-step-group" title={groupName}>{groupName}</span>}
                       <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
                       {isCurrent && section === 'live' && rows.length === 1
                         && rows[0].reason === 'WAITING_DELAY' && typeof rows[0].remainingMs === 'number'
@@ -525,6 +569,9 @@ export function Running({
               <button disabled={busy} onClick={loadMore}>加载后续步骤</button>
             </div>}
           </div>
+          <ProcessMonitor key={section + '/' + displayed.runId} onGroups={section === 'live' ? onGroups : undefined} run={displayed} archived={section === 'record'}
+            expanded={!!processView || !displayed.steps?.length} active={visible && activeView}
+            call={call} sampleCall={sampleCall}/>
         </> : section === 'live' ? <Empty title="暂无运行中的测试" actions={policy}>
           可启动左侧队列中的任务，或在「历史记录」中查看已结束的试验。
         </Empty> : recordId && failedRecordId === recordId ? <Empty title="暂时无法读取试验详情" actions={
