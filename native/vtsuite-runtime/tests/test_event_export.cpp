@@ -1,6 +1,7 @@
 #include "EventStore.h"
 #include "RequestGuard.h"
 #include "RuntimeError.h"
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -21,6 +22,46 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void writtenCommandsBySendTimeBeforePaging() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore store(temp.filePath("runtime"));
+    const qint64 start = 1700000000123456789LL;
+    const auto add = [&](qint64 ns, QString model="m", QString status="LOCAL_UDP_WRITTEN") {
+      QJsonObject details{{"commandName","测试指令"}};
+      if (ns) details["sentAtNs"] = QString::number(ns);
+      return store.append({{"modelId",model},{"type","tc.send.udpWritten"},{"status",status},{"details",details}});
+    };
+    add(start-1);
+    const auto last = add(start+2);
+    add(start, "other");
+    add(start, "m", "LOCAL_SEND_FAILED");
+    const auto first = add(start);
+    const auto middle = add(start+1);
+    add(start+3);
+    store.clearDisplay("m", false);
+    QJsonObject filter{{"sentFromNs",QString::number(start)},{"sentToNs",QString::number(start+2)},
+      {"includeCleared",true},{"category","send"},{"limit",2}};
+    const auto page = store.query("m",filter);
+    const auto rows = page["events"].toArray();
+    QCOMPARE(rows.size(),2);
+    QCOMPARE(rows.first().toObject()["eventId"],last["eventId"]);
+    QCOMPARE(rows.last().toObject()["eventId"],first["eventId"]);
+    filter["after"] = page["cursor"];
+    const auto rest = store.query("m",filter)["events"].toArray();
+    QCOMPARE(rest.size(),1);
+    QCOMPARE(rest.first().toObject()["eventId"],middle["eventId"]);
+    const auto old = add(0);
+    const auto legacyNs = QString::number(QDateTime::fromString(old["timestampUtc"].toString(),Qt::ISODateWithMs).toMSecsSinceEpoch()*1000000LL);
+    const auto legacy = store.query("m",{{"sentFromNs",legacyNs},{"sentToNs",legacyNs}})["events"].toArray();
+    QCOMPARE(legacy.size(),1);
+    QCOMPARE(legacy.first().toObject()["eventId"],old["eventId"]);
+    const auto malformed = add(42, "legacy");
+    const auto fallback = QString::number(QDateTime::fromString(malformed["timestampUtc"].toString(),Qt::ISODateWithMs).toMSecsSinceEpoch()*1000000LL);
+    QCOMPARE(store.query("legacy",{{"sentFromNs",fallback},{"sentToNs",fallback}})["events"].toArray().size(),1);
+    filter["sentToNs"] = QString::number(start-1);
+    QVERIFY_EXCEPTION_THROWN(store.query("m",filter),RuntimeError);
+  }
   void testVerdictTimelineFiltersBeforePagingAndKeepsDiagnosticMirrors() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

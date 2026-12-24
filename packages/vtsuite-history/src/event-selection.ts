@@ -1,3 +1,4 @@
+import type { HistoryCommandMarker } from './history-command-markers.js';
 import type { Json } from './controller.js';
 import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 import type { Request } from './recorded-column.js';
@@ -37,13 +38,23 @@ export function historySelection(event: Json) {
   const c = event.recordingContext ?? event.recording_context ?? {};
   const recordingId = text(c.recordingId, c.recording_id, c.sessionId, c.session_id, event.recordingSessionId, event.recording_session_id);
   const databasePath = text(c.databasePath, c.database_path);
+  const multiRecord = event.multiRecord === true;
+  const commandMarkers: HistoryCommandMarker[] = [];
+  if (multiRecord && Array.isArray(event.commandMarkers)) {
+    for (const row of event.commandMarkers) {
+      const time = nanos(row?.timeNs);
+      if (time == null || time < from || time >= to) continue;
+      commandMarkers.push({timeNs:String(time), name:text(row.name, '未命名指令')});
+    }
+    commandMarkers.sort((a,b) => Number(BigInt(a.timeNs) - BigInt(b.timeNs)));
+  }
   const markers: string[] = [];
   if (center != null && center >= from && center < to) {
     markers.push(String(center));
     const end = nanos(event.intervalEndNs);
     if (end != null && end > center && end < to) markers.push(String(end));
   }
-  return {markers, label: text(event.rule_name, event.event_class, '运行记录'), recordingId, databasePath,
+  return {markers, multiRecord, commandMarkers, label: text(event.rule_name, event.event_class, '运行记录'), recordingId, databasePath,
     fromNs: String(from), toNs: String(to), variables: [...refs.values()]};
 }
 export type EventSelection = ReturnType<typeof historySelection>;

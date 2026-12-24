@@ -9,6 +9,7 @@ import { formatReceiveTime } from './controller.js';
 import { panRange, plotReferenceKey, type PlotReferenceLabelPosition, type PlotReferenceLine, type PlotSettings, zoomRange } from '../../vtsuite-telemetry-ui/src/plot-model.js';
 import type { Reference } from '../../vtsuite-telemetry-ui/src/controller.js';
 import type { HistoryTrajectory } from './history-trajectory.js';
+import { commandLanes, layoutCommandMarkers, visibleCommands, type HistoryCommandMarker } from './history-command-markers.js';
 
 export type HistoryPlotType = 'time' | 'step' | 'xy' | 'xyz';
 export type HistoryValueMode = 'raw' | 'engineering';
@@ -139,6 +140,7 @@ export interface HistoryPlotProps {
   showEnd?: boolean;
   fullFromNs?: string;
   fullToNs?: string;
+  commandMarkers?: HistoryCommandMarker[];
   changeMarker?: { variableId: string; timeNs: string; beforeText: string; afterText: string };
   onClearChangeMarker?(): void;
   onOpenSettings?(tab?: 'curves' | 'axes'): void;
@@ -989,10 +991,47 @@ function fitLegendPosition(position: LegendPosition, box: LegendSize, surface: L
   };
 }
 
+const CommandBand = React.memo(function CommandBand({labels,top,height,offset}: {
+  labels: ReturnType<typeof layoutCommandMarkers>; top: number; height: number; offset: number;
+}) {
+  if (!labels.length) return null;
+  const caption = (index: number, timeNs: string, name: string) =>
+    '#' + index + '  ' + formatReceiveTime(timeNs) + '  ' + name;
+  return <g className="vh-command-band" aria-label="发令记录">
+    {labels.map(({commands,left,width,lane}) => {
+      const first = commands[0]!, last = commands.at(-1)!;
+      const y = offset + lane * 22 + 3;
+      const anchor = Math.min(left+width-6, Math.max(left+6, (first.x+last.x)/2));
+      const path = commands.map(({x}) => 'M'+x+' '+(top-7)+'v7').join('');
+      const guides = commands.map(({x}) => 'M'+x+' '+top+'v'+height).join('');
+      return <g key={first.index} pointerEvents="none">
+        <path d={guides} fill="none" stroke="currentColor" strokeDasharray="2 5" opacity=".26"/>
+        <path d={'M'+anchor+' '+(y+18)+'L'+((first.x+last.x)/2)+' '+(top-7)+'M'+first.x+' '+(top-7)+'H'+last.x}
+          fill="none" stroke="currentColor" opacity=".56"/>
+        <path d={path} fill="none" stroke="currentColor" strokeWidth="2"/>
+      </g>;
+    })}
+    {labels.map(({commands,left,width,lane}) => {
+      const first = commands[0]!, last = commands.at(-1)!;
+      const time = formatReceiveTime(first.timeNs, 3).slice(-12);
+      const range = commands.length > 1 ? '–'+last.index : '';
+      const name = commands.length > 1 ? '共 '+commands.length+' 条' : first.name;
+      const text = '#' + first.index + range + '  ' + time + '  ' + name;
+      return <g key={first.index} className="vh-command-label" data-command-count={commands.length}
+        transform={'translate('+left+' '+(offset+lane*22+3)+')'}>
+        <title>{commands.map(c => caption(c.index,c.timeNs,c.name)).join('\n')}</title>
+        <rect width={width} height="18" rx="4" fill="var(--vh-plot-bg,#fff)"/>
+        <rect width={width} height="18" rx="4" fill="currentColor" fillOpacity=".10"/>
+        <text x="6" y="13">{fitPlotText(text,(width-14)*16/12)}</text>
+      </g>;
+    })}
+  </g>;
+});
+
 /** A result-handle-backed history chart. It only renders the returned query window. */
 export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'engineering',
   title = '历史数据图', width, height = 360, showControls = true,
-  onModeChange, onValueModeChange, onInspect, onWindowChange, fullFromNs, fullToNs,
+  onModeChange, onValueModeChange, onInspect, onWindowChange, fullFromNs, fullToNs, commandMarkers,
   onHover, axes, trajectories, axisOptions, onAxesChange, boxZoom = false, onBoxZoomEnd, referenceLinked = false,
   referenceTimeNs, onReferenceTimeChange, linkedReferencePreview, onReferencePreview,
   cameraPan, onCameraPanChange, plotSettings, useSeriesValueModes = false,
@@ -1172,10 +1211,23 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   }, [plotSettings?.showLegend]);
   const plotWidth = Math.max(240, surfaceSize.width || width || 760);
   const plotHeight = Math.max(220, surfaceSize.height || height);
-  const baseInsets = (mode === 'time' || mode === 'step') && plotSettings?.axes.x.label
+  const windowStart = readNs(data.fromNs), windowEnd = readNs(data.toNs);
+  const commands = useMemo(() => {
+    if (!commandMarkers?.length || (mode !== 'time' && mode !== 'step') ||
+        windowStart === undefined || windowEnd === undefined) return [];
+    return visibleCommands(commandMarkers,windowStart,windowEnd,
+      configuredBounds(plotSettings?.axes.x, [], [0,Number(windowEnd-windowStart)/1e9]));
+  }, [commandMarkers,mode,windowStart,windowEnd,plotSettings?.axes.x]);
+  const insets = (mode === 'time' || mode === 'step') && plotSettings?.axes.x.label
     ? { ...BASE_SVG, bottom: 56 } : historyPlotInsets(mode, plotWidth, plotHeight);
+  const lanes = commandLanes(commands,plotWidth-insets.left-insets.right,plotHeight);
+  const commandLegend = lanes > 0 && plotSettings?.showLegend !== false && !legendSize && !legendPosition &&
+    plotSettings?.legend?.positionMode !== 'free' && plotSettings?.legend?.sizeMode !== 'manual';
+  const commandLegendColumns = plotWidth >= 500 && data.series.length > 1 ? 2 : 1;
+  const commandLegendHeight = !commandLegend ? 0 : plotHeight >= 320 && data.series.length > commandLegendColumns ? 69 : 42;
+  const baseInsets = lanes ? {...insets, top:insets.top+lanes*22+commandLegendHeight} : insets;
   const baseInnerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - baseInsets.left - baseInsets.right);
-  const innerHeight = Math.max(100, plotHeight - baseInsets.top - baseInsets.bottom);
+  const innerHeight = Math.max(lanes ? 80 : 100, plotHeight - baseInsets.top - baseInsets.bottom);
   const series = useMemo<NormalizedHistoricalPlotSeries[]>(() =>
     data.series.map(item => ({ ...item, points: isDecodedViewport(item.points) ? item.points : item.points.map(normalizePlotPoint) })), [data.series]);
   const availableAxesKey = JSON.stringify(availableAxes.map(axis => [axis.variableId, axis.reference?.sourceId ?? '',
@@ -1196,7 +1248,6 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   const selectedX = byId.get(xVariable);
   const selectedY = byId.get(yVariable);
   const selectedZ = byId.get(zVariable);
-  const windowStart = readNs(data.fromNs), windowEnd = readNs(data.toNs);
   const timeNavigation = !!onWindowChange && (mode === 'time' || mode === 'step')
     && windowStart !== undefined && windowEnd !== undefined && windowEnd > windowStart;
   useEffect(() => {
@@ -1893,7 +1944,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       referencePaths: historyXYZReferencePaths(plotSettings?.referenceLines, [xr, yr, zr], project),
       xBounds: [0, 1] as [number, number], yBounds: [0, 1] as [number, number], zBounds: zr,
       xLabel: `X · ${selectedX?.name ?? '—'}`, yLabel: `Y · ${selectedY?.name ?? '—'} · Z · ${selectedZ?.name ?? '—'}`, timeAxis: false };
-  }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, baseInnerWidth, innerHeight, plotWidth, plotHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
+  }, [series, mode, activeValueMode, xVariable, yVariable, zVariable, baseInnerWidth, innerHeight, baseInsets.top, plotWidth, plotHeight, selectedX, selectedY, selectedZ, windowStart, windowEnd, camera,
     plotSettings, useSeriesValueModes, availableAxes, visible, trajectories, axisRangeOverride, xyzPanOffset]);
 
   useIsomorphicLayoutEffect(() => {
@@ -1902,6 +1953,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
 
   const SVG = built.insets ?? baseInsets;
   const innerWidth = Math.max(mode === 'xy' ? 60 : 120, plotWidth - SVG.left - SVG.right);
+  const commandLabels = useMemo(() => layoutCommandMarkers(commands, lanes, plotWidth, SVG.left, SVG.left+innerWidth),
+    [commands,lanes,plotWidth,SVG.left,innerWidth]);
   const isolatedImages = useMemo(() => {
     if ((mode !== 'time' && mode !== 'step') || windowStart === undefined || windowEnd === undefined)
       return { left: '', right: '' };
@@ -2113,7 +2166,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     || (savedLegend.positionMode === 'right' && savedLegend.sizeMode !== 'manual' && savedLegend.y === 4));
   const manualLegendSize = savedLegend?.sizeMode === 'manual' || Boolean(legendSize);
   const legendWidth = useSavedLegend ? plotWidth * savedLegend.width / 100 : plotWidth - 24;
-  const legendColumnsMode: '1' | '2' | 'manual' = manualLegendSize ? 'manual'
+  const legendColumnsMode: '1' | '2' | 'manual' = commandLegend ? (commandLegendColumns === 2 ? '2' : '1') : manualLegendSize ? 'manual'
     : built.paths.length <= 4 || plotWidth < 540 || legendWidth < 360 || trajectoryLegend ? '1' : '2';
   const previewPosition = legendPosition ? fitLegendPosition(legendPosition,
     legendSize ?? legendMeasuredSize ?? { width: 0, height: 0 },
@@ -2139,6 +2192,12 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     } : {}),
     ...(legendSize ? { width: `${legendSize.width}px`, height: `${legendSize.height}px`, maxHeight: `${legendSize.height}px` } : {}),
   };
+  if (commandLegend) {
+    Object.assign(legendStyle, {top:3, left:6, right:'auto', maxWidth:'calc(100% - 125px)', maxHeight:commandLegendHeight-6});
+  } else if (lanes) {
+    legendStyle.top = `max(${SVG.top}px, ${legendStyle.top ?? '8px'})`;
+    legendStyle.maxHeight = `min(${legendStyle.maxHeight ?? '260px'}, calc(100% - ${SVG.top}px))`;
+  }
   const legendPointerAt = (clientX: number, clientY: number) => {
     const element = surface.current;
     const bounds = element?.getBoundingClientRect();
@@ -2991,6 +3050,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         fitPlotLocally();
       }}>
       <rect x="0" y="0" width={plotWidth} height={plotHeight} fill="var(--vh-plot-bg, #ffffff)"/>
+      <CommandBand labels={commandLabels} top={SVG.top} height={innerHeight} offset={commandLegendHeight}/>
       <defs><clipPath id={xyzClipId} clipPathUnits="userSpaceOnUse">
         <rect className="vh-xyz-plot-clip" data-xyz-plot-clip="true" x={SVG.left} y={SVG.top}
           width={innerWidth} height={innerHeight}/>

@@ -1451,6 +1451,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
     </p>}
     {!plotIds.length ? <p className="vh-muted">在曲线设置中选择变量或添加 XYZ 轨迹。</p> : assignedSeries ? <HistoryPlot
       data={{ series: assignedSeries, fromNs, toNs }} mode={panel.type} valueMode={tab.valueMode === 'raw' ? 'raw' : 'engineering'}
+      commandMarkers={time ? tab.commandMarkers : undefined}
       width={width} showControls={false} fullFromNs={tab.fromNs} fullToNs={tab.toNs}
       axes={{ xId, yId, zId, toleranceNs }} axisOptions={axisOptions} onAxesChange={onAxesChange}
       plotSettings={settings} useSeriesValueModes={useSeriesValueModes} useExplicitPlotSettings={useExplicitPlotSettings}

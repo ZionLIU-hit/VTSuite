@@ -347,3 +347,12 @@ dialog.vh-floating-tool{position:fixed;inset:auto;z-index:1850;margin:0}
 .vh-record-link span{display:block;font-variant-numeric:tabular-nums;opacity:.8}
 .vh-record-link p{margin:4px 0}
 .vh-record-link span+div{margin-top:6px}
+
+.vh-commands{font-size:13px;margin:0 0 9px;border:1px solid var(--vh-line);border-radius:5px;background:var(--vh-bg);font-variant-numeric:tabular-nums}
+.vh-commands summary{padding:6px 8px;color:var(--vh-accent);cursor:pointer;font-weight:600}
+.vh-commands input{margin:0 7px 6px;width:calc(100% - 14px)}
+.vh-commands ol{list-style:none;margin:0;padding:0 8px;overflow:auto;max-height:min(28vh,220px)}
+.vh-commands li{display:grid;align-items:baseline;grid-template-columns:minmax(18px,auto) max-content 1fr;gap:6px;padding:5px 0;border-top:1px solid var(--vh-line);line-height:1.4}
+.vh-commands li b{color:var(--vh-accent);font-weight:600;text-align:center}
+.vh-commands time{color:var(--vh-muted);font-size:12px;font-family:Consolas,monospace}
+.vh-commands li span{overflow-wrap:anywhere}

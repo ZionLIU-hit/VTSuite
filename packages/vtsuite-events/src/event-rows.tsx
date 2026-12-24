@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { eventKind, eventStatus, isSend, rowTimestamp, sendEventRow } from './presentation.js';
 import { eventRunName, type EventGroup, type RunSends } from './run-sends.js';
 import type { VTSuiteEvent } from './types.js';
@@ -56,10 +56,16 @@ type RunProps = HistoryProps & {
   batch: RunSends; start?: VTSuiteEvent; end?: VTSuiteEvent; active?: EventGroup | null;
   specificationName?: string;
   onSelect(event: VTSuiteEvent | null): void;
+  expanded?: boolean;
+  onToggle?(runId: string): void;
+  selection?: {
+    checked: ReadonlyMap<string, VTSuiteEvent>; visibleIds: ReadonlySet<string>;
+    check(event: VTSuiteEvent, shift: boolean): void;
+  };
 };
 
-export function RunSendRows({ batch, start, end, specificationName, active, onSelect, onHistory }: RunProps) {
-  const [expanded, setExpanded] = useState(false);
+export function RunSendRows({ batch, start, end, specificationName, active, onSelect, onHistory,
+  expanded = false, onToggle, selection }: RunProps) {
   const { groups, flagged, runId } = batch;
   const first = rowTimestamp(start ?? groups.at(-1)!.latest);
   const last = rowTimestamp(end ?? groups[0].latest);
@@ -77,10 +83,12 @@ export function RunSendRows({ batch, start, end, specificationName, active, onSe
   const description = [name, origin + ' ' + first.date + ' ' + first.time, content, status, runId].join(' · ');
   const toggle = () => {
     if (expanded && active && groups.includes(active)) onSelect(null);
-    setExpanded(!expanded);
+    onToggle?.(runId);
   };
+  const checked = selection ? groups.filter(g => selection.checked.has(g.latest.eventId)).length : 0;
   return <>
     <tr className="vte-run-row" onClick={toggle} title={description}>
+      {selection && <td title={checked ? '已选 ' + checked + ' 条发令' : '展开后勾选发令'}>{checked || ''}</td>}
       <Identity date={first} kind="test" code="—" origin={origin}/>
       <td><button type="button" aria-expanded={expanded} aria-label={description} title={name}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{name}
@@ -92,12 +100,15 @@ export function RunSendRows({ batch, start, end, specificationName, active, onSe
     </tr>
     {expanded && groups.map(({ latest, phases }) =>
       <EventRow key={latest.eventId} event={latest} selected={active?.latest === latest} nested
+        checked={selection?.visibleIds.has(latest.eventId) ? selection.checked.has(latest.eventId) : undefined}
+        onCheck={selection?.check}
         flagged={phases.some(item => item.severity !== 'info')} onSelect={onSelect} onHistory={onHistory}/>)}
   </>;
 }
 
-export const EventRow = React.memo(function EventRow({ event, selected, flagged, onSelect, nested, onHistory }: HistoryProps & {
+export const EventRow = React.memo(function EventRow({ event, selected, flagged, onSelect, nested, onHistory, checked, onCheck }: HistoryProps & {
   event: VTSuiteEvent; nested?: boolean; selected: boolean; flagged: boolean; onSelect(event: VTSuiteEvent): void;
+  checked?: boolean; onCheck?(event: VTSuiteEvent, shift: boolean): void;
 }) {
   const command = isSend(event) ? sendEventRow(event) : null;
   const details = verdictDetails(event);
@@ -110,7 +121,17 @@ export const EventRow = React.memo(function EventRow({ event, selected, flagged,
   const content = command?.hex ?? verdict?.content ?? (name === event.summary ? '—' : event.summary);
   const severity = event.severity === 'error' || ['FAIL', 'ERROR', 'RULE_FAILED', 'STEP_FAILED', 'LOCAL_SEND_FAILED'].includes(event.status)
     ? 'error' : flagged || event.status === 'STATE_UNCERTAIN' ? 'warning' : event.severity;
-  return <tr data-run-command={nested || undefined} aria-selected={selected} onClick={() => onSelect(event)}>
+  return <tr data-run-command={nested || undefined} aria-selected={selected} data-checked={checked || undefined}
+    onMouseDown={e => { if (onCheck && (e.ctrlKey || e.metaKey || e.shiftKey)) e.preventDefault(); }}
+    onClick={e => {
+      if (onCheck && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+        if (checked !== undefined) onCheck(event, e.shiftKey);
+      } else onSelect(event);
+    }}>
+    {onCheck && <td>{checked !== undefined &&
+      <input type="checkbox" checked={checked} readOnly aria-label={'选择 ' + name + ' ' + date.time}
+        title="勾选或 Ctrl 单击多选，Shift 单击连续选择"
+        onClick={e => { e.stopPropagation(); onCheck(event, e.shiftKey); }}/>}</td>}
     <Identity date={date} kind={eventKind(event)} code={code}/>
     <td><div className="vte-event-name"><button type="button" title={name}>{name}</button>
       {onHistory && date.utc && offersHistory(event) && <EventHistoryButton event={event} name={name} onHistory={onHistory}/>}

@@ -145,6 +145,22 @@ QJsonObject EventStore::query(const QString& modelId, const QJsonObject& f) cons
     " AND NOT (type='tc.send.requested' AND status='PENDING_AUTH' AND EXISTS ("
     "SELECT 1 FROM send_requests sr WHERE sr.requestId=json_extract(events.body,'$.requestId') "
     "AND sr.modelId=events.modelId AND sr.state='CANCELLED'))");
+  if (f.contains("sentFromNs") || f.contains("sentToNs")) {
+    bool fromOk = false, toOk = false;
+    const auto from = f.value("sentFromNs").toString().toLongLong(&fromOk);
+    const auto to = f.value("sentToNs").toString().toLongLong(&toOk);
+    require(fromOk && toOk && from >= 0 && from <= to, "INVALID_ARGUMENT", "请提供有效的发令时间区间。");
+    // Filter before paging, even when persistence was delayed. Legacy event timestamps
+    // are UTC ISODateWithMs. Keep the conversion integral to preserve both endpoints.
+    sql += QStringLiteral(
+      " AND type LIKE 'tc.send.%' AND status='LOCAL_UDP_WRITTEN'"
+      " AND (CASE WHEN length(json_extract(body,'$.details.sentAtNs')) BETWEEN 16 AND 19"
+      " AND json_extract(body,'$.details.sentAtNs') NOT GLOB '*[^0-9]*'"
+      " THEN CAST(json_extract(body,'$.details.sentAtNs') AS INTEGER)"
+      " ELSE CAST(strftime('%s',timestampUtc) AS INTEGER)*1000000000"
+      " + CAST(substr(timestampUtc,21,3) AS INTEGER)*1000000 END) BETWEEN ? AND ?");
+    args << from << to;
+  }
   if (!f.value("from").toString().isEmpty()) { sql += " AND timestampUtc>=?"; args << f.value("from").toString(); }
   if (!f.value("to").toString().isEmpty()) { sql += " AND timestampUtc<=?"; args << f.value("to").toString(); }
   const bool latest = f.value("latest").toBool(); sql += latest ? " ORDER BY seq DESC LIMIT ?" : " ORDER BY seq LIMIT ?"; args << limit;

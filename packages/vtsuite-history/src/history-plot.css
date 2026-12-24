@@ -74,6 +74,18 @@
   fill: currentColor;
 }
 
+.vh-plot-svg .vh-command-band {
+  color: color-mix(in srgb, #087f8c 75%, var(--tm-text, #172b38));
+}
+.vh-plot-svg .vh-command-label {
+  cursor: help;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.vh-plot-svg .vh-command-label:hover rect:last-of-type {
+  fill-opacity: .20;
+}
+
 .vh-reference-coordinate,
 .vh-reference-readout {
   font-size: 13px;

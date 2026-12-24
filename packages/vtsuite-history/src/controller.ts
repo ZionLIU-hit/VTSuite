@@ -1,3 +1,4 @@
+import type { HistoryCommandMarker } from './history-command-markers.js';
 import { findEventRecording, historySelection, type EventSelection } from './event-selection.js';
 import { resolveColumn, type Request, type Column } from './recorded-column.js';
 import { nsToLocalInput } from '../../vtsuite-telemetry-ui/src/plot-clock.js';
@@ -89,6 +90,7 @@ export interface HistoryRow {
 export interface HistoryQueryTab {
   eventVariables?: HistoryVariable[];
   eventMarkers?: string[];
+  commandMarkers?: HistoryCommandMarker[];
   historyPane?: 'left' | 'right' | 'float-left' | 'float-right';
   /** Local UI identity. Several figures may borrow the same frozen native query. */
   localTabId?: string;
@@ -154,6 +156,7 @@ export interface HistoryState {
   replayTemporary?: boolean;
   replayStartNs?: string;
   replayAgentCommand?: HistoryReplayAgentCommand;
+  commandDraft?: {sourceId: string; fromNs: string; toNs: string; markers: HistoryCommandMarker[]};
   eventLink?: { selection: EventSelection; busy?: boolean; issue?: string };
   pendingVariables: HistoryVariable[];
   pendingError: string;
@@ -342,7 +345,18 @@ export class HistoryController {
   constructor(private readonly call: HistoryCall, modelId = '') { this.state = defaultState(modelId); }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
-  patch(patch: Partial<HistoryState>) { this.state = { ...this.state, ...patch }; this.emit(); }
+  patch(patch: Partial<HistoryState>) {
+    this.state = { ...this.state, ...patch };
+    // A manually changed time or recording cannot inherit an earlier command interval.
+    const draft = this.state.commandDraft;
+    if (draft && (draft.fromNs !== this.state.exactFromNs || draft.toNs !== this.state.exactToNs ||
+        this.state.selectedSourceIds.length !== 1 || draft.sourceId !== this.state.selectedSourceIds[0])) {
+      this.state.commandDraft = undefined;
+      if (this.state.eventLink?.selection.multiRecord && !this.state.eventLink.issue && !this.state.eventLink.busy)
+        this.state.eventLink = undefined;
+    }
+    this.emit();
+  }
   private emit() { for (const listener of this.listeners) listener(); }
   private findTab(tabRef: string) {
     return this.state.tabs.find(tab => historyTabKey(tab) === tabRef)
@@ -584,6 +598,10 @@ export class HistoryController {
   async openQuery(view: 'table' | 'plot' | 'replay' = 'table', pixelWidth = 1200,
     initialPlotType: HistoryQueryTab['plotType'] = 'time') {
     const state = this.state;
+    if (state.eventLink?.selection.multiRecord && (state.eventLink.busy || state.eventLink.issue)) {
+      this.patch({error:'请先确认记录关联的录制，或关闭记录定位。'});
+      return;
+    }
     if (!state.selectedVariables.length) { this.patch({ error: '请至少选择一个查询参数。' }); return; }
     if (state.variableResolutionIssues.length) {
       this.patch({ error: state.variableResolutionIssues[0] });
@@ -611,6 +629,7 @@ export class HistoryController {
       }
       const request: Json = {
         sourceIds,
+        ...(state.commandDraft ? {useRecordingProtocol:true} : {}),
         variableIds: [...new Set(state.selectedVariables.map(item => item.id))],
         fromNs,
         toNs,
@@ -634,6 +653,12 @@ export class HistoryController {
       if (view === 'replay') {
         this.patch({ notice: `已冻结 ${tab.sourceIds.length} 个录制的回放范围。` });
         return;
+      }
+      if (state.commandDraft) {
+        tab.title = '发令区间 · ' + nsToLocalInput(fromNs).slice(11,19);
+        tab.commandMarkers = state.commandDraft.markers;
+        tab.eventVariables = state.selectedVariables;
+        if (this.state.commandDraft === state.commandDraft) this.patch({eventLink:undefined});
       }
       const sequence = ++this.resultSequence;
       if (this.state.tabs.some(other => other.title === tab.title || other.title.startsWith(tab.title + ' #'))) {
@@ -845,7 +870,7 @@ export class HistoryController {
   dismissEvent() {
     this.active.get('event')?.abort();
     this.active.delete('event');
-    this.patch({eventLink: undefined});
+    this.patch({eventLink: undefined, commandDraft:undefined});
   }
   async fromEvent(payload: Json) {
     if (!this.state.modelId || (payload.modelId && payload.modelId !== this.state.modelId)) {
@@ -861,15 +886,17 @@ export class HistoryController {
     const changed = this.state.selectedSourceIds.length !== 1 || this.state.selectedSourceIds[0] !== tab.sourceIds[0];
     this.patch({selectedVariables:tab.eventVariables, variableResolutionIssues:[], variableQuery:'',
       ...(changed ? {selectedSourceIds:tab.sourceIds, variables:[]} : {})});
-    this.applyEventTime(tab);
+    this.applyEventTime(tab, tab.commandMarkers);
     if (changed) void this.loadVariables(tab.sourceIds);
   }
-  applyEventTime(selection: Pick<EventSelection,'fromNs'|'toNs'>) {
+  applyEventTime(selection: Pick<EventSelection,'fromNs'|'toNs'>, markers?: HistoryCommandMarker[]) {
     const {fromNs, toNs} = selection;
     this.patch({queryFrom: nsToLocalInput(fromNs), exactFromNs: fromNs,
-      queryTo: nsToLocalInput(toNs), exactToNs: toNs});
+      queryTo: nsToLocalInput(markers?.length ? String(BigInt(toNs)-1n) : toNs), exactToNs: toNs,
+      commandDraft: markers?.length && this.state.selectedSourceIds.length === 1
+        ? {fromNs, toNs, sourceId:this.state.selectedSourceIds[0]!, markers} : undefined});
   }
-  async openEvent(selection: EventSelection, explicitId = '') {
+  async openEvent(selection: EventSelection, explicitId = '', pickVariables = false) {
     this.active.get('event')?.abort();
     const controller = new AbortController();
     this.active.set('event', controller);
@@ -887,20 +914,30 @@ export class HistoryController {
     try {
       if (variables.length > MAX_HISTORY_VARIABLES)
         throw new Error('此记录超过 ' + MAX_HISTORY_VARIABLES + ' 项查询上限，请从判读明细选择单项。');
-      if (!variables.length) this.applyEventTime(selection);
+      if (!variables.length && !selection.multiRecord) this.applyEventTime(selection);
       const {directory, id} = await findEventRecording(request, selection, sourceDirectory, explicitId);
       signal.throwIfAborted();
-      if (!variables.length) {
-        // A send without criteria should never query the user's unrelated draft.
-        if (this.state.selectedSourceIds.length !== 1 || this.state.selectedSourceIds[0] !== id) {
+      // For a command interval, reuse only an unambiguous selection from this recording.
+      const sameSource = this.state.selectedSourceIds.length === 1 && this.state.selectedSourceIds[0] === id;
+      const reuse = !pickVariables && !variables.length && selection.multiRecord && !this.state.variableResolutionIssues.length
+        && (sameSource || !this.state.selectedSourceIds.length)
+        && this.state.selectedVariables.every(v => !v.recordingId || v.recordingId === id);
+      const targets = reuse ? this.state.selectedVariables.map(v => ({
+        telemetryId:v.telemetryId || v.id, sourceId:v.referenceSourceId, packetId:v.packetId, name:v.name,
+      })) : variables;
+      if (!targets.length) {
+        if (pickVariables) this.clearVariables();
+        if (!sameSource || !this.state.variables.length) {
           this.patch({selectedSourceIds:[id], variables:[], variableResolutionIssues:[], variableQuery:''});
           await this.loadVariables([id]);
         }
-        if (!signal.aborted) this.patch({eventLink:{selection}, notice:'已定位录制和时间，请选择要查看的遥测。'});
+        if (signal.aborted) return;
+        if (selection.multiRecord) this.applyEventTime(selection, selection.commandMarkers);
+        this.patch({eventLink:{selection}, notice:'已定位录制和时间，请选择要查看的遥测。'});
         return;
       }
       const columns = new Map<string, Column>();
-      for (const variable of variables) {
+      for (const variable of targets) {
         const column = await resolveColumn(request, directory, id, variable);
         columns.set(column.id, column);
       }
@@ -916,14 +953,15 @@ export class HistoryController {
       }
       const tab = queryTab(result, args, 'plot');
       tab.eventVariables = [...columns.values()].map(c => ({ ...c, name:c.name || c.telemetryId, sourceId:id }));
-      tab.eventMarkers = selection.markers;
+      if (selection.commandMarkers.length) tab.commandMarkers = selection.commandMarkers;
+      else tab.eventMarkers = selection.markers;
       tab.title = label + ' · ' + nsToLocalInput(selection.markers[0] ?? fromNs).slice(11,19);
       if (this.state.tabs.some(other => other.title === tab.title)) tab.title += ' #' + (++this.resultSequence);
       const draftEmpty = !this.state.selectedVariables.length && !this.state.pendingVariables.length
         && !this.state.selectedSourceIds.length && !this.state.variableQuery;
       this.patch({eventLink:undefined, tabs:[...this.state.tabs, tab], activeTabId:tab.queryId,
         notice:result.reportWarning || result.message || '已打开历史曲线 · ' + columns.size + ' 项遥测'});
-      if (draftEmpty) this.applyEventTab(tab);
+      if (draftEmpty || reuse) this.applyEventTab(tab);
     } catch (error) {
       if (!signal.aborted) this.patch({eventLink:{selection, issue:error instanceof Error ? error.message : String(error)}});
     } finally {
@@ -1128,10 +1166,10 @@ export class HistoryController {
   removeTemplate(index: number) { const templates = this.state.templates.filter((_, position) => position !== index); this.patch({ templates }); this.persistTemplates(); }
   windowSnapshot() {
     const { sourceDirectory, selectedSourceIds, selectedVariables, variableQuery, queryFrom, queryTo,
-      exactFromNs, exactToNs, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext,
+      exactFromNs, exactToNs, commandDraft, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext,
       templates, tabs } = this.state;
     return { sourceDirectory, selectedSourceIds, selectedVariables, variableQuery, queryFrom, queryTo,
-      exactFromNs, exactToNs, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext, templates,
+      exactFromNs, exactToNs, commandDraft, draftValueMode, sampling, activeTabId, pendingVariables, pendingContext, templates,
       tabs: tabs.filter(tab => !tab.borrowedFigure).map(tab => ({
         ...tab, rows: [], pages: [], pageIndex: 0, nextCursor: undefined, hasMore: true, selectedCells: [],
         plotSeries: undefined, rawPacket: undefined, loading: false, loadingPlot: false, error: '',

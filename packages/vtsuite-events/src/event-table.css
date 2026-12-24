@@ -12,3 +12,26 @@
 .vte-send-table .vtc-width-handle:is(:hover, :focus-visible, [data-dragging])::after {
   inset-block: 0; width: 2px; background: var(--dsw-alias-state-business-primary, #3777dd);
 }
+.vte-panel .vte-send-table[data-history-selection] :is(th,td):first-child {
+  padding-inline: 0; text-align: center; color: var(--dsw-alias-state-business-primary,#2466c1);
+}
+.vte-send-table input[type=checkbox] {
+  width: 15px; height: 15px; vertical-align: middle; margin: 0; cursor: pointer;
+  accent-color: var(--dsw-alias-state-business-primary,#2466c1);
+}
+.vte-panel .vte-send-table tbody tr[data-checked] {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary,#2466c1) 9%, transparent);
+}
+.vte-panel .vte-send-table tbody tr[aria-selected=true] td:last-child {
+  box-shadow: inset -3px 0 var(--dsw-alias-state-business-primary,#2466c1);
+}
+.vte-panel .vte-multi-tools { display: flex; gap: 4px; flex: none; }
+.vte-panel .vte-multi-tools button { height: 27px; min-height: 0; padding-block: 0; white-space: nowrap; }
+.vte-panel .vte-multi-tools .vte-multi-open {
+  color: var(--dsw-alias-label-primary-foreground,#fff);
+  background: var(--dsw-alias-state-business-primary,#2466c1); border-color: transparent;
+}
+.vte-panel .vte-multi-error {
+  flex: none; max-height: 30%; overflow: auto; padding: 4px 10px;
+  color: var(--dsw-alias-state-danger-label,#be3535); overflow-wrap: anywhere;
+}

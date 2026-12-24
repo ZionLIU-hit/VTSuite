@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HistoryController, liveHistoryVariable } from '../packages/vtsuite-history/src/controller.js';
 import { historySelection } from '../packages/vtsuite-history/src/event-selection.js';
+import { multiHistoryPayload } from '../packages/vtsuite-events/src/multi-history.js';
+import type {VTSuiteEvent} from '../packages/vtsuite-events/src/types.js';
 import { eventHistoryPayload } from '../packages/vtsuite-events/src/event-history.js';
 import { stepHistory } from '../packages/vtsuite-testing-ui/src/run-history.js';
 import type { HistoryCall } from '../packages/vtsuite-history/src/remote.js';
@@ -119,4 +121,91 @@ test('late responses close their query handle in the old model and never take fo
   await opening;
   assert.deepEqual(closed,['late']);
   assert.deepEqual(controller.getSnapshot().tabs,[]);
+});
+
+async function interval() {
+  const events:VTSuiteEvent[] = ['开始','中间','结束'].map((name,i)=>({
+    modelId:'M',eventId:name,seq:i+1,status:'LOCAL_UDP_WRITTEN',type:'tc.send.udpWritten',
+    timestampUtc:at,source:'tc',severity:'info',summary:name,details:{
+      commandName:name,recordingContext:context,sentAtNs:String(time+BigInt(i)*3000000000n+13n)}
+  }));
+  return multiHistoryPayload(async()=>({status:'OK',events}),'M',[events[2],events[0]]);
+}
+
+test('selected sends → choose variables → plot preserves both endpoints and intervening commands after window transfer',async()=>{
+  const {controller,opened}=setup();
+  const event=await interval();
+  await controller.fromEvent(event);
+  assert.equal(opened.length,0);
+  const draft=controller.getSnapshot();
+  assert.equal(draft.exactFromNs,String(time+13n));
+  assert.equal(draft.exactToNs,String(time+6000000014n));
+  assert.equal(draft.commandDraft?.markers.length,3);
+  const other=setup();
+  other.controller.restoreWindow(controller.windowSnapshot());
+  await new Promise(r=>setImmediate(r));
+  const target=other.controller;
+  target.toggleVariable(target.getSnapshot().variables[0]);
+  await target.openQuery('plot');
+  assert.equal(other.opened[0].fromNs,event.beforeNs);
+  assert.equal(other.opened[0].toNs,event.afterNs);
+  assert.equal(other.opened[0].useRecordingProtocol,true);
+  const tab=target.getSnapshot().tabs[0];
+  assert.deepEqual(tab.commandMarkers,event.commandMarkers);
+  assert.deepEqual(tab.commandMarkers?.map(m=>m.name),['开始','中间','结束']);
+  target.patch({exactFromNs:undefined});
+  assert.equal(target.getSnapshot().commandDraft,undefined);
+  await target.openQuery('plot');
+  assert.equal(target.getSnapshot().tabs[1].commandMarkers,undefined);
+  assert.equal(tab.commandMarkers?.length,3);
+  target.applyEventTab(tab);
+  assert.deepEqual(target.getSnapshot().commandDraft?.markers,event.commandMarkers);
+  await target.setSelectedSources(['X']);
+  assert.equal(target.getSnapshot().commandDraft,undefined);
+});
+
+test('reuses compatible telemetry for a multi-send interval, never adds unrelated draft to a mixed selection',async()=>{
+  const {controller,opened}=setup();
+  await controller.setSelectedSources(['R']);
+  controller.toggleVariable(controller.getSnapshot().variables[1]);
+  const event=await interval();
+  await controller.fromEvent(event);
+  assert.deepEqual(opened[0].variableIds,['Q-A']);
+  assert.deepEqual(controller.getSnapshot().tabs[0].commandMarkers,event.commandMarkers);
+  await controller.fromEvent({...event,timeOnly:false,evidence:{criteria:[{telemetryId:'A',packetId:'P'}]}});
+  assert.deepEqual(opened[1].variableIds,['P-A']);
+  assert.deepEqual(controller.getSnapshot().tabs[1].commandMarkers,event.commandMarkers);
+  assert.equal(controller.getSnapshot().tabs[1].eventMarkers,undefined);
+  await controller.fromEvent({...payload,timeOnly:true});
+  assert.equal(opened.length,2);
+  assert.equal(controller.getSnapshot().commandDraft,undefined);
+});
+
+test('ambiguous recording does not apply the send interval to another open query',async()=>{
+  const {controller,opened}=setup();
+  const event={...await interval(),recordingContext:undefined};
+  await controller.fromEvent(event);
+  const link=controller.getSnapshot().eventLink!;
+  assert.match(link.issue!,/多个录制/);
+  assert.equal(controller.getSnapshot().exactFromNs,undefined);
+  await controller.openQuery('plot');
+  assert.equal(opened.length,0);
+  await controller.openEvent(link.selection,'R');
+  assert.equal(controller.getSnapshot().commandDraft?.markers.length,3);
+  controller.dismissEvent();
+  assert.equal(controller.getSnapshot().commandDraft,undefined);
+});
+
+test('a stale telemetry choice can be replaced without losing command times',async()=>{
+  const {controller,opened}=setup();
+  controller.patch({selectedVariables:[liveHistoryVariable({id:'removed'})]});
+  await controller.fromEvent(await interval());
+  const link=controller.getSnapshot().eventLink!;
+  assert.match(link.issue!,/removed/);
+  assert.equal(opened.length,0);
+  await controller.openEvent(link.selection,undefined,true);
+  assert.deepEqual(controller.getSnapshot().selectedVariables,[]);
+  controller.toggleVariable(controller.getSnapshot().variables[0]);
+  await controller.openQuery('plot');
+  assert.equal(controller.getSnapshot().tabs[0].commandMarkers?.length,3);
 });

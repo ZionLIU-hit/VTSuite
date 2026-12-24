@@ -10,6 +10,7 @@ import { offersHistory, hasHistorySample } from './event-history.js';
 import { groupRunSends, runKey, useRunBoundaries, useRunNames } from './run-sends.js';
 import { EventDock, resizeEventHeight } from './event-dock.js';
 import { EventTable } from './event-table.js';
+import { useEventSelection } from './event-selection.js';
 import { SendPackets } from './send-packets.js';
 import { verdictView } from './verdict.js';
 export interface EventPanelProps {
@@ -35,7 +36,6 @@ function ModelEvents(props: EventPanelProps) {
   const querySignal = useRef<AbortSignal>();
   const [hasOlder, setHasOlder] = useState(false), [loadingOlder, setLoadingOlder] = useState(false);
   const retained = useRef(1200);
-  const clearDisplay = async () => { setClearing(true); try { const result = await request('clear', { modelId }); if (result.status !== 'OK') throw new Error(result.message ?? result.status); setEvents([]); setSelected(null); setClearEpoch(v => v + 1); } catch(e) { setError(String(e)); } finally { setClearing(false); } };
   const drag = useRef<{ y: number; height: number } | null>(null);
   useEffect(() => {
     if (!modelId || collapsed) return;
@@ -104,6 +104,22 @@ function ModelEvents(props: EventPanelProps) {
   };
   const groups = React.useMemo(() => eventGroups(events), [events]);
   const { rows, runs } = React.useMemo(() => groupRunSends(groups, category), [groups, category]);
+  const multi = useEventSelection(request, modelId, rows, props.onHistory, !collapsed && props.active !== false);
+  const inspect = React.useCallback((event: VTSuiteEvent | null) => {
+    if (event) multi.anchor.current = event.eventId;
+    setSelected(event);
+  }, [multi.anchor]);
+  const clearDisplay = async () => {
+    setClearing(true);
+    try {
+      const result = await request('clear', { modelId });
+      if (result.status !== 'OK') throw new Error(result.message ?? result.status);
+      multi.clear();
+      setEvents([]);
+      setSelected(null);
+      setClearEpoch(v => v + 1);
+    } catch(e) { setError(String(e)); } finally { setClearing(false); }
+  };
   const boundaries = useRunBoundaries(request, modelId, runs);
   const runNames = useRunNames(request, modelId, runs);
   const active = selected && groups.find(group => group.phases.some(item => item.eventId === selected.eventId));
@@ -132,6 +148,13 @@ function ModelEvents(props: EventPanelProps) {
       onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}/>}
     <header>
       <button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} 运行记录</button>
+      {!collapsed && props.onHistory && multi.checked.size > 0 && <div className="vte-multi-tools">
+        <button type="button" className="vte-multi-open" disabled={multi.busy} onClick={() => void multi.open()}
+          title={multi.checked.size === 1 ? '查询所选记录前后各 5 秒' : '查询所选记录的时间范围和期间发令'}>
+          {multi.busy ? '查询中' : '查历史'}（{multi.checked.size}）
+        </button>
+        <button type="button" onClick={multi.clear} title="清除所有分类中已勾选的记录">清除选择</button>
+      </div>}
       <div className="vte-filters" role="group" aria-label="事件分类">
         {filters.map(([value, label]) => <button key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}
       </div>
@@ -139,23 +162,32 @@ function ModelEvents(props: EventPanelProps) {
       <button disabled={!modelId} onClick={() => setExportOpen(true)}>导出 JSONL</button>
     </header>
     {!collapsed && <>
+      {multi.error && <div className="vte-multi-error" role="alert">{multi.error}</div>}
       <div className={'vte-body' + (active ? ' has-detail' : '')}>
         <div className="vte-timeline" aria-label={sendTable ? '发令记录列表' : '统一事件时间线'}>
           {error && <p role="alert">{error}</p>}
-          <EventTable sendTable={sendTable} verdictTable={category === 'verdict'}>
+          <EventTable sendTable={sendTable} verdictTable={category === 'verdict'}
+            selection={props.onHistory && <input type="checkbox" aria-label="全选当前列表可查记录"
+              title="全选已加载且展开的可查记录。Ctrl 单击多选，Shift 单击连续选择"
+              disabled={!multi.visibleIds.size} checked={multi.visibleCount > 0 && multi.visibleCount === multi.visibleIds.size}
+              ref={node => { if (node) node.indeterminate = multi.visibleCount > 0 && multi.visibleCount < multi.visibleIds.size; }}
+              onChange={() => multi.check()}/>}>
             <tbody>{rows.map(row => 'groups' in row
               ? <RunSendRows key={'run-' + row.runId} batch={row} {...boundaries.get(row.runId)}
                   specificationName={runNames.get(runKey(modelId, row.runId))}
-                  active={active} onSelect={setSelected} onHistory={props.onHistory}/>
+                  active={active} onSelect={inspect} onHistory={multi.directHistory}
+                  expanded={multi.expanded.has(row.runId)} onToggle={multi.toggleRun} selection={props.onHistory && multi}/>
               : <EventRow key={row.latest.eventId} event={row.latest} selected={active === row}
-                  flagged={row.phases.some(item => item.severity !== 'info')} onSelect={setSelected} onHistory={props.onHistory}/>)}</tbody>
+                  checked={multi.visibleIds.has(row.latest.eventId) ? multi.checked.has(row.latest.eventId) : undefined}
+                  onCheck={props.onHistory && multi.check}
+                  flagged={row.phases.some(item => item.severity !== 'info')} onSelect={inspect} onHistory={multi.directHistory}/>)}</tbody>
           </EventTable>
           {(hasOlder || events.length >= retained.current) && <button className="vte-older" disabled={loadingOlder} onClick={() => void older()}>加载更早记录</button>}
           {!groups.length && !error && <p className="vte-empty">{sendTable ? '暂无发令记录' : category === 'verdict' ? '当前型号暂无匹配判读事件。' : '当前型号暂无匹配事件。'}</p>}
         </div>
         {active && selected && <div key={selected.eventId} className="vte-detail" aria-label={isSend(selected) ? '发令详情' : '事件详情'}>
           <button className="vte-close" aria-label="关闭详情" onClick={() => setSelected(null)}>×</button>
-          <EventDetails event={selected} phases={active.phases} onHistory={props.onHistory}/>
+          <EventDetails event={selected} phases={active.phases} onHistory={multi.directHistory}/>
           {selected.requestId && onReviewRequest && selected.status === 'PENDING_AUTH' &&
             <button onClick={() => onReviewRequest(selected.requestId!)}>查看发送请求</button>}
           {selected.detailsDeferred && <p>正在按需读取完整事件…</p>}

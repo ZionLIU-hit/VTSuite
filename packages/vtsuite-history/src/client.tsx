@@ -876,6 +876,26 @@ function mount(root: Context) {
     </>;
   }
 
+  function CommandList({markers, pending}: {markers: NonNullable<HistoryQueryTab['commandMarkers']>; pending:boolean}) {
+    const [search, setSearch] = useState('');
+    const first = formatReceiveTime(markers[0]!.timeNs, 3);
+    const last = formatReceiveTime(markers.at(-1)!.timeNs, 3);
+    const crossDay = first.slice(0,10) !== last.slice(0,10);
+    const needle = search.trim().toLowerCase();
+    return <details className="vh-commands">
+      <summary>{pending ? '所选区间' : '当前结果'} · 发令 {markers.length} 条</summary>
+      {markers.length > 8 && <input type="search" aria-label="筛选区间发令" value={search}
+        placeholder="筛选指令名或时刻" onChange={e => setSearch(e.target.value)}/>}
+      <ol>{markers.map(({timeNs,name},i) => {
+        const time = formatReceiveTime(timeNs, 3).slice(crossDay ? 5 : 11);
+        if (needle && !time.includes(needle) && !name.toLowerCase().includes(needle)) return null;
+        return <li key={i} title={formatReceiveTime(timeNs,9) + ' · ' + name}>
+          <b>{i+1}</b><time>{time}</time><span>{name}</span>
+        </li>;
+      })}</ol>
+    </details>;
+  }
+
   function Workspace(props: PanelProps) {
     const state = useHistory(controller);
     const modelLibrary = useSyncExternalStore(library.subscribe, library.getSnapshot);
@@ -885,6 +905,9 @@ function mount(root: Context) {
       try { return localStorage.getItem('vtsuite.history.conditionsCollapsed') === 'true'; } catch { return false; }
     });
     const link = state.eventLink;
+    const commands = link ? link.selection.commandMarkers : activeTab ? activeTab.commandMarkers : state.commandDraft?.markers;
+    const pendingCommands = !!link || !activeTab;
+    const commandsBusy = !!link?.selection.multiRecord && !!(link.busy || link.issue);
     useEffect(() => {
       if (link && !link.busy) setConditionsCollapsed(false);
     }, [link]);
@@ -1015,7 +1038,7 @@ function mount(root: Context) {
       setSourceOpen(true);
       if (!state.sources.length && state.loading !== '本地录制') void controller.loadSources(undefined, defaultRecordingDir);
     };
-    const queryDisabled = queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length ||
+    const queryDisabled = commandsBusy || queryStartLoading || !!state.loading || !!state.variableResolutionIssues.length ||
       !state.selectedVariables.length;
     const executeQuery = async (view: 'table' | 'plot' | 'replay') => {
       setQueryStartKind(view);
@@ -1161,7 +1184,8 @@ function mount(root: Context) {
             {link && <section className="vh-record-link" role="status">
               <div><strong title={link.selection.label}>{link.selection.label}</strong>
                 <button className="vh-btn small" aria-label="关闭记录定位" onClick={() => controller.dismissEvent()}>×</button></div>
-              <span>{nsToLocalInput(link.selection.fromNs).slice(5).replace('T',' ')} ～ {nsToLocalInput(link.selection.toNs).slice(5).replace('T',' ')}</span>
+              {link.selection.multiRecord ? <span>{formatReceiveTime(link.selection.fromNs,3).slice(5)} ～ {formatReceiveTime(String(BigInt(link.selection.toNs)-1n),3).slice(5)}</span>
+                : <span>{nsToLocalInput(link.selection.fromNs).slice(5).replace('T',' ')} ～ {nsToLocalInput(link.selection.toNs).slice(5).replace('T',' ')}</span>}
               <p>{link.busy ? '正在定位录制与遥测…' : link.issue || '已带入录制和时间，请选择要查看的遥测。'}</p>
               {link.issue && <>
                 <span title={link.selection.variables.map(v => v.name + ' · ' + v.telemetryId).join('\n')}>
@@ -1172,14 +1196,18 @@ function mount(root: Context) {
                   <button className="vh-btn small" onClick={() => void controller.openEvent(link.selection,
                     state.selectedSourceIds.length === 1 ? state.selectedSourceIds[0] : undefined)}>
                     {state.selectedSourceIds.length === 1 ? '按所选录制重试' : '重新匹配'}</button>
-                  <button className="vh-btn small" onClick={() => controller.applyEventTime(link.selection)}>带入时间</button>
+                  {link.selection.multiRecord && !link.selection.variables.length && !!state.selectedVariables.length &&
+                    <button className="vh-btn small" title="清空左侧已选变量，保留此次发令区间" onClick={() => void controller.openEvent(
+                      link.selection, state.selectedSourceIds.length === 1 ? state.selectedSourceIds[0] : undefined, true)}>重选遥测</button>}
+                  {!link.selection.multiRecord && <button className="vh-btn small" onClick={() => controller.applyEventTime(link.selection)}>带入时间</button>}
                 </div>
               </>}
             </section>}
+            {!!commands?.length && <CommandList key={pendingCommands ? 'pending' : state.activeTabId} markers={commands} pending={pendingCommands}/>}
             <section className="vh-section">
               <div className="vh-form-grid vh-time-grid">
-                <label>开始时间<input aria-label="开始时间" type="datetime-local" step="1" value={state.queryFrom} onChange={event => controller.patch({ queryFrom: event.target.value, exactFromNs: undefined })}/></label>
-                <label>结束时间<input aria-label="结束时间" type="datetime-local" step="1" value={state.queryTo} onChange={event => controller.patch({ queryTo: event.target.value, exactToNs: undefined })}/></label>
+                <label>开始时间<input aria-label="开始时间" title={state.commandDraft && formatReceiveTime(state.commandDraft.fromNs,9)} type="datetime-local" step="1" value={state.queryFrom} onChange={event => controller.patch({ queryFrom: event.target.value, exactFromNs: undefined })}/></label>
+                <label>结束时间<input aria-label="结束时间" title={state.commandDraft && formatReceiveTime(String(BigInt(state.commandDraft.toNs)-1n),9)} type="datetime-local" step="1" value={state.queryTo} onChange={event => controller.patch({ queryTo: event.target.value, exactToNs: undefined })}/></label>
               </div>
             </section>
             <section className="vh-section">
