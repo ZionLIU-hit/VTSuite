@@ -1,4 +1,5 @@
-import { CriterionLine } from './telemetry-label.js';
+import { atomsOf } from './review-text.js';
+import { CriterionLine, ReviewDefinitions, telemetryLabel } from './telemetry-label.js';
 import { describeEnd, endTimeoutMs, specificationEnd } from './end-strategy.js';
 import { VersionPicker } from './version-picker.js';
 import { ReviewHex, ReviewLayouts } from './review-hex.js';
@@ -14,7 +15,7 @@ import {
   type Preflight, type Publication, type Specification, type Step, type VersionNote,
 } from './model.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
-import { hasVerdict, ACTION_LABELS, REQ_LABELS, summarizeMonitoringRules } from './companion-monitoring.js';
+import { hasVerdict, ACTION_LABELS, REQ_LABELS, summarizeCriteriaGroup, summarizeMonitoringRules } from './companion-monitoring.js';
 
 export type Diff = { changes: Json[]; previousRevision?: number };
 export type LaunchMode = 'queue' | 'direct' | 'judge';
@@ -153,16 +154,35 @@ function IssueList({ items, onLocate, busy }: { items: Issue[]; onLocate?: Revie
   })}</ul>;
 }
 
-function Criteria({ value, result, fallback }: { value?: Expectation | null; result?: boolean; fallback?: string }) {
+function Criteria({ value, title, timing, fallback }: {
+  value?: Expectation | null; title?: string; timing?: string; fallback?: string;
+}) {
   const lines = describeExpectation(value);
-  if (!lines.length) return fallback ?? null;
+  const atoms = atomsOf(value);
+  const multiple = atoms.length > 1;
+  if (!title && !lines.length) return null;
   return <>
-    {lines.map((line, index) => <div className="vt-review-criterion" key={index}><CriterionLine group={value} index={index} text={line}/></div>)}
-    {result && value && !!lines.length && <small>
-      {value.timeout_ms != null && '判读时限 ' + formatDuration(value.timeout_ms)}
-      {!!value.stable_for_ms && '　连续满足 ' + formatDuration(value.stable_for_ms)}
-    </small>}
+    {(title || multiple) && <h4>{title}
+      {multiple && <span className="vt-review-logic">{value?.logic === 'OR' ? '任一满足' : '全部满足'} · {atoms.length} 条</span>}
+      {timing && <small>{timing}</small>}
+    </h4>}
+    {lines.length ? <div className="vt-review-criteria">
+      {atoms.map((atom, i) => {
+        // describeExpectation prefixes a logic line for groups. The heading already carries it.
+        const index = multiple ? i + 1 : i;
+        return <div key={i} className="vt-review-criterion" data-formula={atom?.kind === 'FORMULA' || atom?.expression != null || undefined}>
+          <CriterionLine group={value} index={index} text={lines[index]}/>
+        </div>;
+      })}
+    </div> : fallback}
   </>;
+}
+
+function ResultCriteria({ value }: { value?: Expectation }) {
+  if (!atomsOf(value).length) return null;
+  const timing = [value?.timeout_ms != null && '判读时限 ' + formatDuration(value.timeout_ms),
+    !!value?.stable_for_ms && '连续满足 ' + formatDuration(value.stable_for_ms)].filter(Boolean).join(' · ');
+  return <section><Criteria title="结果判读" value={value} timing={timing}/></section>;
 }
 
 function Parameters({ payload, commands, loader }: { payload: Payload; commands: FrozenCommand[]; loader?: ReviewLoader }) {
@@ -255,17 +275,14 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
   return <div className="vt-review-detail">
     {step.description && step.description !== name && !masterTrace && <p>{step.description}</p>}
     <div className="vt-review-rows">
-      {(conditional || timed) && <section><h4>步骤触发</h4>
+      {(conditional || timed) && <section>
+        <Criteria title="步骤触发" value={conditional ? dispatch?.criteria_group : undefined}
+          timing={conditional ? '等待上限 ' + (dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时') : undefined}
+          fallback={conditional ? '未设置触发条件' : undefined}/>
         {timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
-        {conditional && <>
-          <Criteria value={dispatch?.criteria_group} fallback="未设置触发条件"/>
-          <small>等待上限 {dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时'}</small>
-        </>}
       </section>}
+      <ResultCriteria value={step.expectation}/>
       {command && <Parameters payload={step.payload ?? {}} commands={commands} loader={loader}/>}
-      {summarizeExpectation(step.expectation) && <section><h4>结果判读</h4>
-        <Criteria result value={step.expectation}/>
-      </section>}
     </div>
     {!branches.length && <Metadata payload={step.payload} resources={resources} commands={commands} showTargets={showTargets}/>}
     {branches.map((branch, index) => {
@@ -275,9 +292,9 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
       return <div className="vt-review-branch" key={branch.branch_id || index}>
         <strong>{branch.name || '分支 ' + (index + 1)}　<ActionLabel name={commandName(payload, resources)} payload={payload}/></strong>
         <div className="vt-review-rows">
-          <section><h4>分支触发</h4><Criteria value={branch.criteria_group ?? branch.dispatch?.criteria_group} fallback="未设置触发条件"/></section>
+          <section><Criteria title="分支触发" value={branch.criteria_group ?? branch.dispatch?.criteria_group} fallback="未设置触发条件"/></section>
+          <ResultCriteria value={branch.expectation}/>
           <Parameters payload={payload} commands={physical} loader={loader}/>
-          {summarizeExpectation(branch.expectation) && <section><h4>结果判读</h4><Criteria result value={branch.expectation}/></section>}
         </div>
         <Metadata payload={payload} resources={resources} commands={physical} showTargets={showTargets}/>
       </div>;
@@ -575,8 +592,28 @@ function ReviewMonitoring({ snapshot, monRules, steps }: {
         <td>{scope}
           {guard && rule.intervalText !== '全程' && <small>{rule.intervalText}</small>}
           {rule.timingText !== '默认' && <small>{rule.timingText}</small>}</td>
-        <td>{rule.summary}</td>
+        <td><MonitoringCriteria group={asJson(rule.raw.assertion)} recordOnly={!hasVerdict(rule.requirement)}/></td>
       </tr>;
     })}</tbody>
   </table>;
+}
+
+function MonitoringCriteria({ group, recordOnly }: { group: Json; recordOnly: boolean }) {
+  const definitions = React.useContext(ReviewDefinitions);
+  const rows = Array.isArray(group.criteria) ? group.criteria.map(asJson) : [];
+  if (!rows.length) return <>未配置判据</>;
+  return <>{rows.map((row, i) => {
+    const calculation = asJson(row.calculation);
+    const ids = Array.isArray(calculation.telemetry_ids) ? calculation.telemetry_ids.map(String) : [];
+    const labels = ids.length ? ids.map(id => telemetryLabel({ kind: 'STRUCTURED', telemetry_ref: id }, definitions))
+      : [telemetryLabel({ ...row, kind: 'STRUCTURED' }, definitions)];
+    const display = ids.length
+      ? { ...row, calculation: { ...calculation, telemetry_ids: labels.map(item => item.primary) } }
+      : { ...row, telemetry_name: labels[0].primary };
+    const detail = labels.map(item => item.secondary).filter(Boolean).join('、');
+    return <div key={i}>{i > 0 && !recordOnly && <small>{group.logic === 'OR' ? '或' : '且'} </small>}
+      {summarizeCriteriaGroup({ criteria: [display] }, recordOnly)}
+      {detail && <small className="vt-criterion-id"> {detail}</small>}
+    </div>;
+  })}</>;
 }

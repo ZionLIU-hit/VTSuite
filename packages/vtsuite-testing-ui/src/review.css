@@ -38,10 +38,6 @@
 .vt-test-review .vt-review-expanded { border-inline-start-color: var(--vt-test-accent); }
 .vt-review-detail { padding: 6px 8px; background: var(--vt-test-panel); }
 .vt-review-detail > p { margin: 3px 10px 6px; }
-.vt-review-rows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.22fr) minmax(0, 1fr); }
-.vt-review-rows section { min-width: 0; padding: 4px 12px; line-height: 1.55; overflow-wrap: anywhere; }
-.vt-review-rows section + section { border-inline-start: 1px solid var(--vt-test-line); }
-.vt-review-rows section:nth-child(2):last-child { grid-column: span 2; }
 .vt-review-rows h4 { margin: 0 0 4px; font-size: .94em; font-weight: 600; color: var(--vt-test-muted); }
 .vt-review-rows section > small, .vt-review-encoded code { display: block; }
 .vt-review-branch { border-top: 1px solid var(--vt-test-line); margin-top: 6px; }
@@ -74,9 +70,6 @@
   .vt-test-review .vt-test-review-content { padding: 6px; }
   .vt-test-review .vt-test-review-steps { table-layout: auto; }
   .vt-review-detail { padding-inline: 8px; }
-  .vt-review-rows { display: block; }
-  .vt-review-rows section + section { border-inline-start: 0; border-top: 1px solid var(--vt-test-line); }
-  .vt-review-rows section { padding: 5px 4px; }
   .vt-review-issues > li { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 8px; }
   .vt-review-problem { grid-column: 1 / -1; }
   .vt-review-issues button { grid-area: 1 / 3; }

@@ -9,7 +9,7 @@ const steps = [makeStep('VERDICT'), makeStep('VERDICT')];
 const snapshot = (name: string) => ({
   profile: { groups: [{ name: '状态组', rules: [
     { rule_id: 'r1', name, judgement_interval: { requirement: 'REACH' }, timing: { continuous_satisfaction_ms: 1500 },
-      assertion: { criteria: [{ telemetry_name: '信号电压', op: 'greater_equal', value: 12 }] } },
+      assertion: { criteria: [{ telemetry_name: '信号电压', telemetry_id: 'TM_V', op: 'greater_equal', value: 12 }] } },
     { rule_id: 'r2', name: '备用通道', enabled: false, judgement_interval: { requirement: 'CHECK_ONCE' } },
   ] }] },
   step_scoped_guards: [{ rule_id: 'r1', start_step_id: steps[0].step_id, end_step_id: steps[1].step_id }],
@@ -36,6 +36,7 @@ test('review shows one scrollable tab panel at a time and keeps the preflight ga
   assert.match(html, /中断提醒 3 s/);
   const monitor = html.slice(html.indexOf(panels[1]));
   assert.match(monitor, /vt-review-monitoring.*当前规则.*第 1–2 步.*连续满足 1.5s.*信号电压 ≥ 12/);
+  assert.match(monitor, /信号电压 ≥ 12.*vt-criterion-id.*TM_V/);
   assert.match(monitor, /备用通道.*已禁用.*单次判读/);
   assert.doesNotMatch(monitor, /vt-test-review-steps|<button|<input|<select/);
 });

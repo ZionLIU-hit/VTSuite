@@ -7,7 +7,11 @@ export const ReviewDefinitions = React.createContext<Json[]>([]);
 const catalogs = new WeakMap<Json[], Map<string, ShelfItem[]>>();
 
 export function telemetryLabel(atom: Atom, definitions: Json[]) {
-  const { telemetryId: id, sourceId, packetId } = telemetryIdentity(atom);
+  const ref = telemetryIdentity(atom);
+  // Imported criteria may contain a canonical source/packet/id string.
+  const qualified = !ref.sourceId && !ref.packetId && /^([^/]+)\/([^/]*)\/(.+)$/.exec(ref.telemetryId);
+  const { telemetryId: id, sourceId, packetId } = qualified
+    ? { sourceId: qualified[1], packetId: qualified[2], telemetryId: qualified[3] } : ref;
   let map = catalogs.get(definitions);
   if (!map) {
     map = new Map();

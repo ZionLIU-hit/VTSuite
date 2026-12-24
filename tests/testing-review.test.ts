@@ -4,9 +4,10 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { reviewFieldLoader, reviewParameters } from '../packages/vtsuite-testing-ui/src/review-fields.js';
+import { ReviewDefinitions } from '../packages/vtsuite-testing-ui/src/telemetry-label.js';
 import { ReviewLayouts } from '../packages/vtsuite-testing-ui/src/review-hex.js';
 import { Review, ReviewBytes, ReviewDetails } from '../packages/vtsuite-testing-ui/src/review.js';
-import { makeSpecification, makeStep, withSteps, type Preflight, type Publication } from '../packages/vtsuite-testing-ui/src/model.js';
+import { makeSpecification, makeStep, withSteps, type Expectation, type Preflight, type Publication } from '../packages/vtsuite-testing-ui/src/model.js';
 
 const command = { ...makeStep('COMMAND'), step_name: '示例指令',
   payload: { command_id: 'TC_001', parameters: { 采样间隔: 0 } } };
@@ -227,4 +228,20 @@ test('overlapping review fields share a byte and uncovered bytes stay visible', 
   assert.match(html, /分钟 · 偏移 0 · 2 字节\s+小时 · 偏移 1 · 2 字节">02/);
   assert.match(html, /class="vtc-byte" title="偏移 3">04/);
   assert.equal(html.match(/class="vtc-byte[ "]/g)?.length,4);
+});
+
+test('expanded review pairs trigger and verdict before parameters and preserves the order of named criteria', () => {
+  const group: Expectation = { logic: 'OR', atoms: [
+    { kind: 'STRUCTURED' as const, telemetry_ref: 'source/packet/H', op: 'less', value: 100 },
+    { kind: 'STRUCTURED' as const, telemetry_ref: 'CNT', telemetry_name: '指令计数', op: 'counter_increment', increment_mode: 'any' },
+  ] };
+  const step = { ...command, dispatch: { mode: 'CONDITION', criteria_group: group },
+    expectation: { ...verdict.expectation, atoms: [group.atoms[1], { kind: 'FORMULA' as const, expression: 'a > b' }] } };
+  const html = renderToStaticMarkup(React.createElement(ReviewDefinitions.Provider, { value: [
+    { id: 'H', name: '高度', sourceId: 'source', packetId: 'packet' },
+    { id: 'H', name: '另一通道', sourceId: 'other', packetId: 'packet' },
+  ] }, React.createElement(ReviewDetails, { step, index: 0, name: '发令', issues: [], checked: true, showTargets: false })));
+  assert.match(html, /步骤触发.*任一满足 · 2 条.*高度 &lt; 100.*vt-criterion-id.*H · source · packet.*指令计数.*结果判读.*全部满足 · 2 条.*指令计数.*data-formula="true".*a &gt; b.*指令参数/s);
+  assert.equal(html.match(/class="vt-review-criterion"/g)?.length, 4);
+  assert.doesNotMatch(html, /另一通道|满足以下任一条件|满足以下全部条件/);
 });
