@@ -11,22 +11,21 @@ function renderEditor(count: number, showMonitor = false) {
     dirty: false, busy: true, definitions: [], showMonitor,
     resources: { protocols: [], bins: [], firmware: [] }, loadMonitoringProfiles: async () => [],
     onUpdate() {}, onSave() {}, onNew() {}, onImport() {}, onReview() {}, onRemove() {},
-    eventLog: React.createElement('section', { className: 'vte-panel' }, '运行记录'),
   }));
 }
 
-test('the event log shares only the editor pane, outside disabled fields and the step navigator', () => {
+test('authoring leaves the log outside the step navigator, pinned library, and disabled editor', () => {
   for (const showMonitor of [false, true]) {
     const html = renderEditor(2, showMonitor);
     assert.match(html, /data-has-detail="true"/);
-    assert.match(html, /vt-test-step-column.*vt-test-step-rows.*<div class="vt-test-editor-pane"><fieldset class="vt-test-step-config".*<\/fieldset><section class="vte-panel">运行记录<\/section><\/div>/s);
-    assert.equal(html.match(/运行记录/g)?.length, 1);
+    assert.match(html, /vt-test-step-column.*vt-test-step-rows.*<div class="vt-test-editor-pane"><fieldset class="vt-test-step-config"/s);
+    assert.doesNotMatch(html, /vte-panel|vte-space/);
   }
 });
 
-test('a new draft has one full width list and one log without a blank inspector', () => {
+test('a new draft has a full width list without a separate event log in the blank inspector', () => {
   const html = renderEditor(0);
   assert.match(html, /data-has-detail="false"/);
-  assert.match(html, /vt-test-empty-list.*<div class="vt-test-editor-pane"><section class="vte-panel">运行记录<\/section><\/div>/s);
-  assert.doesNotMatch(html, /vt-test-step-config/);
+  assert.match(html, /vt-test-empty-list/);
+  assert.doesNotMatch(html, /vt-test-step-config|vte-panel|vte-space/);
 });

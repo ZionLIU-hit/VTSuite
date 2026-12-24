@@ -20,10 +20,10 @@ export function PresetChoice({ controller, state, name }: { controller: Telecomm
       members={group.members} selected={state.commandId} editing={state.page === 'edit'} disabled={!!state.busy}
       choose={id => {
         if (id === state.commandId) return;
-        if (state.page === 'generate') controller.openPreset(id);
+        if (state.page === 'generate' && state.presetSession) controller.openPreset(id);
         else {
           controller.patch({ selectedCommandIds: [id] });
-          void controller.selectCommand(id, true, 'edit');
+          void controller.selectCommand(id, true, state.page === 'generate' ? 'generate' : 'edit');
         }
       }}/>
   </div>;

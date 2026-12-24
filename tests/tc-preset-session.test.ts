@@ -98,3 +98,16 @@ test('edited defaults and all affected presets are checked before writing a shar
     assert.deepEqual([...controller.snapshotForExport().changed],['a']);
   } finally { await controller.dispose(); }
 });
+
+test('protocol tree selection leaves the temporary preset and restores remembered inputs for that same ID', async () => {
+  const {controller} = fixture();
+  try {
+    controller.openPreset('a');
+    controller.setValue('采样', '88');
+    await controller.selectCommand('a', true, 'generate');
+    assert.equal(controller.getSnapshot().presetSession, false);
+    assert.equal(controller.getSnapshot().values.采样, '999');
+    controller.openPreset('a');
+    assert.equal(controller.getSnapshot().values.采样, '1');
+  } finally { await controller.dispose(); }
+});

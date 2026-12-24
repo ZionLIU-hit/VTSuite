@@ -177,6 +177,7 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
   margin:10px 0 0}
 
 .vt-explorer{
+  margin-bottom:var(--vt-event-space,0px);
   display:flex;
   flex-direction:column;
   min-width:0;

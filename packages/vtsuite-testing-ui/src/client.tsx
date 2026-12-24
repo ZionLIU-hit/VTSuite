@@ -532,7 +532,7 @@ function mount(ctx: Context) {
             <button className="vt-test-primary" disabled={state.busy} onClick={() => c.newDraft()}>新建细则</button>
             <button disabled={state.busy} onClick={showImport}>导入细则…</button>
           </>}>从左侧列表选择草稿进行编制，或选择已发布的细则查看和执行。</Empty>
-          : editing ? <Authoring eventLog={eventLog} key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+          : editing ? <Authoring key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} browseRule={processRuleBrowser(state, c.getSnapshot, telemetry, select)}
@@ -546,7 +546,7 @@ function mount(ctx: Context) {
             noteError={state.error} onDeleteVersion={row => c.deleteVersion(row)} onSaveNote={(row, note) => c.saveVersionNote(row, note)} onSelectPublication={rev => void c.selectPublication(rev)} onLaunch={showLaunch}
             onExportDelivery={exportDelivery}
             onRestorePublication={browsing ? undefined : pub => c.restoreFromPublication(pub)}/>}
-        {!editing && eventLog}
+        {eventLog}
       </main>
       {agentOpen && <NativeAgentPane attachContext={attachContext} controller={library} model={model} sessions={ctx.sessions as unknown as ISessions}
         Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-agent', {})}

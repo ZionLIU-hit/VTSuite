@@ -1,3 +1,4 @@
+import { changeLookup, lookupRows } from './lookup-wire.js';
 import { TableHead } from './catalog-head.js';
 import React, { useState } from 'react';
 import type { TelecommandController } from './controller.js';
@@ -43,7 +44,7 @@ function CandidateTable({ items, onChange, mode }: { items: Candidate[]; onChang
 export function FieldDialog({ controller, modal }: { controller: TelecommandController; modal: FieldDialogState }) {
   const { editor, field, index } = modal;
   const [error, setError] = useState('');
-  const [options, setOptions] = useState<Candidate[]>(() => structuredClone(field.input_options ?? []));
+  const [options, setOptions] = useState<Candidate[]>(() => editor === 'lookup' ? lookupRows(field) : structuredClone(field.input_options ?? []));
   const [bits, setBits] = useState<BitDefinition[]>(() => structuredClone(field.bit_items ?? []));
   const [bitIndex, setBitIndex] = useState<number | null>(null);
   const [bitOptions, setBitOptions] = useState<Candidate[]>([]);
@@ -72,6 +73,12 @@ export function FieldDialog({ controller, modal }: { controller: TelecommandCont
   if (editor === 'lookup' || editor === 'combination') {
     const combination = editor === 'combination';
     return frame(combination ? '指令组合定义' : '对查值定义', <CandidateTable items={options} onChange={setOptions} mode={editor}/>, () => {
+      if (!combination) {
+        const result = changeLookup(field, { rows: options });
+        if (!result.patch) return setError(result.issue);
+        apply(result.patch);
+        return;
+      }
       const issue = candidateIssue(options, combination);
       if (issue) return setError(issue);
       apply({ input_options: options.map(option => ({ ...option, value: typeof option.value === 'string' ? option.value.trim() : option.value, label: option.label?.trim() })) }, ['enum', 'enum_entries']);

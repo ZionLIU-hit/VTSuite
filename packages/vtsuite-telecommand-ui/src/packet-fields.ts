@@ -31,6 +31,26 @@ function uint32(hex: string, offset: number) {
   return parseInt(hex.slice(offset * 2, offset * 2 + 8).match(/../g)?.reverse().join('') ?? '', 16);
 }
 
+// Enrich the visible labels only. Use the current datagram boundaries and
+// the archived field map, never the active protocol or editable defaults.
+export function describeEb90(fields: Field[], hex: string, offset: number, frames?: number[]) {
+  if (!fields.some(f => f.fieldIndex < 0 && f.name === '报文长度')) return fields;
+  const lengths = new Map<number, number>();
+  let start = 0;
+  for (const bytes of frames?.length ? frames : [hex.length / 2]) {
+    if (bytes >= 28 && hex.startsWith('EB90EB90', start * 2) && uint32(hex, start + 4) === bytes - 8)
+      lengths.set(offset + start + 4, bytes - 8);
+    start += bytes;
+  }
+  if (start * 2 !== hex.length) return fields;
+  return fields.map(field => {
+    const length = lengths.get(field.offset);
+    if (field.fieldIndex >= 0 || field.name !== '报文长度' || field.length !== 4 || length === undefined) return field;
+    return { ...field, name: '报文长度 0x' + length.toString(16).toUpperCase() + ' = ' + length +
+      ' 字节（小端，不含同步字及长度字段） · 整帧 ' + (length + 8) + ' 字节' };
+  });
+}
+
 // Older records contain a concatenated wire image. Only use the historical
 // control format when the archived binding AND each frame header agree.
 function legacyControlSizes(hex: string, count: number, control: unknown): number[] | undefined {

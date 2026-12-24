@@ -10,6 +10,30 @@ function controllerFixture(call: (operation: string, args: Record<string, any>) 
   return { instance, restore() { if (originalWindow === undefined) delete (globalThis as any).window; else (globalThis as any).window = originalWindow; } };
 }
 
+test('event log review keeps the active telecommand page, draft and log settings', async () => {
+  const calls: string[] = [];
+  const f = controllerFixture(async (operation, args) => {
+    calls.push(operation + ':' + args.method);
+    return { status: 'OK', request: { requestId: args.requestId, state: 'LOCAL_UDP_WRITTEN' } };
+  });
+  const c = f.instance;
+  try {
+    const draft = createProtocolDraft({ resourceId: 'p', version: 'v1', commands: [] });
+    c.patch({ protocolDraft: draft, eventsCollapsed: false, eventHeight: 280 });
+    for (const page of ['edit', 'generate', 'scenes', 'split', 'catalog'] as const) {
+      c.patch({ page, modal: null });
+      await c.reviewRequest('existing-' + page);
+      const state = c.getSnapshot();
+      assert.equal(state.page, page);
+      assert.equal(state.protocolDraft, draft);
+      assert.equal(state.modal?.request?.requestId, 'existing-' + page);
+      assert.equal(state.eventsCollapsed, false);
+      assert.equal(state.eventHeight, 280);
+    }
+    assert.deepEqual(calls, Array(5).fill('api:tc.command.status'));
+  } finally { await c.dispose(); f.restore(); }
+});
+
 test('Save As opens and binds the new protocol only after the save work finishes', async () => {
   const calls: Array<{ operation: string; method?: string; protocolResourceId?: string }> = [];
   const f = controllerFixture(async (operation, args) => {

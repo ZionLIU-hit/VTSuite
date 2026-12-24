@@ -464,6 +464,34 @@ QJsonValue normalizedEnumScalar(const QJsonValue &raw) {
     return ok ? QJsonValue(integer) : raw;
 }
 
+// Numeric strings in older lookup defaults can be stored as decimal or hex.
+// Compare integer magnitudes exactly, including JSON int64 and text uint64.
+// A floating candidate may match its own spelling, never a rounded near miss.
+QString lookupCode(const QJsonValue &raw) {
+    if (raw.isDouble()) {
+        const QVariant stored = raw.toVariant();
+        if (stored.typeId() == QMetaType::LongLong) return QString::number(stored.toLongLong());
+        const double value = raw.toDouble();
+        if (!std::isfinite(value) || std::abs(value) > 9007199254740991.0) return {};
+        return stored.toString();
+    }
+    if (!raw.isString()) return {};
+    const auto text = raw.toString().trimmed();
+    static const QRegularExpression integer(QStringLiteral(R"(\A[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)\z)"));
+    if (!integer.match(text).hasMatch()) {
+        bool ok = false;
+        const double number = text.toDouble(&ok);
+        return ok && std::isfinite(number) ? text : QString{};
+    }
+    const bool negative = text.startsWith('-');
+    const int start = negative || text.startsWith('+') ? 1 : 0;
+    const bool hex = text.mid(start, 2).compare(QStringLiteral("0x"), Qt::CaseInsensitive) == 0;
+    bool ok = false;
+    const auto magnitude = text.mid(start + (hex ? 2 : 0)).toULongLong(&ok, hex ? 16 : 10);
+    if (!ok) return {};
+    return (negative && magnitude ? QStringLiteral("-") : QString{}) + QString::number(magnitude);
+}
+
 QJsonObject normalizedEnumEntry(const QJsonValue &raw) {
     if (raw.isObject()) {
         const auto object = raw.toObject();
@@ -3299,6 +3327,22 @@ bool CommandEncoder::encodeField(const FieldDefinition &field, const QJsonValue 
         if (!matched && !field.enumValues.isEmpty() && field.enumValues.contains(wanted)) {
             value = field.enumValues.value(wanted);
             matched = true;
+        }
+        if (!matched && inputType == QStringLiteral("对查值") && outputType != QStringLiteral("值")) {
+            // Only fall back after all labels (including numeric labels) have
+            // been tried. Keep the exact decimal text for the scalar encoder.
+            const auto code = lookupCode(value);
+            if (!code.isEmpty()) {
+                for (const auto &option : resolvedInputOptions(field)) {
+                    const auto entry = option.toObject();
+                    auto candidate = entry.value(QStringLiteral("value"));
+                    if (candidate.isUndefined()) candidate = entry.value(QStringLiteral("output_value"));
+                    if (lookupCode(candidate) != code) continue;
+                    value = code;
+                    matched = true;
+                    break;
+                }
+            }
         }
         if (!matched && inputType == QStringLiteral("对查值")) {
             if (error) *error = QString("%1: 对查值不存在").arg(field.name);

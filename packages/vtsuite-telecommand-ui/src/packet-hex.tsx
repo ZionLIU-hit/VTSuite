@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { HexBytes } from './hex-bytes.js';
-import type { packetFields } from './packet-fields.js';
+import { describeEb90, type packetFields } from './packet-fields.js';
 
 const pageSize = 512;
 
@@ -15,7 +15,7 @@ export function PacketHex({ label, hex, offset = 0, fields, fallback, frames }: 
   const length = hex.length / 2;
   const start = Math.min(page, Math.ceil(length / pageSize) - 1) * pageSize;
   const end = Math.min(length, start + pageSize);
-  const visible = fields.filter(field => field.offset < offset + end && field.offset + field.length > offset + start);
+  const visible = describeEb90(fields.filter(field => field.offset < offset + end && field.offset + field.length > offset + start), hex, offset, frames);
   const bytes = (from: number, to: number) => <HexBytes bytes={hex.slice(from * 2, to * 2).match(/../g) ?? []}
     offset={offset + from} fields={visible} highlightedField={highlight}/>;
   let cursor = 0;

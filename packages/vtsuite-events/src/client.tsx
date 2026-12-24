@@ -7,6 +7,7 @@ import { businessValue, rowTimestamp, eventGroups, mergeEventPage, isSend, sendE
 import { EventExportDialog } from './export-dialog.js';
 import { EventRow, RunSendRows } from './event-rows.js';
 import { groupRunSends, runKey, useRunBoundaries, useRunNames } from './run-sends.js';
+import { EventDock, resizeEventHeight } from './event-dock.js';
 import { EventTable } from './event-table.js';
 import { SendPackets } from './send-packets.js';
 export interface EventPanelProps { active?: boolean; modelId: string; modelCode?: string; request: EventRequest; onPickDirectory?(): Promise<string | null>; onReviewRequest?(requestId: string): void; collapsed?: boolean; height?: number; onCollapsedChange?(value: boolean): void; onHeightChange?(value: number): void }
@@ -103,12 +104,25 @@ function ModelEvents(props: EventPanelProps) {
     if (selected && active?.latest.eventId !== selected.eventId) setSelected(active?.latest ?? null);
   }, [active, selected]);
   const sendTable = category === 'send';
-  return <section className={'vte-panel ' + (collapsed ? 'is-collapsed' : '')} aria-label="运行记录" style={{ height: collapsed ? 36 : height }}>
+  return <EventDock active={props.active} collapsed={collapsed} height={height}>
     <style>{styles + resizeStyles + hexByteStyles}</style>
-    <div className="vte-resize" role="separator" aria-label="调整运行记录高度" aria-orientation="horizontal" tabIndex={0}
-      onPointerDown={e => { drag.current = { y: e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
-      onPointerMove={e => { if (drag.current) setHeight(Math.max(120, Math.min(420, drag.current.height + drag.current.y - e.clientY))); }} onPointerUp={() => { drag.current = null; }}
-      onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setHeight(Math.max(120, Math.min(420, height + (e.key === 'ArrowUp' ? 20 : -20)))); } }} onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}/>
+    {!collapsed && <div className="vte-resize" role="separator" aria-label="调整运行记录高度" aria-orientation="horizontal" tabIndex={0}
+      aria-valuemin={120} aria-valuemax={420} aria-valuenow={height}
+      onPointerDown={e => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        drag.current = { y: e.clientY, height: e.currentTarget.parentElement!.offsetHeight };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={e => {
+        if (drag.current && e.isPrimary) setHeight(resizeEventHeight(drag.current.height + drag.current.y - e.clientY));
+      }}
+      onPointerUp={() => { drag.current = null; }}
+      onKeyDown={e => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        setHeight(resizeEventHeight(e.currentTarget.parentElement!.offsetHeight + (e.key === 'ArrowUp' ? 20 : -20)));
+      }}
+      onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}/>}
     <header>
       <button className="vte-title" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>{collapsed ? '▸' : '▾'} 运行记录</button>
       <div className="vte-filters" role="group" aria-label="事件分类">
@@ -144,7 +158,7 @@ function ModelEvents(props: EventPanelProps) {
       {exported && <div className="vte-exported" role="status">已导出至 {exported}</div>}
     </>}
     {exportOpen && <EventExportDialog modelId={modelId} modelCode={props.modelCode} category={category} request={request} onPickDirectory={props.onPickDirectory} onClose={() => setExportOpen(false)} onComplete={setExported}/>}
-  </section>;
+  </EventDock>;
 }
 const filters = [['business', '全部'], ['send', '发令'], ['verdict', '判读'], ['alert', '告警'], ['diagnostic', '系统诊断']];
 function EventDetails({ event, phases }: { event: VTSuiteEvent; phases: VTSuiteEvent[] }) {

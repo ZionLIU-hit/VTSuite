@@ -18,6 +18,11 @@
 .vtc-generation-view .vtc-hex-placeholder .vtc-hex-scroll { color: var(--tc-muted); }
 .vtc-generation-view .vtc-operation-bar { padding-block: 8px; margin-top: 8px; }
 .vtc-generation-view .vtc-operation-bar > span { overflow-wrap: anywhere; }
+@media (max-height: 680px) {
+  .vtc-generation-view:not([data-special]) .vtc-operation-bar { margin-top:4px; padding-block:5px; min-height:44px }
+  .vtc-generation-view:not([data-special]) .vtc-operation-bar > span { flex:1 1 120px; width:auto; max-height:34px; overflow:auto }
+  .vtc-generation-view:not([data-special]) .vtc-hex { margin-top:5px; min-height:66px; max-height:88px }
+}
 .vtc-memory-workspace > .vtc-memory-preview { max-height: min(180px, 26vh); }
 
 .vtc-control-parameters { flex-wrap: wrap; }

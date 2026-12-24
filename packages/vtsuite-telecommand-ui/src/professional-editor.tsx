@@ -1,3 +1,4 @@
+import { ControlHeader, controlDraft } from './command-control.js';
 import { TableHead } from './catalog-head.js';
 import { wireFieldOptions } from './wire-range.js';
 import { SceneTemplateFields } from './scene-template-fields.js';
@@ -15,6 +16,7 @@ import { ZlqCommonInputs, ZlqFixedInputs } from './zlq-header-editor.js';
 import { packetRoleLabel } from './workspace-actions.js';
 
 import type { FieldDialogState } from './field-dialogs.js';
+import { changeLookup } from './lookup-wire.js';
 import { bitDefinitionsIssue, bitLabel, changeFieldType, fieldEndian, fixedValue, inputTypes, numericTypes, resolvedEditorType, resolvedWireType, specialKind } from './field-rules.js';
 export { resolvedEditorType } from './field-rules.js';
 
@@ -206,8 +208,15 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
     if (change.needsConfirmation) controller.patch({ modal: { kind: 'field-editor', editor: 'change-type', index: row.index, field, transition: change } });
     else controller.editField(row.index, change.patch, change.remove);
   };
-  const changeWireType = (row: typeof rows[number], type: string) => {
+  const changeWireType = (row: typeof rows[number], type: string, order?: string) => {
     const field = controller.currentField(row);
+    if (resolvedEditorType(field) === '对查值') {
+      const result = changeLookup(field, { wire: type, order });
+      if (!result.patch) { controller.patch({ error: result.issue }); return; }
+      controller.patch({ error: '' });
+      changeRow(row, result.patch);
+      return;
+    }
     if (specialKind(resolvedEditorType(field)) === 'bits' && field.bit_items?.length) {
       const issue = bitDefinitionsIssue(field.bit_items, Number(type.slice(4)));
       if (issue) { controller.patch({ error: issue }); return; }
@@ -296,7 +305,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
               <option value="tw2">TW2 标准模板</option><option value="zlq">ZLQ 标准模板</option>
             </select></label>
             {packetFormat === 'sunwise_control' && control && <>
-              <div className="vtc-help">仅编码业务字段，外层封装由发送配置生成。</div>
+              <div className="vtc-help">仅编码业务字段。以下编号由主控封装写入，保存 BIN 时可单独覆盖。<ControlHeader draft={controlDraft(control)}/></div>
               <label>终端<output>{control.node} · {control.split_994 ? '994 字节分帧' : '不分帧'}</output></label>
               <label>功能号<output>{control.function_id}</output></label>
               <label title="报文中的接口号，发送接口在基本信息中另选">接口号<output>{control.interface_id}</output></label>
@@ -404,7 +413,7 @@ export function ProfessionalEditor({ controller, state }: { controller: Telecomm
                 <input aria-label={`预设初值 ${index + 1}`} value={field.metadata.xlsx_initial_value} disabled={!!state.busy}
                   onChange={event => changeRow(row, { metadata: { ...field.metadata, xlsx_initial_value: event.target.value } })}/>
                 : <span className="vtc-original-editor-input-placeholder" title="本次输入在指令生成页填写">—</span>}</td>
-              <td>{editor === 'checksum' || editor === 'length' || reservedPacketField ? <span>{fieldEndian(field) === 'little' ? '小端' : '大端'}</span> : <select aria-label={`字节序 ${index + 1}`} value={fieldEndian(field)} disabled={!!state.busy || memoryTemplate} onChange={event => changeRow(row, { byte_order: event.target.value })}><option value="big">大端</option><option value="little">小端</option></select>}</td>
+              <td>{editor === 'checksum' || editor === 'length' || reservedPacketField ? <span>{fieldEndian(field) === 'little' ? '小端' : '大端'}</span> : <select aria-label={`字节序 ${index + 1}`} value={fieldEndian(field)} disabled={!!state.busy || memoryTemplate} onChange={event => editor === 'lookup' ? changeWireType(row, resolvedWireType(field), event.target.value) : changeRow(row, { byte_order: event.target.value })}><option value="big">大端</option><option value="little">小端</option></select>}</td>
               <td title={`比例：${field.scale ?? 1}；偏移：${field.offset ?? 0}`}>{automaticPacketField ? <span>自动计算</span> : (editor === 'lookup' || editor === 'bits') && !reservedPacketField ? <select aria-label={`输出类型 ${index + 1}`} value={resolvedWireType(field)} disabled={!!state.busy || memoryTemplate} onChange={event => changeWireType(row, event.target.value)}>{numericTypes.filter(type => editor !== 'bits' || type.startsWith('uint') || type === resolvedWireType(field)).map(type => <option key={type}>{type}</option>)}</select> : fixed ? <span className="vtc-fixed-output" title={displayValue(field.output_value ?? fixedValue(field))}>{displayValue(field.output_value ?? fixedValue(field))}</span> : resolvedWireType(field)}</td>
               <td><input aria-label={`单位 ${index + 1}`} value={field.unit ?? ''} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { unit: event.target.value })}/></td>
               <td><input type="checkbox" aria-label={`必填 ${index + 1}`} checked={field.required !== false} disabled={!!state.busy || memoryTemplate || reservedPacketField} onChange={event => changeRow(row, { required: event.target.checked })}/></td>

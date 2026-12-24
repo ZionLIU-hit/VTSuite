@@ -72,6 +72,8 @@ class CommandDecoderTest final : public QObject {
     Q_OBJECT
 private slots:
     void decodesStandardEnvelopeLookupScaleUnit();
+    void lookupStringCodesPreserveLabelsAndLegacyOrder();
+    void lookupStringCodesRequireExactCandidates();
     void decodesHeaderlessPacket();
     void customPayloadRoundTripsWithoutAnImplicitTrailer();
     void validatesFieldChecksumsAcrossSerializationAndDecode();
@@ -80,6 +82,70 @@ private slots:
     void reportsNoMatchAmbiguousAndDecodeError();
     void excludesArtifactsAndPreservesInputBytes();
 };
+
+void CommandDecoderTest::lookupStringCodesPreserveLabelsAndLegacyOrder() {
+    auto command = headerlessCommand();
+    command.packetFormat = "custom";
+    command.checksumBytes = 0;
+    command.autoReserve = false;
+    auto definition = CommandCatalog::toJson(command);
+    auto field = QJsonObject{{"name", "Mode"}, {"input_type", "对查值"}, {"output_type", "uint16Inv"},
+        {"input_options", QJsonArray{QJsonObject{{"label", "打开"}, {"value", "0x102"}},
+                                     QJsonObject{{"label", "258"}, {"value", 3}}}}};
+    QString error;
+    CommandDefinition loaded;
+    for (const auto &order : {QString(), QString("little"), QString("big")}) {
+        if (!order.isEmpty()) field["byte_order"] = order;
+        field["definition_default"] = "0x102";
+        definition["parameters"] = QJsonArray{field};
+        QVERIFY2(CommandCatalog::fromJson(definition, &loaded, &error), qPrintable(error));
+        QVERIFY2(CommandCatalog::fromJson(CommandCatalog::toJson(loaded), &loaded, &error), qPrintable(error));
+        // Even an old, contradictory explicit big + Inv retains its prior wire layout.
+        QCOMPARE(encode(loaded, {{"Mode", "0x102"}}).toHex(), QByteArray("0201"));
+        QCOMPARE(encode(loaded, {{"Mode", "打开"}}).toHex(), QByteArray("0201"));
+        QCOMPARE(encode(loaded, {{"Mode", 258}}).toHex(), QByteArray("0201"));
+        QCOMPARE(encode(loaded, {{"Mode", "258"}}).toHex(), QByteArray("0300"));
+    }
+    field["output_type"] = "uint16";
+    field["definition_default"] = "0258";
+    definition["parameters"] = QJsonArray{field};
+    QVERIFY2(CommandCatalog::fromJson(definition, &loaded, &error), qPrintable(error));
+    const auto bytes = encode(loaded, {{"Mode", "0258"}});
+    QCOMPARE(bytes.toHex(), QByteArray("0102"));
+    const auto decoded = CommandDecoder().decode(bytes, {loaded});
+    QCOMPARE(decoded.status, CommandDecodeStatus::UniqueMatch);
+    QCOMPARE(decoded.candidates.first().fields.first().lookupLabels, QStringList{"打开"});
+}
+
+void CommandDecoderTest::lookupStringCodesRequireExactCandidates() {
+    auto field = numericField("Mode", "uint64");
+    field.inputType = "对查值";
+    const auto encodeValue = [&](const QJsonValue &option, const QJsonValue &input) {
+        field.inputOptions = QJsonArray{QJsonObject{{"label", "selected"}, {"value", option}}};
+        QByteArray bytes;
+        QString error;
+        return CommandEncoder::encodeField(field, input, &bytes, &error) ? bytes.toHex() : QByteArray{};
+    };
+    const qint64 large = 9007199254740993LL;
+    QVERIFY(encodeValue(large, "9007199254740992").isEmpty());
+    QCOMPARE(encodeValue(large, "0x20000000000001"), QByteArray("0020000000000001"));
+    QCOMPARE(encodeValue("0xFFFFFFFFFFFFFFFF", "18446744073709551615"), QByteArray("ffffffffffffffff"));
+    QVERIFY(encodeValue("0xFFFFFFFFFFFFFFFF", "18446744073709551614").isEmpty());
+    QVERIFY(encodeValue(258, "0x103").isEmpty());
+    QVERIFY(encodeValue(258, "unlisted").isEmpty());
+    field.outputType = "uint08";
+    QVERIFY(encodeValue(258, "258").isEmpty());
+    field.outputType = "sint16";
+    QCOMPARE(encodeValue(-258, "-0x102"), QByteArray("fefe"));
+    field.outputType = "float32";
+    QCOMPARE(encodeValue(1.5, "1.5"), QByteArray("3fc00000"));
+    QVERIFY(encodeValue(1.5, "1.5000000000000001").isEmpty());
+    field.outputType = "值";
+    QVERIFY(encodeValue("0001", "1").isEmpty());
+    field.inputType = "指令组合";
+    QCOMPARE(encodeValue("0001", "0001"), QByteArray("0001"));
+    QVERIFY(encodeValue("0001", "01").isEmpty());
+}
 
 void CommandDecoderTest::decodesStandardEnvelopeLookupScaleUnit() {
     const auto command = standardCommand();

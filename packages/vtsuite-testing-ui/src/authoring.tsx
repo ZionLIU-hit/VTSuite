@@ -31,7 +31,7 @@ function readDrawerPin() {
   catch { return false; }
 }
 
-export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, browseRule, showMonitor: controlledMonitor, onShowMonitor, eventLog }: {
+export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, browseRule, showMonitor: controlledMonitor, onShowMonitor }: {
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
@@ -39,7 +39,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   loadMonitoringProfiles(): Promise<Json[]>;
   browseRule?: React.ComponentProps<typeof ProcessRuleEditor>['browseRule'];
   showMonitor?: boolean; onShowMonitor?(open: boolean): void;
-  eventLog?: React.ReactNode;
 }) {
   const editor = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -850,7 +849,6 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
           browse={browse}/></ResourceFocus.Provider></fieldset>
           : steps.length > 0 && <Empty title="未选中步骤">单击编辑，按住 Ctrl 逐项选择，按住 Shift 选择连续步骤。</Empty>}
-        {eventLog}
       </div>
     </div>
     {groupDialog && !busy && !adding && <AuthorGroupDialog rules={showMonitor} groups={visibleGroups}

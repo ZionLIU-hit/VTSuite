@@ -64,7 +64,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const filter = state.catalogFilter;
   const definitions = state.protocolDraft?.commands;
   const presets = React.useMemo(() => presetCommands(definitions ?? []), [definitions]);
-  const [byCategory, setByCategory] = useState(false);
+  const [byCategory, setByCategory] = useState(true);
+  useEffect(() => setByCategory(true), [state.modelId, state.protocol?.resourceId]);
   const [expanded, setExpanded] = useState('');
   const templateLibrary = !!definitions?.some(c => c.metadata?.vtsuite_template_id);
   const grouped = templateLibrary || !!presets.length;
@@ -458,12 +459,11 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
                   <button className="vtc-structure-row" aria-pressed={selected} disabled={!!state.busy}
                     title={group.name + ' · ' + row.name + ' · ' + code}
                     onClick={() => {
-                      if (state.commandId === row.command_id && state.definition && !state.reedit) return;
-                      if (group.preset && state.page === 'generate') controller.openPreset(row.command_id);
-                      else {
-                        controller.patch({ selectedCommandIds: [row.command_id] });
-                        void controller.selectCommand(row.command_id, true);
-                      }
+                      if (state.commandId === row.command_id && state.definition && !state.reedit && !state.presetSession) return;
+                      // Selecting a protocol uses its remembered inputs even if
+                      // the same definition also has a shortcut in the catalog.
+                      controller.patch({ selectedCommandIds: [row.command_id] });
+                      void controller.selectCommand(row.command_id, true);
                     }}>
                     <span>{highlight(group.name)}</span>
                   </button>

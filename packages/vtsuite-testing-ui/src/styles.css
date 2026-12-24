@@ -80,12 +80,9 @@
 .vt-test-main .vt-test-icon, .vt-test-explorer .vt-test-icon, .vt-test-dialog .vt-test-icon { min-width: 27px; padding: 2px 6px; }
 .vt-test-edit-layout, .vt-test-preview-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-content: stretch; min-height: 0; overflow: hidden; }
 .vt-test-edit-layout { flex: 1; min-width: 0; grid-template-rows: minmax(0, 1fr) auto; }
-/* Only the editor shares height with the event log. The step navigator and
-   pinned command library stay full height when the log expands or resizes. */
 .vt-test-editor-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .vt-test-editor-pane > .vt-test-step-config { flex: 1 1 0; }
 .vt-test-editor-pane > .vt-test-empty { min-height: 0; overflow: auto; }
-.vt-test-edit-layout[data-has-detail=true] > .vt-test-editor-pane > .vte-panel { max-height: min(45vh, 55%); }
 .vt-test-edit-layout[data-has-detail=true] {
   grid-template-columns: var(--vt-navigator-size, 25%) var(--vt-grip-size, 7px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);

@@ -87,3 +87,24 @@
 .vte-panel .vte-send-table td[data-severity=error] {
   color: var(--dsw-alias-state-danger-label, #be3535); font-weight: 600;
 }
+
+/* Height is reserved by the workbench flex item. The log itself extends
+   over the matching space in the separate resource explorer slot. */
+.vte-space { flex:none; min-width:0; min-height:36px; max-height:min(45vh,50%); }
+.vte-panel.vte-docked {
+  position:fixed; max-height:none; z-index:auto; margin:0;
+  font-family:'Segoe UI','Microsoft YaHei UI',sans-serif; line-height:1.45;
+  background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#172239);
+}
+.vte-panel.vte-docked[hidden] { display:none; }
+.vte-panel > header {
+  overflow-x:auto; scrollbar-width:none; min-width:0; white-space:nowrap;
+  background-color:color-mix(in srgb, #7796c2 11%, var(--dsw-alias-bg-layer-1, white));
+}
+.vte-panel > header > .vte-title { position:sticky; left:0; background:inherit; padding-left:6px; }
+.vte-panel .vte-body { container-type:inline-size; }
+@container (width < 580px) {
+  .vte-body.has-detail > .vte-timeline { display:none; }
+  .vte-body.has-detail > .vte-detail { grid-column:1/-1; border-left:0; }
+  .vte-body.has-detail .vte-close { position:sticky; top:0; background:var(--dsw-alias-bg-layer-1,#fff); }
+}

@@ -29,6 +29,11 @@
 .vtc-work-tabs>button[role=tab]{border-color:transparent;background:transparent;border-radius:6px;font-weight:500;padding:5px 12px}
 .vtc-work-tabs>button[aria-selected=true]{background:color-mix(in srgb,var(--tc-accent) 13%,var(--tc-bg));color:var(--tc-accent)}
 .vtc-editor-area{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}
+/* Let short workspaces scroll above the log without clipping the footer actions. */
+.vtc-editor-area > :is(.vtc-generation-view,.vtc-original-editor){overflow-y:auto}
+.vtc-editor-area .vtc-original-editor-meta{min-height:120px;max-height:min(465px,calc(100% - 225px))}
+.vtc-editor-area .vtc-original-editor-table-shell{min-height:120px}
+.vtc-editor-area .vtc-generation-view[data-special] .vtc-generation-body{min-height:190px}
 .vtc-service-error,.vtc-error,.vtc-notice,.vtc-inline-warning,.vtc-busy{padding:8px 14px;margin:0 20px;font-size:var(--vtsuite-font-detail,13px);line-height:1.5;flex:none;overflow-wrap:anywhere}
 .vtc-error,.vtc-service-error{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,var(--tc-bg));border-bottom:1px solid var(--tc-border);display:flex;align-items:center;gap:9px}
 .vtc-error>span,.vtc-service-error>span{flex:1}.vtc-service-error{flex-wrap:wrap}.vtc-error button,.vtc-notice button{border:0;min-height:22px;padding:0 5px;background:transparent}

@@ -34,12 +34,16 @@ test('explorer keeps loaded folders, scene templates and import actions in their
           interfaces={{routes,choice:()=>undefined}}/>);
       }
       import { SceneWorkspace } from './packages/vtsuite-telecommand-ui/src/scene-workspace';
-      export function render(folder, query) {
+      export function render(folder, query, page) {
         const state = { modelId: 'm', page: 'catalog', commands: [], catalogFilter: { folder },
           catalogIndex: { total: 11, opened: 8, folders: [{ path: 'D:/commands/loaded', count: 8 }] } };
         const controller = { getSnapshot: () => state, subscribe: () => () => {}, scrollPositions: new Map() };
         if (query != null) {
           Object.assign(state, {page:'generate', commandQuery:query, collapsedCategories:[]});
+          if (page) Object.assign(state, { page, selectedCommandIds: [], protocolDraft: {
+            categories: ['模拟量'], commands: [{ command_id: 'X', name: '高度', category: '模拟量',
+              metadata: { vtsuite_template_id: 'example' }, parameters: [] }],
+          }});
           controller.scenes = new SceneWorkspace(controller);
           controller.scenes.patch('m', {dirty:true, baseName:'current.xlsx'}, 'obd');
         }
@@ -76,6 +80,11 @@ test('explorer keeps loaded folders, scene templates and import actions in their
   const base = render();
   assert.match(base, /指令工作集/);
   assert.doesNotMatch(base, /vs-protocols/);
+  for (const page of ['edit', 'generate']) {
+    const grouped = render(undefined, '', page);
+    assert.match(grouped, /data-category="模拟量"/);
+    assert.match(grouped, />平铺<\/button>/);
+  }
   const protocols = render(undefined, '');
   assert.match(protocols, /vtc-command-tree.*vtc-category-node vs-protocols.*aria-expanded="false".*场景模板/s);
   assert.equal(protocols.match(/aria-label="导入场景协议（XLSX）"/g)?.length, 1);

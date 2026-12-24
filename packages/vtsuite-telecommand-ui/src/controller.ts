@@ -1,7 +1,7 @@
 import { fieldMovePatch, type FieldEdge } from './field-order.js';
 import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifications.js';
 import { preparesSend } from '../../vtsuite-telecommand/src/send-method.js';
-import { bitDefinitionsIssue, resolvedEditorType, resolvedWireType } from './field-rules.js';
+import { bitDefinitionsIssue, fieldEndian, numericTypes, resolvedEditorType, resolvedWireType, wireTypeName } from './field-rules.js';
 import { headerOptions, isZlqCommand, serviceRoles } from './zlq-header.js';
 import { lookupPatch } from './zlq-header-editor-model.js';
 import { validateGenerationValues } from './workspace-actions.js';
@@ -85,7 +85,20 @@ export interface TcState {
   eventsCollapsed: boolean; eventHeight: number; agentExpanded: boolean; protocolScroll: number; binScroll: number;
 }
 const initial = (modelId: string): TcState => ({ modelId, mode: 'bin', page: 'catalog', pending: [], currentPending: '', catalogRevision: 0, protocolTab: 'generate', binTab: 'info', selectedCommandIds: [], commands: [], commandTotal: 0, commandQuery: '', collapsedCategories: [], commandId: '', fields: [], fieldIdsByCommand: {}, originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, valuesByCommand: {}, valueBindingsByCommand: {}, valuesRevision: 0, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: false, bins: [], binTotal: 0, binQuery: '', binId: '', binSettings: {}, binSettingsDirty: false, binHexStale: false, firmwareId: '', firmwareParseRevision: 0, symbols: [], busy: '', error: '', notice: '', modal: null, eventsCollapsed: true, eventHeight: 200, agentExpanded: false, protocolScroll: 0, binScroll: 0 });
-const fieldInputIdentity = (field: Record<string, any>) => ({ input_type: String(field.input_type ?? field.inputType ?? ''), data_type: String(field.data_type ?? field.output_type ?? field.outputType ?? field.type ?? ''), input_mode: String(field.input_mode ?? field.inputMode ?? 'parameter') });
+function fieldInputIdentity(field: Record<string, any>) {
+  const input_type = String(field.input_type ?? field.inputType ?? '');
+  const input_mode = String(field.input_mode ?? field.inputMode ?? 'parameter');
+  const declared = String(field.data_type ?? field.output_type ?? field.outputType ?? field.type ?? '');
+  // Match resolvedOutputDataType when writing recent inputs before a native
+  // reload. Numeric inputs own their width and byte order. Other numeric
+  // outputs can also encode the byte order in a legacy Inv suffix.
+  const numeric = numericTypes.includes(input_type);
+  const base = numeric && declared ? input_type : wireTypeName(declared);
+  const little = fieldEndian(field) === 'little' || (!numeric && /Inv$/i.test(declared));
+  const data_type = input_type === '原码' || input_type === '指令组合' ? '值'
+    : numericTypes.includes(base) ? base + (little ? 'Inv' : '') : declared;
+  return { input_type, data_type, input_mode };
+}
 const sameInputIdentity = (left?: Record<string, string>, right?: Record<string, string>) => !!left && !!right && left.input_type === right.input_type && left.data_type === right.data_type && left.input_mode === right.input_mode;
 const allowed = new Set(['OK', 'PENDING_AUTH', 'EXISTING_REQUEST', 'IMPORT_REVIEW_REQUIRED', 'REVIEW_REQUIRED', 'AUTH_REJECTED', 'LOCAL_UDP_WRITTEN', 'LOCAL_SEND_FAILED', 'REGISTRATION_REQUIRED', 'OPEN_REQUEST_ACCEPTED']);
 // Host mutations and source changes invalidate by revision. Bound reuse for
@@ -106,6 +119,8 @@ export class TelecommandController {
   private valueTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private noticeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private dirtyValueKeys = new Set<string>();
+  private valueWrites = new Map<string, Promise<void>>();
+  private queuedInputs = new Map<string, TcState>();
   private persistedValueBodies = new Map<string, string>();
   private communicationRevisions = new Map<string, string>();
   private syncFlights = new Set<string>();
@@ -130,6 +145,7 @@ export class TelecommandController {
         else if (prior === undefined) this.invalidateCommunicationPreview(modelId, false, revision);
       }
       const switched = id !== this.activeId;
+      if (switched && this.activeId) void this.flushValues(this.activeId);
       if (switched) { this.catalogPages.clear(); this.folderLoad = undefined; this.activeId = id; if (id && !this.states.has(id)) this.states.set(id, { ...initial(id), communicationRevision: this.communicationRevisions.get(id) }); this.emit(); }
       if (snapshot.directoryRevision !== lastDirectoryRevision) {
         lastDirectoryRevision = snapshot.directoryRevision;
@@ -171,7 +187,7 @@ export class TelecommandController {
     this.folderLoad = undefined;
     this.valueTimers.clear();
     this.noticeTimers.clear();
-    await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key)));
+    await this.flushPendingValues();
     this.off();
   }
   windowIssue = (): string | undefined => {
@@ -224,6 +240,10 @@ export class TelecommandController {
     const receivedNotice = Object.prototype.hasOwnProperty.call(patch, 'notice') && typeof patch.notice === 'string' && !!patch.notice;
     const nextPatch = pageChanged || modeChanged ? { ...patch, notice: '' } : patch;
     const next = { ...prior, ...nextPatch }, oldTimer = this.noticeTimers.get(modelId);
+    // Capture the outgoing selection before a synchronous navigation replaces it.
+    if (prior.commandId && (next.commandId !== prior.commandId || next.protocol?.resourceId !== prior.protocol?.resourceId ||
+        (prior.page === 'generate' && (pageChanged || modeChanged || (!prior.presetSession && next.presetSession)))))
+      void this.flushValues(modelId);
     if (next.commandId !== prior.commandId || next.protocol?.resourceId !== prior.protocol?.resourceId) next.packetSection = undefined;
     if (next.commandId !== prior.commandId || next.protocol?.resourceId !== prior.protocol?.resourceId || next.protocol?.version !== prior.protocol?.version) {
       next.reedit = undefined;
@@ -337,6 +357,7 @@ export class TelecommandController {
     const state = this.states.get(modelId); if (!state?.protocol || !state.commandId) return;
     const key = this.valueKey(modelId, state.protocol.resourceId, state.commandId);
     if (!this.dirtyValueKeys.has(key)) return;
+    if (this.valueWrites.has(key)) { this.queuedInputs.set(key, state); return; }
     const prior = this.valueTimers.get(key); if (prior) clearTimeout(prior);
     const timer = setTimeout(() => { this.valueTimers.delete(key); void this.flushValueKey(key); }, delay);
     this.valueTimers.set(key, timer);
@@ -345,27 +366,47 @@ export class TelecommandController {
     const state = this.states.get(modelId); if (!state?.protocol || !state.commandId) return;
     await this.flushValueKey(this.valueKey(modelId, state.protocol.resourceId, state.commandId));
   }
-  async flushPendingValues() { await Promise.allSettled([...this.dirtyValueKeys].map(key => this.flushValueKey(key))); }
+  async flushPendingValues() { await Promise.allSettled([...new Set([...this.dirtyValueKeys, ...this.valueWrites.keys()])].map(key => this.flushValueKey(key))); }
   private async flushValueKey(key: string) {
     const timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
-    if (!this.dirtyValueKeys.has(key)) return;
-    const parsed = JSON.parse(key) as [string, string, string], [modelId, protocolResourceId, commandId] = parsed, state = this.states.get(modelId);
+    const pending = this.valueWrites.get(key);
+    if (pending || !this.dirtyValueKeys.has(key)) return pending;
+    const [modelId, protocolResourceId, commandId] = JSON.parse(key) as [string, string, string];
+    const state = this.states.get(modelId);
     if (!state || state.protocol?.resourceId !== protocolResourceId || state.commandId !== commandId || !state.definition) return;
+    // Blur, navigation and shutdown can overlap. Serialize writes to this one
+    // command, folding keystrokes during the request into the latest snapshot.
+    this.queuedInputs.set(key, state);
+    const drain = async () => {
+      try {
+        while (this.queuedInputs.has(key)) {
+          const next = this.queuedInputs.get(key)!;
+          this.queuedInputs.delete(key);
+          await this.writeInputs(key, next);
+        }
+      } finally { this.valueWrites.delete(key); }
+    };
+    const write = drain();
+    this.valueWrites.set(key, write);
+    return write;
+  }
+  private async writeInputs(key: string, state: TcState) {
+    const { modelId, commandId } = state, protocolResourceId = state.protocol!.resourceId;
     if (this.inputWaitsForDefinitionSave(state)) return;
     // Only send fields whose name and types still match the on-disk definition.
     // The Host checks these identities too, so an editor draft cannot change the
     // meaning of an input while it is being persisted.
-    const snapshot = this.persistentInputSnapshot(state), values = snapshot.values, body = JSON.stringify(values);
+    const snapshot = this.persistentInputSnapshot(state), values = snapshot.values, body = JSON.stringify(snapshot);
     if (this.persistedValueBodies.get(key) === body) { this.dirtyValueKeys.delete(key); return; }
-    const revision = state.valuesRevision;
     try {
       const result = await this.api('tc.command.inputs.put', { protocolResourceId, commandId, values, bindings: snapshot.bindings }, modelId);
+      this.persistedValueBodies.set(key, body);
+      if (this.queuedInputs.has(key)) return;
+      this.dirtyValueKeys.delete(key);
       const current = this.states.get(modelId); if (!current || current.protocol?.resourceId !== protocolResourceId) return;
+      if (current.valuesByCommand[commandId] !== state.valuesByCommand[commandId]) return;
       const bindings = result.bindings ?? {};
       this.patch({ valueBindingsByCommand: { ...current.valueBindingsByCommand, [commandId]: { ...current.valueBindingsByCommand[commandId], ...bindings } }, error: current.error.startsWith('最近输入') ? '' : current.error }, modelId);
-      if (current.valuesRevision === revision) {
-        this.persistedValueBodies.set(key, body); this.dirtyValueKeys.delete(key);
-      } else this.scheduleValues(modelId, 0);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.patch({ error: `最近输入保存失败：${message}` }, modelId);
@@ -382,6 +423,8 @@ export class TelecommandController {
     const state = this.getSnapshot(); if (!state.protocol || !state.commandId) return;
     const key = this.valueKey(state.modelId, state.protocol.resourceId, state.commandId), timer = this.valueTimers.get(key); if (timer) clearTimeout(timer); this.valueTimers.delete(key);
     await this.flushValueKey(key);
+    if (this.activeId !== state.modelId || this.getSnapshot().protocol?.resourceId !== state.protocol.resourceId ||
+        this.getSnapshot().commandId !== state.commandId) return;
     await this.work('清空本指令最近输入', async id => {
       await this.api('tc.command.inputs.clear', { protocolResourceId: state.protocol!.resourceId, commandId: state.commandId }, id);
       this.dirtyValueKeys.delete(key); this.persistedValueBodies.delete(key);
@@ -557,6 +600,7 @@ export class TelecommandController {
   // still contain the protocol that was active before a detached window took over.
   setProtocolPanel(modelId: string) {
     if (modelId === this.panelModel) return;
+    if (this.panelModel) void this.flushValues(this.panelModel);
     this.panelModel = modelId;
     this.protocolIntent++;
     this.resumePending = !!modelId;
@@ -707,7 +751,8 @@ export class TelecommandController {
     this.protocolIntent++;
     const beforeOpen = this.getSnapshot(), sameResource = beforeOpen.protocol?.resourceId === resourceId;
     if (beforeOpen.dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'open', resourceId, returnMode, action, page: pageOverride } } });
-    if (sameResource) await this.flushValues(beforeOpen.modelId);
+    if (beforeOpen.protocol && beforeOpen.commandId) await this.flushValues(beforeOpen.modelId);
+    if (this.activeId !== beforeOpen.modelId) return;
     await this.work(action === 'import' ? '导入遥控协议' : '打开协议库', async id => {
       const { result, commands, protocolDraft, protocol } = await this.readProtocolFile(id, resourceId, action);
       const live = this.states.get(id) ?? beforeOpen, commandIds = new Set(commands.map(command => command.command_id)), categoryNames = new Set(protocolDraft.categories);
@@ -787,7 +832,9 @@ export class TelecommandController {
   async closeProtocol(discard = false) {
     this.protocolIntent++;
     if (this.getSnapshot().dirty && !discard) return this.patch({ modal: { kind: 'unsaved', next: { type: 'close' } } });
-    await this.flushValues();
+    const closingModel = this.activeId;
+    await this.flushValues(closingModel);
+    if (closingModel !== this.activeId) return;
     await this.work('关闭协议', async id => {
       const state = this.states.get(id)!;
       if (state.protocol) await this.api('tc.protocol.close', { protocolResourceId: state.protocol.resourceId }, id);
@@ -817,7 +864,7 @@ export class TelecommandController {
   }
   async selectCommand(commandId: string, reset = true, navigate?: 'edit' | 'generate') {
     const state = this.getSnapshot(), id = state.modelId; if (!state.protocol) return;
-    if (reset && state.commandId === commandId && state.definition) {
+    if (reset && state.commandId === commandId && state.definition && !state.presetSession) {
       if (navigate === 'generate') {
         const go = () => this.patch({ page: navigate, protocolTab: navigate }, id);
         if (state.page === 'edit' && state.dirty && this.library.navigateFrom)
@@ -827,8 +874,9 @@ export class TelecommandController {
       return;
     }
     if (reset && state.commandId && commandId !== state.commandId) await this.flushValues(id);
+    if (this.activeId !== id || this.getSnapshot().protocol?.resourceId !== state.protocol.resourceId) return;
     if (this.hasEditorChanges(state) && reset && commandId !== state.commandId) return this.patch({ modal: { kind: 'unsaved', next: { type: 'command', commandId, page: navigate } } });
-    if (reset) this.patch({ commandId, definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: state.protocolDraft?.dirty ?? false, preview: undefined, previewStale: false }, id);
+    if (reset) this.patch({ commandId, presetSession: false, presetInputsDirty: false, definition: undefined, fields: [], originalFields: {}, fieldCount: 0, fieldMatchedCount: 0, fieldQuery: '', values: {}, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: state.protocolDraft?.dirty ?? false, preview: undefined, previewStale: false }, id);
     try {
       const local = this.getSnapshot().protocolDraft?.commands.find(c => c.command_id === commandId);
       if (local) {
@@ -839,6 +887,8 @@ export class TelecommandController {
         let persisted: Record<string, any> = {}, bindings: Record<string, Record<string, string>> = {};
         if (savedDefinition) {
           try {
+            const writing = this.valueWrites.get(this.valueKey(id, state.protocol.resourceId, commandId));
+            if (writing) await writing;
             const result = await this.api('tc.command.inputs.get', { protocolResourceId: state.protocol.resourceId, commandId }, id);
             persisted = result.values ?? {}; bindings = result.bindings ?? {};
           } catch (error) { this.patch({ error: `最近输入读取失败：${error instanceof Error ? error.message : String(error)}` }, id); }
@@ -874,7 +924,10 @@ export class TelecommandController {
         const matches = all.map((field: any, index: number) => ({ field, index })).filter(({ field, index }: any) => matchesField([field.name, field.remark, field.unit, index + 1]));
         const offset = state.nextFieldOffset, page = matches.slice(offset, offset + 200);
         const fieldIds = this.ensureFieldIds(id, state.commandId, all.length);
-        this.patch({ fields: [...state.fields, ...page.map(({ field, index }: { field: Record<string, any>; index: number }) => ({ index, fieldId: fieldIds[index], field }))], nextFieldOffset: offset + 200 < matches.length ? offset + 200 : undefined }, id);
+        const rows: FieldRow[] = page.map(({ field, index }: Pick<FieldRow, 'field' | 'index'>) => ({ index, fieldId: fieldIds[index], field }));
+        this.patch({ fields: [...state.fields, ...rows],
+          originalFields: { ...state.originalFields, ...Object.fromEntries(rows.map(row => [row.index, row.field])) },
+          nextFieldOffset: offset + 200 < matches.length ? offset + 200 : undefined }, id);
         return;
       }
       const offset = state.nextFieldOffset, result = await this.api('tc.command.describe', { protocolResourceId: state.protocol.resourceId, commandId: state.commandId, fieldOffset: offset, fieldLimit: 200, fieldQuery: state.fieldQuery }, id), current = this.states.get(id)!;
@@ -1120,7 +1173,7 @@ export class TelecommandController {
     if (index >= state.fieldCount) {
       const offset = index - state.fieldCount, added = [...state.added], addedFieldIds = [...state.addedFieldIds]; added[offset] = field; if (!addedFieldIds[offset]) addedFieldIds[offset] = crypto.randomUUID(); this.patch({ added, addedFieldIds, dirty: true, previewStale: !!state.preview });
     } else this.patch({ edits: { ...state.edits, [index]: field }, dirty: true, previewStale: !!state.preview });
-    if (before && ['name', 'input_type', 'input_mode', 'output_type', 'type', 'data_type'].some(key => key in patch)) this.patch({ values: this.visibleCommandValues(this.getSnapshot()) });
+    if (before && ['name', 'input_type', 'input_mode', 'output_type', 'type', 'data_type', 'byte_order', 'byteOrder'].some(key => key in patch)) this.patch({ values: this.visibleCommandValues(this.getSnapshot()) });
   }
   removeField(index: number) { const s = this.getSnapshot(); if (index >= s.fieldCount) { const offset = index - s.fieldCount; this.patch({ added: s.added.filter((_, i) => i !== offset), addedFieldIds: s.addedFieldIds.filter((_, i) => i !== offset), dirty: true, previewStale: !!s.preview }); } else this.patch({ removed: [...new Set([...s.removed, index])], dirty: true, previewStale: !!s.preview }); this.patch({ values: this.visibleCommandValues(this.getSnapshot()) }); }
   currentField(row: FieldRow) { const s = this.getSnapshot(); return row.index >= s.fieldCount ? s.added[row.index - s.fieldCount] : s.edits[row.index] ?? row.field; }
@@ -1252,8 +1305,21 @@ export class TelecommandController {
         if (timer) clearTimeout(timer); this.valueTimers.delete(oldValueKey); this.dirtyValueKeys.delete(oldValueKey); this.persistedValueBodies.delete(oldValueKey);
         delete valuesByCommand[committedSelectionId]; delete valueBindingsByCommand[committedSelectionId];
       }
-      const nextState = { ...state, commandId: committedSelectionId, protocol: { ...state.protocol!, ...result }, protocolDraft, definition: definition ? structuredClone(definition) : undefined, valuesByCommand, valueBindingsByCommand };
-      this.patch({ protocol: { ...state.protocol!, ...result, status: result.status ?? state.protocol?.status ?? 'OK', categories: protocolDraft.categories, commandCount: protocolDraft.commands.length }, protocolDraft, commandId: committedSelectionId, definition: definition ? structuredClone(definition) : undefined, ...(definition ? { fields: (definition.parameters ?? []).slice(0, 200).map((field: any, index: number) => ({ index, fieldId: fieldIds[index], field })), fieldCount: definition.parameters?.length ?? 0, fieldMatchedCount: definition.parameters?.length ?? 0, nextFieldOffset: (definition.parameters?.length ?? 0) > 200 ? 200 : undefined } : { fields: [], fieldCount: 0, fieldMatchedCount: 0, nextFieldOffset: undefined }), values: definition ? this.visibleCommandValues(nextState) : {}, valuesByCommand, valueBindingsByCommand, fieldIdsByCommand, decoded: undefined, edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false, previewStale: true, modal: null, notice: valueCleanupError ? `协议库已保存，但最近输入清理失败：${valueCleanupError}` : inputDefinitionChanged ? `协议库已保存，指令 ID 已更新为 ${committedSelectionId}；新 ID 不会自动继承最近输入。` : '协议库已保存，旧编码预览已失效。' }, id); saved = true;
+      // Build inputs from the committed definition. Replaying the editor patches
+      // here would remove another field or insert the new fields a second time.
+      const parameters = definition?.parameters ?? [];
+      const fields: FieldRow[] = parameters.slice(0, 200).map((field: Record<string, any>, index: number) => ({ index, fieldId: fieldIds[index], field }));
+      const committed = {
+        protocol: { ...state.protocol!, ...result, status: result.status ?? state.protocol?.status ?? 'OK', categories: protocolDraft.categories, commandCount: protocolDraft.commands.length },
+        protocolDraft, commandId: committedSelectionId, definition: definition ? structuredClone(definition) : undefined,
+        fields, originalFields: Object.fromEntries(fields.map(row => [row.index, row.field])),
+        fieldCount: parameters.length, fieldMatchedCount: parameters.length, nextFieldOffset: parameters.length > 200 ? 200 : undefined,
+        valuesByCommand, valueBindingsByCommand, fieldIdsByCommand, valuesRevision: state.valuesRevision + 1,
+        edits: {}, removed: [], added: [], addedFieldIds: [], commandPatch: {}, dirty: false,
+        decoded: undefined, preview: undefined, previewStale: true, modal: null,
+      };
+      this.patch({ ...committed, values: definition ? this.visibleCommandValues({ ...state, ...committed }) : {},
+        notice: valueCleanupError ? `协议库已保存，但最近输入清理失败：${valueCleanupError}` : inputDefinitionChanged ? `协议库已保存，指令 ID 已更新为 ${committedSelectionId}；新 ID 不会自动继承最近输入。` : '协议库已保存，旧编码预览已失效。' }, id); saved = true;
       await this.refreshCommands();
       if (definition && state.fieldQuery && id === this.activeId) await this.searchFields();
       if (definition && !inputDefinitionChanged) await this.flushValues(id);

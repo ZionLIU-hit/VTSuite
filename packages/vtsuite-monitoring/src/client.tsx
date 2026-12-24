@@ -1,5 +1,5 @@
 import { eventStatus } from '../../vtsuite-events/src/presentation.js';
-import { retainedPanel } from '../../vtsuite-library-ui/src/retained-panel.js';
+import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
@@ -349,6 +349,7 @@ function mount(ctx: Context) {
   }
 
   function Workspace() {
+    const visible = usePanelVisible();
     const s = useSyncExternalStore(c.subscribe, c.getSnapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const model = shared.models.find(m => m.id === s.modelId);
@@ -548,7 +549,7 @@ function mount(ctx: Context) {
         <div className="vtsm-workspace">
           <main className="vtsm-content">{renderDetail()}</main>
         </div>
-        <w.EventLog modelId={s.modelId} modelCode={model?.code}/>
+        <w.EventLog active={visible} modelId={s.modelId} modelCode={model?.code}/>
         {s.editor && <ProfileEditor controller={c} state={s} picker={picker}/>}
         {s.composer && <Composer controller={c} state={s}/>}
         {s.dialog && <Dialogs controller={c} state={s} openReport={w.report ? openReport : undefined} definitions={picker.definitions()} sources={shared.sources.filter(source => source.modelId === s.modelId)}/>}

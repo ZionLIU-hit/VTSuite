@@ -28,15 +28,23 @@ export function wireTypeName(value: unknown) {
   return String(value ?? '').replace(/Inv$/i, '').toLowerCase()
     .replace(/^uint8$/, 'uint08').replace(/^int(8|08|16|24|32|48|64)$/, (_, bits) => 'sint' + bits.padStart(2, '0'));
 }
-export function resolvedEditorType(field: Field) {
+function declaredEditorType(field: Field) {
   const type = String(field.input_type ?? field.inputType ?? '');
   if (!type || type === '值') {
     const wire = wireTypeName(field.output_type ?? field.outputType ?? field.type);
     return numericTypes.includes(wire) ? wire : '原码';
   }
-  const aliases: Record<string, string> = { raw: '原码', hex: '原码', bytes: '原码', enum: '对查值', list: '对查值', bitfield: '按位编辑', bit_edit: '按位编辑', checksum: '校验和', sum: '校验和', computed_length: '自动长度' };
+  const aliases: Record<string, string> = { raw: '原码', hex: '原码', bytes: '原码', enum: '对查值', list: '对查值', 枚举: '对查值', 列表: '对查值', bitfield: '按位编辑', bit_edit: '按位编辑', checksum: '校验和', sum: '校验和', computed_length: '自动长度' };
   const normalized = wireTypeName(type);
   return aliases[normalized] ?? (numericTypes.includes(normalized) ? normalized : type);
+}
+// Old libraries can attach a lookup table directly to a numeric input.
+// Offer the same editor without changing which declaration controls the wire.
+export function resolvedEditorType(field: Field) {
+  const type = declaredEditorType(field);
+  if (numericTypes.includes(type) && field.input_options?.length && !field.packet_role
+      && field.input_mode !== 'fixed' && !field.bit_items?.length) return '对查值';
+  return type;
 }
 export const specialKind = (type: string) => specialFieldKinds[type as keyof typeof specialFieldKinds];
 export const fixedValue = (field: Field) => field.fixed_value ?? field.fixedValue ?? '';
@@ -45,7 +53,7 @@ export const fieldEndian = (field: Field) => field.checksum?.byte_order && resol
   : field.byte_order ?? field.byteOrder ?? (/Inv$/i.test(String(field.output_type ?? field.outputType ?? field.type)) ? 'little' : 'big');
 
 export function resolvedWireType(field: Field) {
-  const type = resolvedEditorType(field), kind = specialKind(type);
+  const type = declaredEditorType(field), kind = specialKind(type);
   if (kind === 'checksum' || kind === 'length') {
     return wireTypeName(field[kind === 'checksum' ? 'checksum' : 'computed_length']?.result_type ?? field.output_type ?? (kind === 'checksum' ? 'uint08' : 'uint16'));
   }

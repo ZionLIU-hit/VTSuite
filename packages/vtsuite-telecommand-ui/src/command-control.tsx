@@ -19,6 +19,20 @@ export function commandControl(draft?: ControlDraft) {
     unit_id: Number(draft.unit_id) } };
 }
 
+// Only the two 16-bit IDs are little-endian. The unit is a single byte.
+export function ControlHeader({ draft }: { draft?: ControlDraft }) {
+  const { control } = commandControl(draft);
+  if (!control) return null;
+  const byte = (n: number) => (n & 255).toString(16).padStart(2, '0').toUpperCase();
+  const word = (n: number) => byte(n) + ' ' + byte(n >> 8);
+  return <div className="vtc-control-defaults" title="主控封装的第 21–25 字节。功能号和接口号按小端写入，部件号占 1 字节。">
+    <span>主控帧头 HEX</span>
+    <span>功能号 <b>{word(control.function_id)}</b></span>
+    <span>接口号 <b>{word(control.interface_id)}</b></span>
+    <span>部件号 <b>{byte(control.unit_id)}</b></span>
+  </div>;
+}
+
 export function CommandControl({ draft, inherited, defaults, defaultsLabel, disabled, change }: {
   draft?: ControlDraft; inherited?: ControlDraft; defaults?: ControlDraft; defaultsLabel?: string; disabled?: boolean;
   change(value?: ControlDraft): void;
@@ -41,6 +55,7 @@ export function CommandControl({ draft, inherited, defaults, defaultsLabel, disa
           onChange={e => change({ ...draft, [key]: e.target.value })}/>
       </label>)}
     </div>}
+    <ControlHeader draft={draft ?? defaults}/>
   </>;
 }
 
@@ -57,7 +72,7 @@ export function sourceBinding(draft: SourceDraft) {
 export function SourcePacketFields({ draft, change }: { draft: SourceDraft; change(value: SourceDraft): void }) {
   const invalid = fields.find(([key, , max]) => draft[key] && (!/^\d+$/.test(draft[key]) || Number(draft[key]) > max));
   return <>
-    <p className="vtc-help">源包只含业务字段。接口号是报文参数，发送接口和封装另选。</p>
+    <p className="vtc-help">源包只填业务数据。主控封装会写入以下三项编号，接口号与网络端口分开设置。</p>
     <div className="vtc-form-grid">
       <label>终端<select aria-label="主控终端" value={draft.node} required
         onChange={event => change({ ...draft, node: event.target.value })}>
@@ -69,6 +84,7 @@ export function SourcePacketFields({ draft, change }: { draft: SourceDraft; chan
           aria-invalid={invalid?.[0] === key} onChange={event => change({ ...draft, [key]: event.target.value })}/>
       </label>)}
     </div>
+    <ControlHeader draft={draft}/>
     {invalid && <div className="vtc-form-error" role="alert">{invalid[1]}应为 0–{invalid[2]} 的整数。</div>}
     <label className="vtc-checkbox"><input type="checkbox" checked={draft.split_994}
       onChange={event => change({ ...draft, split_994: event.target.checked })}/>按 994 字节分帧（封装有明确设置时以封装为准）</label>
