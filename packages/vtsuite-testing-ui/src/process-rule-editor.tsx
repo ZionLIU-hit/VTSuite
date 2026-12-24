@@ -4,8 +4,8 @@ import { DialogErrorContext, ProfileEditor, type Picker } from '../../vtsuite-mo
 import { independent, newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
-import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
-import { TelemetryBrowser } from './telemetry-browser.js';
+import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
+import type { processRuleBrowser } from './authoring-selection.js';
 
 export function processDraft(existing?: MonitorRule) {
   const profile = newProfile();
@@ -93,12 +93,10 @@ export async function validateInlineRules(snapshot: Json, validate:(profile:Json
   await validate(profile);
 }
 
-type Selection = { limit: number; ids: string[]; done(rows: Json[] | null): void; title?: string };
-
-export function ProcessRuleEditor({existing, definitions, commit, remoteTelemetry, onSaveDraft, nameRef}: {
+export function ProcessRuleEditor({existing, definitions, commit, browseRule, onSaveDraft, nameRef}: {
   onSaveDraft():void;
   nameRef?: React.Ref<HTMLInputElement>;
-  remoteTelemetry?: VTSuiteWorkbench['telemetrySelection'];
+  browseRule?: ReturnType<typeof processRuleBrowser>;
   existing: MonitorRule; definitions: Json[];
   commit(rule: Json): void;
 }) {
@@ -116,28 +114,25 @@ export function ProcessRuleEditor({existing, definitions, commit, remoteTelemetr
     last.current = profile;
     commit(inlineRuleCopy(profile));
   }, [profile, commit]);
-  const [selection, setSelection] = useState<Selection>();
+  // Keep the draft controller mounted while the workbench detaches this panel.
+  // Native dialogs can only reopen once the panel is back in the document.
+  const visible = usePanelVisible();
+  if (!visible) return null;
   const picker: Picker = {
     definitions: () => definitions,
-    browse: (limit, ids, done, title) => {
-      if (remoteTelemetry?.remote) {
-        const error = remoteTelemetry.browse({max:limit, ids, title: title || '选择监视遥测', allowEmpty: !title,
-          completed: done, cancelled: () => done(null)});
-        if (error) { done(null); controller.patch({error}); }
-      } else if (!definitions.length) {
+    browse: (max, ids, done, title) => {
+      controller.patch({error: ''});
+      if (!browseRule) {
         done(null);
-        controller.patch({error:'请先在遥测显示中加载协议。'});
-      } else setSelection({limit, ids, done, title});
+        controller.patch({error: '请先启用遥测显示。'});
+        return;
+      }
+      const error = browseRule(max, ids, done, title);
+      if (error) controller.patch({error});
     },
-  };
-  const finish = (rows: Json[] | null) => {
-    setSelection(undefined);
-    selection?.done(rows);
   };
   return <DialogErrorContext.Provider value={state.error}>
     <ProfileEditor controller={controller} state={state} picker={picker}
       single={{nameRef, onSaveDraft}}/>
-    {selection && <TelemetryBrowser definitions={definitions} limit={selection.limit} title={selection.title}
-      initialIds={selection.ids} onSelect={finish} onClose={() => finish(null)}/>}
   </DialogErrorContext.Provider>;
 }

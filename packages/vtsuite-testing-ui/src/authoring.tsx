@@ -27,13 +27,13 @@ function readDrawerPin() {
   catch { return false; }
 }
 
-export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, remoteTelemetry, showMonitor: controlledMonitor, onShowMonitor, eventLog }: {
+export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, browseRule, showMonitor: controlledMonitor, onShowMonitor, eventLog }: {
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
   definitions: Json[]; resources: EditorResources; browse?: TelemetryPicker; selection?: string; select?(id: string): void;
   loadMonitoringProfiles(): Promise<Json[]>;
-  remoteTelemetry?: React.ComponentProps<typeof ProcessRuleEditor>['remoteTelemetry'];
+  browseRule?: React.ComponentProps<typeof ProcessRuleEditor>['browseRule'];
   showMonitor?: boolean; onShowMonitor?(open: boolean): void;
   eventLog?: React.ReactNode;
 }) {
@@ -755,7 +755,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               onClose={() => setShowMonitor(false)}>
               {activeRule && <ProcessRuleEditor
                 key={spec.specification_id + '/' + activeRule.id}
-                existing={activeRule} definitions={definitions} remoteTelemetry={remoteTelemetry}
+                existing={activeRule} definitions={definitions} browseRule={browseRule}
                 nameRef={ruleName} onSaveDraft={onSave} commit={commitRule}/>}
             </GlobalMonitoring>
             </ResourceFocus.Provider>

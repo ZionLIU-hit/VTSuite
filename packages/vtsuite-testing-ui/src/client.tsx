@@ -58,7 +58,7 @@ import drawerStyles from './command-drawer.css';
 import comboStyles from './command-combo.css';
 import pickerStyles from '../../vtsuite-telecommand-ui/src/picker-catalog.css';
 import browserStyles from './telemetry-browser.css';
-import { authoringSelection } from './authoring-selection.js';
+import { authoringSelection, processRuleBrowser } from './authoring-selection.js';
 import launchStyles from './launch.css';
 import runningStyles from './running.css';
 import reviewStyles from './review.css';
@@ -532,7 +532,7 @@ function mount(ctx: Context) {
           : editing ? <Authoring eventLog={eventLog} key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
-            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} remoteTelemetry={telemetry?.remote ? telemetry : undefined}
+            definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} browseRule={processRuleBrowser(state, c.getSnapshot, telemetry, select)}
             published={!!state.draft && isPublished(state.draft, state.catalogPublications)}
             target={state.reviewTarget} selection={state.authorStepId} select={authorStepId => c.patch({ authorStepId })}
             showMonitor={!!state.showMonitor} onShowMonitor={showMonitor => c.patch({ showMonitor })}/>
