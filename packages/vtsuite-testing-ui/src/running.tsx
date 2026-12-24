@@ -543,18 +543,19 @@ export function Running({
                       step={step} steps={displayed.steps} read={readPlan}/></details>}
                   <RunEvidence run={displayed} step={step} rows={rows} brief={brief}
                       history={onHistory && stepTimes(displayed,step) ? history : undefined}/>
-                  <div className="vt-run-timing">
-                    <dl className="vt-run-times">
-                      {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
-                        <dt>延时实测</dt><dd>{seconds(step.delayWaitMs)}</dd></div>}
-                      {(from || to) && <div><dt>步骤起止</dt>
-                        <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
-                      {count > 0 && <CommandTime step={step} day={day} observed={observed} label={commandLabel}/>}
-                      {(judgeFrom || judgeTo) && <div><dt>判读起止</dt>
-                        <dd><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
-                    </dl>
-                    <SampleTimes rows={rows} day={day}/>
-                  </div>
+                  <StepTiming
+                    step={step}
+                    rows={rows}
+                    from={from}
+                    to={to}
+                    day={day}
+                    ongoing={ongoing}
+                    count={count}
+                    observed={observed}
+                    commandLabel={commandLabel}
+                    judgeFrom={judgeFrom}
+                    judgeTo={judgeTo}
+                  />
                 </div>}
               </section>;
             })}
@@ -761,38 +762,67 @@ function readingSummary(step: RunStep, rows: Json[], ended: boolean) {
   return (name || '当前值') + (useRaw ? ' 原码' : '') + ' = ' + value + suffix;
 }
 
-function sampleOverview(samples: { at: Instant; frame: string; age?: number }[], day?: string) {
+function summarizeSamples(
+  samples: { at: Instant; frame: string; age?: number }[],
+  rows: Json[],
+  day?: string,
+) {
   // Criterion order need not be chronological, and frame IDs can exceed Number.MAX_SAFE_INTEGER.
   let first: Instant, last: Instant;
   let firstFrame: bigint | undefined, lastFrame: bigint | undefined;
   let youngest = Infinity, oldest = -Infinity;
+  const frameSet = new Set<bigint>();
+  let hasAgeAnomaly = rows.some(entry => entry.reason === 'STALE');
   for (const {at, frame, age} of samples) {
     if (at && (!first || at.ms < first.ms)) first = at;
     if (at && (!last || at.ms > last.ms)) last = at;
     if (/^\d+$/.test(frame)) {
       const n = BigInt(frame);
+      frameSet.add(n);
       if (firstFrame == null || n < firstFrame) firstFrame = n;
       if (lastFrame == null || n > lastFrame) lastFrame = n;
     }
     if (age != null) {
       youngest = Math.min(youngest, age);
       oldest = Math.max(oldest, age);
+      if (age < 0 || age >= 1000) hasAgeAnomaly = true;
+    }
+  }
+  const sortedFrames = Array.from(frameSet).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  let hasFrameGap = false;
+  for (let i = 1; i < sortedFrames.length; i++) {
+    if (sortedFrames[i] - sortedFrames[i - 1] > 1n) {
+      hasFrameGap = true;
+      break;
     }
   }
   const range = (a: number | bigint, b: number | bigint) => a === b ? String(a) : a + '–' + b;
-  const parts: string[] = [];
-  if (first && last) {
+  const parts: string[] = [String(samples.length)];
+  const hasFrame = firstFrame != null && lastFrame != null;
+  const hasAge = youngest <= oldest;
+  if (hasFrame) parts.push('帧 ' + range(firstFrame!, lastFrame!));
+  if (hasAge) parts.push('时龄 ' + range(youngest, oldest) + ' ms');
+  if (!hasFrame && !hasAge && first && last) {
     const start = first.day === day ? first.clock : first.day + ' ' + first.clock;
     const end = last.day !== first.day ? last.day + ' ' + last.clock
       : Math.floor(first.ms / 1000) === Math.floor(last.ms / 1000) ? last.clock.slice(-4) : last.clock;
     parts.push(first.ms === last.ms ? start : start + '–' + end);
   }
-  if (firstFrame != null && lastFrame != null) parts.push('帧 ' + range(firstFrame, lastFrame));
-  if (youngest <= oldest) parts.push('时龄 ' + range(youngest, oldest) + ' ms');
-  return parts.join(' · ');
+  const anomaly = hasFrameGap || hasAgeAnomaly;
+  const anomalyHint = hasFrameGap && hasAgeAnomaly ? '存在跳帧与时龄异常，建议展开排查'
+    : hasFrameGap ? '存在跳帧，建议展开排查'
+    : hasAgeAnomaly ? '存在时龄异常，建议展开排查'
+    : '';
+  return { summary: parts.join(' · '), anomaly, anomalyHint };
 }
 
-function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
+function StepTiming({
+  step, rows, from, to, day, ongoing, count, observed, commandLabel, judgeFrom, judgeTo,
+}: {
+  step: RunStep; rows: Json[]; from: Instant; to: Instant; day?: string; ongoing: boolean;
+  count: number; observed: boolean; commandLabel: string; judgeFrom: Instant; judgeTo: Instant;
+}) {
+  const [samplesOpen, setSamplesOpen] = useState(false);
   const samples = rows.flatMap((entry, index) => {
     if (entry.reason === 'NOT_RECEIVED') return [];
     const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
@@ -805,16 +835,49 @@ function SampleTimes({ rows, day }: { rows: Json[]; day?: string }) {
     if (!at && !frame && age == null) return [];
     return [{ index, number: (typeof entry.criterionIndex === 'number' ? entry.criterionIndex : index) + 1, at, frame, age }];
   });
-  return samples.length ? <details className="vt-run-more vt-run-sample-details">
-    <summary>样本明细（{samples.length}）<span>{sampleOverview(samples, day)}</span></summary>
-    <table className="vt-run-samples" aria-label="样本明细">
-      <thead><tr><th>#</th><th>时间</th><th>帧</th><th>时龄</th></tr></thead>
-      <tbody>{samples.map(({index, number, at, frame, age}) => <tr key={index} className="vt-run-sample">
-        <td>{number}</td><td>{at ? <Clock value={at} day={day}/> : '—'}</td>
-        <td>{frame || '—'}</td><td>{age == null ? '—' : age < 1000 ? age + ' ms' : formatDuration(age)}</td>
-      </tr>)}</tbody>
-    </table>
-  </details> : null;
+  const commandTime = count > 0 ? <CommandTime step={step} day={day} observed={observed} label={commandLabel}/> : null;
+  const hasDelay = typeof step.delayWaitMs === 'number';
+  const hasStepRange = Boolean(from || to);
+  const hasJudgeRange = Boolean(judgeFrom || judgeTo);
+  const hasTimes = hasDelay || hasStepRange || Boolean(commandTime) || hasJudgeRange;
+  if (!hasTimes && !samples.length) return null;
+  const { summary, anomaly, anomalyHint } = samples.length
+    ? summarizeSamples(samples, rows, day)
+    : { summary: '', anomaly: false, anomalyHint: '' };
+  return <div className="vt-run-timing">
+    <div className="vt-run-timing-bar">
+      <dl className="vt-run-times">
+        {typeof step.delayWaitMs === 'number' && <div title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
+          <dt>延时实测</dt><dd>{seconds(step.delayWaitMs)}</dd></div>}
+        {hasStepRange && <div><dt>步骤起止</dt>
+          <dd><Interval from={from} to={to} day={day} ongoing={ongoing}/></dd></div>}
+        {commandTime}
+        {hasJudgeRange && <div><dt>判读起止</dt>
+          <dd><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
+      </dl>
+      {samples.length > 0 && <button
+        type="button"
+        className={'vt-run-sample-toggle' + (anomaly ? ' is-anomaly' : '')}
+        data-anomaly={anomaly ? 'true' : undefined}
+        aria-expanded={samplesOpen}
+        title={anomalyHint || undefined}
+        onClick={() => setSamplesOpen(open => !open)}
+      >
+        <span className="vt-run-sample-chevron" aria-hidden="true">{samplesOpen ? '▾' : '▸'}</span>
+        <span>样本明细</span>
+        <span className="vt-run-sample-summary">({summary})</span>
+      </button>}
+    </div>
+    {samples.length > 0 && <div className="vt-run-samples-wrap" hidden={!samplesOpen}>
+      <table className="vt-run-samples" aria-label="样本明细">
+        <thead><tr><th>#</th><th>时间</th><th>帧</th><th>时龄</th></tr></thead>
+        <tbody>{samples.map(({index, number, at, frame, age}) => <tr key={index} className="vt-run-sample">
+          <td>{number}</td><td>{at ? <Clock value={at} day={day}/> : '—'}</td>
+          <td>{frame || '—'}</td><td>{age == null ? '—' : age < 1000 ? age + ' ms' : formatDuration(age)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+  </div>;
 }
 
 function RunEvidence({ run, step, rows, brief, history }: {
@@ -864,9 +927,17 @@ function RunEvidence({ run, step, rows, brief, history }: {
         {!!unresolved.length && <label><input type="checkbox" checked={filtered} onChange={e=>setOnlyIssues(e.target.checked)}/>只看未满足和待确认</label>}
       </div>}
       <div className="vt-reading-scroll"><table aria-label={phase + '明细'}>
-        <colgroup><col/><col/><col/>{history && <col className="vt-reading-history"/>}<col/><col/><col/></colgroup>
-        <thead><tr><th>序号</th><th>遥测名称</th><th>ID</th>{history && <th className="vt-reading-history">操作</th>}
-          <th>预期</th><th>实测</th><th>判读状态</th></tr></thead>
+        <colgroup>
+          <col className="vt-reading-col-index"/>
+          <col className="vt-reading-col-name"/>
+          <col className="vt-reading-col-id"/>
+          <col className="vt-reading-col-expected"/>
+          <col className="vt-reading-col-actual"/>
+          <col className="vt-reading-col-status"/>
+          {history && <col className="vt-reading-history"/>}
+        </colgroup>
+        <thead><tr><th>序号</th><th>遥测名称</th><th>ID</th>
+          <th>预期</th><th>实测</th><th className="vt-reading-status">判读状态</th>{history && <th className="vt-reading-history">操作</th>}</tr></thead>
         <tbody>{criteria.map((entry, index) => {
           if (filtered && entry.criterionState === 'TRUE') return null;
           const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
@@ -886,18 +957,18 @@ function RunEvidence({ run, step, rows, brief, history }: {
             <td>{typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
             <td className="vt-reading-name">{name && name !== id ? name : expression ? '公式' : '—'}</td>
             <td className="vt-criterion-id">{id || '—'}</td>
-            {history && <td className="vt-reading-history">{variable && <button type="button" className="vt-lookup-history"
-              aria-label={'单项查历史 · '+(variable.name || variable.telemetryId)}
-              title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
-              onClick={()=>history(stepHistory(run,step,variable))}>历史</button>}</td>}
             <td>{rule || '—'}</td>
-            <td>{missing || invalid || (!value && !delta) ? '—' : <>
+            <td className="vt-reading-actual">{missing || invalid || (!value && !delta) ? '—' : <>
               {delta && <b>实测增量 {textOf(entry.delta)}</b>}
               {value && <span className={delta ? 'vt-reading-secondary' : undefined}>
                 <span className={delta || useRaw ? undefined : 'vt-reading-sr'}>{useRaw ? '当前原码' : '当前值'} </span><b>{value}</b></span>}
               {!useRaw && raw && !expression && raw !== value && !entry.actualDisplay && <small>原码 {raw}</small>}
             </>}</td>
-            <td><span className="vt-run-result" data-match={state}>{reason || '待确认'}</span></td>
+            <td className="vt-reading-status"><span className="vt-run-result" data-match={state}>{reason || '待确认'}</span></td>
+            {history && <td className="vt-reading-history">{variable && <button type="button" className="vt-lookup-history"
+              aria-label={'单项查历史 · '+(variable.name || variable.telemetryId)}
+              title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
+              onClick={()=>history(stepHistory(run,step,variable))}>历史</button>}</td>}
           </tr>;
         })}</tbody>
       </table></div>
