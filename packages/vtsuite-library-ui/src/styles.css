@@ -1397,3 +1397,11 @@ body:has(.vt-sidebar > .vt-rail) :is(
 .vt-firmware-group .vt-firmware-source { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .vt-firmware-source .vt-source-detail { flex:1 1 230px; min-width:0; }
 .vt-firmware-source .vt-source-detail>small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+.vt-dialog .vt-catalog-info {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px;
+  margin: 0; padding: 10px 12px; font-size: 13px; line-height: 1.5;
+  background: var(--dsw-alias-bg-layer-1, #f4f6f9); border-radius: 6px;
+}
+.vt-dialog .vt-catalog-info dt { color: var(--dsw-alias-label-secondary, #5e7083); }
+.vt-dialog .vt-catalog-info dd { margin: 0; overflow-wrap: anywhere; user-select: text; }

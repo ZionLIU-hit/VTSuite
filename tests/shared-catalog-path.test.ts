@@ -101,3 +101,24 @@ test('library plugin apply preserves explicit config.catalogPath', async t => {
     assert.equal(services.catalog.filename, explicit);
   });
 });
+
+test('desktop and web hosts see the same model, source IDs and revision after either host writes', async () => {
+  await withTempDirs(async (localAppData, dshHome) => {
+    const file = path.join(localAppData, 'VTSuite', 'profiles', 'shared', 'catalog.json');
+    await writeCatalog(file);
+    await writeDesktopPatch(dshHome,
+      `- id: vtsuite-library\n  config:\n    catalogPath: !!js "process.env.LOCALAPPDATA +\n      '/VTSuite/profiles/shared/catalog.json'"\n`);
+    const desktop = new libraryPlugin.CatalogService(resolveSharedCatalogPath({localAppData, dshHome}));
+    const web = new libraryPlugin.CatalogService(file.split(path.sep).join('/'));
+    const {signal} = new AbortController();
+    const model = await desktop.create({name:'共用型号'}, signal);
+    assert.equal((await web.load(signal)).models[0].id, model.id);
+    const before = await desktop.revision(signal);
+    const folder = path.join(localAppData, '共享资料');
+    await mkdir(folder);
+    const item = await web.register({modelId:model.id, path:folder}, signal);
+    assert.equal((await desktop.load(signal)).sources[0].id, item.id);
+    assert.notEqual(await desktop.revision(signal), before);
+    assert.equal(await desktop.revision(signal), await web.revision(signal));
+  });
+});
