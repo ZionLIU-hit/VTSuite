@@ -132,7 +132,11 @@ export type QueueItem = Json & {
   sendCommands?: boolean;
   endStrategy?: EndStrategy;
 };
-export type RunStep = Json & { stepId: string; name?: string; status: string; phase?: string; diagnostics?: unknown; startedAtUtc?: string; finishedAtUtc?: string };
+export type RunStep = Json & {
+  stepId: string; name?: string; status: string; phase?: string;
+  diagnostics?: unknown; triggerDiagnostics?: unknown; triggerMetAtUtc?: string; triggerLogic?: string;
+  startedAtUtc?: string; finishedAtUtc?: string;
+};
 export type Abnormal = Json & { abnormalId: string; stepId?: string; code?: string; message?: string; timestampUtc?: string; acknowledgements?: Json[] };
 export type Run = Json & {
   runId: string; mode: 'EXECUTE' | 'JUDGE'; status: string; name?: string; specificationId?: string; publicationRevision?: number;

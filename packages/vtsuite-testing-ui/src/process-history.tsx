@@ -14,6 +14,10 @@ export function timeText(t?:number, precise=false) {
 function durationText(start?:number,end?:number) {
   return start == null || end == null || end < start ? '' : formatDuration(end-start);
 }
+function compactRangeTime(t?:number) {
+  if (t == null || !Number.isFinite(t)) return '';
+  return timeText(t, new Date(t).getMilliseconds() !== 0);
+}
 function renderMeasuredTokens(text?: string) {
   if (!text) return null;
   const parts = text.split(/[，,；;]+/).map(part => part.trim()).filter(Boolean);
@@ -21,11 +25,11 @@ function renderMeasuredTokens(text?: string) {
     const eq = part.indexOf('=');
     if (eq > 0 && eq < part.length - 1) {
       return <span className="vt-telem-item" key={idx}>
-        <span className="vt-telem-k">{part.slice(0, eq).trim()}=</span>
+        <span className="vt-telem-k">{part.slice(0, eq).trim()}</span>
         <span className="vt-telem-v">{part.slice(eq + 1).trim()}</span>
       </span>;
     }
-    return <span className="vt-telem-v" key={idx}>{part}</span>;
+    return <span className="vt-telem-item" key={idx}><span className="vt-telem-v">{part}</span></span>;
   })}</>;
 }
 const kinds:Record<string,string> = {
@@ -43,7 +47,7 @@ export function CycleHistory({row,index,select,query,inPanelHeader=false}:{
   const dur = durationText(current.start, stop);
   const events = current.occurrences;
   const rangeLabel = current.start != null
-    ? timeText(current.start,true) + ' – ' + (current.active ? '现在' : current.end != null ? timeText(current.end,true) : '')
+    ? compactRangeTime(current.start) + ' – ' + (current.active ? '现在' : current.end != null ? compactRangeTime(current.end) : '')
     : '';
   return <div className="vt-pr-cycle">
     <div className="vt-toolbar">
@@ -61,7 +65,9 @@ export function CycleHistory({row,index,select,query,inPanelHeader=false}:{
         {dur && <span className="vt-num">持续 {dur}</span>}
         {!row.plotOnly && <>
           {(rangeLabel || dur) && <span className="vt-divider" aria-hidden="true"/>}
-          <span className="vt-num">{row.recording?'变化 '+current.changes+' 次':'触发 '+events.length+' 次'}</span>
+          <span className={'vt-pr-count-pill vt-num' + (!row.recording && events.length > 0 ? ' is-alert' : '')}>
+            {row.recording?'变化 '+current.changes+' 次':'触发 '+events.length+' 次'}
+          </span>
         </>}
         {!inPanelHeader && query && current.start!=null && <>
           <span className="vt-divider" aria-hidden="true"/>
@@ -84,13 +90,13 @@ export function CycleHistory({row,index,select,query,inPanelHeader=false}:{
         const alarmDur = event.ongoing || recovered ? durationText(event.start, event.recovered ?? stop) : '瞬时';
         const isAlarm = event.kind === 'ALARM_STARTED' || event.kind === 'ALARM_OCCURRED' || event.kind === 'RULE_FAILED' || event.kind === 'VIOLATION_STARTED' || event.kind === 'VIOLATION_LOGGED';
         return <div className="vt-grid-item" key={events.length-i}><div className="vt-grid-row">
-          <span className="vt-num"><i className={'vt-dot ' + (isAlarm ? 'vt-dot--fail' : 'vt-dot--run')} aria-hidden="true"/>#{events.length-i} {kinds[event.kind]}</span>
+          <span className="vt-num vt-pr-kind-cell"><i className={'vt-dot ' + (isAlarm ? 'vt-dot--fail' : 'vt-dot--run')} aria-hidden="true"/>#{events.length-i} {kinds[event.kind]}</span>
           <time className="vt-num">{event.start != null ? timeText(event.start,true) : ''}</time>
-          <span className={recovered ? 'vt-num' : 'vt-kv-k'}>{recovered ? timeText(event.recovered,true) : event.ongoing ? current.active ? '尚未恢复' : '结束时未恢复' : ''}</span>
+          <span className={recovered ? 'vt-num' : 'vt-pr-unrecovered'}>{recovered ? timeText(event.recovered,true) : event.ongoing ? current.active ? '尚未恢复' : '结束时未恢复' : ''}</span>
           <span className="vt-num vt-cell-right">{alarmDur}</span>
           <span className="vt-telem-list">
-            {renderMeasuredTokens(event.measured)}
-            {recovered && event.recoveredValue && <><span className="vt-telem-arrow">→</span>{renderMeasuredTokens(event.recoveredValue)}</>}
+            <span className="vt-telem-group">{renderMeasuredTokens(event.measured)}</span>
+            {recovered && event.recoveredValue && <><span className="vt-telem-arrow">→</span><span className="vt-telem-group is-recovered">{renderMeasuredTokens(event.recoveredValue)}</span></>}
           </span>
           {query && <span className="vt-cell-right">{event.start!=null && <button type="button" className="vt-link-btn vt-lookup-history"
             aria-label={'第 '+(events.length-i)+' 次触发查历史'} title="查询本次触发至恢复的遥测，前后各扩展 5 秒"

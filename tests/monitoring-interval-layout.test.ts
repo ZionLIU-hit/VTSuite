@@ -32,8 +32,8 @@ test('combined schedule only exposes active condition controls', () => {
       assert.equal(html.includes('aria-label="编辑结束条件"'), end==='CONDITION');
       assert.equal(html.includes('aria-label="时长"'), end==='DURATION');
       assert.equal(html.match(/class="vtsm-boundary-slot"/g)?.length, 2);
-      assert.equal(html.match(/class="vtsm-interval-line\b[^"]*"/g)?.length, 2);
-      assert.equal(html.match(/class="vtsm-time-line\b[^"]*"/g)?.length, 1);
+      assert.equal(html.match(/class="vtsm-interval-line"/g)?.length, 2);
+      assert.equal(html.match(/class="vtsm-time-line"/g)?.length, 1);
       assert.match(html, /aria-label="开始".*aria-label="结束".*时间约束.*进入窗口.*数据有效期.*判读内容/s);
     }
   }

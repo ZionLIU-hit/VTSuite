@@ -1547,6 +1547,13 @@ struct TestingRunner::Impl {
         return false;
       }
       run.dispatchReadyNs = evalNow;
+      if (!atoms(group).isEmpty()) {
+        replaceCurrent(run, {
+          {"triggerDiagnostics", diagnostics},
+          {"triggerMetAtUtc", utcNow()},
+          {"triggerLogic", group.value("logic").toString("AND")},
+        });
+      }
     }
     const auto afterCondition = run.dispatchReadyNs + delayNs(dispatch.value("after_condition_delay_ms").toInteger());
     const auto afterNow = run.timeNs();
@@ -1607,6 +1614,7 @@ struct TestingRunner::Impl {
       failStep(run, "APPROVED_BRANCH_CHANGED", "人工确认后分支条件改变，需要重新审核并启动。");
       return false;
     }
+    replaceCurrent(run, {{"triggerDiagnostics", diagnostics}, {"triggerMetAtUtc", utcNow()}});
     bindBranch(run, selected);
     return true;
   }

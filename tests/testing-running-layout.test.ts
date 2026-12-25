@@ -201,75 +201,35 @@ test('a step with no useful telemetry has no history link or fabricated negative
   assert.doesNotMatch(html, /查历史|vt-run-scale|-2 s/);
 });
 
-test('readings omit the redundant write summary but keep command timing and samples', () => {
+test('readings omit the redundant write summary and sample details table while keeping command timing', () => {
   const at = '2026-12-13T13:08:13.045Z';
   const html = timeline({ stepId: 's', kind: 'COMMAND', phase: 'EXPECTATION', status: 'PASS',
     startedAtUtc: at, sentCommands: [{commandId:'TC_004',sentAtNs:ns(at)}],
     diagnostics: [{ ...missing, criterionIndex:0, reason:'READY', value:1, timestampUtc:at, ageMs:24, frame_sequence:'103' }] });
   const [business, ...times] = html.split('</header>')[1].split('vt-run-times');
   const timing = times.join('');
-  assert.match(timing, /<button[^>]*class="vt-run-sample-toggle"[^>]*aria-expanded="false"[^>]*>.*样本明细.*\(1 · 帧 103 · 时龄 24 ms\)/);
-  assert.match(timing, /<div class="vt-run-samples-wrap" hidden="">/);
+  assert.doesNotMatch(html, /样本明细|vt-run-sample-toggle|vt-run-samples/);
   assert.doesNotMatch(business, /vt-run-evidence|TC_004|本机已写入/);
   assert.match(visibleText(business), /状态 1.*当前值 1/);
   assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
-  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*▸ 样本明细 \(1 · 帧 103 · 时龄 24 ms\).*# 时间 帧 时龄 1.*103 24 ms/);
+  assert.match(visibleText(timing), /步骤起止.*本机发令 1 条/);
 });
 
-test('sample overview shows actual bounds without changing criterion order or losing frame precision', () => {
-  const at = (ms: number) => new Date(2026, 11, 13, 9, 42, 16, ms).toISOString();
-  const diagnostics = [965, 900, 902].map((ms, criterionIndex) => ({
-    criterionIndex, timestampUtc: at(ms), ageMs: [15, 28, 19][criterionIndex],
-    frame_sequence: ['9007199254740993', '9007199254740992', '0'][criterionIndex],
-  }));
-  const html = timeline({stepId:'s', status:'PASS', startedAtUtc:at(0), diagnostics});
-  assert.match(html, /<button[^>]*class="vt-run-sample-toggle"[^>]*aria-expanded="false"[^>]*>/);
-  assert.match(visibleText(html), /▸ 样本明细 \(3 · 帧 9007199254740992–9007199254740993 · 时龄 15–28 ms\)/);
-  assert.match(html, /<div class="vt-run-samples-wrap" hidden="">/);
-  const body = visibleText(html.split(/<table class="vt-run-samples"[^>]*>/)[1]);
-  assert.equal(body, '# 时间 帧 时龄 1 09:42:16.965 9007199254740993 15 ms 2 09:42:16.900 9007199254740992 28 ms 3 09:42:16.902 19 ms');
-});
-
-test('missing sample fields and midnight crossings are explicit in the expanded four-column table', () => {
-  const start = new Date(2026, 11, 13, 23, 59, 59, 900);
-  const html = timeline({stepId:'s', status:'PASS', startedAtUtc:start.toISOString(), diagnostics:[
-    {criterionIndex:0, timestampUtc:start.toISOString()},
-    {criterionIndex:1, reason:'NOT_RECEIVED', frame_sequence:'304'},
-    {criterionIndex:2, ageMs:0},
-    {criterionIndex:3, timestampUtc:new Date(start.getTime()+150).toISOString(), frame_sequence:'303'},
-  ]});
-  assert.match(visibleText(html), /▸ 样本明细 \(3 · 帧 303 · 时龄 0 ms\)/);
-  const body = visibleText(html.split(/<table class="vt-run-samples"[^>]*>/)[1]);
-  assert.equal(body, '# 时间 帧 时龄 1 23:59:59.900 3 0 ms 4 2026-12-14 00:00:00.050 303');
-});
-
-test('reading table puts action column last and highlights frame gaps or stale ages in sample summary', () => {
-  const at = (ms: number) => new Date(2026, 11, 13, 9, 42, 16, ms).toISOString();
-  const initialRun: Run = { status: 'FAIL', runId: 'cols', mode: 'EXECUTE', abnormals: [], steps: [
-    { stepId: 's', name: '供电检查', kind: 'COMMAND', phase: 'EXPECTATION', status: 'FAIL',
-      startedAtUtc: at(0), finishedAtUtc: at(500),
-      diagnostics: [
-        { ...missing, criterionIndex: 0, reason: 'READY', criterionState: 'TRUE', value: 1, timestampUtc: at(100), frame_sequence: '102', ageMs: 15 },
-        { ...missing, criterionIndex: 1, reason: 'READY', criterionState: 'FALSE', value: 0, timestampUtc: at(200), frame_sequence: '105', ageMs: 28 },
-      ] },
-  ] };
-  const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
-    call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
-  }));
-  assert.match(html, /<thead><tr><th><span>#<\/span><i[^>]*><\/i><\/th><th><span>遥测<\/span><i[^>]*><\/i><\/th><th><span>预期<\/span><i[^>]*><\/i><\/th><th><span>实测<\/span><i[^>]*><\/i><\/th><th class="vt-reading-status"><span>状态<\/span><i[^>]*><\/i><\/th><th class="vt-reading-history"><span>操作<\/span><\/th><\/tr><\/thead>/);
-  assert.match(html, /<td class="vt-reading-status"><span class="vt-run-result" data-match="TRUE">已满足<\/span><\/td><td class="vt-reading-history"><button[^>]*class="vt-lookup-history"/);
-  assert.match(html, /class="vt-run-sample-toggle is-anomaly" data-anomaly="true" aria-expanded="false" title="存在跳帧，建议展开排查"/);
-
-  const stale = timeline({ stepId: 's2', phase: 'EXPECTATION', status: 'FAIL', startedAtUtc: at(0), diagnostics: [
-    { ...missing, criterionIndex: 0, reason: 'STALE', criterionState: 'FALSE', timestampUtc: at(100), frame_sequence: '102', ageMs: 1500 },
-  ] });
-  assert.match(stale, /class="vt-run-sample-toggle is-anomaly" data-anomaly="true" aria-expanded="false" title="存在时龄异常，建议展开排查"/);
-
-  const normal = timeline({ stepId: 's3', phase: 'EXPECTATION', status: 'PASS', startedAtUtc: at(0), diagnostics: [
-    { ...missing, criterionIndex: 0, reason: 'READY', criterionState: 'TRUE', value: 1, timestampUtc: at(100), frame_sequence: '102', ageMs: 15 },
-    { ...missing, criterionIndex: 1, reason: 'READY', criterionState: 'TRUE', value: 1, timestampUtc: at(110), frame_sequence: '103', ageMs: 28 },
-  ] });
-  assert.doesNotMatch(normal, /is-anomaly|data-anomaly=/);
+test('a command step with both trigger and expectation keeps trigger results visible after dispatch', () => {
+  const at = '2026-12-13T13:08:13.045Z';
+  const html = timeline({
+    stepId: 's-both', name: '上电与确认', kind: 'COMMAND', phase: 'EXPECTATION', status: 'PASS',
+    startedAtUtc: at, finishedAtUtc: '2026-12-13T13:08:15.045Z',
+    triggerLogic: 'AND',
+    triggerDiagnostics: [
+      { telemetry_id: 'TRIG_1', telemetryName: '就绪标志', criterionIndex: 0, criterionState: 'TRUE', reason: 'READY', value: 1, criterion: { op: 'equal', value: 1 } },
+    ],
+    diagnostics: [
+      { telemetry_id: 'EXP_1', telemetryName: '母线电压', criterionIndex: 0, criterionState: 'TRUE', reason: 'READY', value: 28, criterion: { op: 'between', lower: 26, upper: 30 } },
+    ],
+  });
+  assert.match(visibleText(html), /触发结果（判发） 已满足 1 \/ 1.*就绪标志.*判读结果 已满足 1 \/ 1.*母线电压/s);
+  assert.doesNotMatch(html, /样本明细|vt-run-samples/);
 });
 
 test('commands without readings, missing receipts and failure reasons retain their detail', () => {
