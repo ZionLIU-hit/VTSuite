@@ -28,7 +28,7 @@ function thresholds(atoms: Row[]) {
 
 function samples(atoms: Row[], diagnostics: unknown) {
   const variables = new Map<string,ReportVariable>();
-  const values = new Map<string,{id:string; value:string; time:bigint}>();
+  const values = new Map<string,{sourceId:string; packetId:string; id:string; value:string; time:bigint}>();
   const collect = (entry: any) => {
     if (!entry || typeof entry !== 'object') return;
     if (Array.isArray(entry)) { entry.forEach(collect); return; }
@@ -48,7 +48,7 @@ function samples(atoms: Row[], diagnostics: unknown) {
       variables.set(key, { ...fields, telemetryId: fields.telemetryId, ...(name ? {name} : {}) });
       if (/^[1-9]\d*$/.test(String(entry.receive_time_ns)) && entry.value != null && typeof entry.value !== 'object') {
         const time = BigInt(entry.receive_time_ns);
-        if (time >= (values.get(key)?.time ?? 0n)) values.set(key, {id: fields.telemetryId, value: String(entry.value), time});
+        if (time >= (values.get(key)?.time ?? 0n)) values.set(key, {sourceId: fields.sourceId ?? '', packetId: fields.packetId ?? '', id: fields.telemetryId, value: String(entry.value), time});
       }
     }
     for (const [key, child] of Object.entries(entry)) if (!['report','telemetry_ref','identity'].includes(key)) collect(child);
@@ -115,9 +115,28 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
     // Older runs may have a diagnostic sample but no archived final value.
     const value = row.last ?? values.get(key)?.value ?? (row.min === row.max ? row.min : undefined);
     if (value == null) notes.push(row.telemetryId + ' 未保存末次读数');
-    return {id:row.telemetryId, value:String(value ?? '—')};
+    return {sourceId: String(row.sourceId ?? ''), packetId: String(row.packetId ?? ''), id:row.telemetryId, value:String(value ?? '—')};
   }) : [...values.values()];
-  const actual = readings.map(row => row.value === '—' && readings.length === 1 ? '—' : row.id + '=' + row.value);
+  const failedKeys = new Set<string>(), failedIds = new Set<string>();
+  const diagnosticRows = array(normalizeHistoryEvidence(step.diagnostics));
+  for (const entry of diagnosticRows) {
+    const isFailed = entry.criterionState === 'FALSE'
+      || (verdict === 'FAIL' && ['NOT_RECEIVED', 'STALE', 'INVALID_QUALITY', 'BEFORE_WATERLINE', 'HISTORY_MISSING', 'RAW_UNAVAILABLE', 'UNBOUND'].includes(String(entry.reason)));
+    if (!isFailed) continue;
+    const ref = entry.telemetry_ref;
+    const fields = evidenceIdentity(typeof ref === 'object' && ref ? ref
+      : typeof ref === 'string' ? { ...entry, reference: ref, telemetry_id: ref } : entry);
+    if (!fields.telemetryId) continue;
+    if (fields.sourceId || fields.packetId) failedKeys.add(JSON.stringify([fields.sourceId, fields.packetId, fields.telemetryId]));
+    else failedIds.add(fields.telemetryId);
+  }
+  const actualItems = unstarted ? [] : readings.map(row => {
+    const key = JSON.stringify([row.sourceId, row.packetId, row.id]);
+    const failed = failedKeys.has(key) || failedIds.has(row.id);
+    const text = row.value === '—' && readings.length === 1 ? '—' : row.id + '=' + row.value;
+    return failed ? { text, failed: true } : { text };
+  });
+  const actual = actualItems.map(row => row.text);
   const stepTime = !j?.startNs || !j?.endNs;
   const requirement = describeExpectation(group as Expectation);
   if (group.stable_for_ms > 0) {
@@ -129,6 +148,7 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
   else if (j?.reason) notes.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));
   if (unstarted) {
     actual.length = 0;
+    actualItems.length = 0;
     notes.push(unstarted === 'SKIPPED_BY_SELECTION' ? '本次未勾选该步骤'
       : unstarted === 'NOT_RUN' ? '运行结束前未进入该步骤'
       : step.status === 'SKIPPED_BY_FLOW' ? '流程跳转越过该步骤' : '已跳过');
@@ -141,7 +161,9 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
   const selected = options.include !== false;
   return {id:'step-' + index, name:step.name || step.stepName || '步骤 ' + (index + 1),
     verdict, requirement:requirement.join('，') || (variables.length ? '原档案未保存判据' : '步骤记录'),
-    actual:actual.join('，') || '—', variables, options, selected, thresholds:thresholds(atoms),
+    actual:actual.join('，') || '—',
+    ...(actualItems.some(entry => entry.failed) ? { actualItems } : {}),
+    variables, options, selected, thresholds:thresholds(atoms),
     ...(trigger ? {trigger} : {}),
     ...(notes.length ? {warning:notes.join('，')} : {}),
     ...(stepTime ? {stepTime:true} : {}),

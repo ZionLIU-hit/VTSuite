@@ -109,20 +109,24 @@ function useLaunchGrant(call: Call, expected?: Partial<QueueItem>) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ expected: Partial<QueueItem>; attempt: number; grant?: ExecutionGrant; error?: string }>();
   const current = result && result.expected === expected && result.attempt === attempt ? result : undefined;
+  const immediate = React.useRef(true);
   useEffect(() => {
     if (!expected) return;
     let cancelled = false;
-    const timer = window.setTimeout(async () => {
+    const delay = immediate.current ? 0 : 180;
+    immediate.current = false;
+    const run = async () => {
       try {
         const grant = validateLaunchGrant(await call<ExecutionGrant>('test.execute.reviewGrant', expected), expected);
         if (!cancelled) setResult({ expected, attempt, grant });
       } catch (reason) {
         if (!cancelled) setResult({ expected, attempt, error: (reason instanceof Error ? reason.message : String(reason)) || '启动校验失败。' });
       }
-    }, 180);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    };
+    const timer = delay ? window.setTimeout(() => void run(), delay) : (void run(), undefined);
+    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
   }, [call, expected, attempt]);
-  const retry = () => setAttempt(value => value + 1);
+  const retry = () => { immediate.current = true; setAttempt(value => value + 1); };
   return { grant: current?.grant, error: current?.error, pending: !!expected && !current, retry };
 }
 
@@ -213,7 +217,7 @@ function LaunchSetup({
   return <Dialog className="vt-launch" title={title} close={safeClose} actions={<>
     <button disabled={busy} onClick={safeClose}>取消</button><span className="vt-test-spacer"/>
     <button className="vt-test-primary" disabled={busy || !canSubmit} onClick={() => void submit()}>
-      {busy ? '处理中…' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : !sendCommands ? '启动判读' : authorization.pending ? '校验中…' : '授权并启动'}</button>
+      {busy ? '处理中…' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : !sendCommands ? '启动判读' : authorization.pending ? '校验中…' : '启动执行'}</button>
   </>}>
     {error && (needsReception(error)
       ? <TelemetryStartAlert dismiss={() => setError('')}/>

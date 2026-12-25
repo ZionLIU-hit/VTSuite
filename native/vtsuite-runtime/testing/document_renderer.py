@@ -865,8 +865,22 @@ def render_report(report, inputs, destination):
                 write_cell(prepare_cell(row, 1, 2, col_twips, row_shade), [context or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
                 write_cell(prepare_cell(row, 3, 4, col_twips, row_shade), [item["name"]], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
-                write_cell(prepare_cell(row, 5, 7, col_twips, row_shade),
-                           [item.get("actual") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                actual_items = item.get("actualItems")
+                if isinstance(actual_items, list) and actual_items:
+                    actual_parts = []
+                    for part_idx, part in enumerate(actual_items):
+                        if part_idx > 0:
+                            actual_parts.append(("，", 9.5, "000000", False))
+                        part_text = str(part.get("text") or "—")
+                        if part.get("failed"):
+                            actual_parts.append((part_text, 9.5, "AE2828", True))
+                        else:
+                            actual_parts.append((part_text, 9.5, "000000", False))
+                    write_cell(prepare_cell(row, 5, 7, col_twips, row_shade),
+                               [actual_parts], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+                else:
+                    write_cell(prepare_cell(row, 5, 7, col_twips, row_shade),
+                               [item.get("actual") or "—"], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
                 status_text, status_color, status_bold = verdict_display.get(
                     item["verdict"], (labels.get(item["verdict"], str(item["verdict"])), "000000", False)

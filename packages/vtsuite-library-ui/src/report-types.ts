@@ -26,7 +26,7 @@ export interface ReportItem {
   calculations?: ReportCalculation[]; directVariables?: ReportVariable[]; rawVariables?: ReportVariable[];
   id: string; name: string; verdict: keyof typeof reportVerdictLabels;
   ruleId?: string; ruleGroup?: string; runTime?: boolean;
-  requirement: string; actual: string; startNs?: string; endNs?: string;
+  requirement: string; actual: string; actualItems?: { text: string; failed?: boolean }[]; startNs?: string; endNs?: string;
   variables: ReportVariable[]; thresholds?: number[]; violationNs?: string;
   options?: ReportOptions; selected: boolean; plot: boolean;
   png?: string; warning?: string; caption?: string;

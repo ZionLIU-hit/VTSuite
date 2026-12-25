@@ -45,6 +45,37 @@ test('report result contains only the last reading, including zero, with status 
     extrema:[...latest.judgement.extrema,{telemetryId:'y',last:2}]}},0).actual,'x=0，y=2');
 });
 
+test('report marks only unsatisfied criteria in actualItems when diagnostics report failures', () => {
+  const multi = {
+    ...step,
+    judgement: {
+      ...step.judgement,
+      extrema: [
+        { sourceId: 'source', packetId: 'packet', telemetryId: 'x', last: 6 },
+        { sourceId: 'source', packetId: 'packet', telemetryId: 'y', last: 12 },
+      ],
+    },
+    diagnostics: [
+      { source_id: 'source', packet_id: 'packet', telemetry_id: 'x', receive_time_ns: '100', value: 6, criterionState: 'TRUE' },
+      { source_id: 'source', packet_id: 'packet', telemetry_id: 'y', receive_time_ns: '100', value: 12, criterionState: 'FALSE' },
+    ],
+  };
+  const row = stepReportItem(multi, 0);
+  assert.equal(row.actual, 'x=6，y=12');
+  assert.deepEqual(row.actualItems, [
+    { text: 'x=6' },
+    { text: 'y=12', failed: true },
+  ]);
+  const allPass = stepReportItem({
+    ...multi,
+    diagnostics: [
+      { source_id: 'source', packet_id: 'packet', telemetry_id: 'x', receive_time_ns: '100', value: 6, criterionState: 'TRUE' },
+      { source_id: 'source', packet_id: 'packet', telemetry_id: 'y', receive_time_ns: '100', value: 7, criterionState: 'TRUE' },
+    ],
+  }, 0);
+  assert.equal(allPass.actualItems, undefined);
+});
+
 test('report reads all pages, expands deferred evidence, uses actual receipts and rejects model mismatch',async()=>{
   const call = (async (_:string,args:any) => {
     if (args.section==='abnormalities') return {...archive,abnormalities:[{message:'缺少观测'}]};
