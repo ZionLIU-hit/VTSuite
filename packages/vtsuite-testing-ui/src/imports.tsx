@@ -1,3 +1,4 @@
+import { isJsonSpecFile, parseJsonSpecification, type JsonSpecPreview } from './json-import.js';
 import { previewSequence, type SequencePreview } from './master-sequence.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Dialog, FeedbackList, SelectField, Status, TextField, uploadBytes } from './components.js';
@@ -17,11 +18,13 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
   const [resourceId, setResource] = useState('');
   const [name, setName] = useState('');
   const [sequence, setSequence] = useState<SequencePreview>();
+  const [jsonSpec, setJsonSpec] = useState<JsonSpecPreview>();
   const [progress, setProgress] = useState<number>();
   const [onlyIssues, setOnlyIssues] = useState(false);
   const pending = useRef<AbortController>();
   useEffect(() => () => pending.current?.abort(), []);
   const isSequence = /\.ts$/i.test(file?.name ?? '');
+  const isJson = isJsonSpecFile(file?.name ?? '');
   const [sheet, setSheet] = useState('');
   const [preview, setPreview] = useState<Preview>();
   const [selectedId, setSelectedId] = useState('');
@@ -54,6 +57,13 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
       } finally { setProgress(undefined); pending.current = undefined; }
       return;
     }
+    if (file && isJson) {
+      if (file.size > 32 * 1024 * 1024) throw new Error('JSON 细则文件不能超过 32 MB。');
+      const result = parseJsonSpecification(await file.text(), file.name, modelId, name);
+      setJsonSpec(result);
+      setNotice(result.notice);
+      return;
+    }
     const source = file ? { fileName: file.name, bytesBase64: await uploadBytes(file) } : { resourceId };
     const result = await call<{ preview: Preview }>('test.import.preview', { ...source, ...(name.trim() ? { name: name.trim() } : {}), ...(sheet.trim() ? { sheet: sheet.trim() } : {}) });
     setPreview(result.preview); setSelectedId(''); setNeedsCheck(false);
@@ -77,13 +87,22 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
     });
     imported(result.specification);
   });
+  const saveJsonSpec = () => jsonSpec && void run(async () => {
+    const result = await call<{ specification: Specification }>('test.spec.saveDraft', {
+      specificationId: jsonSpec.draft.specification_id, specification: jsonSpec.draft,
+    });
+    imported(result.specification);
+  });
   const selected = preview?.specification.steps.find(step => step.step_id === selectedId);
   const rows = preview?.rows ?? [];
   const blocked = rows.some(row => row.status?.toUpperCase() === 'ERROR');
-  return <Dialog wide title={sequence ? "主控序列预览" : preview ? "Excel 导入预览" : "导入细则"} close={() => { if (!busy) close(); }} actions={<>
+  return <Dialog wide title={jsonSpec ? "原生 JSON 细则预览" : sequence ? "主控序列预览" : preview ? "Excel 导入预览" : "导入细则"} close={() => { if (!busy) close(); }} actions={<>
     <button disabled={busy && progress == null} onClick={()=>pending.current ? pending.current.abort() : close()}>取消</button>
     <span className="vt-test-spacer"/>
-    {sequence ? <>
+    {jsonSpec ? <>
+      <button disabled={busy} onClick={() => { setJsonSpec(undefined); setFile(undefined); setError(''); setNotice(''); }}>更换文件</button>
+      <button className="vt-test-primary" disabled={busy} onClick={saveJsonSpec}>创建草稿</button>
+    </> : sequence ? <>
       <button disabled={busy} onClick={()=>{ setSequence(undefined); setFile(undefined); setError(''); setNotice(''); }}>更换文件</button>
       <button className="vt-test-primary" disabled={busy} onClick={saveSequence}>创建草稿</button>
     </> : preview ? <>
@@ -95,7 +114,18 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
   </>}>
     {error && <p className="vt-test-inline-alert" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    {sequence ? <>
+    {jsonSpec ? <>
+      <div className="vt-test-toolbar"><strong>{jsonSpec.draft.name}</strong><span>原生 JSON</span><span>{jsonSpec.rows.length} 步</span>
+        <span>版本 {jsonSpec.draft.version}</span>
+      </div>
+      <div className="vt-test-preview-layout vt-test-master"><div className="vt-test-table-scroll">
+        <table className="vt-test-table"><thead><tr><th>序号</th><th>步骤名称</th><th>步型</th><th>触发</th><th>摘要</th></tr></thead>
+          <tbody>{jsonSpec.rows.map(row => <tr key={row.sequence}>
+            <td>{row.sequence}</td><td>{row.name}</td><td>{stepKinds[row.kind]}</td><td>{row.trigger}</td><td>{row.note || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div></div>
+    </> : sequence ? <>
       <div className="vt-test-toolbar"><strong>{sequence.draft.name}</strong><span>{sequence.rows.length} 步</span>
         <span>只读引用 {sequence.rows.filter(r=>r.code).length}</span>
         <label className="vt-test-check"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/>
@@ -111,17 +141,18 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
         </table>
       </div></div>
     </> : !preview ? <div className="vt-test-import-form">
-      <p>主控序列（.ts）或 Excel（DMS 7 列、11 列工作程序表、飞行程序判读表）</p>
+      <p>主控序列（.ts）、原生细则（.vtspec.json / .json）或 Excel（DMS 7 列、11 列工作程序表、飞行程序判读表）</p>
       <fieldset disabled={busy} className="vt-test-form-grid">
         {spreadsheets.length > 0 && <SelectField label="型号库中的工作簿" value={resourceId}
           options={ [['', '从电脑选择文件'], ...spreadsheets.map(item => [item.id, item.label] as [string, string])] }
           onChange={value => { setResource(value); setFile(undefined); }}/>}
-        {!resourceId && <label className="vt-test-field"><span>选择文件</span><input aria-label="选择文件" type="file" accept=".xls,.xlsx,.ts" onChange={event => {
+        {!resourceId && <label className="vt-test-field"><span>选择文件</span><input aria-label="选择文件" type="file" accept=".xls,.xlsx,.ts,.json" onChange={event => {
           const picked = event.target.files?.[0];
-          if (picked && !/\.ts$/i.test(picked.name) && picked.size > 16 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('此工作簿超过 16 MB，请先登记到型号库，再从型号库选择。'); }
+          if (picked && !/\.ts$/i.test(picked.name) && !isJsonSpecFile(picked.name) && picked.size > 16 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('此工作簿超过 16 MB，请先登记到型号库，再从型号库选择。'); }
+          else if (picked && isJsonSpecFile(picked.name) && picked.size > 32 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('JSON 细则文件超过 32 MB。'); }
           else { setFile(picked); setError(''); }
         }}/></label>}
-        {!isSequence && <TextField label="工作表（可选）" placeholder="留空使用首张工作表" value={sheet} onChange={setSheet}/>}
+        {!isSequence && !isJson && <TextField label="工作表（可选）" placeholder="留空使用首张工作表" value={sheet} onChange={setSheet}/>}
         <TextField label="草稿名称（可选）" value={name} onChange={setName}/>
       </fieldset>
     </div> : <>
