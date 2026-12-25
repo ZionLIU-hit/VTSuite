@@ -9,12 +9,41 @@
 .vt-test-review .vt-author-left-tabs small { font-size: .92em; }
 .vt-test-review .vt-test-review-section > [role=tabpanel] { flex: 1; min-height: 130px; }
 .vt-test-review .vt-review-monitoring { min-width: 635px; table-layout: fixed; overflow-wrap: anywhere; }
-.vt-review-monitoring th:first-child { width: 52px; }
-.vt-review-monitoring th:nth-child(2) { width: 21%; }
-.vt-review-monitoring th:nth-child(3) { width: max(138px, 17%); }
-.vt-review-monitoring th:nth-child(4) { width: 25%; }
-.vt-test-review .vt-review-monitoring td { padding-block: 9px; font-size: var(--vtsuite-font-form, 15px); }
-.vt-review-monitoring small { font-size: .93em; color: var(--vt-test-muted); }
+.vt-review-monitoring th:first-child { width: 44px; }
+.vt-review-monitoring th:nth-child(2) { width: 16%; }
+.vt-review-monitoring th:nth-child(3) { width: max(108px, 12%); }
+.vt-review-monitoring th:nth-child(4) { width: 20%; }
+.vt-test-review .vt-review-monitoring td { padding-block: 9px; font-size: var(--vtsuite-font-form, 14px); vertical-align: top; }
+.vt-review-monitoring td > small { display: block; margin-top: 2px; }
+.vt-review-monitoring small { font-size: .88em; color: var(--vt-test-muted); }
+.vt-monitor-criteria { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.vt-monitor-criteria-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 4px 8px; min-width: 0;
+}
+.vt-monitor-criteria-grid.is-scrollable {
+  margin-top: 6px; padding-right: 4px; max-height: 240px; overflow: auto;
+}
+.vt-monitor-criteria-grid .vt-monitor-criterion-item {
+  display: flex; align-items: baseline; gap: 4px; min-width: 0;
+  padding: 3px 8px; border-radius: 4px;
+  background: var(--vt-test-panel); border: 1px solid var(--vt-test-line);
+  font-size: 12.5px; line-height: 1.4;
+}
+.vt-monitor-criteria-grid .vt-monitor-criterion-text {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vt-monitor-criteria-grid .vt-criterion-id {
+  flex: none; font: 11px/1.3 var(--vt-test-code); color: var(--vt-test-muted);
+}
+.vt-monitor-criteria-more summary {
+  display: inline-block; cursor: pointer; font-size: 12px; color: var(--vt-test-accent);
+  padding: 2px 8px; border-radius: 4px; background: color-mix(in srgb, var(--vt-test-accent) 9%, transparent);
+  user-select: none;
+}
+.vt-monitor-criteria-more summary:hover {
+  background: color-mix(in srgb, var(--vt-test-accent) 16%, transparent);
+}
 .vt-review-more { position: relative; }
 .vt-review-more summary { cursor: pointer; color: var(--vt-test-accent); white-space: nowrap; padding: 4px; }
 .vt-review-more > div {

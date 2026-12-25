@@ -55,3 +55,24 @@ test('a telemetry interruption warning remains visible even with no process rule
   assert.match(html, /过程判读 <small>0.*当前细则未配置过程判读规则/);
   assert.equal(html.match(/<table /g)?.length, 1);
 });
+
+test('many telemetry variables in a process rule render in a compact grid with folded overflow', () => {
+  const criteria = Array.from({ length: 12 }, (_, i) => ({
+    telemetry_name: `陀螺${i + 1}安装补偿量`, telemetry_id: `ZDYK${String(i + 1).padStart(4, '0')}`,
+  }));
+  const spec = {
+    ...draft,
+    monitoring_snapshot: {
+      profile: { groups: [{ name: '标定', rules: [{
+        rule_id: 'plot1', name: '标定结果', judgement_interval: { requirement: 'PLOT_ONLY' },
+        assertion: { criteria },
+      }] }] },
+    },
+  };
+  const html = render({ specification: spec });
+  const monitor = html.slice(html.indexOf('vt-review-monitoring'));
+  assert.match(monitor, /vt-monitor-criteria-grid/);
+  assert.match(monitor, /vt-monitor-criteria-more.*展开其余 6 项（共 12 项）/);
+  assert.match(monitor, /is-scrollable/);
+  assert.doesNotMatch(monitor, /<button|<input|<select/);
+});

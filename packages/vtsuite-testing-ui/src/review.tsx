@@ -598,11 +598,13 @@ function ReviewMonitoring({ snapshot, monRules, steps }: {
   </table>;
 }
 
+const MONITOR_CRITERIA_PREVIEW = 6;
+
 function MonitoringCriteria({ group, recordOnly }: { group: Json; recordOnly: boolean }) {
   const definitions = React.useContext(ReviewDefinitions);
   const rows = Array.isArray(group.criteria) ? group.criteria.map(asJson) : [];
   if (!rows.length) return <>未配置判据</>;
-  return <>{rows.map((row, i) => {
+  const renderItem = (row: Json, i: number) => {
     const calculation = asJson(row.calculation);
     const ids = Array.isArray(calculation.telemetry_ids) ? calculation.telemetry_ids.map(String) : [];
     const labels = ids.length ? ids.map(id => telemetryLabel({ kind: 'STRUCTURED', telemetry_ref: id }, definitions))
@@ -610,10 +612,25 @@ function MonitoringCriteria({ group, recordOnly }: { group: Json; recordOnly: bo
     const display = ids.length
       ? { ...row, calculation: { ...calculation, telemetry_ids: labels.map(item => item.primary) } }
       : { ...row, telemetry_name: labels[0].primary };
+    const text = summarizeCriteriaGroup({ criteria: [display] }, recordOnly);
     const detail = labels.map(item => item.secondary).filter(Boolean).join('、');
-    return <div key={i}>{i > 0 && !recordOnly && <small>{group.logic === 'OR' ? '或' : '且'} </small>}
-      {summarizeCriteriaGroup({ criteria: [display] }, recordOnly)}
+    const fullTitle = detail ? `${text} ${detail}` : text;
+    return <div key={i} className="vt-monitor-criterion-item" title={fullTitle}>
+      {i > 0 && !recordOnly && <small className="vt-monitor-logic">{group.logic === 'OR' ? '或' : '且'} </small>}
+      <span className="vt-monitor-criterion-text">{text}</span>
       {detail && <small className="vt-criterion-id"> {detail}</small>}
     </div>;
-  })}</>;
+  };
+  if (rows.length === 1) return <div className="vt-monitor-criteria">{renderItem(rows[0], 0)}</div>;
+  const head = rows.slice(0, MONITOR_CRITERIA_PREVIEW);
+  const rest = rows.slice(MONITOR_CRITERIA_PREVIEW);
+  return <div className="vt-monitor-criteria" data-many={rest.length > 0 || undefined}>
+    <div className="vt-monitor-criteria-grid">{head.map((row, i) => renderItem(row, i))}</div>
+    {rest.length > 0 && <details className="vt-monitor-criteria-more">
+      <summary>展开其余 {rest.length} 项（共 {rows.length} 项）</summary>
+      <div className="vt-monitor-criteria-grid is-scrollable">
+        {rest.map((row, i) => renderItem(row, i + MONITOR_CRITERIA_PREVIEW))}
+      </div>
+    </details>}
+  </div>;
 }

@@ -2713,10 +2713,6 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     setHoverRefLine(referenceHit ? (referenceHit.line.axis === 'x' ? 'ref-x' : 'ref-y') : undefined);
     if (!isInsidePlot(x, y)) { clearHover(); return; }
     const hit = hitTestAtClient(svg, clientX, clientY);
-    if (referenceLinked && built.timeOrigin !== undefined && (mode === 'time' || mode === 'step')) {
-      const timeNs = hit?.point.receiveNs ?? referenceAtCoordinate({ id: '', axis: 'x', value: 0, label: '' }, x).timeNs;
-      onReferenceTimeChange?.(timeNs);
-    }
     if ((hit?.key ?? '') === hoverKey.current) return;
     hoverKey.current = hit?.key ?? '';
     setHover(hit);
