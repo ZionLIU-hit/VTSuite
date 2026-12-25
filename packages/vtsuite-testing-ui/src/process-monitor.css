@@ -6,15 +6,20 @@
 .vt-test-runtime .vt-pr button {background:transparent;border:1px solid transparent;box-shadow:none;padding:3px 7px;font-size:13px;min-height:24px;height:auto;color:inherit}
 .vt-test-runtime .vt-pr button:hover,.vt-test-runtime .vt-pr-tools button[aria-pressed=true],.vt-test-runtime .vt-pr-show[aria-pressed=true] {background:color-mix(in srgb,var(--vt-test-accent) 10%,transparent);color:var(--vt-test-accent)}
 .vt-pr-tools button span {font-variant-numeric:tabular-nums;margin-left:4px;font-size:12px}
-.vt-pr-list {flex:1;min-height:0;overflow:auto;padding:0 12px 6px}
+.vt-pr-list {flex:1;min-width:0;min-height:0;overflow:auto;padding:0 12px 6px}
 .vt-pr-list p,.vt-pr-chart [role=status] {text-align:center;color:var(--vt-test-muted);padding:18px 4px}
-.vt-pr-list table {width:100%;border-collapse:separate;border-spacing:0;min-width:550px;table-layout:fixed;font-size:13px}
-.vt-pr-list :is(td,th) {text-align:left;padding:7px 9px;vertical-align:middle;border-bottom:1px solid var(--vt-test-line);overflow-wrap:anywhere;line-height:1.5}
+.vt-pr-list table {width:100%;border-collapse:separate;border-spacing:0;min-width:520px;table-layout:fixed;font-size:13px}
+.vt-pr-list :is(td,th) {text-align:left;padding:7px 9px;vertical-align:top;border-bottom:1px solid var(--vt-test-line);overflow-wrap:anywhere;line-height:1.5}
 .vt-pr-list th {position:sticky;top:0;z-index:1;color:var(--vt-test-muted);background:var(--vt-test-panel);font-weight:500}
-.vt-pr-list th:first-child {width:23%}
-.vt-pr-list th:nth-child(2) {width:25%}
-.vt-pr-list th:nth-child(4) {width:82px}
-.vt-pr-list th:nth-child(5) {width:64px}
+.vt-pr-list th:first-child {width:20%}
+.vt-pr-list th:nth-child(2) {width:22%}
+.vt-pr-list th:nth-child(4) {width:86px}
+.vt-pr-list th:nth-child(5) {width:68px}
+.vt-pr-summary {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.vt-pr-vars {margin-block:5px}
+.vt-pr-var-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:4px 8px;margin-top:5px}
+.vt-pr-var-grid>span {padding:2px 7px;border-radius:4px;border:1px solid var(--vt-test-line);background:var(--vt-test-bg);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vt-pr-var-grid>span>small {margin-left:5px;color:var(--vt-test-muted);font-family:var(--vt-test-code);font-size:11px}
 .vt-pr-list td small {display:block;color:var(--vt-test-muted);font-size:12px;line-height:1.6;font-variant-numeric:tabular-nums}
 .vt-test-runtime .vt-pr-list button[aria-expanded] {display:block;text-align:left;width:100%;font-weight:600;white-space:normal;padding:0 0 1px}
 .vt-pr-list td:first-child small {padding-left:14px}
@@ -48,12 +53,14 @@
 .vt-pr-plot-head>select {min-width:90px}
 .vt-pr-plot-head>strong {white-space:nowrap}
 .vt-pr-plot-head button {color:var(--vt-test-accent)!important}
-.vt-pr-lanes {display:flex;min-height:0;flex:1;flex-direction:column;overflow:auto}
-.vt-pr-lanes .vt-pr-chart {min-height:112px}
+.vt-pr-lanes {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-height:0;flex:1;padding:6px 12px;align-content:start;overflow:auto}
+.vt-pr-lanes:has(.vt-pr-chart:nth-child(2)) {grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
+.vt-pr-lanes .vt-pr-chart {height:100%;min-height:140px}
+.vt-pr-lanes:has(.vt-pr-chart:nth-child(2)) .vt-pr-chart {height:168px;border:1px solid var(--vt-test-line);border-radius:6px;padding-top:4px;background:var(--vt-test-bg)}
 .vt-pr .vt-pr-plot:has(.vt-pr-chart:nth-child(2)):not(.collapsed) {height:clamp(220px,42vh,420px)}
 .vt-pr.expanded .vt-pr-plot:has(.vt-pr-chart:nth-child(2)):not(.collapsed) {height:57%}
 .vt-pr-chart {display:flex;flex:1;min-height:0;flex-direction:column;font-variant-numeric:tabular-nums}
-.vt-pr-legend {overflow:auto;padding-block:0;min-height:24px;white-space:nowrap;font-size:12px;color:var(--vt-test-muted)}
+.vt-pr-legend {flex-wrap:wrap;max-height:52px;overflow:auto;padding-block:0;min-height:24px;white-space:normal;font-size:12px;color:var(--vt-test-muted)}
 .vt-test-runtime .vt-pr-legend button {display:flex;gap:6px;align-items:center;font-size:12px;padding:0 5px}
 .vt-pr-legend i {display:inline-block;width:14px;height:3px;border-radius:2px}
 .vt-pr-legend button[aria-pressed=false] {opacity:.5;text-decoration:line-through}

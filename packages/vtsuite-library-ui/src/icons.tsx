@@ -28,17 +28,19 @@ const featureGlyphs = {
   </>,
 };
 
-export function FeatureMark({ kind, size = 24, receiving }: {
+export function FeatureMark({ kind, size = 24, receiving, statusTone, statusLabel }: {
   kind: keyof typeof featureGlyphs; size?: number; receiving?: boolean;
+  statusTone?: 'good' | 'bad'; statusLabel?: string;
 }) {
-  const label = kind === 'telemetry' && typeof receiving === 'boolean'
-    ? (receiving ? '遥测接收中' : '遥测接收已停止') : undefined;
+  const tone = statusTone ?? (kind === 'telemetry' && typeof receiving === 'boolean' ? (receiving ? 'good' : 'bad') : undefined);
+  const label = statusLabel ?? (kind === 'telemetry' && typeof receiving === 'boolean'
+    ? (receiving ? '遥测接收中' : '遥测接收已停止') : undefined);
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
     role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
     {label && <title>{label}</title>}
     {featureGlyphs[kind]}
-    {label && <circle cx="20" cy="19.5" r="3.3" stroke="var(--dsw-alias-bg-base, #fff)" strokeWidth="1.2"
-      fill={receiving ? '#16b572' : '#e45151'}/>}
+    {tone && <circle cx="20" cy="19.5" r="3.3" stroke="var(--dsw-alias-bg-base, #fff)" strokeWidth="1.2"
+      fill={tone === 'good' ? '#16b572' : '#e45151'}/>}
   </svg>;
 }

@@ -402,10 +402,10 @@ dialog.vt-telemetry-start-alert button {
 .vt-test-runtime .vt-monitor-run-banner .vt-run-attribution select { width: 7em; }
 .vt-monitor-run-banner .vt-triage-note { max-width: 13em; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; display: block; }
 @container run-main (min-width: 1010px) {
-  .vt-test-runtime .vt-monitor-run-banner { flex-wrap: nowrap; }
-  .vt-monitor-run-banner .vt-monitor-run-title { flex: 1 1 auto; }
-  .vt-monitor-run-banner .vt-monitor-run-title h2 { flex: 0 1 0; flex-grow: 1; }
-  .vt-monitor-run-banner .vt-test-actions { flex: none; max-width: 63%; justify-content: flex-end; }
+  .vt-test-runtime .vt-monitor-run-banner { flex-wrap: wrap; }
+  .vt-monitor-run-banner .vt-monitor-run-title { flex: 1 1 320px; min-width: 0; }
+  .vt-monitor-run-banner .vt-monitor-run-title h2 { flex: 0 1 auto; }
+  .vt-monitor-run-banner .vt-test-actions { flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
 }
 @container run-main (max-width: 1009px) {
   .vt-monitor-run-banner .vt-monitor-run-title { flex-basis: 100%; }

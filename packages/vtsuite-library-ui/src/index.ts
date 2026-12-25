@@ -5,7 +5,9 @@ import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+let lastSystemAlert = { key: '', at: 0 };
+let activeSystemAlerts = 0;
 import { promisify } from 'node:util';
 import type {} from '@deepseek-ai/dsh-api-session-controller';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller';
@@ -350,6 +352,46 @@ export class LibraryUiHost extends TypertRemoteService {
         const library = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
         const scope = await new LibraryScopeResolver(library).forModel(args.modelId, signal);
         return await scanBinLibraries(scope, requireTelecommand(), signal);
+      }
+      if (operation === 'system_alert') {
+        const message = String(args.message ?? '').trim().slice(0, 2000);
+        const title = String(args.title ?? 'VTSuite 判读告警').trim().slice(0, 120) || 'VTSuite 判读告警';
+        const icon = args.icon === 'Error' ? 'Error' : 'Warning';
+        if (!message || process.platform !== 'win32') return { status: 'OK', shown: false };
+        const key = `${title}\n${message}`;
+        const now = Date.now();
+        if ((key === lastSystemAlert.key && now - lastSystemAlert.at < 8000) || activeSystemAlerts >= 2) {
+          return { status: 'OK', shown: false };
+        }
+        lastSystemAlert = { key, at: now };
+        activeSystemAlerts++;
+        const script = [
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '$owner = New-Object System.Windows.Forms.Form',
+          '$owner.TopMost = $true',
+          '$owner.ShowInTaskbar = $false',
+          "$owner.StartPosition = 'CenterScreen'",
+          '$owner.Opacity = 0',
+          '$owner.Show()',
+          `$icon = [System.Windows.Forms.MessageBoxIcon]::${icon}`,
+          'try { [void][System.Windows.Forms.MessageBox]::Show($owner, $env:VTSUITE_ALERT_BODY, $env:VTSUITE_ALERT_TITLE, [System.Windows.Forms.MessageBoxButtons]::OK, $icon) } finally { $owner.Dispose() }',
+        ].join('; ');
+        const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
+          windowsHide: true,
+          stdio: 'ignore',
+          detached: true,
+          env: { ...process.env, VTSUITE_ALERT_TITLE: title, VTSUITE_ALERT_BODY: message },
+        });
+        let settled = false;
+        const release = () => {
+          if (settled) return;
+          settled = true;
+          activeSystemAlerts = Math.max(0, activeSystemAlerts - 1);
+        };
+        child.once('exit', release);
+        child.once('error', release);
+        child.unref();
+        return { status: 'OK', shown: true };
       }
       if (operation === 'pick_file') {
         if (process.platform !== 'win32') return { status: 'UNSUPPORTED_PLATFORM', message: '文件选择需要 Windows Desktop；也可手动填写 Host 绝对路径。' };

@@ -30,6 +30,12 @@ export function EventDetail({row,index,select,query,queryEvent}:{
   const list = events.slice(-limit).reverse();
   return <div className="vt-pr-events">
     <div><b>{row.rule.name}</b>　{row.rule.intervalText}　{row.rule.timingText === '默认' ? '' : row.rule.timingText}</div>
+    {row.variables.length > 4 && <details className="vt-pr-vars"><summary>关联遥测（{row.variables.length}）</summary>
+      <div className="vt-pr-var-grid">{row.variables.map((v, i) =>
+        <span key={variableKey(v) + ':' + i} title={[v.name, v.telemetryId].filter(Boolean).join(' · ')}>
+          {v.name || v.telemetryId}{v.name && v.telemetryId && v.name !== v.telemetryId && <small>{v.telemetryId}</small>}
+        </span>)}</div>
+    </details>}
     <CycleHistory row={row} index={index} select={select} query={query}/>
     {!list.length && <span>暂无判读事件</span>}
     {!!list.length && <details open={row.recording}><summary>区间事件（{events.length}）</summary>
@@ -221,7 +227,10 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
                   onClick={()=>setInspect(selected?'':r.id)}>{selected?'▾':'▸'} {r.name}</button>
                   <small>{r.localGroup && r.localGroup+' · '}{REQ_LABELS[r.requirement] || '过程判读'}{row.cycle>1 && ' · '+row.cycle+' 个区间'}</small></td>
                 <td>{r.intervalText}<small>{row.start!=null && timeText(row.start)+' – '+(row.active?'现在':timeText(row.end))}</small></td>
-                <td>{r.summary}<small>{actual(row,byRule.get(r.id))}</small></td>
+                <td>{row.variables.length > 4 || r.summary.length > 90 ? <>
+                  <div className="vt-pr-summary" title={r.summary}>{r.summary}</div>
+                  <small>{row.variables.length > 4 ? `共 ${row.variables.length} 项遥测 · ` : ''}{actual(row, byRule.get(r.id))}</small>
+                </> : <>{r.summary}<small>{actual(row,byRule.get(r.id))}</small></>}</td>
                 <td><strong>{row.state}</strong>{!!row.occurrences && <small>{row.cycle>1?'累计':'触发'} {row.occurrences} 次</small>}
                   {row.alarm && !row.occurrences && row.state!=='失败' && <small>曾触发异常</small>}</td>
                 <td><button className="vt-pr-show" disabled={!row.variables.length || !row.cycles.length} aria-pressed={chart}

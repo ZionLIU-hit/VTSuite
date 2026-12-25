@@ -565,6 +565,7 @@ function LiveTelemetry({ controller, state }: { controller: TelemetryController;
 const searchColumns = new Set(['id', 'name', 'variable', 'packet']);
 function TelemetryTable({ controller, state, singleColumn = false, onCompare }: { controller: TelemetryController; state: TmState; singleColumn?: boolean; onCompare?(): void }) {
   const consumerId = useId();
+  const visible = usePanelVisible();
   const [cellSelection,setCellSelection] = useState<CellSelection>();
   const dragging = useRef(false), dragSelection = useRef<CellSelection>(), dragFrame = useRef<number>();
   const [scroll, setScroll] = useState(0), [height, setHeight] = useState(600), [viewportWidth, setViewportWidth] = useState(0);
@@ -614,7 +615,9 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     [columns, viewportWidth, paired]);
   const sizing = useColumnSizing(physicalColumns, 'widths', {controller,state}, viewportWidth);
   const logicalCount = paired ? Math.ceil(rows.length / 2) : rows.length;
-  const start = Math.max(0, Math.floor(scroll / rowHeight) - 8);
+  const maxScroll = Math.max(0, logicalCount * rowHeight - height);
+  const effectiveScroll = Math.min(scroll, maxScroll);
+  const start = Math.max(0, Math.floor(effectiveScroll / rowHeight) - 8);
   const end = Math.min(logicalCount, start + Math.ceil(height / rowHeight) + 16);
   const indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => i + start);
   const visibleRows = indices.flatMap(i => paired ? [rows[i], rows[i + logicalCount]].filter(Boolean) : [rows[i]]);
@@ -631,6 +634,19 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
     controller.visible(liveRefs(visibleRows), consumerId, hint, state.modelId);
     return () => controller.visible([], consumerId, {}, state.modelId);
   }, [controller, consumerId, state.modelId, state.page, state.packet, state.query, paired, start, end, logicalCount, visibleKey, prefetchKey, archivedKeys]);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const el = root.current;
+    if (!el) return;
+    if (el.clientWidth && el.clientHeight) {
+      setHeight(el.clientHeight);
+      setViewportWidth(el.clientWidth);
+    }
+    el.scrollTop = Math.min(previousScroll.current, Math.max(0, el.scrollHeight - el.clientHeight));
+    const actual = el.scrollTop;
+    previousScroll.current = actual;
+    setScroll(actual);
+  }, [visible, state.page, state.packet, logicalCount, rowHeight]);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
@@ -1096,8 +1112,13 @@ function Editor({ controller, state }: { controller: TelemetryController; state:
   const columns = useMemo(() => draft ? reviewColumns(offset, state.metadata) : editorColumns,
     [!!draft, offset, state.metadata]);
   const visibleEditorColumns = columns.filter(column => !column.optional || !hiddenColumns.includes(column.key));
+  const visible = usePanelVisible();
   const table = useRef<HTMLDivElement>(null);
   const pendingScroll = useRef<number>();
+  useLayoutEffect(() => {
+    if (!visible || !table.current) return;
+    setScroll(table.current.scrollTop);
+  }, [visible]);
   useLayoutEffect(() => {
     if (table.current && panel === 'table' && pendingScroll.current !== undefined) {
       table.current.scrollTop = pendingScroll.current;

@@ -19,6 +19,7 @@ import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deep
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
+import { createVerdictAlertTracker, runIndicator } from './verdict-alert.js';
 import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { telecommandRemote } from '../../vtsuite-telecommand-ui/src/remote.js';
 import monitoringStyles from '../../vtsuite-monitoring/src/styles.css';
@@ -176,6 +177,11 @@ function mount(ctx: Context) {
   };
   const getMonitorModal = () => monitorModalState;
   let launchOpen = false;
+  const alertTracker = createVerdictAlertTracker();
+  const notifyFailures = (modelId: string, runs: Run[]) => {
+    const alert = alertTracker.collect(modelId, runs);
+    if (alert) void library.call('system_alert', alert).catch(() => {});
+  };
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
     const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = headerStyles + '\n' + hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
@@ -229,13 +235,16 @@ function mount(ctx: Context) {
     let checkingRun = false;
     const watchRun = setInterval(async () => {
       const { modelId, liveRuns } = c.getSnapshot();
-      if (!library.isPanelOwner(PANEL) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
+      if (!(library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL)) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
           || !liveRuns.some(run => isLive(run.status))) return;
       checkingRun = true;
       try {
         const result = await c.call(modelId)<{ runs?: Run[]; run?: Run }>('test.run.snapshot');
-        if (c.getSnapshot().liveRuns === liveRuns && library.isPanelOwner(PANEL))
-          c.patch({ liveRuns: result.runs ?? (result.run ? [result.run] : []) }, modelId);
+        if (c.getSnapshot().liveRuns === liveRuns && (library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL))) {
+          const nextRuns = result.runs ?? (result.run ? [result.run] : []);
+          c.patch({ liveRuns: nextRuns }, modelId);
+          notifyFailures(modelId, nextRuns);
+        }
       } catch { /* A failed read cannot establish that the run has stopped. */ }
       finally { checkingRun = false; }
     }, 2500);
@@ -670,6 +679,7 @@ function mount(ctx: Context) {
     useEffect(() => setView(previous => previous === 'library' ? 'steps' : previous), [state.monitorTarget]);
     const waiting = state.liveRuns.some(run => run.status === 'WAITING_CONFIRMATION');
     const runningCount = state.liveRuns.filter(run => isLive(run.status)).length;
+    const indicator = runIndicator(state.liveRuns);
     const [agentOpen, setAgentOpen] = useState(false);
     const [eventsCollapsed, setEventsCollapsed] = useState(true);
     const modelId = state.modelId;
@@ -687,7 +697,7 @@ function mount(ctx: Context) {
       void c.reviseRun(specificationId, publicationRevision, select, archivedRunId);
     return <div className="vt-test-shell" data-testid="testing-monitor-workbench">
       <main className="vt-test-main vt-message-anchor">
-        <WorkbenchHeader kind="running" model={model?.name}>
+        <WorkbenchHeader kind="running" model={model?.name} statusTone={indicator.tone} statusLabel={indicator.label}>
             {modelId && <div className="vt-console-tabs" role="group" aria-label="运行台视图">
               <button type="button" aria-pressed={view === 'steps'} onClick={() => setView('steps')}>细则运行
                 {waiting ? <strong>待确认</strong> : runningCount > 0 && <small>{runningCount}</small>}</button>
@@ -711,7 +721,7 @@ function mount(ctx: Context) {
               return { notice: '已导出历史记录（' + ({ Csv: 'CSV', Xlsx: 'XLSX', Docx: 'Word' })[format] + '）。' };
             })}
             refreshTick={state.monitorRefreshTick}
-            onSyncRuntime={(liveRuns, queue) => { lastRuntimeUpdate = Date.now(); c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); }}
+            onSyncRuntime={(liveRuns, queue) => { lastRuntimeUpdate = Date.now(); c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); notifyFailures(modelId, liveRuns); }}
             onLaunchPublication={(mode, publication, opts) => setMonitorModal({
               kind: 'launch', mode, publication,
               selectedSteps: opts?.selectedSteps, parentRunId: opts?.parentRunId, runPurpose: opts?.runPurpose,
@@ -724,7 +734,7 @@ function mount(ctx: Context) {
             </ProcessArchive.Provider>
           </div>}
         {modelId && watchRules && <IndependentMonitor key={modelId} controller={judge} modelId={modelId}
-          active={visible} openReport={run => { if (c.getSnapshot().modelId === modelId) reports.open([run]); }}
+          active={visible} onAlert={alert => void library.call('system_alert', alert).catch(() => {})} openReport={run => { if (c.getSnapshot().modelId === modelId) reports.open([run]); }}
           openLibrary={library.windows.config ? undefined : () => {
             const id = 'vtsuite-monitoring' as MainPanelId;
             if (library.detachedWindow(id)) void library.openPluginWindow(id, '判读');
@@ -762,8 +772,13 @@ function mount(ctx: Context) {
   function RunAgent(props: PropsRuntime<'vtsuite.testing-run-agent'> & PropsRenderFactories) {
     return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>;
   }
+  function RunningRailMark({ size }: { size: number }) {
+    const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const indicator = runIndicator(state.liveRuns);
+    return <FeatureMark kind="running" size={size} statusTone={indicator.tone} statusLabel={indicator.label}/>;
+  }
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL, order: -86, label: '测试细则' }, ({ size }) => <FeatureMark kind="testing" size={size}/>));
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, ({ size }) => <FeatureMark kind="running" size={size}/>));
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: MONITOR_PANEL, order: -85, label: '运行监视' }, ({ size }) => <RunningRailMark size={size}/>));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: PANEL }, Explorer));
   ctx.slots.inject('vtsuite.explorer', () => ctx.slots.register({ name: 'vtsuite.explorer', id: MONITOR_PANEL }, RunExplorerPane));
   const RunWorkspace = retainedPanel(ctx, library, MONITOR_PANEL, MonitorWorkspace);

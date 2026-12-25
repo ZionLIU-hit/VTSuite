@@ -9,12 +9,16 @@ import { Dialog, Empty } from './components.js';
 const labels: Record<string,string> = {RUNNING:'运行中', PAUSED:'已暂停', STOPPED:'已停止'};
 const elapsed = (ms?: number) => typeof ms === 'number' && ms >= 0 ? (ms / 1000).toFixed(1) + ' s' : '—';
 
-export function IndependentMonitor({controller: c, modelId, active, openReport, openLibrary}: {
+export function IndependentMonitor({controller: c, modelId, active, openReport, openLibrary, onAlert}: {
   controller: MonitorController; modelId: string; active: boolean;
   openReport(run: ReportRun): void; openLibrary?(): void;
+  onAlert?(alert: { title: string; message: string; icon?: 'Warning' | 'Error' }): void;
 }) {
   const s = useSyncExternalStore(c.subscribe, c.getSnapshot, c.getSnapshot);
   const [stop, setStop] = useState<string>();
+  const seenAlarms = React.useRef<{ modelId: string; seeded: boolean; keys: Set<string> }>({
+    modelId: '', seeded: false, keys: new Set(),
+  });
   const profile = s.profiles.find(p => p.profile_id === s.selected);
   const runtime = s.runtime.profileId === s.selected ? s.runtime : profile?.runtime ?? {};
   const rows = new Map<string, Json>((runtime.rules ?? []).map((row: Json) => [row.ruleId, row]));
@@ -41,6 +45,31 @@ export function IndependentMonitor({controller: c, modelId, active, openReport, 
     }, 900);
     return () => { disposed = true; clearInterval(timer); };
   }, [active, c, disabled, modelId, s.selected]);
+
+  useEffect(() => {
+    if (!onAlert || !modelId || !profile) return;
+    if (seenAlarms.current.modelId !== modelId) {
+      seenAlarms.current = { modelId, seeded: false, keys: new Set() };
+    }
+    const fresh: string[] = [];
+    for (const [ruleId, row] of rows) {
+      if (!row?.activeAlarm || row.acknowledged || !row.alarmEventId) continue;
+      const key = `${ruleId}:${row.alarmEventId}`;
+      if (seenAlarms.current.keys.has(key)) continue;
+      seenAlarms.current.keys.add(key);
+      if (seenAlarms.current.seeded) {
+        const ruleName = profile.groups.flatMap((g: Json) => g.rules).find((r: Json) => r.rule_id === ruleId)?.name ?? ruleId;
+        fresh.push(`「${profile.name}」规则「${ruleName}」触发告警`);
+      }
+    }
+    if (!seenAlarms.current.seeded) {
+      seenAlarms.current.seeded = true;
+      return;
+    }
+    if (fresh.length) {
+      onAlert({ title: 'VTSuite 独立判读告警', message: fresh.slice(0, 6).join('\n'), icon: 'Warning' });
+    }
+  }, [onAlert, modelId, profile, runtime]);
 
   return <section className="vt-independent" aria-label="独立判读监视" aria-busy={disabled}>
     <div className="vt-independent-bar">
