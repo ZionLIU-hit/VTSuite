@@ -7,7 +7,13 @@
   --line: #e5e7eb;
   --accent: #2563eb;
   --chosen: color-mix(in srgb, var(--accent) 10%, var(--paper));
-  width: min(1460px, 96vw); height: min(1100px, 96vh); max-width: 98vw; max-height: 97vh;
+  --vtr-top: calc(max(var(--dsh-windows-titlebar-height, 0px), env(titlebar-area-height, 0px), 38px) + 6px);
+  position: fixed;
+  inset: var(--vtr-top) 0 12px;
+  width: min(1460px, 96vw);
+  height: min(1100px, calc(100vh - var(--vtr-top) - 12px));
+  max-width: 98vw;
+  max-height: calc(100vh - var(--vtr-top) - 12px);
   padding: 0; margin: auto; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--paper);
   box-shadow: 0 14px 52px #12182830; font: 13px/1.45 "Microsoft YaHei UI", var(--dsw-font-sans, "Segoe UI", sans-serif);
 }
@@ -23,7 +29,7 @@
 }
 .vtr-preview label {gap: 6px;}
 .vtr-preview :is(header,footer) {padding: 6px 16px; background: var(--tint); flex: none;}
-.vtr-preview header {border-bottom: 1px solid var(--line);}
+.vtr-preview header {border-bottom: 1px solid var(--line); position: relative; z-index: 1;}
 .vtr-preview footer {border-top: 1px solid var(--line);}
 .vtr-preview footer > span {margin-right: auto;}
 .vtr-preview footer :is(button,select) {height: 30px;}
@@ -253,11 +259,13 @@
 @supports selector(:popover-open) {
   .vtr-preview .vtr-enlarge {display: inline-flex; align-items: center; flex: none; color: var(--accent); min-height: 24px; padding: 0 6px;}
   .vtr-preview .vtr-large:popover-open {
-    display: flex; flex-direction: column; position: fixed; inset: 0; margin: auto; width: 98vw; height: 98vh;
+    display: flex; flex-direction: column; position: fixed;
+    inset: var(--vtr-top) 1vw 12px;
+    margin: 0; width: auto; height: auto; max-width: none; max-height: none;
     padding: 0; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--ink);
   }
   .vtr-large::backdrop {background: #0f172a66;}
-  .vtr-large-tools {display: flex; align-items: center; gap: 16px; padding: 6px 12px; background: var(--tint); border-bottom: 1px solid var(--line);}
+  .vtr-large-tools {display: flex; align-items: center; gap: 16px; padding: 6px 12px; background: var(--tint); border-bottom: 1px solid var(--line); position: relative; z-index: 1;}
   .vtr-large-tools strong {margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
   .vtr-large-tools label {flex: none;}
   .vtr-large-scroll {min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain;}
@@ -265,7 +273,11 @@
   .vtr-large:has(input:checked) .vtr-large-scroll img {width: auto; height: auto; max-width: none; max-height: none; margin-inline: auto;}
 }
 /* Keep the controls and the entries independently scrollable. */
-.vtr-preview:has(figure) {height: min(1200px, 98vh); max-height: 98vh; width: min(1690px, 96vw);}
+.vtr-preview:has(figure) {
+  height: min(1200px, calc(100vh - var(--vtr-top) - 12px));
+  max-height: calc(100vh - var(--vtr-top) - 12px);
+  width: min(1690px, 96vw);
+}
 .vtr-preview fieldset.vtr-main:has(.vtr-control-panel) {grid-template-columns: 220px minmax(0,1fr) 268px;}
 .vtr-preview .vtr-main > main {grid-area: 1 / 2;}
 .vtr-preview .vtr-control-panel {grid-area: 1 / 3;}
