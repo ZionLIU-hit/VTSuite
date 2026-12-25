@@ -7,7 +7,7 @@
   --sm-accent: var(--dsw-alias-state-business-primary, #356bb3);
   --sm-danger: var(--dsw-alias-state-error-primary, #c52e39);
   color: var(--sm-text);
-  font: 13.5px/1.45 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  font: 15px/1.45 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
   background: var(--sm-bg);
   box-sizing: border-box;
 }
@@ -23,7 +23,7 @@
 .vtsm-shell input, .vtsm-dialog input,
 .vtsm-shell select, .vtsm-dialog select {
   font: inherit;
-  font-size: 13px;
+  font-size: 14.5px;
   color: inherit;
   min-width: 0;
   max-width: 100%;
@@ -31,7 +31,7 @@
   border-radius: 5px;
   background: var(--sm-layer);
   padding: 4px 10px;
-  min-height: 30px;
+  min-height: 32px;
   box-shadow: none;
 }
 .vtsm-shell button, .vtsm-dialog button { cursor: pointer; white-space: nowrap; }
@@ -251,7 +251,7 @@
 .vtsm-validation button { margin-top: 6px; }
 
 /* Left Explorer */
-.vtsm-explorer { height: 100%; background: transparent; font-size: 13.5px; }
+.vtsm-explorer { height: 100%; background: transparent; font-size: 14.5px; }
 .vtsm-explorer .vtsm-sidebar {
   width: 100%;
   min-width: 0;
@@ -422,9 +422,9 @@
   border: 0;
   background: transparent;
   padding: 5px 8px;
-  min-height: 28px;
+  min-height: 30px;
   border-radius: 5px;
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 400;
 }
 .vtsm-explorer .vtsm-nav-item:hover { background: color-mix(in srgb, var(--sm-text) 6%, transparent); }
@@ -575,16 +575,16 @@
 .vtsm-dialog.rule-dialog > footer button:last-child { background: var(--sm-accent); color: #fff; border-color: var(--sm-accent); }
 .vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) {
   --sm-form-heading: #1f2937; --sm-form-label: #4b5563; --sm-divider: #eef0f3;
-  font-size: 13px;
+  font-size: 15px;
 }
 .vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) :is(input,select,button):not(:where(.vtsm-rule-tree *)) {
-  height: 30px; min-height: 30px; font-size: 13px; padding: 0 8px; border: 1px solid #d0d7de; border-radius: 6px;
+  height: 33px; min-height: 33px; font-size: 14.5px; padding: 0 9px; border: 1px solid #d0d7de; border-radius: 6px;
 }
 .vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) input[type=checkbox] {
-  flex: none; width: 15px; margin: 0; padding: 0;
+  flex: none; width: 16px; margin: 0; padding: 0;
 }
 .vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) label {
-  font-size: 13px; color: var(--sm-form-label); gap: 8px; white-space: nowrap;
+  font-size: 14.5px; color: var(--sm-form-label); gap: 8px; white-space: nowrap;
 }
 .vtsm-dialog:is(.rule-dialog,.profile-dialog,.boundary) :is(input,select) { color: var(--sm-form-heading); background: var(--sm-bg); }
 .vtsm-dialog:is(.rule-dialog,.profile-dialog) input:disabled { color: #87909c; background: #f3f4f6; cursor: not-allowed; }
@@ -596,7 +596,7 @@
 .vtsm-rule-form > section { display: flex; flex-direction: column; gap: 10px; }
 .vtsm-rule-form > section + section { border-top: 1px solid var(--sm-divider); padding-top: 16px; }
 .vtsm-rule-form > section > strong, .vtsm-criteria-block > header > strong {
-  font-size: 13px; color: var(--sm-form-heading); font-weight: 650;
+  font-size: 15px; color: var(--sm-form-heading); font-weight: 650;
 }
 .vtsm-info-grid {
   display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; row-gap: 10px;
@@ -653,8 +653,8 @@
 .vtsm-dialog .vtsm-criteria-scroll {
   height: 156px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px;
 }
-.vtsm-dialog .vtsm-criteria-block :is(table,th) { font-size: 13px; }
-.vtsm-dialog .vtsm-criteria-block th { background: #f8fafc; color: var(--sm-form-label); height: 34px; padding-block: 0; }
+.vtsm-dialog .vtsm-criteria-block :is(table,th) { font-size: 14.5px; }
+.vtsm-dialog .vtsm-criteria-block th { background: #f8fafc; color: var(--sm-form-label); height: 36px; padding-block: 0; }
 .vtsm-dialog .vtsm-criteria-empty td {
   height: 120px; text-align: center; color: #8993a2; white-space: normal; border-bottom: 0;
 }
@@ -696,10 +696,10 @@
 .vtsm-fields input:not([type=checkbox]) { width: 132px; }
 .vtsm-fields label input:not([type=checkbox]) { width: 100px; }
 /* Shared alignment for rule, start and end criteria. */
-.vtsm-dialog.criterion { width: 720px; --label: 4.5em; }
-.vtsm-dialog.criterion > .vtsm-dialog-body { padding: 16px; gap: 14px; }
+.vtsm-dialog.criterion { width: 760px; --label: 4.8em; }
+.vtsm-dialog.criterion > .vtsm-dialog-body { padding: 18px; gap: 14px; }
 .vtsm-dialog.criterion .vtsm-dialog-body > * { flex: none; }
-.vtsm-dialog.criterion :is(input:not([type=checkbox]),select) { width: 100%; height: 34px; font-size: var(--vtsuite-font-form,15px); }
+.vtsm-dialog.criterion :is(input:not([type=checkbox]),select) { width: 100%; height: 36px; font-size: var(--vtsuite-font-form,16px); }
 .vtsm-dialog.criterion .vtsm-criterion-row, .vtsm-criterion-pair > label,
 .vtsm-criterion-pair .vtsm-criterion-controls > label {
   display: grid; grid-template-columns: var(--label) minmax(0,1fr); gap: 10px; align-items: center;
@@ -725,7 +725,7 @@
 }
 .vtsm-options button[role=option] {
   display: flex; justify-content: flex-start; gap: 8px; align-items: baseline; width: 100%; text-align: left;
-  font-size: 14px; border: 0; padding: 6px 9px; white-space: normal; overflow-wrap: anywhere;
+  font-size: 15px; border: 0; padding: 7px 10px; white-space: normal; overflow-wrap: anywhere;
 }
 .vtsm-options button.active, .vtsm-options button[aria-selected=true] {
   background: color-mix(in srgb, var(--sm-accent) 12%, var(--sm-layer));

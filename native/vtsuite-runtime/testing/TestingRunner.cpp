@@ -260,8 +260,18 @@ bool TestingRunner::validExpectationTiming(const QJsonObject& expectation) {
   };
   const auto timeout = ms(expectation.value("timeout_ms"));
   const auto stable = ms(expectation.value("stable_for_ms"));
-  return timeout >= 0 && timeout <= MaxDelayMs && stable >= 0 && stable <= MaxDelayMs
-    && (timeout == 0 || stable <= timeout);
+  const auto startDelay = ms(expectation.value("start_delay_ms"));
+  const auto afterDelay = ms(expectation.value("after_condition_delay_ms"));
+  const auto maxAgeVal = expectation.value("max_age_ms");
+  if (!maxAgeVal.isUndefined() && !maxAgeVal.isNull()) {
+    const auto maxAge = maxAgeVal.toInteger(-1);
+    if (maxAge < 1 || maxAge > MaxDelayMs) return false;
+  }
+  return timeout >= 0 && timeout <= MaxDelayMs
+    && stable >= 0 && stable <= MaxDelayMs
+    && startDelay >= 0 && startDelay <= MaxDelayMs
+    && afterDelay >= 0 && afterDelay <= MaxDelayMs
+    && (timeout == 0 || (timeout >= startDelay + stable && (startDelay == 0 || timeout > startDelay)));
 }
 
 struct TestingRunner::Impl {
@@ -336,8 +346,11 @@ struct TestingRunner::Impl {
     QTimer timer;
     qint64 pausedAtNs = -1, pausedTotalNs = 0;
     std::optional<qint64> wakeAtNs;
-    qint64 phaseStartedNs = 0, matchedAtNs = -1, dispatchReadyNs = -1, lastSafetyAt = -1000;
+    qint64 phaseStartedNs = 0, matchedAtNs = -1, dispatchReadyNs = -1, dispatchMatchedAtNs = -1, lastSafetyAt = -1000;
     qint64 startedAtNs = 0, observationFloorNs = 0, stepActivationNs = 0;
+    qint64 expectationReadyNs = 0;
+    std::optional<qint64> expectationEndNs;
+    QHash<QString, qint64> branchMatchedAtNs;
     std::optional<qint64> t0Ns, f0Ns;
     QJsonObject confirmation, branch, criterionContext, dispatchContext, expectation, observedBaseline;
     JudgementEvidence judgement;
@@ -1356,6 +1369,10 @@ struct TestingRunner::Impl {
     run.commandIndex = 0;
     run.confirmed = false;
     run.dispatchReadyNs = -1;
+    run.dispatchMatchedAtNs = -1;
+    run.branchMatchedAtNs.clear();
+    run.expectationReadyNs = 0;
+    run.expectationEndNs.reset();
     run.expectation = run.current().value("expectation").toObject();
     run.branch = {};
     run.criterionContext = {};
@@ -1499,15 +1516,38 @@ struct TestingRunner::Impl {
       replaceCurrent(run, {{"delayWaitMs", (checkedAt - run.phaseStartedNs) / NsPerMs}});
     const auto group = dispatch.value("criteria_group").toObject();
     require(dispatch.value("mode") != "CONDITION" || !atoms(group).isEmpty(), "PUBLICATION_INVALID", "已发布条件触发步骤缺少判据。");
-    QJsonArray diagnostics;
-    if (evaluate(run, group, run.dispatchContext, diagnostics) != "TRUE") {
-      run.dispatchReadyNs = -1;
-      replaceCurrent(run, {{"diagnostics", diagnostics}});
-      if (dispatchTimedOut(run, dispatch, qMax(run.phaseStartedNs, *until)))
+    if (run.dispatchReadyNs < 0) {
+      QJsonArray diagnostics;
+      const auto evalState = evaluate(run, group, run.dispatchContext, diagnostics);
+      const qint64 windowStartNs = qMax(run.phaseStartedNs, *until);
+      const qint64 stableFor = group.value("stable_for_ms").toInteger();
+      const qint64 limitMs = dispatch.value("timeout_ms").toInteger();
+      const qint64 evalNow = run.timeNs();
+      if (evalState != "TRUE") {
+        run.dispatchMatchedAtNs = -1;
+        replaceCurrent(run, {{"diagnostics", diagnostics}});
+        if (dispatchTimedOut(run, dispatch, windowStartNs))
+          failStep(run, "DISPATCH_TIMEOUT", "等待触发判据超时。");
+        else if (limitMs > 0)
+          run.wakeAtNs = windowStartNs + delayNs(limitMs);
+        return false;
+      }
+      if (run.dispatchMatchedAtNs < 0) run.dispatchMatchedAtNs = evalNow;
+      const qint64 stableAt = run.dispatchMatchedAtNs + delayNs(stableFor);
+      if (limitMs > 0 && stableAt > windowStartNs + delayNs(limitMs) && evalNow >= windowStartNs + delayNs(limitMs)) {
+        replaceCurrent(run, {{"diagnostics", diagnostics}});
         failStep(run, "DISPATCH_TIMEOUT", "等待触发判据超时。");
-      return false;
+        return false;
+      }
+      if (evalNow < stableAt) {
+        const qint64 elapsedMs = (evalNow - run.dispatchMatchedAtNs) / NsPerMs;
+        diagnostics.append(QJsonObject{{"reason", "WAITING_STABILITY"}, {"elapsedMs", elapsedMs}, {"requiredMs", stableFor}});
+        replaceCurrent(run, {{"diagnostics", diagnostics}});
+        run.wakeAtNs = limitMs > 0 ? qMin(stableAt, windowStartNs + delayNs(limitMs)) : stableAt;
+        return false;
+      }
+      run.dispatchReadyNs = evalNow;
     }
-    if (run.dispatchReadyNs < 0) run.dispatchReadyNs = run.timeNs();
     const auto afterCondition = run.dispatchReadyNs + delayNs(dispatch.value("after_condition_delay_ms").toInteger());
     const auto afterNow = run.timeNs();
     if (afterCondition > afterNow) {
@@ -1528,13 +1568,30 @@ struct TestingRunner::Impl {
     QJsonArray diagnostics;
     QJsonObject selected;
     bool unknown = false;
+    const qint64 now = run.timeNs();
     for (const auto& branch : branches) {
       const auto item = branch.toObject();
+      const auto branchKey = item.value("branch_id").toString();
       const auto criteria = item.value("criteria_group").toObject();
       require(!atoms(criteria).isEmpty(), "PUBLICATION_INVALID", "已发布发令分支缺少触发判据。");
       const auto state = evaluate(run, criteria, run.dispatchContext, diagnostics);
       unknown = unknown || state == "INDETERMINATE";
-      if (state != "TRUE") continue;
+      if (state != "TRUE") {
+        run.branchMatchedAtNs.remove(branchKey);
+        continue;
+      }
+      const qint64 stableFor = criteria.value("stable_for_ms").toInteger();
+      if (stableFor > 0) {
+        if (!run.branchMatchedAtNs.contains(branchKey)) run.branchMatchedAtNs.insert(branchKey, now);
+        const qint64 stableAt = run.branchMatchedAtNs.value(branchKey) + delayNs(stableFor);
+        if (now < stableAt) {
+          unknown = true;
+          run.wakeAtNs = run.wakeAtNs ? qMin(*run.wakeAtNs, stableAt) : stableAt;
+          diagnostics.append(QJsonObject{{"reason", "WAITING_STABILITY"}, {"branchId", branchKey},
+            {"elapsedMs", (now - run.branchMatchedAtNs.value(branchKey)) / NsPerMs}, {"requiredMs", stableFor}});
+          continue;
+        }
+      }
       if (!selected.isEmpty()) {
         failStep(run, "BRANCH_AMBIGUOUS", "同时命中多个发令分支，已停止以等待人工复核。");
         return false;
@@ -1575,14 +1632,20 @@ struct TestingRunner::Impl {
   void startExpectation(Run& run, QJsonObject context = {}, qint64 observedCompletionNs = 0) {
     run.criterionContext = std::move(context);
     setPhase(run, "EXPECTATION");
+    run.expectationEndNs.reset();
+    const qint64 startDelay = run.expectation.value("start_delay_ms").toInteger();
+    run.expectationReadyNs = run.phaseStartedNs + delayNs(startDelay);
+    const qint64 holdTotal = startDelay + run.expectation.value("stable_for_ms").toInteger()
+      + run.expectation.value("after_condition_delay_ms").toInteger();
     if (!atoms(run.expectation).isEmpty()) {
       run.judgement.timing["startNs"] = QString::number(utcNowNs());
-      // Start evaluating promptly after the baseline and receive waterline
-      // have been established, including for short stability windows.
-      run.wakeAtNs = run.phaseStartedNs;
-    } else if (run.expectation.value("stable_for_ms").toInteger() > 0) {
+      // Start evaluating promptly after the baseline, receive waterline and
+      // optional start delay have elapsed.
+      run.wakeAtNs = run.expectationReadyNs;
+    } else if (holdTotal > 0) {
       run.matchedAtNs = run.phaseStartedNs;
-      run.wakeAtNs = run.phaseStartedNs + delayNs(run.expectation.value("stable_for_ms").toInteger());
+      run.expectationEndNs = run.phaseStartedNs + delayNs(holdTotal);
+      run.wakeAtNs = run.expectationEndNs;
     } else {
       replaceCurrent(run, {{"verdict", "TRUE"}, {"diagnostics", QJsonArray{}}});
       advance(run, true, observedCompletionNs);
@@ -1760,23 +1823,48 @@ struct TestingRunner::Impl {
     waitForObserved(run);
   }
   void evaluateStep(Run& run) {
-    QJsonArray diagnostics;
-    const auto result = evaluate(run, run.expectation, run.criterionContext, diagnostics);
     const auto time = run.timeNs();
-    const auto stableFor = run.expectation.value("stable_for_ms").toInteger();
-    const auto state = checkCondition(run, result == "TRUE", time, stableFor, run.expectation.value("timeout_ms").toInteger());
-    const auto stableElapsed = run.matchedAtNs < 0 ? 0 : (time - run.matchedAtNs) / NsPerMs;
-    if (result == "TRUE" && stableFor > stableElapsed) diagnostics.append(QJsonObject{
-      {"reason", "WAITING_STABILITY"}, {"elapsedMs", stableElapsed}, {"requiredMs", stableFor}});
-    replaceCurrent(run, {{"diagnostics", diagnostics}, {"verdict", result}, {"stableElapsedMs", stableElapsed}, {"stableRequiredMs", stableFor}});
-    const auto nowNs = QString::number(utcNowNs());
-    run.judgement.observe(result, diagnostics, nowNs);
-    if (state == ConditionState::Satisfied) {
-      closeJudgement(run, "PASS", {}, nowNs);
+    if (atoms(run.expectation).isEmpty()) {
+      if (run.expectationEndNs && time < *run.expectationEndNs) {
+        run.wakeAtNs = run.expectationEndNs;
+        return;
+      }
+      replaceCurrent(run, {{"verdict", "TRUE"}, {"diagnostics", QJsonArray{}}});
       advance(run, true);
-    } else if (state == ConditionState::TimedOut) {
-      const auto eventId = closeJudgement(run, "FAIL", "EXPECTATION_TIMEOUT", nowNs);
-      failStep(run, "EXPECTATION_TIMEOUT", "预期判据未在超时前持续满足。", eventId);
+      return;
+    }
+    if (time < run.expectationReadyNs) {
+      const qint64 elapsedMs = (time - run.phaseStartedNs) / NsPerMs;
+      const qint64 requiredMs = run.expectation.value("start_delay_ms").toInteger();
+      replaceCurrent(run, {{"diagnostics", QJsonArray{QJsonObject{{"reason", "WAITING_START_DELAY"},
+        {"elapsedMs", elapsedMs}, {"requiredMs", requiredMs}}}}});
+      run.wakeAtNs = run.expectationReadyNs;
+      return;
+    }
+    if (!run.expectationEndNs) {
+      QJsonArray diagnostics;
+      const auto result = evaluate(run, run.expectation, run.criterionContext, diagnostics);
+      const auto stableFor = run.expectation.value("stable_for_ms").toInteger();
+      const auto state = checkCondition(run, result == "TRUE", time, stableFor, run.expectation.value("timeout_ms").toInteger());
+      const auto stableElapsed = run.matchedAtNs < 0 ? 0 : (time - run.matchedAtNs) / NsPerMs;
+      if (result == "TRUE" && stableFor > stableElapsed) diagnostics.append(QJsonObject{
+        {"reason", "WAITING_STABILITY"}, {"elapsedMs", stableElapsed}, {"requiredMs", stableFor}});
+      replaceCurrent(run, {{"diagnostics", diagnostics}, {"verdict", result}, {"stableElapsedMs", stableElapsed}, {"stableRequiredMs", stableFor}});
+      const auto nowNs = QString::number(utcNowNs());
+      run.judgement.observe(result, diagnostics, nowNs);
+      if (state == ConditionState::TimedOut) {
+        const auto eventId = closeJudgement(run, "FAIL", "EXPECTATION_TIMEOUT", nowNs);
+        failStep(run, "EXPECTATION_TIMEOUT", "预期判据未在超时前持续满足。", eventId);
+        return;
+      }
+      if (state == ConditionState::Waiting) return;
+      run.expectationEndNs = time + delayNs(run.expectation.value("after_condition_delay_ms").toInteger());
+    }
+    if (time >= *run.expectationEndNs) {
+      closeJudgement(run, "PASS", {}, QString::number(utcNowNs()));
+      advance(run, true);
+    } else {
+      run.wakeAtNs = run.expectationEndNs;
     }
   }
   void tickRun(Run& run) {

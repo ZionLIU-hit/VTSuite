@@ -12,7 +12,7 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   color: var(--set-ink);
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
@@ -24,12 +24,12 @@
 .vtm-set-heading, .vtm-set-tools, .vtm-set-actions { display: flex; align-items: center; gap: 8px; }
 .vtm-set-heading, .vtm-set-tools { justify-content: space-between; }
 .vtm-set-heading { gap: 14px; }
-.vtm-set-heading strong { display: block; margin-top: 2px; font-size: 16px; }
+.vtm-set-heading strong { display: block; margin-top: 2px; font-size: 17px; }
 .vtm-set-heading button, .vtm-set-tools button { flex: none; }
 .vtm-set-tools { flex-wrap: wrap; }
-.vtm-set-tools input[type=search] { width: 220px; font-size: 13px; }
+.vtm-set-tools input[type=search] { width: 220px; font-size: 14px; }
 .vtm-set-tools span, .vtm-set-caption, .vtm-set-count, .vtm-set-file, .vtm-set-source-name span {
-  color: var(--set-muted); font-weight: 400; font-size: 13px;
+  color: var(--set-muted); font-weight: 400; font-size: 14px;
 }
 .vtm-set-tools strong span, .vtm-set-count { margin-left: 8px; white-space: nowrap; }
 .vtm-set-empty { color: var(--set-muted); padding: 20px 10px; text-align: center; }
@@ -82,7 +82,7 @@
 .vtm-set-changes .vtm-set-tools { gap: 6px; margin-bottom: 8px; }
 .vtm-set-changes .vtm-set-tools input[type=search] { flex: 0 1 240px; margin-right: auto; }
 .vtm-set-changes .vtm-set-tools button { font-size: 13px; min-height: 28px; padding: 3px 8px; }
-.vtm-set-changes table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; font-size: 13px; user-select: text; }
+.vtm-set-changes table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; font-size: 14px; user-select: text; }
 .vtm-set-changes :is(th, td) { text-align: left; padding: 4px 10px; overflow-wrap: anywhere; white-space: normal; border-bottom: 1px solid var(--set-line); }
 .vtm-set-changes th { background: var(--set-light); font-weight: 500; color: var(--set-muted); }
 .vtm-set-changes th:first-child:not(:only-child) { width: 34%; }

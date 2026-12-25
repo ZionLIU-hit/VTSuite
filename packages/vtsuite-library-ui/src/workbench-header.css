@@ -10,12 +10,12 @@ header.vt-workspace-header {
   justify-content:space-between;
   gap:6px 12px;
   box-sizing:border-box;
-  min-height:47px;
+  min-height:50px;
   padding:8px 14px;
   border-bottom:1px solid var(--heading-line);
   color:var(--dsw-alias-label-primary,inherit);
   background:var(--dsw-alias-bg-base,transparent);
-  font:14px/20px var(--dsw-font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
+  font:15px/22px var(--dsw-font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
 }
 .vt-workspace-header > .vt-workspace-identity {
   min-width:0;
@@ -28,7 +28,7 @@ header.vt-workspace-header {
 .vt-workspace-identity > svg {flex:none;color:var(--heading-accent)}
 .vt-workspace-header .vt-workspace-identity > h1 {
   flex:none;
-  font:600 17px/24px var(--dsw-font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
+  font:600 18px/26px var(--dsw-font-sans,"Segoe UI","Microsoft YaHei UI",sans-serif);
   margin:0 3px 0 0;
   white-space:nowrap;
 }
@@ -42,9 +42,9 @@ header.vt-workspace-header {
   flex:none;
   color:var(--heading-secondary);
   background:var(--dsw-alias-bg-layer-1,#f2f5fa);
-  font-size:13px;
+  font-size:14px;
   letter-spacing:normal;
-  line-height:20px;
+  line-height:21px;
   border-radius:4px;
   padding:1px 6px;
   white-space:nowrap;
@@ -64,8 +64,8 @@ header.vt-workspace-header {
   flex:none;
   padding:4px 10px;
   box-sizing:border-box;
-  height:30px;
-  min-height:30px;
+  height:32px;
+  min-height:32px;
   font:inherit;
   color:inherit;
   white-space:nowrap;

@@ -1,8 +1,8 @@
 /* Keep long definitions virtualized at the same 30px row height as Editor. */
 .vtm-modal.vtm-editor-dialog { width:min(1360px,96vw); height:min(880px,92vh); max-width:96vw; max-height:92vh; }
 .vtm-editor-dialog.vtm-import-dialog { width:min(1240px,96vw); height:min(780px,90vh); }
-.vtm-editor-dialog > .vtm-protocol-review { overflow:hidden; min-height:0; font-size:14px; }
-.vtm-editor-dialog > header { padding:12px 18px 7px; border-bottom:0; font-size:16px; }
+.vtm-editor-dialog > .vtm-protocol-review { overflow:hidden; min-height:0; font-size:15px; }
+.vtm-editor-dialog > header { padding:12px 18px 7px; border-bottom:0; font-size:17px; }
 .vtm-editor-dialog > footer { align-items:center; padding:10px 16px; }
 .vtm-editor-dialog > footer button.vtm-review-primary { color:white; background:var(--tm-accent); border-color:transparent; padding:5px 16px; }
 .vtm-editor-dialog > footer button.vtm-review-primary:hover { filter:brightness(.95); }
@@ -30,9 +30,9 @@
 .vtm-review-tools .vtm-linked { white-space:nowrap; }
 .vtm-editor-dialog .vtm-protocol-review > .vtm-table-scroll { flex:1 1 0; margin:0 16px 12px; border:1px solid var(--tm-border); }
 .vtm-protocol-review .vtm-editor-table th:last-child .vtm-column-resizer { right:0; }
-.vtm-protocol-review .vtm-editor-table thead th { background:var(--tm-layer); font-weight:500; font-size:13px; color:var(--tm-muted); text-align:left; height:32px; padding:0 7px; }
+.vtm-protocol-review .vtm-editor-table thead th { background:var(--tm-layer); font-weight:500; font-size:14px; color:var(--tm-muted); text-align:left; height:34px; padding:0 7px; }
 .vtm-protocol-review .vtm-editor-table tbody tr:nth-child(even) { background:transparent; }
-.vtm-protocol-review .vtm-editor-table tbody td { font-size:14px; font-variant-numeric:tabular-nums; border-right-color:transparent; }
+.vtm-protocol-review .vtm-editor-table tbody td { font-size:15px; font-variant-numeric:tabular-nums; border-right-color:transparent; }
 .vtm-protocol-review .vtm-editor-table tbody td[data-column=eds] { color:var(--tm-muted); }
 .vtm-import-dialog .vtm-editor-table tbody td[data-column=position] { font-weight:500; }
 .vtm-protocol-review .vtm-editor-table tbody tr:hover > td { background:var(--tm-layer); }
@@ -52,7 +52,7 @@
   .vtm-review-tabs { column-gap:10px; }
 }
 
-.vtm-modal.vtm-export { width:min(470px,94vw); font-size:14px; }
+.vtm-modal.vtm-export { width:min(500px,94vw); font-size:15px; }
 .vtm-export > header { gap:12px; padding:12px 16px; }
 .vtm-export > header select { flex:1; max-width:65%; font-weight:400; }
 .vtm-export > header span { min-width:0; flex:1; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; color:var(--tm-muted); font-size:14px; }
@@ -72,11 +72,11 @@
 .vtm-modal.vtm-set-dialog { width:min(840px,94vw); }
 .vtm-modal.vtm-import-picker { width:min(440px,94vw); }
 .vtm-modal:is(.vtm-import-picker,.vtm-import-dialog,.vtm-set-dialog,.vtm-protocol-form) {
-  box-sizing:border-box; min-width:0; font-size:14px; overflow:hidden;
+  box-sizing:border-box; min-width:0; font-size:15px; overflow:hidden;
   box-shadow:var(--dsw-elevation-prominent,0 16px 52px #0c203544);
 }
 .vtm-modal:is(.vtm-import-picker,.vtm-import-dialog,.vtm-set-dialog,.vtm-protocol-form) > header {
-  gap:14px; padding:10px 16px; flex:none; border-bottom:1px solid var(--tm-border); font-size:16px;
+  gap:14px; padding:10px 16px; flex:none; border-bottom:1px solid var(--tm-border); font-size:17px;
 }
 .vtm-modal:is(.vtm-import-picker,.vtm-import-dialog,.vtm-set-dialog,.vtm-protocol-form) > header > button {
   flex:none; margin-left:auto; font-size:20px; line-height:22px; padding:2px 6px; color:var(--tm-muted);

@@ -6,7 +6,7 @@ import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/
 import { availableBindings, endpointLabel, envelopeLabel, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
 import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { EditorCard, GroupOptions, Timing } from './editor-card.js';
+import { EditorCard, ExpectationTimingBar, GroupOptions, MaxAgeField, Timing } from './editor-card.js';
 import { formatSeconds } from './duration.js';
 import { useResourceFocus, telemetryDragType, readTelemetryDrop, telemetryCatalog } from './resource-focus.js';
 import { telemetryLabel } from './telemetry-label.js';
@@ -156,6 +156,7 @@ function RuleCard({ group, title, value, update, open, ...props }: RuleProps & {
   return <EditorCard title={title} className={trigger ? 'vt-test-trigger' : 'vt-test-verdict'} group={group}
     resourceKey={id} open={open} note={value.atoms?.length ? value.atoms.length + ' 条判据' : '未配置'}
     tools={<GroupOptions value={value} update={update} timing={!trigger}/>}>
+    <ExpectationTimingBar value={value} update={update} branchTrigger={trigger}/>
     <ExpectationEditor {...props} groupKey={id} expectation={value} update={update} criteriaOnly={trigger}/>
   </EditorCard>;
 }
@@ -170,7 +171,7 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
   return <EditorCard title="步骤触发" group="trigger" className="vt-test-trigger" resourceKey={id}
     open={condition} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
       <SelectField label="触发方式" value={dispatch.mode ?? 'IMMEDIATE'} options={triggerModes}
-        onChange={mode => patch({ mode, anchor: mode === 'DELAY' ? 'PREVIOUS_STEP' : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : 0,
+        onChange={mode => patch({ mode, anchor: mode === 'DELAY' || mode === 'CONDITION' ? (dispatch.anchor && mode === 'CONDITION' ? dispatch.anchor : 'PREVIOUS_STEP') : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : (mode === 'CONDITION' ? dispatch.delay_ms ?? 0 : 0),
           ...(mode === 'CONDITION' ? { timeout_ms: waitLimit } : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
       {dispatch.mode === 'DELAY' && <>
         <SelectField label="时间锚点" value={dispatch.anchor ?? 'TEST_STARTED'} options={ [['TEST_STARTED', '试验开始'], ['PREVIOUS_STEP', '上一步完成'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
@@ -179,17 +180,36 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
         </Timing>
       </>}
       {condition && <>
+        <SelectField label="时间锚点" value={dispatch.anchor ?? 'PREVIOUS_STEP'} options={ [['PREVIOUS_STEP', '上一步完成'], ['TEST_STARTED', '试验开始'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
         <GroupOptions value={group} update={changeGroup} timing={false}/>
-        <Timing label={'延时 ' + formatSeconds(dispatch.after_condition_delay_ms ?? 0) + 's · ' + (waitLimit === 0 ? '不限时' : '上限 ' + formatSeconds(waitLimit) + 's')}>
-          <SecondsField label="条件满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms} onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
-          <div>
-            <SecondsField label="触发条件等待上限" minimumMs={0} value={waitLimit} onChange={timeout_ms => patch({ timeout_ms })}/>
-            <small>0 表示不限时</small>
-          </div>
-        </Timing>
+        <span className="vt-timing-summary-pill">
+          {[
+            dispatch.delay_ms ? '起始 ' + formatSeconds(dispatch.delay_ms) + 's' : '',
+            group.stable_for_ms ? '连续 ' + formatSeconds(group.stable_for_ms) + 's' : '',
+            '延时 ' + formatSeconds(dispatch.after_condition_delay_ms ?? 0) + 's',
+            waitLimit === 0 ? '不限时' : '上限 ' + formatSeconds(waitLimit) + 's',
+          ].filter(Boolean).join(' · ')}
+        </span>
       </>}
     </>}>
-    {condition && <ExpectationEditor {...props} groupKey={id} expectation={group} update={changeGroup} criteriaOnly/>}
+    {condition && <>
+      <div className="vt-timing-bar" role="group" aria-label="时间约束">
+        <span className="vt-timing-bar-label">时间约束</span>
+        <SecondsField label="开始延迟" minimumMs={0} value={dispatch.delay_ms ?? 0}
+          onChange={delay_ms => patch({ delay_ms })}/>
+        <SecondsField label="连续满足" minimumMs={0} value={group.stable_for_ms ?? 0}
+          onChange={stable_for_ms => changeGroup({ ...group, stable_for_ms })}/>
+        <SecondsField label="条件满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms ?? 0}
+          onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
+        <div className="vt-timing-item">
+          <SecondsField label="触发条件等待上限" minimumMs={0} value={waitLimit}
+            onChange={timeout_ms => patch({ timeout_ms })}/>
+          <small>0 表示不限时</small>
+        </div>
+        <MaxAgeField value={group.max_age_ms} onChange={max_age_ms => changeGroup({ ...group, max_age_ms })}/>
+      </div>
+      <ExpectationEditor {...props} groupKey={id} expectation={group} update={changeGroup} criteriaOnly/>
+    </>}
   </EditorCard>;
 }
 function ResourceField({ label, value, options, onChange }: { label: string; value: string; options: ResourceChoice[]; onChange(value: string): void }) {

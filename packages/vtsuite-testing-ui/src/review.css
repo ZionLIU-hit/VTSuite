@@ -5,7 +5,7 @@
 .vt-test-review .vt-test-review-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .vt-test-review .vt-test-section-head { flex: none; }
 .vt-test-review .vt-author-left-tabs { background: transparent; padding: 0; }
-.vt-test-review .vt-author-left-tabs > button { font-size: var(--vtsuite-font-form, 15px); }
+.vt-test-review .vt-author-left-tabs > button { font-size: var(--vtsuite-font-form, 16px); }
 .vt-test-review .vt-author-left-tabs small { font-size: .92em; }
 .vt-test-review .vt-test-review-section > [role=tabpanel] { flex: 1; min-height: 130px; }
 .vt-test-review .vt-review-monitoring { min-width: 635px; table-layout: fixed; overflow-wrap: anywhere; }
@@ -13,7 +13,7 @@
 .vt-review-monitoring th:nth-child(2) { width: 16%; }
 .vt-review-monitoring th:nth-child(3) { width: max(108px, 12%); }
 .vt-review-monitoring th:nth-child(4) { width: 20%; }
-.vt-test-review .vt-review-monitoring td { padding-block: 9px; font-size: var(--vtsuite-font-form, 14px); vertical-align: top; }
+.vt-test-review .vt-review-monitoring td { padding-block: 9px; font-size: var(--vtsuite-font-ui, 15px); vertical-align: top; }
 .vt-review-monitoring td > small { display: block; margin-top: 2px; }
 .vt-review-monitoring small { font-size: .88em; color: var(--vt-test-muted); }
 .vt-monitor-criteria { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -28,7 +28,7 @@
   display: flex; align-items: baseline; gap: 4px; min-width: 0;
   padding: 3px 8px; border-radius: 4px;
   background: var(--vt-test-panel); border: 1px solid var(--vt-test-line);
-  font-size: 12.5px; line-height: 1.4;
+  font-size: 13.5px; line-height: 1.4;
 }
 .vt-monitor-criteria-grid .vt-monitor-criterion-text {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

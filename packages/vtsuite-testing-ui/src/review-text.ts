@@ -125,7 +125,10 @@ export function summarizeDispatch(dispatch?: Dispatch) {
   const timing = delay ? start + '后 ' + formatDuration(delay) : anchor.startsWith('ANCHOR_') ? start + ' 时刻' : '';
   const condition = dispatch?.mode === 'CONDITION' || atomsOf(dispatch?.criteria_group).length > 0;
   const after = dispatch?.after_condition_delay_ms;
-  return [timing, condition ? '等待遥测条件满足' : '', after ? '再延时 ' + formatDuration(after) : '']
+  const stable = dispatch?.criteria_group?.stable_for_ms;
+  const maxAge = dispatch?.criteria_group?.max_age_ms;
+  return [timing, condition ? '等待遥测条件满足' : '', stable ? '连续满足 ' + formatDuration(stable) : '',
+    after ? '再延时 ' + formatDuration(after) : '', maxAge ? '有效期 ' + formatDuration(maxAge) : '']
     .filter(Boolean).join('，') || '立即执行';
 }
 

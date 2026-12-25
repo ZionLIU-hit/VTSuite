@@ -1386,6 +1386,34 @@ private slots:
     QCOMPARE(fixture.events.query("test-model", {{"category","alert"}}).value("events").toArray().size(), limitMs > 0 ? 1 : 0);
   }
 
+  void expectationAndDispatchExtendedTiming() {
+    QVERIFY(TestingRunner::validExpectationTiming({{"start_delay_ms", 100}, {"stable_for_ms", 100},
+      {"after_condition_delay_ms", 50}, {"timeout_ms", 300}, {"max_age_ms", 5000}}));
+    QVERIFY(!TestingRunner::validExpectationTiming({{"start_delay_ms", 150}, {"stable_for_ms", 100}, {"timeout_ms", 200}}));
+    QVERIFY(!TestingRunner::validExpectationTiming({{"start_delay_ms", 100}, {"timeout_ms", 100}}));
+    QVERIFY(!TestingRunner::validExpectationTiming({{"max_age_ms", 0}}));
+    QVERIFY(!TestingRunner::validExpectationTiming({{"after_condition_delay_ms", -1}}));
+
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto trigger = equalsOneGroup();
+    trigger["stable_for_ms"] = 80;
+    auto expectation = equalsOneGroup();
+    expectation["start_delay_ms"] = 80;
+    expectation["after_condition_delay_ms"] = 60;
+    expectation["timeout_ms"] = 2000;
+    fixture.setOfflineStep({
+      {"step_id", "timed"},
+      {"step_kind", "VERDICT"},
+      {"dispatch", QJsonObject{{"mode", "CONDITION"}, {"anchor", "PREVIOUS_STEP"}, {"timeout_ms", 2000}, {"criteria_group", trigger}}},
+      {"expectation", expectation},
+    });
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QVERIFY(fixture.state(id).value("elapsedMs").toInteger() >= 180);
+  }
+
   void repeatedAlarmsAreDistinctInTheRunTimeline() {
     Fixture fixture;
     QVERIFY(fixture.setup());

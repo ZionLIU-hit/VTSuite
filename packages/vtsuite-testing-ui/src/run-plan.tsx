@@ -27,14 +27,20 @@ function Rule({ label, group, timing, limit }: {
   label: string; group?: Expectation | null; timing?: string; limit?: string;
 }) {
   const lines = describeExpectation(group);
+  const startDelay = group?.start_delay_ms;
   const stable = group?.stable_for_ms;
-  if (!timing && !lines.length && !stable) return null;
+  const afterDelay = group?.after_condition_delay_ms;
+  const maxAge = group?.max_age_ms;
+  if (!timing && !lines.length && !stable && !startDelay && !afterDelay) return null;
   return <div className="vt-run-rule">
     <span>{label}</span>
     <div>
       {timing && <span>{timing}</span>}
       {lines.map((line, i) => <span key={i}><CriterionLine group={group} index={i} text={line}/></span>)}
+      {!!startDelay && <small>开始延迟 {formatDuration(startDelay)}</small>}
       {!!stable && <small>连续满足 {formatDuration(stable)}</small>}
+      {!!afterDelay && <small>满足后延时 {formatDuration(afterDelay)}</small>}
+      {!!maxAge && <small>数据有效期 {formatDuration(maxAge)}</small>}
       {limit && <small>{limit}</small>}
     </div>
   </div>;

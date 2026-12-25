@@ -1147,6 +1147,16 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     if ((dispatchMode == "CONDITION" || !criteriaAtoms(dispatchCriteria).isEmpty()) &&
         !triggerLimit.isUndefined() && !triggerLimit.isNull() && triggerLimit.toInteger(-1) < 0)
       errors.append(problem("TEST_DISPATCH_TIME_INVALID", "触发条件等待上限必须是非负整数毫秒。", id, "dispatch"));
+    if (dispatchMode == "CONDITION" || !criteriaAtoms(dispatchCriteria).isEmpty()) {
+      const auto stableVal = dispatchCriteria.value("stable_for_ms");
+      if (!stableVal.isUndefined() && !stableVal.isNull() && stableVal.toInteger(-1) < 0)
+        errors.append(problem("TEST_DISPATCH_TIME_INVALID", "触发条件连续满足时长必须是非负整数毫秒。", id, "dispatch"));
+      else if (triggerLimit.toInteger(0) > 0 && triggerLimit.toInteger(0) < stableVal.toInteger(0))
+        errors.append(problem("TEST_DISPATCH_TIME_INVALID", "触发条件等待上限不能短于连续满足时长。", id, "dispatch"));
+      const auto ageVal = dispatchCriteria.value("max_age_ms");
+      if (!ageVal.isUndefined() && !ageVal.isNull() && ageVal.toInteger(-1) < 1)
+        errors.append(problem("TEST_DISPATCH_TIME_INVALID", "触发条件数据有效期必须是正整数毫秒。", id, "dispatch"));
+    }
     if (dispatchMode == "CONDITION" && criteriaAtoms(dispatchCriteria).isEmpty())
       errors.append(problem("TEST_DISPATCH_CRITERION_REQUIRED", "条件触发需要填写判发条件。", id, "dispatch"));
     checkExpectation(dispatchCriteria, id, "dispatch", false);
@@ -1168,6 +1178,12 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
         if (criteria.isEmpty()) criteria = branch.value("dispatch").toObject().value("criteria_group").toObject();
         if (criteriaAtoms(criteria).isEmpty())
           errors.append(problem("TEST_BRANCH_CRITERION_REQUIRED", "单选分支至少需要一条触发判据。", id, branchId));
+        const auto branchStable = criteria.value("stable_for_ms");
+        if (!branchStable.isUndefined() && !branchStable.isNull() && branchStable.toInteger(-1) < 0)
+          errors.append(problem("TEST_DISPATCH_TIME_INVALID", "分支触发连续满足时长必须是非负整数毫秒。", id, branchId));
+        const auto branchAge = criteria.value("max_age_ms");
+        if (!branchAge.isUndefined() && !branchAge.isNull() && branchAge.toInteger(-1) < 1)
+          errors.append(problem("TEST_DISPATCH_TIME_INVALID", "分支触发数据有效期必须是正整数毫秒。", id, branchId));
         checkExpectation(criteria, id, branchId + "/criteria_group", false);
         const auto branchExpectation = branch.value("expectation").toObject();
         checkExpectation(branchExpectation, id, branchId + "/expectation");

@@ -180,8 +180,13 @@ function Criteria({ value, title, timing, fallback }: {
 
 function ResultCriteria({ value }: { value?: Expectation }) {
   if (!atomsOf(value).length) return null;
-  const timing = [value?.timeout_ms ? '判读时限 ' + formatDuration(value.timeout_ms) : '不限时',
-    !!value?.stable_for_ms && '连续满足 ' + formatDuration(value.stable_for_ms)].filter(Boolean).join(' · ');
+  const timing = [
+    value?.timeout_ms ? '判读时限 ' + formatDuration(value.timeout_ms) : '不限时',
+    !!value?.stable_for_ms && '连续满足 ' + formatDuration(value.stable_for_ms),
+    !!value?.start_delay_ms && '开始延迟 ' + formatDuration(value.start_delay_ms),
+    !!value?.after_condition_delay_ms && '满足后延时 ' + formatDuration(value.after_condition_delay_ms),
+    !!value?.max_age_ms && '有效期 ' + formatDuration(value.max_age_ms),
+  ].filter(Boolean).join(' · ');
   return <section><Criteria title="结果判读" value={value} timing={timing}/></section>;
 }
 

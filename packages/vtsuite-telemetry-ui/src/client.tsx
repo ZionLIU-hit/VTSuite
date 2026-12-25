@@ -593,8 +593,8 @@ function TelemetryTable({ controller, state, singleColumn = false, onCompare }: 
       .map(reference => ({ ...definition, identity: reference })));
   }, [comparison, currentPage, crossPacketSearch, definitionIndex, state.definitions, state.packet]);
   const rows = useMemo(() => candidates.filter(telemetrySearch(state.query)), [candidates, state.query]);
-  const rowHeight = Number(state.tableDisplay.rowHeight ?? 27);
-  const fontSize = Number(state.tableDisplay.fontSize ?? 15);
+  const rowHeight = Number(state.tableDisplay.rowHeight ?? 30);
+  const fontSize = Number(state.tableDisplay.fontSize ?? 16);
   useEffect(() => {
     setHidden(state.tableDisplay.hiddenColumns ?? defaultHiddenColumns);
   }, [state.modelId, JSON.stringify(state.tableDisplay.hiddenColumns)]);

@@ -9,7 +9,7 @@
 .vt-test-inspector-body :is(.vt-card-content, .vt-time-fields)[hidden] { display: none; }
 .vt-test-inspector-body :is(.vt-test-block, .vt-test-step-options),
 .vt-test-inspector-body > :is(.vt-test-step-identity, fieldset) {
-  min-width: 0; border-radius: 8px; background: var(--vt-test-bg); padding: 8px 12px; border: 0;
+  min-width: 0; max-width: 1160px; width: 100%; border-radius: 8px; background: var(--vt-test-bg); padding: 10px 14px; border: 0;
 }
 .vt-test-inspector-body .vt-test-block.vt-test-action { --vt-block-color: #3579e6; }
 .vt-test-inspector-body .vt-test-block.vt-test-trigger { --vt-block-color: #e8a338; }
@@ -102,8 +102,8 @@
 .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read,
 .vt-test-inspector-body .vt-test-criterion-fields {
   display: grid; grid-template-columns: minmax(0,1.45fr) 5.8em 5.2em minmax(0,1fr); align-items: center;
-  min-height: 28px; gap: 6px; min-width: 0; text-align: left; border: 0; padding: 0;
-  color: var(--vt-test-text); font-size: 13.5px; font-variant-numeric: tabular-nums;
+  min-height: 32px; gap: 6px; min-width: 0; text-align: left; border: 0; padding: 0;
+  color: var(--vt-test-text); font-size: 15px; font-variant-numeric: tabular-nums;
 }
 @container criterion (min-width: 426px) {
   .vt-test-inspector-body .vt-test-criterion[data-op=counter_increment] > :is(button.vt-rule-read,.vt-test-criterion-fields) {
@@ -112,8 +112,8 @@
 }
 .vt-test-inspector-body .vt-test-criterion-fields :is(input,select),
 .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read > * {
-  height: 28px; min-height: 28px; min-width: 0; box-sizing: border-box; padding-block: 0; padding-inline: 7px;
-  font-size: 13.5px;
+  height: 31px; min-height: 31px; min-width: 0; box-sizing: border-box; padding-block: 0; padding-inline: 7px;
+  font-size: 15px;
 }
 .vt-test-inspector-body .vt-test-criterion-fields :is(input,select) {
   border: 1px solid var(--vt-test-line); border-radius: 4px; background: var(--vt-test-bg);
@@ -199,4 +199,76 @@
   .vt-test-command-route > span:first-child { flex-shrink:0; max-width:min(10em, 30cqi); }
   .vt-test-command-route > span + span { border-left:1px solid var(--vt-test-line); padding-left:6px; }
   .vt-test-action > header > small { display:none; }
+}
+
+/* Inline VTP-style timing bar shared by step trigger, verdict, branch and end step cards. */
+.vt-timing-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: var(--vt-test-panel);
+  border: 1px solid var(--vt-test-line);
+  font-size: 14px;
+}
+.vt-timing-bar-label {
+  flex: 0 0 auto;
+  color: var(--vt-test-muted);
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.vt-timing-bar .vt-timing-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.vt-timing-bar .vt-test-field {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.vt-timing-bar .vt-test-field > span {
+  white-space: nowrap;
+  color: var(--vt-test-text);
+  font-size: 14px;
+}
+.vt-timing-bar .vt-test-field > input {
+  width: 82px;
+  min-height: 30px;
+  height: 30px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--vt-test-bg);
+  border: 1px solid var(--vt-test-line);
+}
+.vt-timing-bar .vt-test-field > small,
+.vt-timing-bar .vt-timing-item > small {
+  color: var(--vt-test-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.vt-timing-bar .vt-timing-optional {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--vt-test-text);
+}
+.vt-timing-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--vt-test-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

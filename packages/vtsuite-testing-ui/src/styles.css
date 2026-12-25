@@ -12,7 +12,7 @@
   --vt-test-code: ui-monospace, "Cascadia Mono", Consolas, monospace;
   color: var(--vt-test-text);
   background: var(--vt-test-bg);
-  font: 11pt/1.45 "Microsoft YaHei UI", var(--dsw-font-sans, Inter, "Segoe UI", sans-serif);
+  font: 12pt/1.45 "Microsoft YaHei UI", var(--dsw-font-sans, Inter, "Segoe UI", sans-serif);
 }
 .vt-test-shell, .vt-test-shell *, .vt-test-explorer, .vt-test-explorer * { box-sizing: border-box; }
 .vt-test-shell { display: flex; position: relative; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
@@ -20,12 +20,12 @@
 .vt-test-main .vt-test-stage { flex: 1; min-height: 0; min-width: 0; }
 .vt-test-stage { display: flex; flex-direction: column; }
 .vt-test-shell h1, .vt-test-shell h2, .vt-test-shell h3, .vt-test-shell p { margin: 0; }
-.vt-test-shell h1 { font-size: 15pt; font-weight: 650; }
-.vt-test-shell h2 { font-size: 14pt; font-weight: 650; }
-.vt-test-shell h3 { font-size: 11pt; font-weight: 650; }
+.vt-test-shell h1 { font-size: 16pt; font-weight: 650; }
+.vt-test-shell h2 { font-size: 15pt; font-weight: 650; }
+.vt-test-shell h3 { font-size: 12pt; font-weight: 650; }
 .vt-test-shell button, .vt-test-explorer button, .vt-test-shell input, .vt-test-shell select, .vt-test-shell textarea { font: inherit; }
 .vt-test-main button:not(:where(.vte-panel *)), .vt-test-dialog button, .vt-test-explorer button {
-  min-height: 29px; padding: 3px 9px; border: 1px solid var(--vt-test-line); border-radius: 4px; background: var(--vt-test-bg);
+  min-height: 32px; padding: 3px 10px; border: 1px solid var(--vt-test-line); border-radius: 4px; background: var(--vt-test-bg);
   color: var(--vt-test-text); text-align: center; cursor: pointer; white-space: nowrap;
 }
 .vt-test-main button:disabled:not(:where(.vte-panel *)), .vt-test-dialog button:disabled, .vt-test-explorer button:disabled { opacity: .48; cursor: default; }
@@ -42,7 +42,7 @@
 .vt-test-main button:is(.vt-test-primary, .vt-test-danger):not(:disabled):hover,
 .vt-test-dialog button:is(.vt-test-primary, .vt-test-danger):not(:disabled):hover { background: color-mix(in srgb, var(--vt-test-btn-color) 82%, #101522); color: white; }
 .vt-test-shell :is(input:not([type="checkbox"]), select, textarea) {
-  min-width: 0; min-height: 29px; border: 1px solid var(--vt-test-line); border-radius: 4px; padding: 3px 7px;
+  min-width: 0; min-height: 32px; border: 1px solid var(--vt-test-line); border-radius: 4px; padding: 3px 8px;
   color: var(--vt-test-text); background: var(--vt-test-bg);
 }
 .vt-test-shell input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--vt-test-accent); flex: 0 0 auto; }
@@ -96,9 +96,9 @@
   display: grid; place-items: center; touch-action: none; user-select: none; cursor: col-resize;
   background: linear-gradient(var(--vt-test-line) 0 0) center / 1px 100% no-repeat var(--vt-test-panel);
 }
-.vt-author-divider::before { content: ''; width: 3px; height: 32px; border-radius: 2px; background: var(--vt-test-muted); opacity: .55; }
+.vt-author-divider::before { content: ''; width: 4px; height: 38px; border-radius: 999px; background: color-mix(in srgb, var(--vt-test-accent) 65%, var(--vt-test-muted)); opacity: .85; }
 .vt-author-divider[aria-orientation=horizontal] { cursor: row-resize; background-size: 100% 1px; }
-.vt-author-divider[aria-orientation=horizontal]::before { width: 32px; height: 3px; }
+.vt-author-divider[aria-orientation=horizontal]::before { width: 38px; height: 4px; }
 .vt-author-divider:is(:hover,:focus-visible,:active) { background: var(--vt-test-selection); outline: none; }
 .vt-author-divider:is(:hover,:focus-visible,:active)::before { background: var(--vt-test-accent); opacity: 1; }
 .vt-test-editor-pane > .vt-test-step-config > .vt-test-inspector { border-left: 0; }
@@ -475,7 +475,7 @@
   --vt-test-good: #197753;
   --vt-test-bad: #bf3946;
   --vt-test-warn: #966420;
-  color: var(--vt-test-text); font: 14px/1.45 "Microsoft YaHei UI", var(--dsw-font-sans, Inter, "Segoe UI", sans-serif);
+  color: var(--vt-test-text); font: 15px/1.45 "Microsoft YaHei UI", var(--dsw-font-sans, Inter, "Segoe UI", sans-serif);
 }
 .vt-run-explorer {
   height: 100%; width: 100%; display: flex; flex-direction: column; min-height: 0; min-width: 0;
@@ -568,8 +568,8 @@
 .vt-run-tree-row:hover { background: color-mix(in srgb, var(--vt-test-text) 5%, transparent); }
 .vt-run-tree-row.is-selected { background: color-mix(in srgb, var(--vt-test-accent) 13%, transparent); box-shadow: inset 2px 0 0 var(--vt-test-accent); }
 .vt-run-tree-item {
-  flex: 1; min-width: 0; min-height: 26px; display: flex; align-items: center; gap: 6px; padding: 3px 6px;
-  border: 0; background: transparent; color: inherit; font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  flex: 1; min-width: 0; min-height: 29px; display: flex; align-items: center; gap: 6px; padding: 3px 6px;
+  border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer;
 }
 .vt-run-seq-num { font: 600 11px ui-monospace, Consolas, monospace; color: var(--vt-test-accent); min-width: 14px; flex: none; }
 .vt-run-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -675,11 +675,11 @@
 .vt-test-warning-label { color: var(--vt-test-warn); }
 .vt-test-positive-note { padding: 7px 14px; color: var(--vt-test-good); }
 .vt-test-dialog {
-  width: min(530px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: min(88vh, 850px); padding: 0;
-  border: 1px solid var(--vt-test-line); border-radius: 7px; background: var(--vt-test-bg); color: var(--vt-test-text); box-shadow: 0 12px 42px #12182830;
+  width: min(580px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: min(88vh, 880px); padding: 0;
+  border: 1px solid var(--vt-test-line); border-radius: 7px; background: var(--vt-test-bg); color: var(--vt-test-text); font-size: 15px; box-shadow: 0 12px 42px #12182830;
 }
 .vt-test-dialog[open] { display: flex; flex-direction: column; }
-.vt-test-dialog.vt-test-dialog-wide { width: min(1060px, calc(100vw - 24px)); }
+.vt-test-dialog.vt-test-dialog-wide { width: min(1140px, calc(100vw - 24px)); }
 .vt-test-dialog::backdrop { background: #10192759; }
 .vt-test-dialog > :is(header, footer) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 8px 12px; background: var(--vt-test-panel); flex: none;
@@ -694,9 +694,9 @@
 .vt-test-step-checks > label { min-height: 29px; }
 .vt-test-presets, .vt-test-import-form > fieldset { margin-top: 8px !important; }
 .vt-test-export-form { align-items: end; padding: 8px 0 !important; }
-.vt-test-explorer { width: 100%; background: transparent; font-size: 14px; }
-.vt-test-explorer-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 7px 4px; font-size: 14px; }
-.vt-test-explorer-head strong { font-size: 14px; font-weight: 600; }
+.vt-test-explorer { width: 100%; background: transparent; font-size: 15px; }
+.vt-test-explorer-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 7px 4px; font-size: 15px; }
+.vt-test-explorer-head strong { font-size: 15px; font-weight: 600; }
 .vt-test-explorer .vt-test-explorer-item {
   display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; padding: 4px 6px;
   text-align: left; border: 1px solid transparent; background: transparent; white-space: normal;
@@ -785,9 +785,9 @@
 }
 .vt-test-main .vt-author-left-tabs > button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  min-height: 28px; padding: 4px 8px; border: 0; border-bottom: 2px solid transparent;
+  min-height: 31px; padding: 4px 8px; border: 0; border-bottom: 2px solid transparent;
   border-radius: 4px 4px 0 0; background: transparent; color: var(--vt-test-muted);
-  font-size: 13px; font-weight: 500;
+  font-size: 14.5px; font-weight: 500;
 }
 .vt-test-main .vt-author-left-tabs > button[aria-selected="true"] {
   color: var(--vt-test-accent); border-bottom-color: var(--vt-test-accent);

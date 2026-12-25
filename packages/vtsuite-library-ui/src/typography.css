@@ -1,8 +1,30 @@
-.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vte-panel,.vte-export-dialog{
-  --vtsuite-font-ui:14px;
-  --vtsuite-font-detail:13px;
-  --vtsuite-font-form:15px;
+:root,.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vte-panel,.vte-export-dialog,.vtsm-shell,.vtsm-dialog,.vt-test-shell,.vt-test-explorer,.vt-test-dialog,.vtm-shell,.vtm-workspace,.vtm-explorer,.vtm-modal,.vh-shell,.vh-dialog{
+  --vtsuite-font-ui:15px;
+  --vtsuite-font-detail:14px;
+  --vtsuite-font-form:16px;
+}
+.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vte-panel,.vte-export-dialog,.vtsm-shell,.vtsm-dialog,.vt-test-shell,.vt-test-explorer,.vt-test-dialog,.vtm-shell,.vtm-workspace,.vtm-explorer,.vtm-modal,.vh-shell,.vh-dialog{
   font-family:inherit;
+}
+
+/* Make scrollbars consistently visible and easy to grab across all VTSuite panes and dialogs. */
+:where(.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vtsm-shell,.vtsm-dialog,.vt-test-shell,.vt-test-explorer,.vt-test-dialog,.vh-shell,.vh-dialog,.vte-panel) ::-webkit-scrollbar{
+  width:12px;
+  height:12px;
+}
+:where(.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vtsm-shell,.vtsm-dialog,.vt-test-shell,.vt-test-explorer,.vt-test-dialog,.vh-shell,.vh-dialog,.vte-panel) ::-webkit-scrollbar-track{
+  background:color-mix(in srgb,var(--dsw-alias-border-l2,#cbd5e1) 30%,var(--dsw-alias-bg-layer-1,#f1f5f9));
+}
+:where(.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vtsm-shell,.vtsm-dialog,.vt-test-shell,.vt-test-explorer,.vt-test-dialog,.vh-shell,.vh-dialog,.vte-panel) ::-webkit-scrollbar-thumb{
+  min-width:40px;
+  min-height:40px;
+  border:2px solid transparent;
+  border-radius:6px;
+  background-clip:padding-box;
+  background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 48%,#64748b);
+}
+:where(.vt-sidebar,.vt-workbench,.vt-modal-backdrop,.vtc-workbench,.vtc-explorer,.vtc-modal-mask,.vtsm-shell,.vtsm-dialog,.vt-test-shell,.vt-test-explorer,.vt-test-dialog,.vh-shell,.vh-dialog,.vte-panel) ::-webkit-scrollbar-thumb:is(:hover,:active){
+  background-color:var(--dsw-alias-state-business-primary,#1d4ed8);
 }
 
 /* Match the test authoring picker without changing row metrics or hit targets. */

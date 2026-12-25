@@ -1,5 +1,5 @@
 /* Launch settings stay compact. The actual destinations belong to each command. */
-.vt-test-dialog.vt-launch { width: min(596px, calc(100vw - 24px)); }
+.vt-test-dialog.vt-launch { width: min(650px, calc(100vw - 24px)); }
 .vt-launch > header h2 { font-size: 1.1em; }
 .vt-launch .vt-test-dialog-body { padding-block: 0; }
 .vt-launch-heading {
@@ -82,109 +82,146 @@
 .vt-test-step-column > button.vt-end-row:is([aria-current=step], :hover) {
   background: var(--vt-test-selection); box-shadow: inset 2px 0 var(--vt-test-accent);
 }
-.vt-end-editor > header span { color: var(--vt-test-muted); font-size: 13px; }
+.vt-end-editor > header span { color: var(--vt-test-muted); font-size: 14px; }
 .vt-end-editor > .vt-test-inspector-body {
-  container: end-step / inline-size; padding: 16px 18px; gap: 16px; font-size: 14px;
+  container: end-step / inline-size; padding: 14px; gap: 12px; font-size: 15px;
   display: flex; flex-direction: column; align-items: stretch;
 }
 .vt-end-editor > .vt-test-inspector-body > * { flex: none; min-width: 0; }
-.vt-end-mode { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-weight: 600; }
+.vt-end-card {
+  width: 100%; max-width: 1160px; padding: 14px 18px; border-radius: 8px;
+  background: var(--vt-test-bg); display: flex; flex-direction: column; gap: 12px;
+}
+.vt-end-schedule-card {
+  box-shadow: inset 3px 0 color-mix(in srgb, #e8a338 65%, var(--vt-test-bg));
+}
+.vt-end-conditions-card {
+  box-shadow: inset 3px 0 color-mix(in srgb, #159d80 65%, var(--vt-test-bg));
+}
+.vt-end-mode { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; font-weight: 600; color: var(--vt-test-text); }
 .vt-end-mode > div {
-  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px;
-  background: #edf1f7; border-radius: 7px; gap: 3px;
+  display: inline-grid; grid-auto-flow: column; grid-auto-columns: max-content; width: fit-content; padding: 3px;
+  background: var(--vt-test-panel); border: 1px solid var(--vt-test-line); border-radius: 7px; gap: 3px;
 }
 .vt-end-editor .vt-end-mode button {
-  padding: 0 16px; min-height: 32px; font-size: 14px; border-radius: 5px;
-  color: #46566e; border: 1px solid transparent; background: transparent;
+  padding: 0 16px; min-height: 33px; font-size: 14.5px; border-radius: 5px;
+  color: var(--vt-test-muted); border: 1px solid transparent; background: transparent;
 }
-.vt-end-editor .vt-end-mode button:hover { color: #174da0; background: #ffffff99; }
+.vt-end-editor .vt-end-mode button:hover { color: var(--vt-test-accent); background: var(--vt-test-selection); }
 .vt-end-editor .vt-end-mode button[aria-pressed=true] {
-  background: white; color: #185abe; font-weight: 600; border-color: #cad9ec; box-shadow: 0 1px 3px #273f641a;
+  background: var(--vt-test-bg); color: var(--vt-test-accent); font-weight: 600;
+  border-color: color-mix(in srgb, var(--vt-test-accent) 42%, var(--vt-test-line));
+  box-shadow: 0 1px 3px #00000014;
 }
 .vt-end-timing {
-  display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); align-items: start;
-  gap: 16px; padding: 14px 16px; border: 1px solid #dae3ef; background: #f7f9fc; border-radius: 8px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start;
+  gap: 12px 16px; padding: 12px 14px; border: 1px solid var(--vt-test-line);
+  background: var(--vt-test-panel); border-radius: 7px;
 }
 .vt-end-timing > div { min-width: 0; }
-.vt-end-timing > div > small { display: block; font-size: 12px; margin-top: 5px; color: #596c84; }
+.vt-end-timing > div > small { display: block; font-size: 12.5px; margin-top: 4px; color: var(--vt-test-muted); }
+.vt-end-timing > .vt-end-max-age {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding-top: 8px; border-top: 1px solid var(--vt-test-line);
+}
+.vt-end-timing > .vt-end-max-age > small { margin-top: 0; }
+.vt-end-timing .vt-timing-item { display: inline-flex; align-items: center; gap: 8px; }
+.vt-end-timing .vt-timing-optional { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 14px; color: var(--vt-test-text); }
 .vt-end-editor :is(.vt-end-timing,.vt-end-note) .vt-test-field {
-  display: grid; grid-template-columns: max-content minmax(0,86px) auto; align-items: center;
-  gap: 6px; color: #40526b;
+  display: grid; grid-template-columns: max-content minmax(0, 88px) auto; align-items: center;
+  gap: 6px; color: var(--vt-test-muted);
 }
-.vt-end-editor :is(.vt-end-timing,.vt-end-note) .vt-test-field > span { font-size: 14px; color: inherit; }
-.vt-end-editor :is(.vt-end-timing,.vt-end-note) .vt-test-field > span:first-child { font-weight: 500; color: #162f4e; }
+.vt-end-editor :is(.vt-end-timing,.vt-end-note) .vt-test-field > span { font-size: 14.5px; color: inherit; }
+.vt-end-editor :is(.vt-end-timing,.vt-end-note) .vt-test-field > span:first-child { font-weight: 500; color: var(--vt-test-text); }
 .vt-end-editor :is(.vt-end-timing,.vt-end-note) .vt-test-field > input {
-  width: 100%; text-align: right; font-variant-numeric: tabular-nums; height: 32px; border-color: #c7d2e1; font-size: 15px;
+  width: 100%; text-align: right; font-variant-numeric: tabular-nums; height: 32px;
+  border-color: var(--vt-test-line); background: var(--vt-test-bg); color: var(--vt-test-text); font-size: 15px;
 }
-.vt-end-timing [role=alert], .vt-end-timing .vt-test-field small { grid-column: 1 / -1; color: var(--vt-test-bad); }
-.vt-end-note { color: var(--vt-test-muted); }
+.vt-end-timing .vt-end-error, .vt-end-timing .vt-test-field small { grid-column: 1 / -1; color: var(--vt-test-bad); }
+.vt-end-timing .vt-end-error {
+  padding: 6px 10px; border-radius: 5px; font-size: 13.5px;
+  background: color-mix(in srgb, var(--vt-test-bad) 10%, var(--vt-test-bg));
+}
+.vt-end-note {
+  padding: 10px 14px; border-radius: 6px; background: var(--vt-test-panel);
+  color: var(--vt-test-muted); font-size: 14.5px;
+}
 .vt-end-conditions { width: 100%; }
+.vt-end-empty {
+  padding: 18px 12px; text-align: center; color: var(--vt-test-muted); font-size: 14px;
+  border: 1px dashed var(--vt-test-line); border-radius: 6px; margin-top: 8px;
+}
+.vt-end-count {
+  font-size: 12.5px; padding: 1px 7px; border-radius: 999px;
+  background: var(--vt-test-panel); color: var(--vt-test-muted); font-variant-numeric: tabular-nums;
+}
 .vt-end-editor .vt-end-conditions .vt-test-expectation { grid-template-columns: minmax(0, 1fr); gap: 0; }
-.vt-end-conditions .vt-criteria-heading { padding-bottom: 10px; border-bottom: 1px solid #d8e1ec; }
-.vt-end-conditions .vt-criteria-heading h4 { font-size: 15px; }
-@container end-step (max-width: 805px) {
-  .vt-end-timing { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .vt-end-editor .vt-end-timing .vt-test-field { grid-template-columns: 76px minmax(0,110px) auto; }
+.vt-end-conditions .vt-criteria-heading { padding-bottom: 10px; border-bottom: 1px solid var(--vt-test-line); }
+.vt-end-conditions .vt-criteria-heading h4 { font-size: 15.5px; color: var(--vt-test-text); }
+@container end-step (max-width: 860px) {
+  .vt-end-timing { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vt-end-editor .vt-end-timing .vt-test-field { grid-template-columns: 82px minmax(0, 110px) auto; }
 }
 @container end-step (max-width: 525px) {
-  .vt-end-mode > div { width: 100%; }
-  .vt-end-editor .vt-end-mode button { padding: 0 2px; font-size: 13px; }
+  .vt-end-mode > div { width: 100%; grid-auto-columns: 1fr; }
+  .vt-end-editor .vt-end-mode button { padding: 0 4px; font-size: 13.5px; }
   .vt-end-timing { padding: 10px; gap: 10px; }
-  .vt-end-editor .vt-end-timing .vt-test-field { grid-template-columns: minmax(0,1fr) auto; }
+  .vt-end-editor .vt-end-timing .vt-test-field { grid-template-columns: minmax(0, 1fr) auto; }
   .vt-end-editor .vt-end-timing .vt-test-field > span:first-child { grid-column: 1 / -1; }
 }
 @container end-step (max-width: 318px) {
   .vt-end-mode > div { grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
 }
 .vt-criteria-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.vt-criteria-heading h4 { font-size: 13px; font-weight: 700; color: #1f2937; margin: 0; }
+.vt-criteria-heading h4 { font-size: 15px; font-weight: 700; color: var(--vt-test-text); margin: 0; }
 .vt-end-conditions .vt-criteria-heading .vt-rule-add { gap: 6px; margin: 0 0 0 auto; }
 .vt-end-conditions .vt-criteria-heading .vt-rule-add button {
-  height: 30px; min-height: 30px; padding: 0 10px; font-size: 13px; border-radius: 5px;
-  color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe;
+  height: 32px; min-height: 32px; padding: 0 11px; font-size: 14px; border-radius: 5px;
+  color: var(--vt-test-accent); background: var(--vt-test-selection);
+  border: 1px solid color-mix(in srgb, var(--vt-test-accent) 32%, var(--vt-test-line));
 }
-.vt-end-conditions .vt-rule-add button.vt-browse-criteria { background: #fff; border-color: #d0d7de; color: #374151; }
-.vt-end-conditions .vt-criteria-heading .vt-rule-add button:hover { background: #dbeafe; border-color: #93c5fd; }
+.vt-end-conditions .vt-rule-add button.vt-browse-criteria { background: var(--vt-test-bg); border-color: var(--vt-test-line); color: var(--vt-test-text); }
+.vt-end-conditions .vt-criteria-heading .vt-rule-add button:hover { background: color-mix(in srgb, var(--vt-test-accent) 16%, var(--vt-test-bg)); }
 
 /* Keep the normal step editor's read/edit transition, with one bounded row per end condition. */
 .vt-end-conditions .vt-test-expectation > .vt-test-criterion {
-  grid-template-columns: minmax(0, 1fr) 48px 28px; gap: 8px; padding: 8px 10px;
-  background: transparent; border: 0; border-bottom: 1px solid #e5eaf2; border-radius: 0;
+  grid-template-columns: minmax(0, 1fr) 52px 30px; gap: 8px; padding: 8px 10px;
+  background: transparent; border: 0; border-bottom: 1px solid var(--vt-test-line); border-radius: 0;
 }
 .vt-end-conditions .vt-test-expectation > .vt-test-criterion:is(:hover,[data-editing]) {
-  background: #f3f7fd;
+  background: var(--vt-test-selection);
 }
 .vt-end-conditions .vt-test-expectation:not(:has([data-editing])) .vt-test-criterion > button.vt-rule-read { grid-column: 1 / 3; }
 .vt-end-conditions .vt-test-criterion > button.vt-test-icon {
-  padding: 0; width: 28px; border: none; background: transparent; color: #9ca3af; font-size: 18px;
+  padding: 0; width: 30px; border: none; background: transparent; color: var(--vt-test-muted); font-size: 19px;
 }
 .vt-end-editor .vt-end-conditions .vt-test-criterion > button.vt-rule-read:focus-visible {
-  outline: 2px solid #79a7ea; outline-offset: 1px; border-radius: 5px;
+  outline: 2px solid var(--vt-test-accent); outline-offset: 1px; border-radius: 5px;
 }
-.vt-end-conditions .vt-test-criterion > button.vt-test-icon:hover { color: #ef4444; background: #fef2f2; }
+.vt-end-conditions .vt-test-criterion > button.vt-test-icon:hover { color: var(--vt-test-bad); background: color-mix(in srgb, var(--vt-test-bad) 10%, transparent); }
 .vt-end-editor .vt-test-inspector-body :is(input:not([type=checkbox]),select) {
-  height: 30px; min-height: 30px; padding: 0 7px; font-size: 13px; border-radius: 4px;
-  border: 1px solid #d0d7de; color: #1f2937; background: white;
+  height: 32px; min-height: 32px; padding: 0 8px; font-size: 14.5px; border-radius: 4px;
+  border: 1px solid var(--vt-test-line); color: var(--vt-test-text); background: var(--vt-test-bg);
 }
 .vt-end-editor .vt-end-conditions .vt-test-criterion > button.vt-rule-read > * {
-  min-height: 32px; padding: 0 6px; font-size: 14px; color: #213853; border: 0; background: transparent;
+  min-height: 32px; padding: 0 6px; font-size: 15px; color: var(--vt-test-text); border: 0; background: transparent;
 }
 .vt-end-editor .vt-test-inspector-body input::placeholder,
-.vt-end-conditions .vt-test-criterion > button.vt-rule-read > :is([title=""],[title="待填写"]) { color: #9ca3af; }
+.vt-end-conditions .vt-test-criterion > button.vt-rule-read > :is([title=""],[title="待填写"]) { color: var(--vt-test-muted); }
 .vt-end-editor .vt-end-conditions .vt-test-criterion:not([data-kind=FORMULA]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-  grid-template-columns: minmax(180px, 1fr) 84px var(--operator-width, 64px) var(--target-width, 140px);
-  gap: 8px; font-size: 13px;
+  grid-template-columns: minmax(180px, 1fr) 88px var(--operator-width, 66px) var(--target-width, 146px);
+  gap: 8px; font-size: 14.5px;
 }
-.vt-end-conditions .vt-test-criterion[data-op=counter_increment] { --operator-width: 106px; }
-.vt-end-conditions .vt-test-criterion:is([data-op=between],[data-op=outside]) { --target-width: 194px; }
+.vt-end-conditions .vt-test-criterion[data-op=counter_increment] { --operator-width: 112px; }
+.vt-end-conditions .vt-test-criterion:is([data-op=between],[data-op=outside]) { --target-width: 204px; }
 .vt-end-conditions .vt-test-criterion .vt-test-tolerance { grid-column: 1 / -1; }
 .vt-end-conditions .vt-test-criterion .vt-test-range { grid-column: auto; }
 .vt-end-conditions .vt-test-criterion .vt-test-formula textarea {
-  font-size: 13px; border-radius: 4px; background: white; border: 1px solid #d0d7de;
+  font-size: 14.5px; border-radius: 4px; background: var(--vt-test-bg); border: 1px solid var(--vt-test-line);
 }
 .vt-end-conditions .vt-test-criterion > button.vt-rule-read > .vt-rule-op,
 .vt-end-conditions .vt-test-criterion .vt-test-criterion-fields > label:nth-child(3) select {
-  color: #2563eb; font-weight: 600; text-align: center; padding-inline: 3px;
+  color: var(--vt-test-accent); font-weight: 600; text-align: center; padding-inline: 3px;
 }
 @container criterion (max-width: 644px) {
   .vt-end-editor .vt-end-conditions .vt-test-criterion:not([data-kind=FORMULA]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {

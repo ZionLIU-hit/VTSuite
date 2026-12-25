@@ -129,9 +129,9 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
    if (boundary.type!=='CONDITION') return null;
    const label=which==='start'?'开始':'结束';
    return <div className="vtsm-condition-row">
-    <Choice label={label+'逻辑'} value={boundary.logic} items={[['AND','全部满足'],['OR','任一满足']]}
+    <Choice label={label+'逻辑'} value={boundary.logic} items={[['AND','全部满足（AND）'],['OR','任一满足（OR）']]}
       onChange={logic=>updateRule(r=>r.judgement_interval[which].logic=logic)}/>
-    <button aria-label={'新增'+label+'条件'} onClick={()=>updateRule(r=>r.judgement_interval[which].criteria.push({...newCriterion(),_editingCondition:true}))}>+ 新增条件</button>
+    <button aria-label={'新增'+label+'条件'} onClick={()=>{c.patch({error:''});c.edit({criterion:{index:-1,which,value:newCriterion(),ruleId:rule.rule_id}});}}>+ 新增条件</button>
    </div>;
   }
   return <div className="vtsm-condition-row" aria-hidden={boundary.type!=='CONDITION'}>
@@ -142,30 +142,39 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   </div>;
  };
  const changeBoundary=(which:'start'|'end',type:string)=>updateRule(r=>{
-  const field=r.judgement_interval[which];
-  field.type=type;
-  if(single&&type==='CONDITION'&&!field.criteria.length)field.criteria.push({...newCriterion(),_editingCondition:true});
+  r.judgement_interval[which].type=type;
  });
- const conditionFields=(which:'start'|'end')=>{
+ const conditionSummaryList=(which:'start'|'end')=>{
   const field=rule.judgement_interval[which];
   if(!single||field.type!=='CONDITION')return null;
   const label=which==='start'?'开始条件':'结束条件';
-  return field.criteria.map((value:Json,index:number)=>{
-   const edit=(fn:(rows:Json[])=>void)=>updateRule(r=>fn(r.judgement_interval[which].criteria));
-   const move=(delta:number)=>edit(rows=>rows.splice(index+delta,0,...rows.splice(index,1)));
-   const title=label+' '+(index+1);
-   return <CriterionEditor key={value.criterion_id??index} controller={c} state={s} picker={picker}
-    inline={{title,draft:{which,ruleId:rule.rule_id,index,value},
-      change:next=>edit(rows=>{rows[index]={...next,_editingCondition:true};}),
-      actions:<>
-       <button aria-label={'复制'+title} onClick={()=>edit(rows=>rows.splice(index+1,0,independent(value)))}>复制</button>
+  const openEdit=(index:number)=>{
+   c.patch({error:''});
+   c.edit({criterion:{index,which,value:copy(field.criteria[index]??newCriterion()),ruleId:rule.rule_id}});
+  };
+  const editRows=(fn:(rows:Json[])=>void)=>updateRule(r=>fn(r.judgement_interval[which].criteria));
+  return <div className="vtsm-boundary-table" role="region" aria-label={label+'列表'}>
+   {!field.criteria.length ? <div className="vtsm-boundary-empty">尚未配置条件，点击「+ 新增条件」添加</div> : <table>
+    <tbody>{field.criteria.map((value:Json,index:number)=>{
+     const {name,detail,summary}=criterionView(value,picker.definitions());
+     const title=label+' '+(index+1);
+     const move=(delta:number)=>editRows(rows=>rows.splice(index+delta,0,...rows.splice(index,1)));
+     return <tr key={value.criterion_id??index} onDoubleClick={()=>openEdit(index)}>
+      <td className="vtsm-boundary-name" title={detail?name+' · '+detail:name}><WithId text={name} detail={detail}/></td>
+      <td className="vtsm-boundary-summary" title={summary}>{summary}</td>
+      <td className="vtsm-boundary-actions">
+       <button type="button" aria-label={'编辑'+title} onClick={()=>openEdit(index)}>编辑</button>
+       <button type="button" aria-label={'复制'+title} onClick={()=>editRows(rows=>rows.splice(index+1,0,independent(value)))}>复制</button>
        {field.criteria.length>1&&<>
-        <button aria-label={'上移'+title} disabled={!index} onClick={()=>move(-1)}>上移</button>
-        <button aria-label={'下移'+title} disabled={index===field.criteria.length-1} onClick={()=>move(1)}>下移</button>
+        <button type="button" aria-label={'上移'+title} disabled={!index} onClick={()=>move(-1)}>上移</button>
+        <button type="button" aria-label={'下移'+title} disabled={index===field.criteria.length-1} onClick={()=>move(1)}>下移</button>
        </>}
-       <button aria-label={'删除'+title} onClick={()=>edit(rows=>rows.splice(index,1))}>删除</button>
-      </>}}/>;
-  });
+       <button type="button" aria-label={'删除'+title} onClick={()=>editRows(rows=>rows.splice(index,1))}>删除</button>
+      </td>
+     </tr>;
+    })}</tbody>
+   </table>}
+  </div>;
  };
  if(s.browsing)return null;
  const enabled=rule&&<label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label>;
@@ -189,7 +198,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
    <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>
    <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
   </div>
-  {conditionFields('start')}
+  {conditionSummaryList('start')}
   <div className="vtsm-interval-line">
    <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>changeBoundary('end',v)}/>
    <div className="vtsm-boundary-slot">
@@ -197,7 +206,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
    {conditionRow('end')}
    </div>
   </div>
-  {conditionFields('end')}
+  {conditionSummaryList('end')}
   <div className="vtsm-time-line">
    <span>时间约束</span>
    <div className="vtsm-time-fields">
@@ -371,7 +380,8 @@ function CriterionEditor({controller:c,state:s,picker,inline}:{controller:Monito
   }
   let value:Json;try{value=normalizeCriterion(v,record,definition,definitions);}catch(error){c.patch({error:error instanceof Error?error.message:String(error)});return;}
   if(draft.which==='assertion')c.modify(p=>{const r=p.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===draft.ruleId);if(draft.index<0)r.assertion.criteria.push(value);else r.assertion.criteria[draft.index]=value;});
-  else {const boundary=copy(e.boundary);if(draft.index<0)boundary.value.criteria.push(value);else boundary.value.criteria[draft.index]=value;c.edit({boundary});}
+  else if(e.boundary){const boundary=copy(e.boundary);if(draft.index<0)boundary.value.criteria.push(value);else boundary.value.criteria[draft.index]=value;c.edit({boundary});}
+  else c.modify(p=>{const r=p.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===draft.ruleId);const list=r.judgement_interval[draft.which].criteria;if(draft.index<0)list.push(value);else list[draft.index]=value;});
   c.edit({criterion:undefined});c.patch({error:''});
  };
  const searchListId=React.useId(),[searchActive,setSearchActive]=useState(-1),[focused,setFocused]=useState(false);

@@ -139,10 +139,13 @@ export function stepReportItem(step: Row, index: number, stopped = false): Repor
   const actual = actualItems.map(row => row.text);
   const stepTime = !j?.startNs || !j?.endNs;
   const requirement = describeExpectation(group as Expectation);
+  if (group.start_delay_ms > 0) requirement.push('开始延迟 ' + seconds(group.start_delay_ms));
   if (group.stable_for_ms > 0) {
     requirement.push('连续满足 ' + seconds(group.stable_for_ms));
     if (j && step.stableElapsedMs != null) notes.push('连续满足 ' + seconds(step.stableElapsedMs));
   }
+  if (group.after_condition_delay_ms > 0) requirement.push('满足后延时 ' + seconds(group.after_condition_delay_ms));
+  if (group.max_age_ms > 0) requirement.push('有效期 ' + seconds(group.max_age_ms));
   if (atoms.length) requirement.push(group.timeout_ms ? '限时 ' + seconds(group.timeout_ms) : '不限时');
   if (j?.reason === 'EXPECTATION_TIMEOUT') notes.push('判读超时');
   else if (j?.reason) notes.push(j.reason === 'OPERATOR_STOPPED' ? '人工停止' : String(j.reason));

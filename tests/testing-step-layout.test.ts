@@ -15,7 +15,7 @@ const render = (step: Step) => renderToStaticMarkup(React.createElement(StepEdit
 test('trigger, command and telemetry editors group related fields with their actions', () => {
   const html = render({ ...makeStep('COMMAND'), dispatch: { mode: 'CONDITION', criteria_group: { atoms: [atom] } } });
   assert.match(html, /vt-test-step-identity.*步骤名称.*步型/s);
-  assert.match(html, /触发方式.*延时 0s · 不限时.*条件满足后延时.*触发条件等待上限（s）.*?value="0".*?0 表示不限时/s);
+  assert.match(html, /触发方式.*时间锚点.*延时 0s · 不限时.*时间约束.*开始延迟.*连续满足.*条件满足后延时.*触发条件等待上限（s）.*?value="0".*?0 表示不限时.*数据有效期/s);
   assert.match(html, /data-criterion-group="trigger".*data-criterion-index="0".*data-edit-criterion.*TM_001.*工程值.*=.*1.*移除第 1 条判据/s);
   assert.match(html, /vt-test-action.*指令来源.*发送接口.*封装.*vt-test-payload.*协议指令/s);
   assert.doesNotMatch(html, /标准通道|动力学通道|目标通道/);
@@ -39,7 +39,7 @@ test('zero trigger wait is unlimited while saved limits and pure delays retain t
 });
 
 test('new, omitted and explicit zero verdict limits allow a continuous satisfaction period', () => {
-  assert.match(render(makeStep('VERDICT')), /不限时 · 连续 0s.*结果判读时限（s）.*?value="0".*?0 表示不限时/s);
+  assert.match(render(makeStep('VERDICT')), /不限时 · 连续 0s.*时间约束.*开始延迟.*结果判读时限（s）.*?value="0".*?0 表示不限时.*连续满足时长.*满足后延时.*数据有效期/s);
   for (const timeout_ms of [undefined, 0]) {
     const html = render({ ...makeStep('COMMAND'), expectation: { timeout_ms, stable_for_ms: 1200, atoms: [atom] } });
     assert.match(html, /不限时 · 连续 1\.2s.*结果判读时限（s）.*?value="0".*?0 表示不限时/s);

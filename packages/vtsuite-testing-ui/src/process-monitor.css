@@ -1,14 +1,14 @@
-.vt-pr {display:flex;flex-direction:column;min-width:0;min-height:0;flex:none;color:var(--vt-test-text);font-size:13px}
+.vt-pr {display:flex;flex-direction:column;min-width:0;min-height:0;flex:none;color:var(--vt-test-text);font-size:14px}
 .vt-pr.expanded {flex:1}
 .vt-pr-tools,.vt-pr-plot-head,.vt-pr-legend {display:flex;gap:6px;align-items:center;min-width:0;padding:5px 12px}
 .vt-pr-tools {flex-wrap:wrap}
 .vt-pr-tools>span,.vt-pr-plot-head>small {margin-left:auto;color:var(--vt-test-muted);white-space:nowrap}
-.vt-test-runtime .vt-pr button {background:transparent;border:1px solid transparent;box-shadow:none;padding:3px 7px;font-size:13px;min-height:24px;height:auto;color:inherit}
+.vt-test-runtime .vt-pr button {background:transparent;border:1px solid transparent;box-shadow:none;padding:3px 7px;font-size:14px;min-height:26px;height:auto;color:inherit}
 .vt-test-runtime .vt-pr button:hover,.vt-test-runtime .vt-pr-tools button[aria-pressed=true],.vt-test-runtime .vt-pr-show[aria-pressed=true] {background:color-mix(in srgb,var(--vt-test-accent) 10%,transparent);color:var(--vt-test-accent)}
 .vt-pr-tools button span {font-variant-numeric:tabular-nums;margin-left:4px;font-size:12px}
 .vt-pr-list {flex:1;min-width:0;min-height:0;overflow:auto;padding:0 12px 6px}
 .vt-pr-list p,.vt-pr-chart [role=status] {text-align:center;color:var(--vt-test-muted);padding:18px 4px}
-.vt-pr-list table {width:100%;border-collapse:separate;border-spacing:0;min-width:520px;table-layout:fixed;font-size:13px}
+.vt-pr-list table {width:100%;border-collapse:separate;border-spacing:0;min-width:520px;table-layout:fixed;font-size:14px}
 .vt-pr-list :is(td,th) {text-align:left;padding:7px 9px;vertical-align:top;border-bottom:1px solid var(--vt-test-line);overflow-wrap:anywhere;line-height:1.5}
 .vt-pr-list th {position:sticky;top:0;z-index:1;color:var(--vt-test-muted);background:var(--vt-test-panel);font-weight:500}
 .vt-pr-list th:first-child {width:20%}

@@ -5,7 +5,7 @@
   --basket-accent: var(--dsw-alias-state-business-primary,#326adc);
   position:fixed;top:100px;right:12px;width:min(420px,calc(100vw - 12px));max-height:min(300px,calc(100vh - 12px));
   min-width:0;box-sizing:border-box;z-index:90;display:flex;flex-direction:column;gap:7px;overflow:auto;
-  color:var(--basket-fg);background:var(--basket-bg);font:15px/1.4 system-ui,"Microsoft YaHei",sans-serif;
+  color:var(--basket-fg);background:var(--basket-bg);font:16px/1.4 system-ui,"Microsoft YaHei",sans-serif;
   border:1px solid var(--basket-line);box-shadow:0 8px 26px #1727422b,0 1px 3px #17274214;border-radius:8px;
   padding:10px 12px;user-select:none;
 }
@@ -32,7 +32,7 @@
 .vtm-basket-chip button:last-child{flex:none;padding:0 4px}
 .vtm-basket-chip span,.vtm-basket-chip code{overflow:hidden;text-overflow:ellipsis}
 .vtm-basket-chip code{flex-shrink:0;max-width:60%;padding:0;font:12px Consolas,monospace;color:var(--basket-accent);background:none}
-.vtm-basket-status{color:var(--dsw-alias-state-error-primary,#c33737);font-size:14px}
+.vtm-basket-status{color:var(--dsw-alias-state-error-primary,#c33737);font-size:15px}
 .vtm-basket-controls button{border:1px solid var(--basket-line);padding:0 11px;height:32px}
 .vtm-basket-controls button:nth-child(3){margin-left:auto}
 .vtm-basket-controls button:last-child,.vtm-basket-controls button:last-child:hover:not(:disabled){background:var(--basket-accent);color:#fff;border-color:var(--basket-accent)}

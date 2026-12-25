@@ -124,7 +124,7 @@ test('the embedded rule editor shares step sizing without restyling standalone m
   assert.match(css, /\.vtsm-criteria-scroll\s*\{[^}]*height:\s*auto/);
 });
 
-test('start and end conditions expose full editor fields inline, independently of the assertion', () => {
+test('start and end conditions render compact summary rows and open a single criterion modal directly', () => {
   const profile = processDraft();
   const interval = profile.groups[0].rules[0].judgement_interval;
   const defs = [{id:'T80',name:'状态',dataType:'UInt8'}, {id:'T90',name:'计数',dataType:'UInt16'}];
@@ -136,10 +136,9 @@ test('start and end conditions expose full editor fields inline, independently o
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
     existing, definitions:defs, commit(){}, onSaveDraft(){},
   }));
-  assert.doesNotMatch(html, /<dialog|编辑条件|保存条件/);
-  assert.equal(html.match(/aria-label="搜索遥测变量"/g)?.length,2);
-  assert.match(html,/开始逻辑.*新增开始条件.*开始条件 1.*复制开始条件 1.*状态 · T80.*下限.*上限/s);
-  assert.match(html,/结束逻辑.*新增结束条件.*结束条件 1.*删除结束条件 1.*计数 · T90.*增加次数.*value="3"/s);
+  assert.doesNotMatch(html, /<dialog|编辑条件|保存条件|vtsm-inline-condition/);
+  assert.match(html,/开始逻辑.*新增开始条件.*vtsm-boundary-table.*开始条件列表.*状态.*T80.*编辑开始条件 1.*复制开始条件 1/s);
+  assert.match(html,/结束逻辑.*新增结束条件.*结束条件列表.*计数.*T90.*编辑结束条件 1.*删除结束条件 1/s);
 });
 
 test('inline condition edits keep partial values editable, validate before saving and preserve raw targets', async () => {
