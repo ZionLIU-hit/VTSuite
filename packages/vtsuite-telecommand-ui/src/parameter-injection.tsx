@@ -74,12 +74,22 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
   </Frame>;
 }
 
-export function ParameterInjection(props: { controller: TelecommandController; state: TcState }) {
+export function ParameterInjection(props: {
+  controller: TelecommandController;
+  state: TcState;
+  title?: string;
+  headerExtra?: React.ReactNode;
+}) {
   const { state } = props;
   return <InjectionSession key={JSON.stringify([state.modelId, state.protocol?.resourceId, state.commandId])} {...props}/>;
 }
 
-function InjectionSession({ controller, state }: { controller: TelecommandController; state: TcState }) {
+function InjectionSession({ controller, state, title, headerExtra }: {
+  controller: TelecommandController;
+  state: TcState;
+  title?: string;
+  headerExtra?: React.ReactNode;
+}) {
   const { modelId } = state;
   const [refresh, setRefresh] = useState(0);
   const table = useTable({ controller, modelId }, refresh);
@@ -128,6 +138,7 @@ function InjectionSession({ controller, state }: { controller: TelecommandContro
     {table.error && <p className="vtc-form-error" role="alert">{table.error}</p>}
     {restoring && !waiting && <p role="status">正在编辑生成快照。当前参数总表版本不同，清空后可改用当前总表。</p>}
     <ParameterInjectionGrid key={revision} table={table} items={items} setItems={setItems} restoring={restoring}
-      disabled={disabled || waiting} encoded={encoded} manage={() => controller.patch({ modal: { kind: 'parameter-table' } })}/>
+      disabled={disabled || waiting} encoded={encoded} manage={() => controller.patch({ modal: { kind: 'parameter-table' } })}
+      title={title} headerExtra={headerExtra}/>
   </section>;
 }

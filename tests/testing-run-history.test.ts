@@ -6,7 +6,7 @@ import {abnormalHistory,cycleHistory,eventHistory,readingVariable,stepHistory} f
 import {processRows} from '../packages/vtsuite-testing-ui/src/process-runtime.js';
 import {summarizeMonitoringRules} from '../packages/vtsuite-testing-ui/src/companion-monitoring.js';
 import {Running,ProcessEvents} from '../packages/vtsuite-testing-ui/src/running.js';
-import {EventDetail} from '../packages/vtsuite-testing-ui/src/process-monitor.js';
+import {EventDetail,ProcessMonitor} from '../packages/vtsuite-testing-ui/src/process-monitor.js';
 import type {Json,Run,RunStep} from '../packages/vtsuite-testing-ui/src/model.js';
 
 const t=Date.parse('2026-12-24T23:59:55.123Z');
@@ -95,4 +95,14 @@ test('shortcuts appear alongside the selected reading, alarm, interval and drawe
   assert.match(detail,/区间查历史.*第 1 次触发查历史.*区间事件.*查历史/s);
   const drawer=renderToStaticMarkup(React.createElement(ProcessEvents,{events,openHistory(){}}));
   assert.equal(drawer.match(/>查历史</g)?.length,events.length);
+  const pmHtml=renderToStaticMarkup(React.createElement(ProcessMonitor,{
+    run:{...run,monitorEvents:events},
+    call:(async()=>({})) as never,
+    sampleCall:(async()=>({})) as never,
+    archived:false,
+    expanded:true,
+    active:false,
+    onHistory(){},
+  }));
+  assert.match(pmHtml,/曲线 \/ 历史|过程判读/);
 });

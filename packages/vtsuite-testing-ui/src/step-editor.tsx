@@ -448,11 +448,11 @@ export function RuleSummary({ atom }: { atom: Atom }) {
   </>;
 }
 
-// Full-width rules break the pair, so an even index need not start a new row.
+// Full-width rules (formulas) break the pair; all single-parameter operators stay in their column.
 function criterionColumns(atoms: Atom[]) {
   const columns: ('left' | 'right' | 'full')[] = [];
   for (const atom of atoms) {
-    const full = atom.kind === 'FORMULA' || ['approximately_equal', 'between', 'outside'].includes(atom.op ?? '');
+    const full = atom.kind === 'FORMULA';
     columns.push(full ? 'full' : columns.at(-1) === 'left' ? 'right' : 'left');
   }
   return columns;

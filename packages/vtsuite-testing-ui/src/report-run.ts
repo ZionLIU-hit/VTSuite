@@ -206,7 +206,11 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
     rules:rules.map(withOptions), startedAtUtc:summary.startedAtUtc ?? run.startedAtUtc, finishedAtUtc:summary.finishedAtUtc ?? run.finishedAtUtc,
   }));
   const commands = steps.flatMap(step => [...array(step.sentCommands),...array(step.observedCommands)]
-    .map(c => ({timeNs:String(c.sentAtNs ?? c.receiveTimeNs ?? ''), name:String(c.commandId ?? c.command_id ?? step.name ?? step.stepId)}))
+    .map(c => ({
+      timeNs: String(c.sentAtNs ?? c.receiveTimeNs ?? ''),
+      name: [c.commandName, c.command_name, c.name, step.name, c.commandId, c.command_id, step.stepId]
+        .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() ?? '发令',
+    }))
     .filter(c => /^\d+$/.test(c.timeNs)));
   const stepNames = new Map(steps.map((step,i) => [step.stepId,items[i].name]));
   const anomalies = abnormalities.map(a => [a.stepId && stepNames.get(a.stepId),a.message || a.code,...array(a.acknowledgements).map(ack => '已解除 ' + ack.reason)].filter(Boolean).join(' · '));

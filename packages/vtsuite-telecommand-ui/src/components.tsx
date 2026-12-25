@@ -239,8 +239,23 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
     }
     return <ValueEditor key={resetKey} disabled={!!state.busy} field={field} preview={preview} index={index} value={value} onChange={value => controller.setValue(field.name, value)} onBlur={() => void controller.flushValues()} onLookupValidity={lookupValidity} onBits={() => controller.patch({ modal: { kind: 'bits', field, initial: value } })}/>;
   };
+  const specialHeaderExtra = special && !state.reedit ? <>
+    {headerInputs.length > 0 && <fieldset className="vtc-packet-inputs" disabled={!!state.busy}>
+      {headerInputs.map(row => {
+        const label = packetRoleLabel(row.field);
+        return <label key={row.fieldId} title={label}>
+          <span className="vtc-packet-label">{label}</span>
+          <span className="vtc-packet-short" aria-hidden="true">{compactHeaderLabels[row.field.packet_role] || label}</span>
+          {editValue(row)}
+        </label>;
+      })}
+    </fieldset>}
+    <button type="button" aria-expanded={details} onClick={() => setDetails(value => !value)}>
+      <span className="vtc-packet-prefix">{details ? '收起' : '包头'}</span>详情
+    </button>
+  </> : undefined;
   return <div className="vtc-command-view vtc-generation-view" data-special={special || undefined}>
-    <div className="vtc-command-heading"><div title={state.definition?.name}>{picker ? <div className="vtc-preset-choice"><strong>{state.definition?.name}</strong>{picker}</div>
+    {(!special || state.reedit) && <div className="vtc-command-heading"><div title={state.definition?.name}>{picker ? <div className="vtc-preset-choice"><strong>{state.definition?.name}</strong>{picker}</div>
       : <PresetChoice controller={controller} state={state} name={state.definition?.name}/>}<small title={state.commandId}>{displayCommandCode(state.commandId, node)}{state.definition?.metadata?.default_interface_id
         ? <> · <ProtocolInterface metadata={state.definition.metadata}/></>
         : node ? ' · 主控 · ' + node : null}{details && ` · ${state.definition?.category || '未分类'} · 版本 ${state.definition?.version ?? '1.0'}`}</small></div>
@@ -260,7 +275,7 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
       <button aria-expanded={details} onClick={() => setDetails(value => !value)}>
         {special ? <><span className="vtc-packet-prefix">{details ? '收起' : '包头'}</span>详情</> : details ? '收起详情' : '显示详情'}
       </button>
-    </div>
+    </div>}
     {showFilter && <div className="vtc-field-search vtc-control-parameters">
       {groups.length > 0 && <select aria-label="场景分组" value={groupIndex} onChange={event => {
         setGroupIndex(Number(event.target.value));
@@ -294,8 +309,10 @@ function GenerationView({ controller, state, compose, picker }: { controller: Te
           disabled={!!state.busy || typeof cell[name] === 'object'} spellCheck={false}
           onChange={e => controller.setValue(memoryKey, memory.map((row, j) => i === j ? { ...row, [name]: e.target.value } : row))}/></td>)}</tr>)}
       </tbody></table>}
-      {replacement && <TelemetryReplacement key={formKey} controller={controller} state={state}/>}
-      {injection && <ParameterInjection key={formKey} controller={controller} state={state}/>}
+      {replacement && <TelemetryReplacement key={formKey} controller={controller} state={state}
+        title={state.reedit ? undefined : state.definition?.name} headerExtra={specialHeaderExtra}/>}
+      {injection && <ParameterInjection key={formKey} controller={controller} state={state}
+        title={state.reedit ? undefined : state.definition?.name} headerExtra={specialHeaderExtra}/>}
       {!fields.length && !memoryKey && !injection && !replacement && <p className="vtc-empty-note">当前指令没有参数。</p>}
       {showFilter && !visibleRows.length && <p className="vtc-empty-note">没有匹配的参数。</p>}
       {!complete && state.nextFieldOffset !== undefined && <button className="vtc-load-more" onClick={() => void controller.loadFields()}>继续加载参数</button>}

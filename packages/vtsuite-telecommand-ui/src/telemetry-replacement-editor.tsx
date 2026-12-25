@@ -8,16 +8,21 @@ import { compileReplacement, replacementName, type ReplacementRow } from './tele
 import { removeReplacementRow, replacementSymbol, retainManualReplacements } from './telemetry-replacement-symbols.js';
 import styles from './telemetry-replacement.css';
 
-interface Props { controller: TelecommandController; state: TcState }
+interface Props {
+  controller: TelecommandController;
+  state: TcState;
+  title?: string;
+  headerExtra?: React.ReactNode;
+}
 type Entry = ReplacementRow & { id: number };
 type SymbolResult = ReturnType<typeof replacementSymbol>;
 
-export function TelemetryReplacement({ controller, state }: Props) {
+export function TelemetryReplacement({ controller, state, title, headerExtra }: Props) {
   const key = JSON.stringify([state.modelId, state.protocol?.resourceId, state.protocol?.version, state.commandId, state.reedit?.hash]);
-  return <ReplacementRows key={key} controller={controller} state={state}/>;
+  return <ReplacementRows key={key} controller={controller} state={state} title={title} headerExtra={headerExtra}/>;
 }
 
-function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
+function FirmwareSymbols({ controller, state, available, onAppend, title, headerExtra }: Props & {
   available: number; onAppend(rows: ReplacementRow[]): void;
 }) {
   const [query, setQuery] = useState('');
@@ -60,7 +65,7 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
   };
   return <section className="vtc-replace-pane" aria-label="固件变量">
     <div className="vtc-replace-tools">
-      <strong>固件变量</strong>
+      <strong title={title || '固件变量'}>{title || '固件变量'}</strong>
       <div className="vtc-replace-search">
         <FirmwareSearchField key={search.key} search={search} label="搜索固件变量" disabled={!firmwareId}/>
       </div>
@@ -74,6 +79,7 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
       <span className="vtc-replace-count">{loading ? '搜索中…' : selected.length > available ? '还可加入 ' + available + ' 条'
         : selected.length ? '已选 ' + selected.length + ' 项' : total + ' 项'}</span>
       <button aria-label="加入所选变量" title="加入所选变量" disabled={disabled || !selected.length || selected.length > available} onClick={() => append(selected)}>加入<span className="vtc-tool-detail">所选变量</span></button>
+      {headerExtra}
     </div>
     <div className="vtc-replace-scroll" aria-busy={loading}>
       <MemoryGrid name="遥测替换变量" columns={[['变量', 172], ['地址 HEX', 120], ['数据类型', 122], ['长度（字节）', 120], ['状态', 98]]}>
@@ -94,7 +100,7 @@ function FirmwareSymbols({ controller, state, available, onAppend }: Props & {
   </section>;
 }
 
-function ReplacementRows({ controller, state }: Props) {
+function ReplacementRows({ controller, state, title, headerExtra }: Props) {
   const [rows, setRows] = useState<Entry[]>(() => {
     const seed = state.specialSnapshot?.rows;
     return seed && state.values[replacementName] && compileReplacement(seed).hex === state.values[replacementName]
@@ -162,7 +168,8 @@ function ReplacementRows({ controller, state }: Props) {
   const issue = invalid >= 0 ? '第 ' + (invalid + 1) + ' 条 · ' + encoded.parts[invalid].error : '';
   return <section className="vtc-replace" aria-label="遥测替换" style={{ gridTemplateRows: ratio + 'fr 8px ' + (100 - ratio) + 'fr' }}>
     <style>{styles}</style>
-    <FirmwareSymbols key={firmwareKey} controller={controller} state={state} available={255 - rows.length} onAppend={append}/>
+    <FirmwareSymbols key={firmwareKey} controller={controller} state={state} available={255 - rows.length} onAppend={append}
+      title={title} headerExtra={headerExtra}/>
     <MemorySplitter ratio={ratio} onChange={setRatio}/>
     <section className="vtc-replace-pane" aria-label="替换条目">
       <div className="vtc-replace-tools">

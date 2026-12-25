@@ -89,6 +89,8 @@ export interface HistoryRow {
 
 export interface HistoryQueryTab {
   eventVariables?: HistoryVariable[];
+  queryVariables?: HistoryVariable[];
+  querySourceIds?: string[];
   eventMarkers?: string[];
   commandMarkers?: HistoryCommandMarker[];
   historyPane?: 'left' | 'right' | 'float-left' | 'float-right';
@@ -644,6 +646,8 @@ export class HistoryController {
         return;
       }
       const tab = queryTab(result, request, view === 'replay' ? 'table' : view);
+      tab.queryVariables = state.selectedVariables.map(item => ({ ...item }));
+      tab.querySourceIds = [...state.selectedSourceIds];
       if (controller.signal.aborted) {
         await this.request('query.close', { queryId: tab.queryId }).catch(() => {});
         return;
@@ -830,7 +834,9 @@ export class HistoryController {
   }
   activateTab(tabRef: string) {
     const tab = this.findTab(tabRef);
-    if (tab) this.patch({ activeTabId: historyTabKey(tab) });
+    if (!tab) return;
+    this.patch({ activeTabId: historyTabKey(tab) });
+    this.applyTabConditions(tab);
   }
   startReplay(queryId: string, temporary = false, allowUnlisted = false, agentCommand?: HistoryReplayAgentCommand, startNs?: string) {
     if (!temporary && !allowUnlisted && !this.state.tabs.some(tab => tab.queryId === queryId)) return false;
@@ -881,13 +887,49 @@ export class HistoryController {
     try { await this.openEvent(historySelection(payload)); }
     catch (error) { this.patch({error: error instanceof Error ? error.message : String(error)}); }
   }
+  private columnsToSelectedVariables(tab: HistoryQueryTab): HistoryVariable[] {
+    return tab.columns.map(col => ({
+      id: String(col.id),
+      telemetryId: String(col.telemetryId ?? col.id),
+      recordingId: tab.sourceIds.length === 1 ? tab.sourceIds[0] : '',
+      name: String(col.name || col.telemetryId || col.id),
+      unit: col.unit,
+      sourceId: tab.sourceIds.length === 1 ? tab.sourceIds[0] : '',
+    }));
+  }
+  applyTabConditions(tabRef: HistoryQueryTab | string) {
+    const tab = typeof tabRef === 'string' ? this.findTab(tabRef) : this.findTab(historyTabKey(tabRef));
+    if (!tab) return;
+    const variables = (tab.queryVariables ?? tab.eventVariables ?? this.columnsToSelectedVariables(tab)).map(item => ({ ...item }));
+    const nextSourceIds = tab.querySourceIds ? [...tab.querySourceIds] : [...tab.sourceIds];
+    const prevSourceIds = this.state.selectedSourceIds;
+    const sourceChanged = nextSourceIds.length !== prevSourceIds.length
+      || nextSourceIds.some((id, index) => id !== prevSourceIds[index]);
+    const validRange = /^-?\d+$/.test(tab.fromNs) && /^-?\d+$/.test(tab.toNs);
+    const displayToNs = validRange && BigInt(tab.toNs) > BigInt(tab.fromNs) ? (BigInt(tab.toNs) - 1n).toString() : tab.toNs;
+    this.patch({
+      selectedVariables: variables,
+      variableResolutionIssues: [],
+      variableQuery: '',
+      draftValueMode: tab.valueMode,
+      sampling: tab.sampling,
+      error: '',
+      ...(sourceChanged ? { selectedSourceIds: nextSourceIds, variables: [] } : {}),
+      ...(validRange ? {
+        queryFrom: nsToLocalInput(tab.fromNs),
+        queryTo: nsToLocalInput(displayToNs),
+        exactFromNs: tab.fromNs,
+        exactToNs: tab.toNs,
+      } : {}),
+      commandDraft: tab.commandMarkers?.length && nextSourceIds.length === 1
+        ? { fromNs: tab.fromNs, toNs: tab.toNs, sourceId: nextSourceIds[0]!, markers: tab.commandMarkers }
+        : undefined,
+    });
+    if (sourceChanged) void this.loadVariables(nextSourceIds, { silent: nextSourceIds.length === 0 });
+  }
   applyEventTab(tab: HistoryQueryTab) {
     if (!tab.eventVariables || this.findTab(tab.queryId) !== tab) return;
-    const changed = this.state.selectedSourceIds.length !== 1 || this.state.selectedSourceIds[0] !== tab.sourceIds[0];
-    this.patch({selectedVariables:tab.eventVariables, variableResolutionIssues:[], variableQuery:'',
-      ...(changed ? {selectedSourceIds:tab.sourceIds, variables:[]} : {})});
-    this.applyEventTime(tab, tab.commandMarkers);
-    if (changed) void this.loadVariables(tab.sourceIds);
+    this.applyTabConditions(tab);
   }
   applyEventTime(selection: Pick<EventSelection,'fromNs'|'toNs'>, markers?: HistoryCommandMarker[]) {
     const {fromNs, toNs} = selection;
@@ -914,9 +956,38 @@ export class HistoryController {
     try {
       if (variables.length > MAX_HISTORY_VARIABLES)
         throw new Error('此记录超过 ' + MAX_HISTORY_VARIABLES + ' 项查询上限，请从判读明细选择单项。');
-      if (!variables.length && !selection.multiRecord) this.applyEventTime(selection);
+      if (!selection.multiRecord) {
+        this.applyEventTime(selection);
+        if (variables.length) {
+          const fallbackVariables: HistoryVariable[] = [];
+          const seen = new Set<string>();
+          for (const item of variables) {
+            const telemetryId = String(item.telemetryId || '');
+            const name = String(item.name || telemetryId || '');
+            const id = telemetryId || name;
+            if (!id) continue;
+            const candidate: HistoryVariable = {
+              id,
+              telemetryId: telemetryId || id,
+              recordingId: '',
+              sourceId: '',
+              referenceSourceId: item.sourceId || undefined,
+              packetId: item.packetId || undefined,
+              name,
+            };
+            const key = JSON.stringify([candidate.referenceSourceId ?? '', candidate.packetId ?? '', candidate.id, candidate.name]);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            fallbackVariables.push(candidate);
+          }
+          if (fallbackVariables.length) {
+            this.patch({ selectedVariables: fallbackVariables, variableResolutionIssues: [], variableQuery: '' });
+          }
+        }
+      }
       const {directory, id} = await findEventRecording(request, selection, sourceDirectory, explicitId);
       signal.throwIfAborted();
+      if (!this.state.sourceDirectory && directory) this.patch({ sourceDirectory: directory });
       // For a command interval, reuse only an unambiguous selection from this recording.
       const sameSource = this.state.selectedSourceIds.length === 1 && this.state.selectedSourceIds[0] === id;
       const reuse = !pickVariables && !variables.length && selection.multiRecord && !this.state.variableResolutionIssues.length
@@ -952,16 +1023,17 @@ export class HistoryController {
         return;
       }
       const tab = queryTab(result, args, 'plot');
-      tab.eventVariables = [...columns.values()].map(c => ({ ...c, name:c.name || c.telemetryId, sourceId:id }));
+      const resolvedVariables = [...columns.values()].map(c => ({ ...c, name: c.name || c.telemetryId, sourceId: id }));
+      tab.eventVariables = resolvedVariables;
+      tab.queryVariables = resolvedVariables.map(item => ({ ...item }));
+      tab.querySourceIds = [id];
       if (selection.commandMarkers.length) tab.commandMarkers = selection.commandMarkers;
       else tab.eventMarkers = selection.markers;
       tab.title = label + ' · ' + nsToLocalInput(selection.markers[0] ?? fromNs).slice(11,19);
       if (this.state.tabs.some(other => other.title === tab.title)) tab.title += ' #' + (++this.resultSequence);
-      const draftEmpty = !this.state.selectedVariables.length && !this.state.pendingVariables.length
-        && !this.state.selectedSourceIds.length && !this.state.variableQuery;
       this.patch({eventLink:undefined, tabs:[...this.state.tabs, tab], activeTabId:tab.queryId,
         notice:result.reportWarning || result.message || '已打开历史曲线 · ' + columns.size + ' 项遥测'});
-      if (draftEmpty || reuse) this.applyEventTab(tab);
+      this.applyTabConditions(tab);
     } catch (error) {
       if (!signal.aborted) this.patch({eventLink:{selection, issue:error instanceof Error ? error.message : String(error)}});
     } finally {

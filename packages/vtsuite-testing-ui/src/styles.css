@@ -286,9 +286,10 @@
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 }
 .vt-test-range > span { color: var(--vt-test-muted); }
-.vt-test-tolerance { grid-template-columns: minmax(115px, 1fr) minmax(0, 1fr); }
-.vt-test-range { max-width: 245px; }
-.vt-test-tolerance { max-width: 236px; }
+.vt-test-tolerance { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.vt-test-range { max-width: 100%; }
+.vt-test-tolerance { max-width: 100%; }
+.vt-test-range :is(input, select), .vt-test-tolerance :is(input, select) { width: 100%; min-width: 0; }
 /* Use the actual editing pane width, including in a nested branch. */
 @container criterion (max-width: 245px) {
   .vt-test-criterion-fields { grid-template-columns: minmax(0, 1fr); }

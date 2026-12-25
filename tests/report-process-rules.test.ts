@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Call } from '../packages/vtsuite-testing-ui/src/model.js';
 import { exportReport } from '../packages/vtsuite-testing-ui/src/report-upload.js';
 import { readReportRun } from '../packages/vtsuite-testing-ui/src/report-run.js';
+import { shortReportCommandName } from '../packages/vtsuite-history/src/report-plot-png.js';
 import { prepareReport, ReportPreview } from '../packages/vtsuite-testing-ui/src/report-preview.js';
 
 const startedAtUtc = '2026-12-22T01:00:00.000Z', finishedAtUtc = '2026-12-22T01:01:00.000Z';
@@ -154,4 +155,22 @@ test('normal cycles are opt-in while failed, incomplete, recovered and explicit 
   const html=renderToStaticMarkup(React.createElement(ReportPreview,{runs:[run],onClose(){},
     renderPlot:async()=>({png:''}),onExport:async()=>({path:''})}));
   assert.match(html,/异常及未完成.*全部入表.*清空入表/s);
+});
+
+test('report command markers prefer human-readable command name and truncate to 6 chars',async()=>{
+  const run = await readReportRun((async()=>({
+    ...archive,
+    steps:[{
+      name:'上电步骤', stepId:'s1', status:'PASS',
+      sentCommands:[
+        {sentAtNs:'1798000000000000000', commandId:'CMD_001', commandName:'母线主控上电启动指令'},
+        {sentAtNs:'1798000001000000000', commandId:'CMD_002'},
+      ],
+    }],
+  })) as Call,'m','run');
+  assert.equal(run.commands[0].name,'母线主控上电启动指令');
+  assert.equal(run.commands[1].name,'上电步骤');
+  assert.equal(shortReportCommandName('母线主控上电启动指令',6),'母线主控上电…');
+  assert.equal(shortReportCommandName('主控开机',6),'主控开机');
+  assert.equal(shortReportCommandName('',6),'发令');
 });

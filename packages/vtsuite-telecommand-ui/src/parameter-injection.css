@@ -32,9 +32,14 @@
 .vtc-pt-tools strong:has(+ button) {margin-right:auto}
 .vtc-pt-tools :is(strong span, .vtc-pt-file, .vtc-pt-total), .vtc-pt-value span {font-size:var(--vtsuite-font-detail,14px); font-weight:400; color:var(--tc-muted)}
 .vtc-pt-tools .vtc-pt-file {overflow:hidden; text-overflow:ellipsis; min-width:0; text-align:right; flex:1 2 100px}
-.vtc-pt-tools > input[type=search] {font:inherit; flex:1 1 340px; width:0; max-width:480px; min-width:92px; min-height:29px; padding:3px 8px; margin-right:auto}
+.vtc-pt-tools > input[type=search] {font:inherit; flex:1 1 200px; width:0; max-width:340px; min-width:92px; min-height:29px; padding:3px 8px; margin-right:auto}
 .vtc-pt-tools > input[type=search], .vtc-pt-tools > input[type=search]::placeholder, .vtc-pt-value > :is(input,select) {text-align:left}
 .vtc-pt-tools > button {flex:none; min-width:24px; padding:3px 9px; min-height:29px; font-size:inherit}
+.vtc-pt-tools .vtc-packet-inputs {flex:none; flex-wrap:nowrap; align-items:center; gap:6px; border:0; padding:0; margin:0}
+.vtc-pt-tools .vtc-packet-inputs label {gap:4px}
+.vtc-pt-tools .vtc-packet-short {display:none}
+.vtc-pt-tools .vtc-zlq-combo {width:72px}
+.vtc-pt-tools .vtc-zlq-combo[data-role=destination_address] {width:106px}
 .vtc-pt-tools .vtc-pt-add:enabled {color:var(--tc-accent); border-color:color-mix(in srgb,var(--tc-accent) 45%,var(--tc-border)); background:color-mix(in srgb,var(--tc-accent) 6%,var(--tc-bg))}
 .vtc-pt-grid {flex:1; overflow:auto; border:1px solid var(--tc-border); border-radius:4px; min-height:66px; scroll-padding-block-start:32px}
 .vtc-pt-grid > p {padding:8px; text-align:center; color:var(--tc-muted)}

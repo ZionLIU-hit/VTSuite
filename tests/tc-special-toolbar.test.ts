@@ -38,4 +38,7 @@ test('专用生成页面按容器宽度收紧工具条，不再将包头移至�
     assert.match(declaration, /white-space:\s*nowrap/);
     assert.doesNotMatch(declaration, /flex-wrap:\s*wrap/);
   }
+  const components = await readFile(new URL('../packages/vtsuite-telecommand-ui/src/components.tsx', import.meta.url), 'utf8');
+  assert.match(components, /\(!special \|\| state\.reedit\) && <div className="vtc-command-heading">/);
+  assert.match(components, /headerExtra=\{specialHeaderExtra\}/);
 });

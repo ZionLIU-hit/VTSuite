@@ -62,13 +62,13 @@ test('branch summaries preserve range, tolerance, counter, formula and accessibl
   assert.equal(html.match(/aria-label="移除第 \d+ 条判据"/g)?.length, 4);
 });
 
-test('column dividers restart after full-width criteria, even when the preceding row was unpaired', () => {
+test('column dividers restart after formula full-width criteria while all single-parameter operators stay in columns', () => {
   const html = render({ ...makeStep('VERDICT'), expectation: { atoms: [
     atom, atom, atom, { kind: 'FORMULA', expression: '1 < 2' }, atom, atom,
     { ...atom, op: 'between' }, atom, { ...atom, op: 'outside' }, { ...atom, op: 'approximately_equal' }, atom, atom,
   ] } });
   assert.deepEqual(Array.from(html.matchAll(/data-column="([^"]+)"/g), match => match[1]), [
-    'left', 'right', 'left', 'full', 'left', 'right', 'full', 'left', 'full', 'full', 'left', 'right',
+    'left', 'right', 'left', 'full', 'left', 'right', 'left', 'right', 'left', 'right', 'left', 'right',
   ]);
 });
 

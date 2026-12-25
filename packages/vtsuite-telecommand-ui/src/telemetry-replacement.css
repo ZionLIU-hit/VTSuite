@@ -9,8 +9,13 @@
 }
 .vtc-replace-tools > strong { font-weight:600; }
 .vtc-replace-tools > span { color:var(--tc-muted); font-size:var(--vtsuite-font-detail,14px); }
-.vtc-replace-tools > button, .vtc-replace-source > button { padding:3px 8px; min-height:29px; }
-.vtc-replace-search { display:flex; flex:1 1 260px; min-width:92px; max-width:440px; }
+.vtc-replace-tools > button, .vtc-replace-source > button { padding:3px 8px; min-height:29px; flex:none; }
+.vtc-replace-tools .vtc-packet-inputs { flex:none; flex-wrap:nowrap; align-items:center; gap:6px; border:0; padding:0; margin:0; }
+.vtc-replace-tools .vtc-packet-inputs label { gap:4px; }
+.vtc-replace-tools .vtc-packet-short { display:none; }
+.vtc-replace-tools .vtc-zlq-combo { width:72px; }
+.vtc-replace-tools .vtc-zlq-combo[data-role=destination_address] { width:106px; }
+.vtc-replace-search { display:flex; flex:1 1 200px; min-width:92px; max-width:340px; }
 .vtc-replace-search > input { width:100%; min-width:0; text-align:left; padding-block:3px; }
 .vtc-replace-source { flex:0 1 auto; max-width:32%; min-width:84px; }
 .vtc-replace-source > button { display:flex; max-width:100%; align-items:center; gap:4px; }

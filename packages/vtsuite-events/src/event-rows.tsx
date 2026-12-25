@@ -66,7 +66,11 @@ type RunProps = HistoryProps & {
 
 export function RunSendRows({ batch, start, end, specificationName, active, onSelect, onHistory,
   expanded = false, onToggle, selection }: RunProps) {
-  const { groups, flagged, runId } = batch;
+  const { groups, flagged, runId, sendCount = groups.filter(g => isSend(g.latest)).length, verdictCount = 0 } = batch;
+  const allSends = verdictCount === 0;
+  const countSummary = verdictCount > 0 && sendCount > 0
+    ? `发令 ${sendCount} · 判读 ${verdictCount}`
+    : verdictCount > 0 ? `判读 ${verdictCount} 条` : '';
   const first = rowTimestamp(start ?? groups.at(-1)!.latest);
   const last = rowTimestamp(end ?? groups[0].latest);
   // A page may contain just the middle of a run. Never turn the first or
@@ -74,12 +78,12 @@ export function RunSendRows({ batch, start, end, specificationName, active, onSe
   const origin = start ? '开始' : '已加载首条';
   const finish = end ? '结束' : start ? '尚无结束记录' : '已加载末条';
   const until = (first.date === last.date ? '' : last.date + ' ') + last.time;
-  const content = [end || !start ? finish + ' ' + until : finish, flagged ? flagged + ' 条异常' : ''].filter(Boolean).join(' · ');
+  const content = [end || !start ? finish + ' ' + until : finish, countSummary, flagged ? flagged + ' 条异常' : ''].filter(Boolean).join(' · ');
   const status = end ? outcomes[end.status] ?? eventStatus(end.status) : start ? '待结束' : '部分记录';
   const severity = end && ['FAIL', 'ERROR', 'ABORTED', 'TIMEOUT'].includes(end.status) ? 'error'
     : flagged || end?.status === 'STOPPED' ? 'warning' : end?.severity ?? 'info';
   const name = eventRunName(start) || eventRunName(end) || batch.specificationName || specificationName
-    || '细则发令 · ' + runId.slice(-8);
+    || (sendCount > 0 ? '细则发令 · ' : '细则判读 · ') + runId.slice(-8);
   const description = [name, origin + ' ' + first.date + ' ' + first.time, content, status, runId].join(' · ');
   const toggle = () => {
     if (expanded && active && groups.includes(active)) onSelect(null);
@@ -88,13 +92,14 @@ export function RunSendRows({ batch, start, end, specificationName, active, onSe
   const checked = selection ? groups.filter(g => selection.checked.has(g.latest.eventId)).length : 0;
   return <>
     <tr className="vte-run-row" onClick={toggle} title={description}>
-      {selection && <td title={checked ? '已选 ' + checked + ' 条发令' : '展开后勾选发令'}>{checked || ''}</td>}
+      {selection && <td title={checked ? '已选 ' + checked + (allSends ? ' 条发令' : ' 条记录') : (allSends ? '展开后勾选发令' : '展开后勾选记录')}>{checked || ''}</td>}
       <Identity date={first} kind="test" code="—" origin={origin}/>
       <td><button type="button" aria-expanded={expanded} aria-label={description} title={name}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{name}
       </button></td>
       <td>测试细则</td>
       <td>{end || !start ? <>{finish} <time dateTime={last.utc}>{until}</time></> : finish}
+        {countSummary && <> · {countSummary}</>}
         {!!flagged && <span className="vte-run-warning"> · {flagged} 条异常</span>}</td>
       <td title={end?.summary ?? status} data-severity={severity}>{status}</td>
     </tr>

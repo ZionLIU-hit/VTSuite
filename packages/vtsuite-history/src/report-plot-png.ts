@@ -122,6 +122,13 @@ export function reportAxes(data:Data, item:ReportItem) {
   return [...axes.values()];
 }
 
+export function shortReportCommandName(name?: string, maxChars = 6): string {
+  const clean = (name ?? '').trim();
+  if (!clean) return '发令';
+  const chars = [...clean];
+  return chars.length > maxChars ? chars.slice(0, maxChars).join('') + '…' : clean;
+}
+
 export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   const {window: {from, to, start, end}} = data;
   const axes = reportAxes(data,item);
@@ -174,7 +181,7 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
     const anchor = x(BigInt(cmd.timeNs));
     const pos = Math.min(anchor, right - 105);
     if (pos < commandEnd) continue;
-    text(cmd.name || '发令', pos, 49, '#694998', 14, 'left', 105);
+    text(shortReportCommandName(cmd.name, 6), pos, 49, '#694998', 14, 'left', 105);
     commandEnd = pos + 111;
   }
   const timeTicks = ticksFor(Number(from - start) / 1e9, Number(to - 1n - start) / 1e9, 7);

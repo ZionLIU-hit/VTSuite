@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { type eventGroups, eventTimeMs, isSend } from './presentation.js';
 import type { EventRequest, VTSuiteEvent } from './types.js';
+import { verdictDetails } from './verdict.js';
 
 export type EventGroup = ReturnType<typeof eventGroups>[number];
-export type RunSends = { runId: string; groups: EventGroup[]; flagged: number; specificationName?: string };
+export type RunSends = { runId: string; groups: EventGroup[]; flagged: number; sendCount?: number; verdictCount?: number; specificationName?: string };
 type Boundary = { start?: VTSuiteEvent; end?: VTSuiteEvent };
 type Boundaries = Map<string, Boundary>;
 export const runKey = (modelId: string, runId: string) => JSON.stringify([modelId, runId]);
@@ -12,11 +13,35 @@ export function eventRunName(event?: VTSuiteEvent) {
     if (typeof name === 'string' && name.trim()) return name.trim();
 }
 
-// Verdict batches can arrive late. Position a folded run at its newest send,
+const specScopes = new Set(['STEP', 'PHASE', 'GLOBAL']);
+function isSpecVerdict(event: VTSuiteEvent) {
+  if (!verdictDetails(event)) return false;
+  return event.source === 'testing'
+    || specScopes.has(String(event.details?.test_monitor_scope ?? ''))
+    || event.type.startsWith('test.');
+}
+
+function runIdOf(group: EventGroup) {
+  return group.phases.map(item => item.runId || item.details?.runId)
+    .find((id): id is string => typeof id === 'string' && !!id.trim());
+}
+
+function groupFlagged(group: EventGroup) {
+  const verdict = verdictDetails(group.latest);
+  if (verdict && (verdict.passed === false || verdict.outcome === 'FAIL' || verdict.result === 'FAIL')) return true;
+  return group.phases.some(item => item.severity !== 'info' || ['STATE_UNCERTAIN', 'LOCAL_SEND_FAILED'].includes(item.status));
+}
+
+function hasVerdictRow<T extends EventGroup | RunSends>(rows: T[]) {
+  return rows.some(row => 'latest' in row
+    ? row.latest.type.startsWith('tm.verdict.')
+    : row.groups.some(group => group.latest.type.startsWith('tm.verdict.')));
+}
+
+// Verdict batches can arrive late. Position a folded run at its newest event,
 // keeping the archive sequence intact for pagination and boundary lookups.
 function timelineOrder<T extends EventGroup | RunSends>(rows: T[], category: string): T[] {
-  if (category === 'send' || category === 'diagnostic' ||
-      !rows.some(row => 'latest' in row && row.latest.type.startsWith('tm.verdict.'))) return rows;
+  if (category === 'send' || category === 'diagnostic' || !hasVerdictRow(rows)) return rows;
   const timed = rows.map(row => {
     const latest = 'latest' in row ? row.latest : row.groups[0].latest;
     return { row, ms: eventTimeMs(latest), seq: latest.seq };
@@ -25,26 +50,29 @@ function timelineOrder<T extends EventGroup | RunSends>(rows: T[], category: str
   return timed.map(item => item.row);
 }
 
-// The input is newest-first and already de-duplicated by request. Only send
-// records participate, even if an alarm carries the very same run id.
+// The input is newest-first and already de-duplicated by request. Fold send
+// records and specification-related verdicts into the same run group.
 export function groupRunSends(groups: EventGroup[], category: string) {
   const rows: (EventGroup | RunSends)[] = [];
   const runs = new Map<string, RunSends>();
-  if (category !== 'send' && category !== 'business' && category !== 'all')
+  if (category !== 'send' && category !== 'verdict' && category !== 'business' && category !== 'all')
     return { rows: timelineOrder(groups, category), runs };
   for (const group of groups) {
     const { latest, phases } = group;
-    const runId = isSend(latest) && phases.map(item => item.runId || item.details?.runId)
-      .find((id): id is string => typeof id === 'string' && !!id.trim());
+    const send = isSend(latest);
+    const verdict = !send && isSpecVerdict(latest);
+    const runId = (send || verdict) ? runIdOf(group) : undefined;
     if (!runId) { rows.push(group); continue; }
     const key = runKey(latest.modelId, runId);
     let run = runs.get(key);
     if (!run) {
-      run = { runId, groups: [], flagged: 0 };
+      run = { runId, groups: [], flagged: 0, sendCount: 0, verdictCount: 0 };
       rows.push(run);
       runs.set(key, run);
     }
     run.groups.push(group);
+    if (send) run.sendCount = (run.sendCount ?? 0) + 1;
+    else run.verdictCount = (run.verdictCount ?? 0) + 1;
     if (!run.specificationName) {
       for (const phase of phases) {
         if ((phase.runId || phase.details?.runId) !== runId) continue;
@@ -52,7 +80,12 @@ export function groupRunSends(groups: EventGroup[], category: string) {
         if (run.specificationName) break;
       }
     }
-    if (phases.some(item => item.severity !== 'info' || ['STATE_UNCERTAIN', 'LOCAL_SEND_FAILED'].includes(item.status))) run.flagged++;
+    if (groupFlagged(group)) run.flagged++;
+  }
+  for (const run of runs.values()) {
+    if ((run.verdictCount ?? 0) > 0 && run.groups.length > 1) {
+      run.groups.sort((a, b) => eventTimeMs(b.latest) - eventTimeMs(a.latest) || b.latest.seq - a.latest.seq);
+    }
   }
   return { rows: timelineOrder(rows, category), runs };
 }

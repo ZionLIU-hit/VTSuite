@@ -35,13 +35,15 @@ test('the default timeline folds sends while keeping delayed alarm edges in obse
     const result = groupRunSends(groups, category);
     assert.equal(result.runs.size, 1);
     assert.deepEqual(result.rows.map(r => 'latest' in r ? r.latest.seq : r.groups.map(g => g.latest.seq)),
-      [[6, 2], 5, 4, 3]);
+      [[6, 5, 4, 2, 3]]);
   }
-  for (const category of ['alert', 'verdict']) {
-    const result = groupRunSends(groups, category);
-    assert.equal(result.runs.size, 0);
-    assert.deepEqual(result.rows.map(r => 'latest' in r ? r.latest.seq : 0), [6, 5, 4, 2, 3]);
-  }
+  const verdictResult = groupRunSends(groups, 'verdict');
+  assert.equal(verdictResult.runs.size, 1);
+  assert.deepEqual(verdictResult.rows.map(r => 'latest' in r ? r.latest.seq : r.groups.map(g => g.latest.seq)),
+    [[6, 5, 4, 2, 3]]);
+  const alertResult = groupRunSends(groups, 'alert');
+  assert.equal(alertResult.runs.size, 0);
+  assert.deepEqual(alertResult.rows.map(r => 'latest' in r ? r.latest.seq : 0), [6, 5, 4, 2, 3]);
   assert.equal(groupRunSends(groups, 'send').runs.size, 1);
   assert.deepEqual(groups.map(g => g.latest.seq), [6, 5, 4, 3, 2]);
   assert.equal(rowTimestamp(trigger).utc, utc(1));

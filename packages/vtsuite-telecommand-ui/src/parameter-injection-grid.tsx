@@ -8,6 +8,7 @@ import { appendParameters, selectParameters, type ParameterSelection } from './p
 type Props = {
   table: ReturnType<typeof useTable>; items: ParameterItem[]; setItems(items: ParameterItem[]): void;
   disabled: boolean; restoring: boolean; encoded: ReturnType<typeof compileInjection>; manage(): void;
+  title?: string; headerExtra?: React.ReactNode;
 };
 
 const sourceColumns = [['参数名称', 156], ['编码', 62], ['类型', 82], ['量纲', 58], ['变量符号', 120], ['说明', 148]] as const;
@@ -16,7 +17,7 @@ function tooltip(field: ParameterDefinition) {
   return [field.name, field.symbol, field.variable, field.group, field.description, '第 ' + field.row + ' 行'].filter(Boolean).join(' · ');
 }
 
-export function ParameterInjectionGrid({ table, items, setItems, encoded, disabled, restoring, manage }: Props) {
+export function ParameterInjectionGrid({ table, items, setItems, encoded, disabled, restoring, manage, title, headerExtra }: Props) {
   const highlight = useSearchHighlight(table.pending ? '' : table.query);
   const [ratio, setRatio] = useState(46);
   const [picked, setPicked] = useState<ParameterSelection>(new Map());
@@ -71,7 +72,7 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
     {!restoring && <>
       <section className="vtc-pt-pane">
         <div className="vtc-pt-tools">
-          <strong title={source}>参数总表</strong>
+          <strong title={title || source}>{title || '参数总表'}</strong>
           <input type="search" aria-label="搜索参数总表" placeholder="搜索名称、编码、变量符号、分组或说明…" value={table.query}
             disabled={disabled || !table.info} onChange={e => { clearPicked(); table.search(e.target.value); }}/>
           {!disabled && table.info && <ClearSearch value={table.query} onClear={() => { clearPicked(); table.search(''); }} />}
@@ -82,6 +83,7 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
             <button aria-label="下一页" title="下一页" disabled={locked || table.offset + 60 >= table.total} onClick={() => table.setOffset(table.offset + 60)}>›</button>
           </>}
           <button disabled={disabled || loading} onClick={manage} title={source || '加载 XLSX'}>{table.info ? '管理总表' : '加载 XLSX'}</button>
+          {headerExtra}
         </div>
         <div className="vtc-pt-grid vtc-pt-library" key={table.offset + ':' + table.query} aria-busy={table.pending}
           onKeyDown={e => {
@@ -122,6 +124,7 @@ export function ParameterInjectionGrid({ table, items, setItems, encoded, disabl
         <button disabled={disabled || !items.length} onClick={() => { setItems([]); setCurrentRow(undefined); }}>清空</button>
         <button disabled={disabled || current <= 0} onClick={() => move(-1)}>上移</button>
         <button disabled={disabled || current < 0 || current + 1 >= items.length} onClick={() => move(1)}>下移</button>
+        {restoring && headerExtra}
       </div>
       <div className="vtc-pt-grid" ref={scroll}>
         <MemoryGrid name="本次注入表" columns={entryColumns}>

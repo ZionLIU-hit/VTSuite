@@ -940,7 +940,7 @@ function mount(root: Context) {
       setPaneSelection(selection => selection[activePane] === state.activeTabId ? selection : { ...selection, [activePane]: state.activeTabId });
     }, [activePane, state.activeTabId, !!activeTab]);
     const activateResult = (id: string) => {
-      if (controller.getSnapshot().activeTabId !== id) controller.activateTab(id);
+      controller.activateTab(id);
     };
     const moveTab = (id: string, pane: HistoryQueryTab['historyPane']) => {
       controller.updateTab(id, { historyPane: pane });
@@ -1297,8 +1297,8 @@ function mount(root: Context) {
           }}/>
         <main className="vh-results" ref={resultsRef}>
           <WorkbenchHeader kind="history" model={model?.name || '独立工作区'}>
-            {activeTab?.eventVariables && <button className="vh-btn" title="用当前图的录制、时间和遥测替换左侧查询条件"
-              onClick={() => {controller.applyEventTab(activeTab); setConditionsCollapsed(false);}}>带入查询条件</button>}
+            {activeTab && <button className="vh-btn" title="用当前标签的录制、时间和遥测替换左侧查询条件"
+              onClick={() => {controller.applyTabConditions(activeTab); setConditionsCollapsed(false);}}>带入查询条件</button>}
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </WorkbenchHeader>
           <div className="vh-result-panes" ref={panesRef}>
@@ -1621,7 +1621,7 @@ function mount(root: Context) {
             onDoubleClick={event => {
               const cell = (event.target as Element).closest('[data-variable-id]')?.getAttribute('data-variable-id');
               if (!cell || !(row.recordingId ?? row.sessionId ?? row.session) || !row.sequence) return;
-              controller.activateTab(historyTabKey(tab));
+              if (state.activeTabId !== historyTabKey(tab)) controller.activateTab(historyTabKey(tab));
               void controller.loadPacket(historyTabKey(tab), row);
             }}
             onClick={event=>{
@@ -1671,7 +1671,7 @@ function mount(root: Context) {
         <hr/>
         <button type="button" role="menuitem" disabled={!canInspectMenuRow} onClick={() => {
           if (menuRow) {
-            controller.activateTab(historyTabKey(tab));
+            if (state.activeTabId !== historyTabKey(tab)) controller.activateTab(historyTabKey(tab));
             void controller.loadPacket(historyTabKey(tab), menuRow);
           }
           setCopyMenu(undefined);

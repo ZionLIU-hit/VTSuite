@@ -68,6 +68,10 @@
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 1350px;
   gap: 0 32px;
 }
+.vt-test-inspector-body .vt-test-expectation {
+  counter-reset: vt-criterion;
+  gap: 8px 12px;
+}
 .vt-test-inspector-body :is(.vt-test-expectation, .vt-test-command-value-list) > * { grid-column: 1 / -1; }
 /* Draw a divider only where there are two fields in the same row. */
 @container step-fields (min-width: 560px) {
@@ -76,17 +80,34 @@
     margin-inline-start: -16px; padding-inline-start: 15px; border-inline-start: 1px solid var(--vt-test-line);
   }
 }
-@container step-fields (min-width: 942px) {
+@container step-fields (min-width: 820px) {
   .vt-test-inspector-body .vt-test-expectation > .vt-test-criterion:not([data-column=full]) { grid-column: auto; }
-  .vt-test-inspector-body .vt-test-expectation > .vt-test-criterion[data-column=right] {
-    margin-inline-start: -16px; padding-inline-start: 15px; border-inline-start: 1px solid var(--vt-test-line);
-  }
 }
 .vt-test-inspector-body .vt-test-criterion {
-  grid-template-columns: minmax(0,1fr) 48px 26px; align-items: center; padding-block: 4px; min-height: 37px;
-  gap: 5px; border-bottom: 1px solid var(--control);
+  counter-increment: vt-criterion;
+  grid-template-columns: auto minmax(0,1fr) 48px 26px; align-items: center;
+  min-width: 0; max-width: 100%; box-sizing: border-box;
+  padding: 6px 8px; min-height: 40px; gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--vt-test-line) 90%, var(--vt-test-text) 10%);
+  border-left: 3px solid color-mix(in srgb, var(--vt-block-color, var(--vt-test-accent)) 68%, var(--vt-test-bg));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--vt-test-panel) 55%, var(--vt-test-bg));
 }
-.vt-test-inspector-body .vt-test-criterion > .vt-test-icon { grid-row: 1; grid-column: 3; height: 28px; min-height: 28px; }
+.vt-test-inspector-body .vt-test-criterion::before {
+  content: counter(vt-criterion);
+  display: inline-grid; place-items: center;
+  min-width: 19px; height: 19px; padding-inline: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vt-block-color, var(--vt-test-accent)) 12%, var(--vt-test-bg));
+  color: color-mix(in srgb, var(--vt-block-color, var(--vt-test-accent)) 85%, var(--vt-test-text));
+  font: 600 11.5px/1 var(--vt-test-code); font-variant-numeric: tabular-nums;
+}
+.vt-test-inspector-body .vt-test-criterion[data-editing] {
+  border-color: color-mix(in srgb, var(--vt-test-accent) 65%, var(--vt-test-line));
+  background: var(--vt-test-bg);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+.vt-test-inspector-body .vt-test-criterion > .vt-test-icon { grid-row: 1; grid-column: 4; height: 28px; min-height: 28px; }
 .vt-test-inspector-body .vt-test-criterion > button, .vt-test-inspector-body .vt-rule-add button {
   border: 1px solid transparent; background: transparent; color: var(--vt-test-muted); padding: 0 6px;
 }
@@ -161,15 +182,21 @@
 .vt-test-inspector-body > .vt-test-step-options { padding: 8px 12px; }
 @container criterion (min-width: 575px) {
   .vt-test-inspector-body .vt-test-criterion:is([data-op=between],[data-op=outside]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-    grid-template-columns: minmax(0, 1fr) 5.6em 5em 210px;
+    grid-template-columns: minmax(0, 1fr) 5.6em 5em minmax(0, 1.15fr);
   }
   .vt-test-inspector-body .vt-test-range { grid-column: auto; }
 }
 @container criterion (min-width: 730px) {
   .vt-test-inspector-body .vt-test-criterion[data-op=approximately_equal] > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-    grid-template-columns: minmax(0, 1fr) 5.6em 5em 90px 220px;
+    grid-template-columns: minmax(0, 1fr) 5.6em 5em minmax(0, .75fr) minmax(0, 1.15fr);
   }
   .vt-test-inspector-body .vt-test-criterion[data-op=approximately_equal] .vt-rule-read > span:last-child { grid-column: 4 / -1; }
+}
+.vt-test-inspector-body .vt-test-criterion-fields :is(.vt-test-range, .vt-test-tolerance) {
+  min-width: 0; max-width: 100%; box-sizing: border-box;
+}
+.vt-test-inspector-body .vt-test-criterion-fields :is(.vt-test-range, .vt-test-tolerance) :is(input, select) {
+  width: 100%; min-width: 0; box-sizing: border-box;
 }
 @container criterion (max-width: 425px) {
   .vt-test-inspector-body .vt-test-criterion > button.vt-rule-read,

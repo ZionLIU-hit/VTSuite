@@ -14,7 +14,9 @@
 .vt-pr-list th:first-child {width:20%}
 .vt-pr-list th:nth-child(2) {width:22%}
 .vt-pr-list th:nth-child(4) {width:86px}
-.vt-pr-list th:nth-child(5) {width:68px}
+.vt-pr-list th:nth-child(5) {width:118px}
+.vt-pr-row-actions {white-space:nowrap}
+.vt-pr-row-actions button + button {margin-left:4px}
 .vt-pr-summary {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .vt-pr-vars {margin-block:5px}
 .vt-pr-var-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:4px 8px;margin-top:5px}

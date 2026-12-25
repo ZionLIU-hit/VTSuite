@@ -83,7 +83,8 @@ export function HistoryResultTabs({ tabs, pane, activeTabId, onActivate, onClose
 
   const activateAndFocus = (id: string) => {
     if (id === activeTabId) tabElements.current.get(id)?.focus();
-    else { pendingFocus.current = id; onActivate(id); }
+    else pendingFocus.current = id;
+    onActivate(id);
   };
   const closeTab = (event: React.MouseEvent<HTMLButtonElement>, id: string, inOverflow = false) => {
     if (document.activeElement === event.currentTarget) {

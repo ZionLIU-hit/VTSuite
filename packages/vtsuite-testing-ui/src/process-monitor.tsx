@@ -217,11 +217,12 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
       <div className="vt-pr-list">
         {!filtered.length ? <p>{!data && !error ? '正在读取过程判读…' : rows.length ? '没有符合筛选条件的规则' : '本次运行没有过程判读规则。'}</p>
           : <table><thead><tr><th>规则 / 模式</th><th>生效区间</th><th>内容 / 实测</th><th>状态</th>
-            <th>曲线</th></tr></thead>
+            <th>{onHistory ? '曲线 / 历史' : '曲线'}</th></tr></thead>
             <tbody>{filtered.map(row=>{
               const r = row.rule;
               const selected = inspect === r.id;
               const chart = plots.includes(row);
+              const activeCycle = row.cycles[indexOf(row)];
               return <React.Fragment key={r.id}><tr data-alarm={row.alarm} data-latest-alarm={row.cycles.at(-1)?.alarm} data-active={row.active}>
                 <td><button aria-expanded={selected} title={[r.sourceName,r.groupName,r.name].filter(Boolean).join(' / ')}
                   onClick={()=>setInspect(selected?'':r.id)}>{selected?'▾':'▸'} {r.name}</button>
@@ -233,8 +234,12 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
                 </> : <>{r.summary}<small>{actual(row,byRule.get(r.id))}</small></>}</td>
                 <td><strong>{row.state}</strong>{!!row.occurrences && <small>{row.cycle>1?'累计':'触发'} {row.occurrences} 次</small>}
                   {row.alarm && !row.occurrences && row.state!=='失败' && <small>曾触发异常</small>}</td>
-                <td><button className="vt-pr-show" disabled={!row.variables.length || !row.cycles.length} aria-pressed={chart}
-                  onClick={()=>{setManual(prev=>({...prev,[r.id]:!chart}));if (!chart){setFocus(r.id);setSmall(false);}}}>{chart?'隐藏':'显示'}</button></td>
+                <td className="vt-pr-row-actions"><button className="vt-pr-show" disabled={!row.variables.length || !row.cycles.length} aria-pressed={chart}
+                  onClick={()=>{setManual(prev=>({...prev,[r.id]:!chart}));if (!chart){setFocus(r.id);setSmall(false);}}}>{chart?'隐藏':'显示'}</button>
+                  {onHistory && <button type="button" className="vt-lookup-history"
+                    disabled={activeCycle?.start == null}
+                    title={activeCycle?.start == null ? '规则尚未进入生效窗口' : '按当前窗口与规则变量直接查询历史'}
+                    onClick={() => activeCycle && onHistory(cycleHistory(run, row, activeCycle))}>查历史</button>}</td>
               </tr>
               {selected && <tr><td colSpan={5}><EventDetail key={indexOf(row)} row={row} index={indexOf(row)}
                 select={n=>selectCycle(row,n)}

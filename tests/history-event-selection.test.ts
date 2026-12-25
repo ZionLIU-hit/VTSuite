@@ -35,7 +35,7 @@ function setup(ids=['X','R'], override?:HistoryCall) {
   return {controller,opened,closed};
 }
 
-test('event → plot resolves both packet identities, exact observed time, original recording and leaves existing draft intact',async()=>{
+test('event → plot resolves both packet identities, exact observed time, original recording and fills left draft conditions',async()=>{
   const {controller,opened}=setup();
   controller.appendPending([liveHistoryVariable({id:'other'})]);
   controller.patch({selectedVariables:[liveHistoryVariable({id:'draft'})],selectedSourceIds:['X']});
@@ -52,11 +52,51 @@ test('event → plot resolves both packet identities, exact observed time, origi
   assert.equal(opened[0].fromNs,String(time-5000000000n));
   assert.equal(opened[0].toNs,String(time+5000000001n));
   assert.equal(state.pendingVariables,before.pendingVariables);
-  assert.equal(state.selectedVariables,before.selectedVariables);
-  assert.equal(state.selectedSourceIds,before.selectedSourceIds);
-  assert.equal(state.queryFrom,before.queryFrom);
+  assert.deepEqual(state.selectedSourceIds,['R']);
+  assert.deepEqual(state.selectedVariables.map(v=>v.id),['P-A','Q-A']);
+  assert.equal(state.exactFromNs,String(time-5000000000n));
+  assert.equal(state.exactToNs,String(time+5000000001n));
   await controller.fromEvent({...payload,recordingContext:{databasePath:'d:/DATA/r.sqlite'}});
   assert.equal(controller.getSnapshot().tabs.length,2);
+});
+
+test('clearing selected variables does not break open tabs, and activating a tab restores its time range and variables without drift',async()=>{
+  const {controller,opened}=setup();
+  controller.patch({
+    selectedSourceIds:['R'],
+    selectedVariables:[{id:'P-A',telemetryId:'A',name:'P电压',sourceId:'R',recordingId:'R'}],
+    queryFrom:'2026-12-24T18:00:00',
+    queryTo:'2026-12-24T18:00:10',
+    exactFromNs:undefined,
+    exactToNs:undefined,
+  });
+  await controller.openQuery('plot');
+  const firstTab=controller.getSnapshot().tabs[0];
+  const savedFrom=controller.getSnapshot().queryFrom;
+  const savedTo=controller.getSnapshot().queryTo;
+  assert.equal(opened[0].sourceIds[0],'R');
+  controller.clearVariables();
+  assert.equal(controller.getSnapshot().selectedVariables.length,0);
+  assert.equal(firstTab.queryVariables?.length,1);
+  controller.patch({queryFrom:'2026-12-24T00:00:00',queryTo:'2026-12-24T00:00:05'});
+  controller.activateTab(firstTab.queryId);
+  const restored=controller.getSnapshot();
+  assert.equal(restored.selectedVariables.length,1);
+  assert.equal(restored.selectedVariables[0].id,'P-A');
+  assert.equal(restored.queryFrom,savedFrom);
+  assert.equal(restored.queryTo,savedTo);
+  assert.deepEqual(restored.selectedSourceIds,['R']);
+});
+
+test('event → plot fills time range and fallback variables even when recording lookup fails',async()=>{
+  const missing=setup(['X']);
+  await missing.controller.fromEvent(payload);
+  const state=missing.controller.getSnapshot();
+  assert.match(state.eventLink!.issue!,/未找到/);
+  assert.equal(state.exactFromNs,String(time-5000000000n));
+  assert.equal(state.exactToNs,String(time+5000000001n));
+  assert.ok(state.selectedVariables.length>=2);
+  assert.deepEqual(state.selectedVariables.map(v=>v.name),['P电压','Q电压']);
 });
 
 test('step → plot keeps the full padded interval and archived variable IDs',async()=>{
