@@ -1,4 +1,10 @@
-.vt-test-explorer[aria-label="测试细则资源"] { min-height: 100%; flex: 1 0 auto; }
+/* The shared sidebar clips its slots. Keep search and creation controls above
+   one scrollport for all folders, uncategorized drafts and publications. */
+.vt-test-explorer[aria-label="测试细则资源"] {
+  display: flex; flex-direction: column; flex: 1 1 0;
+  height: 100%; min-height: 0; min-width: 0; overflow: hidden;
+}
+.vt-test-explorer > :is(.vt-test-explorer-head, .vt-test-spec-search) { flex: none; }
 .vt-test-explorer .vt-test-spec-menu button {
   display: block;
   width: 100%;
@@ -9,7 +15,13 @@
 .vt-test-explorer .vt-test-spec-menu .vt-test-remove-spec,
 .vt-test-main .vt-test-spec-menu .vt-test-remove-spec { color: var(--vt-test-bad); }
 
-.vt-spec-groups { user-select: none; }
+.vt-test-explorer > .vt-spec-groups {
+  flex: 1 1 0; min-height: 0; min-width: 0; user-select: none;
+  overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
+.vt-test-explorer > .vt-spec-groups:focus-visible {
+  outline: 2px solid var(--vt-test-accent); outline-offset: -2px;
+}
 .vt-spec-groups section { margin: 3px 5px 7px; min-width: 0; }
 .vt-spec-heading, .vt-spec-actions {
   display: flex; align-items: center; gap: 2px; padding: 2px 4px;

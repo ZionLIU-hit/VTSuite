@@ -20,6 +20,8 @@ export function SpecGroups({ state, controller, drafts, folders, released, openM
   const [selection, setSelection] = useState(blank);
   const [request, setRequest] = useState<{ targets: Specification[]; action?: LibraryAction }>();
   const [dest, setDest] = useState('');
+  // Leave the empty-state hint directly below the search field.
+  if (!drafts.length && !folders.length && !released.length && !request) return null;
   const groups = new Map<string, DraftRow[]>(folders.map(folder => [folder, []]));
   if (drafts.some(row => !row.item.folder)) groups.set('', []);
   for (const row of drafts) groups.get(row.item.folder ?? '')?.push(row);
@@ -76,7 +78,8 @@ export function SpecGroups({ state, controller, drafts, folders, released, openM
       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2 4 4-4 4" stroke="currentColor" fill="none" strokeWidth="1.6"/></svg>
       <span>{highlight(title)}</span><small>{count}</small>
     </button>;
-  return <div className="vt-spec-groups" onKeyDown={e => { if (e.key === 'Escape' && !request) setSelection(blank()); }}>
+  return <div className="vt-spec-groups" role="group" aria-label="细则列表" tabIndex={0}
+    onKeyDown={e => { if (e.key === 'Escape' && !request) setSelection(blank()); }}>
     {!!selected.length && <div className="vt-spec-actions" role="toolbar" aria-label="已选细则操作">
       <strong>已选 {selected.length}</strong>{actions}
       <button type="button" aria-label="取消选择" onClick={() => setSelection(blank())}>×</button>
