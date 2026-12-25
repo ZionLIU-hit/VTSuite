@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { definitionReferences, refKey } from '../../vtsuite-telemetry-ui/src/controller.js';
+import { telemetryOptionDetails, telemetryOptionId, telemetryOptionText } from '../../vtsuite-library-ui/src/telemetry-options.js';
 import { asJson, telemetryAtom, telemetryIdentity, type Json, type TelemetryIdentity } from './model.js';
 
 export const ResourceFocus = createContext<string>('');
@@ -7,9 +8,7 @@ export const useResourceFocus = () => useContext(ResourceFocus);
 
 export const telemetryDragType = 'application/x-vtsuite-test-telemetry';
 export type ShelfItem = { original: Json; definition: Json; key: string; id: string; name: string; detail: string; search: string };
-const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const catalogs = new WeakMap<Json[], ShelfItem[]>();
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 // Resolve every binding of a shared field, including separate packets with
 // the same display name. Never guess between duplicate exact references.
@@ -28,15 +27,15 @@ export function telemetryCatalog(definitions: Json[]): ShelfItem[] {
       if (!id.trim()) continue;
       const key = refKey(identity);
       if (entries.has(key)) { entries.set(key, undefined); continue; }
-      const name = text(definition.name) || text(definition.displayName);
+      const name = telemetryOptionText(definition.name) || telemetryOptionText(definition.displayName);
       if (sourceId && !sources.has(sourceId)) sources.set(sourceId, sources.size + 1);
-      const source = text(definition.sourceName) || (uuid.test(sourceId) ? '来源 ' + sources.get(sourceId) : sourceId);
+      const source = telemetryOptionText(definition.sourceName) || telemetryOptionText(sourceId) || (sourceId && '来源 ' + sources.get(sourceId));
       if (packetId && !packets.has(packetId)) packets.set(packetId, packets.size + 1);
-      const packet = text(definition.packetName) || (uuid.test(packetId) ? '分包 ' + packets.get(packetId) : packetId) || text(definition.subsystem);
+      const packet = telemetryOptionText(definition.packetName) || telemetryOptionText(packetId) || (packetId && '分包 ' + packets.get(packetId)) || telemetryOptionText(definition.subsystem);
       const detail = [source, packet].filter(Boolean).join(' · ');
       entries.set(key, { original: definition, key, id, name: name === id ? '' : name, detail, definition: { ...definition, identity },
-        search: [id, name, detail, text(definition.subsystem), text(definition.variableName), text(definition.sourceSymbol),
-          text(definition.originalId), ...(Array.isArray(definition.aliases) ? definition.aliases : [])].join(' ').toLocaleLowerCase() });
+        search: [telemetryOptionId(definition, id), name, ...telemetryOptionDetails(definition), telemetryOptionText(sourceId),
+          telemetryOptionText(packetId)].join(' ').toLocaleLowerCase() });
     }
   }
   const catalog = [...entries.values()].filter((item): item is ShelfItem => !!item);

@@ -5,7 +5,7 @@ import {counterChoice,modeForChoice} from './counter.js';
 import {PlotEditor} from './plot-editor.js';
 import {moveRules,ungrouped,ungroupedId,plotVariables,plotReport,persistableProfile} from './model.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
-import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
+import { criterionTelemetryOptions, telemetryOptionId, telemetryOptionText } from '../../vtsuite-library-ui/src/telemetry-options.js';
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import React,{useEffect,useRef,useState,useContext} from 'react';
 import { MonitorController,type MonitorState } from './controller.js';
@@ -125,13 +125,47 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  const openBoundary=(which:string)=>c.edit({boundary:{which,value:copy(rule.judgement_interval[which])}});
  const conditionRow=(which:'start'|'end')=>{
   const boundary=rule.judgement_interval[which];
-  // Keep the condition and its editor adjacent to the selected boundary.
+  if (single) {
+   if (boundary.type!=='CONDITION') return null;
+   const label=which==='start'?'开始':'结束';
+   return <div className="vtsm-condition-row">
+    <Choice label={label+'逻辑'} value={boundary.logic} items={[['AND','全部满足'],['OR','任一满足']]}
+      onChange={logic=>updateRule(r=>r.judgement_interval[which].logic=logic)}/>
+    <button aria-label={'新增'+label+'条件'} onClick={()=>updateRule(r=>r.judgement_interval[which].criteria.push({...newCriterion(),_editingCondition:true}))}>+ 新增条件</button>
+   </div>;
+  }
   return <div className="vtsm-condition-row" aria-hidden={boundary.type!=='CONDITION'}>
    {boundary.type==='CONDITION'&&<>
     <span className="vtsm-condition-summary"><span>{boundary.criteria.length?boundary.criteria.length+' 项 · '+(boundary.logic==='AND'?'全部满足':'任一满足'):'尚未设置'}</span></span>
     <button aria-label={which==='start'?'编辑开始条件':'编辑结束条件'} onClick={()=>openBoundary(which)}>编辑条件</button>
    </>}
   </div>;
+ };
+ const changeBoundary=(which:'start'|'end',type:string)=>updateRule(r=>{
+  const field=r.judgement_interval[which];
+  field.type=type;
+  if(single&&type==='CONDITION'&&!field.criteria.length)field.criteria.push({...newCriterion(),_editingCondition:true});
+ });
+ const conditionFields=(which:'start'|'end')=>{
+  const field=rule.judgement_interval[which];
+  if(!single||field.type!=='CONDITION')return null;
+  const label=which==='start'?'开始条件':'结束条件';
+  return field.criteria.map((value:Json,index:number)=>{
+   const edit=(fn:(rows:Json[])=>void)=>updateRule(r=>fn(r.judgement_interval[which].criteria));
+   const move=(delta:number)=>edit(rows=>rows.splice(index+delta,0,...rows.splice(index,1)));
+   const title=label+' '+(index+1);
+   return <CriterionEditor key={value.criterion_id??index} controller={c} state={s} picker={picker}
+    inline={{title,draft:{which,ruleId:rule.rule_id,index,value},
+      change:next=>edit(rows=>{rows[index]={...next,_editingCondition:true};}),
+      actions:<>
+       <button aria-label={'复制'+title} onClick={()=>edit(rows=>rows.splice(index+1,0,independent(value)))}>复制</button>
+       {field.criteria.length>1&&<>
+        <button aria-label={'上移'+title} disabled={!index} onClick={()=>move(-1)}>上移</button>
+        <button aria-label={'下移'+title} disabled={index===field.criteria.length-1} onClick={()=>move(1)}>下移</button>
+       </>}
+       <button aria-label={'删除'+title} onClick={()=>edit(rows=>rows.splice(index,1))}>删除</button>
+      </>}}/>;
+  });
  };
  if(s.browsing)return null;
  const enabled=rule&&<label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label>;
@@ -152,16 +186,18 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  <section className="vtsm-schedule">
   <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
   <div className="vtsm-interval-line">
-   <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>updateRule(r=>r.judgement_interval.start.type=v)}/>
+   <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>
    <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
   </div>
+  {conditionFields('start')}
   <div className="vtsm-interval-line">
-   <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>updateRule(r=>r.judgement_interval.end.type=v)}/>
+   <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>changeBoundary('end',v)}/>
    <div className="vtsm-boundary-slot">
    {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :null}
    {conditionRow('end')}
    </div>
   </div>
+  {conditionFields('end')}
   <div className="vtsm-time-line">
    <span>时间约束</span>
    <div className="vtsm-time-fields">
@@ -287,9 +323,22 @@ export function CriterionTarget({value,mapping,onChange}:{value:string;mapping:J
  </div>;
 }
 
-function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorController;state:MonitorState;picker:Picker}){
- const e=s.editor!,draft=e.criterion,v=draft.value;const [query,setQuery]=useState(''),[selected,setSelected]=useState(0),[extra,setExtra]=useState<Json>(),[pending,setPending]=useState<Json>();
- const update=(patch:Json)=>c.edit({criterion:{...draft,value:{...v,...patch}}});
+interface InlineCondition {
+ title:string;
+ draft:Json;
+ change(value:Json):void;
+ actions:React.ReactNode;
+}
+
+function CriterionEditor({controller:c,state:s,picker,inline}:{controller:MonitorController;state:MonitorState;picker:Picker;inline?:InlineCondition}){
+ const e=s.editor!,draft=inline?.draft??e.criterion,v=draft.value;const [query,setQuery]=useState(''),[selected,setSelected]=useState(0),[extra,setExtra]=useState<Json>(),[pending,setPending]=useState<Json>();
+ const operands=useRef<Json>();
+ const setDraft=(next:Json)=>{
+  if(!inline)return c.edit({criterion:next});
+  operands.current=next.operandDrafts;
+  inline.change(next.value);
+ };
+ const update=(patch:Json)=>setDraft({...draft,operandDrafts:inline?operands.current:draft.operandDrafts,value:{...v,...patch}});
  const method=v.calculation?.method??'SINGLE',ids:string[]=v.calculation?.telemetry_ids??(v.telemetry_id?[v.telemetry_id]:[]),max=method==='SINGLE'||method==='ABS'?1:method==='DIFFERENCE'?2:0;
  const definitions=picker.definitions(),definition=definitions.find(d=>d.id===v.telemetry_id),enumValues=definition?.enumMapping??{};
  const rule=e.profile.groups.flatMap((g:Json)=>g.rules).find((r:Json)=>r.rule_id===draft.ruleId),record=rule?.judgement_interval.requirement==='RECORD_CHANGES'&&draft.which==='assertion',change=record||v.content_type==='CHANGE_EVENT';
@@ -297,18 +346,9 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
  const searchId=React.useId();
  const highlight=useSearchHighlight(query);
  const lookup=useTelemetrySearch(pending?'':query, definitions);
- const matches=React.useMemo(()=>{
-   if (!query || pending) return [];
-   const matchesVariable=createSearchMatcher(query);
-   const rows:{definition:Json; detail:string}[]=[];
-   for (const d of lookup.rows) {
-     const detail=[d.variableName,d.sourceSymbol,d.originalId,d.subsystem,d.packetName,...(d.aliases??[])];
-     if (!matchesVariable([d.id,d.name,...detail])) continue;
-     rows.push({definition:d,detail:matchesVariable([d.id,d.name])?'':[...new Set(detail.filter(Boolean))].join(' · ')});
-     if (rows.length===100) break;
-   }
-   return rows;
- },[query,pending,lookup.rows]);
+ const matches=React.useMemo(()=>pending?[]:criterionTelemetryOptions(lookup.rows,query),[query,pending,lookup.rows]);
+ const exact=matches.filter(row=>row.id===query.trim());
+ const toAdd=pending??(exact.length===1?exact[0].definition:undefined);
  const add=(d:Json)=>{lookup.search?.remember?.(d);setIds(method==='SINGLE'?[d]:[...ids.map(id=>definitions.find(d=>d.id===id)??{id}),d]);setPending(undefined);setQuery('');};
  const browse=()=>{
    const modelId=s.modelId;
@@ -316,7 +356,7 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
    picker.browse(max,ids,defs=>{
      c.patch({browsing:false},modelId);
      const live=c.getSnapshot();
-     if(defs && live.modelId===modelId && live.editor?.criterion===draft)setIds(defs);
+     if(defs && live.modelId===modelId && (inline?live.editor?.profile===e.profile:live.editor?.criterion===draft))setIds(defs);
    });
  };
  const target=(key:string,text:string)=>update({['_input_'+key]:text,target_configured:text.trim()!==''});
@@ -338,7 +378,7 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
  const showResults=focused && !!query.trim() && !pending;
  const pick=(d:Json)=>{
   if(method==='SINGLE')add(d);
-  else{setPending(d);setQuery(d.id+' · '+d.name);}
+  else{setPending(d);setQuery([telemetryOptionId(d),telemetryOptionText(d.name)].filter(Boolean).join(' · '));}
   setSearchActive(-1);
  };
  const move=(delta:number)=>{
@@ -363,12 +403,14 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
  };
  const range=v.op==='between'||v.op==='outside';
  const tolerance=['equal','not_equal','approximately_equal','approximately_not_equal'].includes(v.op)&&!isDiscrete(definition)&&v.value_source!=='RAW';
- return <><Modal variant="criterion" title={draft.index<0?'新增判据':'编辑判据'} onClose={close}
-  footer={<><button onClick={close}>取消</button><button aria-label="应用判据" onClick={apply}>确定</button></>}>
+ const compact=!!inline&&method==='SINGLE';
+ const chosen=compact&&v.telemetry_id?[...new Set([telemetryOptionText(v.telemetry_name),telemetryOptionId(definition??{id:v.telemetry_id})].filter(Boolean))].join(' · '):'';
+ const fields=<>
   {!record&&<div className="vtsm-criterion-pair">
-   <Choice label="判读方式" value={method} items={methods} onChange={m=>{setSelected(0);setPending(undefined);setQuery('');c.edit({criterion:switchOperand(draft,m)});}}/>
+   <Choice label="判读方式" value={method} items={methods} onChange={m=>{setSelected(0);setPending(undefined);setQuery('');setDraft(switchOperand(inline?{...draft,operandDrafts:operands.current}:draft,m));}}/>
    <div className="vtsm-criterion-controls">
     {draft.which==='assertion'&&<Choice label="内容类型" value={v.content_type??'STANDARD'} items={[["STANDARD","常规判据"],["CHANGE_EVENT","变化事件"]]} onChange={type=>{if(type==='CHANGE_EVENT'&&method!=='SINGLE'){c.patch({error:'变化事件需要直接绑定单个遥测变量，请先改用单个遥测。'});return;}update({content_type:type});}}/>}
+    {inline&&<span className="vtsm-condition-actions">{inline.actions}</span>}
     {(method!=='SINGLE'||v.op==='counter_delta')&&<button onClick={()=>setExtra({kind:'advanced',value:copy(v)})}>高级设置…</button>}
    </div>
   </div>}
@@ -379,8 +421,8 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
      <input id={searchId} aria-label="搜索遥测变量" role="combobox" aria-autocomplete="list" autoComplete="off"
       aria-expanded={showResults} aria-controls={showResults?searchListId:undefined}
       aria-activedescendant={showResults&&searchActive>=0?searchListId+'-'+searchActive:undefined}
-      placeholder="搜索 ID、名称、变量名" value={query} onFocus={()=>setFocused(true)} onClick={()=>setFocused(true)}
-      onBlur={()=>setFocused(false)} onChange={event=>{setQuery(event.target.value);setPending(undefined);setFocused(true);setSearchActive(-1);}}
+      placeholder={chosen||'搜索 ID、名称、变量名'} title={chosen||undefined} value={compact&&!focused?chosen:query} onFocus={()=>setFocused(true)} onClick={()=>setFocused(true)}
+      onBlur={()=>{setFocused(false);if(compact)setQuery('');}} onChange={event=>{setQuery(event.target.value);setPending(undefined);setFocused(true);setSearchActive(-1);}}
       onKeyDown={event=>{if(showResults && event.key==='Enter' && matches.length===1 && !event.nativeEvent.isComposing){
         event.preventDefault();event.stopPropagation();pick(matches[0].definition);return;
       }
@@ -388,31 +430,33 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
      <ClearSearch value={query} onClear={()=>{setQuery('');setPending(undefined);setSearchActive(-1);}}/>
      {showResults&&<CriterionList id={searchListId} active={searchActive}>
       {!matches.length&&<div role="status">{lookup.error||(lookup.pending?'正在搜索…':!lookup.search&&!definitions.length?'请先加载遥测协议':'没有匹配的遥测')}</div>}
-      {matches.map(({definition:d,detail},i)=><button key={d.id} type="button" id={searchListId+'-'+i} tabIndex={-1}
+      {matches.map(({definition:d,id,name,detail},i)=><button key={d.id+'-'+i} type="button" id={searchListId+'-'+i} tabIndex={-1}
         role="option" aria-selected={i===searchActive} onClick={()=>pick(d)}>
-        <span className="vtsm-code">{highlight(d.id)}</span><span>{highlight(d.name)}{detail&&<small> · {highlight(detail)}</small>}</span>
+        <span className="vtsm-code">{highlight(id)}</span><span>{highlight(name)}{detail&&<small> · {highlight(detail)}</small>}</span>
       </button>)}
      </CriterionList>}
     </div>
-    <button disabled={!pending&&!lookup.rows.some(d=>d.id===query)} onClick={()=>{const d=pending??lookup.rows.find(d=>d.id===query);if(d)add(d);}}>添加</button>
+    {!compact&&<button disabled={!toAdd} onClick={()=>{if(toAdd)add(toAdd);}}>添加</button>}
     <button onClick={browse}>浏览选取…</button>
    </div>
   </div>
-  <div className="vtsm-criterion-row">
+  {!compact&&<div className="vtsm-criterion-row">
    <span>已选 {ids.length} 项</span>
    <div className="vtsm-criterion-controls vtsm-selected">
     <div className="vtsm-selected-box">{ids.length?ids.map((id,i)=>{
      const name=variableName(definitions,id,method==='SINGLE'?v.telemetry_name:undefined);
-     const label=name!==id?name+' · '+id:id;
+     const code=telemetryOptionId(definitions.find(d=>d.id===id)??{id});
+     const display=telemetryOptionText(name)||code||'已选遥测';
+     const label=code&&display!==code?display+' · '+code:display;
      return <div key={id} className="vtsm-chip">
-      <button aria-pressed={Math.min(selected,ids.length-1)===i} title={label} onClick={()=>setSelected(i)}><WithId text={name} detail={id}/></button>
-      <button aria-label={'移除 '+id} onClick={()=>{setSelected(Math.max(0,Math.min(selected-(i<selected?1:0),ids.length-2)));setIds(ids.filter(v=>v!==id).map(id=>definitions.find(d=>d.id===id)??{id}));}}>×</button>
+      <button aria-pressed={Math.min(selected,ids.length-1)===i} title={label} onClick={()=>setSelected(i)}><WithId text={display} detail={code}/></button>
+      <button aria-label={'移除 '+(code||display)} onClick={()=>{setSelected(Math.max(0,Math.min(selected-(i<selected?1:0),ids.length-2)));setIds(ids.filter(v=>v!==id).map(id=>definitions.find(d=>d.id===id)??{id}));}}>×</button>
      </div>;
     }):<span className="vtsm-selected-placeholder">尚未选择遥测</span>}</div>
     {method!=='SINGLE'&&ids.length>1&&<div className="vtsm-updown">{[-1,1].map(delta=><button key={delta} disabled={selected+delta<0||selected+delta>=ids.length} onClick={()=>move(delta)}>{delta<0?'上移':'下移'}</button>)}</div>}
     <button disabled={!ids.length} onClick={()=>{setSelected(0);setIds([]);}}>清空已选</button>
    </div>
-  </div>
+  </div>}
   {method==='SPREAD' && <small>最大值减最小值。选择两个遥测时，比较两者差值的绝对值。</small>}
   {method==='DIFFERENCE' && <small>按已选顺序用第一项减第二项。限制绝对差值可选“多变量一致性”。</small>}
   {change?<div className="vtsm-change-fields">
@@ -439,7 +483,13 @@ function CriterionEditor({controller:c,state:s,picker}:{controller:MonitorContro
    </div>
    {v.op==='counter_delta'&&<div className="vtsm-criterion-pair"><Choice label="增量比较" value={v.delta_operator??'less_equal'} items={operations.slice(0,6)} onChange={delta_operator=>update({delta_operator})}/></div>}
   </>}
- </Modal>{extra&&<Modal title={extra.kind==='tolerance'?'容差':'高级设置'} onClose={()=>setExtra(undefined)} footer={<><button onClick={()=>setExtra(undefined)}>取消</button><button onClick={()=>{const values=extra.value;const nums=extra.kind==='tolerance'?[values.absolute_tolerance??0,values.relative_tolerance??0]:[values.calculation?.maximum_skew_ms??-1,values.counter?.wrap_bits??0];if(nums.some(v=>!Number.isFinite(v))||extra.kind==='tolerance'&&nums.some(v=>v<0)){c.patch({error:'请输入有效的设置数值。'});return;}update(values);c.patch({error:''});setExtra(undefined);}}>确定</button></>}>
+ </>;
+ return <>{inline?<div role="group" aria-label={inline.title} className="vtsm-inline-condition">
+  {fields}
+ </div>:<Modal variant="criterion" title={draft.index<0?'新增判据':'编辑判据'} onClose={close}
+  footer={<><button onClick={close}>取消</button><button aria-label="应用判据" onClick={apply}>确定</button></>}>
+  {fields}
+ </Modal>}{extra&&<Modal title={extra.kind==='tolerance'?'容差':'高级设置'} onClose={()=>setExtra(undefined)} footer={<><button onClick={()=>setExtra(undefined)}>取消</button><button onClick={()=>{const values=extra.value;const nums=extra.kind==='tolerance'?[values.absolute_tolerance??0,values.relative_tolerance??0]:[values.calculation?.maximum_skew_ms??-1,values.counter?.wrap_bits??0];if(nums.some(v=>!Number.isFinite(v))||extra.kind==='tolerance'&&nums.some(v=>v<0)){c.patch({error:'请输入有效的设置数值。'});return;}update(values);c.patch({error:''});setExtra(undefined);}}>确定</button></>}>
  {extra.kind==='tolerance'?<><Choice label="容差类型" value={extra.value.tolerance_mode??'none'} items={[["absolute","绝对值"],["percentage","百分比"]]} onChange={mode=>setExtra({...extra,value:{...extra.value,tolerance_mode:mode}})}/><label>容差（0 表示不设置）<input type="number" min={0} step="any" value={extra.value.tolerance_mode==='percentage'?(extra.value.relative_tolerance??0)*100:extra.value.absolute_tolerance??0} onChange={event=>setExtra({...extra,value:{...extra.value,[extra.value.tolerance_mode==='percentage'?'relative_tolerance':'absolute_tolerance']:(event.target.value===''?NaN:Number(event.target.value))/(extra.value.tolerance_mode==='percentage'?100:1)}})}/></label></>:<>{method!=='SINGLE'&&<label>最大采样时差（-1 继承默认）<input type="number" min={-1} value={extra.value.calculation?.maximum_skew_ms??-1} onChange={event=>setExtra({...extra,value:{...extra.value,calculation:{...extra.value.calculation,maximum_skew_ms:(event.target.value===''?NaN:Number(event.target.value))}}})}/> ms</label>}{v.op==='counter_delta'&&<label>计数回绕位宽（0 不回绕）<input type="number" min={0} max={53} value={extra.value.counter?.wrap_bits??0} onChange={event=>setExtra({...extra,value:{...extra.value,counter:{reset_policy:'REBASE',wrap_bits:(event.target.value===''?NaN:Number(event.target.value))}}})}/></label>}<p>计数下降时重建基线；有效期由规则设置管理。</p></>}
  </Modal>}</>;
 }

@@ -1,6 +1,7 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
 import { ClearSearch, useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { useTelemetrySearch } from '../../vtsuite-library-ui/src/telemetry-search.js';
+import { includeTelemetryOption, telemetryOptionId } from '../../vtsuite-library-ui/src/telemetry-options.js';
 import { useComboPopup } from './command-combo.js';
 import { telemetryCatalog, type ShelfItem } from './resource-focus.js';
 import type { Json, TelemetryIdentity } from './model.js';
@@ -12,8 +13,11 @@ export function telemetryResults(definitions: Json[], query: string) {
   const term = query.trim().toLocaleLowerCase();
   const words = term.split(/\s+/u);
   const exact: ShelfItem[] = [], prefix: ShelfItem[] = [], rest: ShelfItem[] = [];
-  for (const row of telemetryCatalog(definitions)) {
-    if (!words.every(word => row.search.includes(word))) continue;
+  for (const item of telemetryCatalog(definitions)) {
+    if (!words.every(word => item.search.includes(word))) continue;
+    const visibleId = telemetryOptionId(item.original, item.id);
+    if (!includeTelemetryOption(visibleId, item.name, term)) continue;
+    const row = visibleId === item.id ? item : { ...item, id: visibleId };
     const id = row.id.toLocaleLowerCase(), name = row.name.toLocaleLowerCase();
     const bucket = id === term || name === term ? exact : id.startsWith(term) || name.startsWith(term) ? prefix : rest;
     if (bucket.length <= limit) bucket.push(row);

@@ -1,4 +1,5 @@
 import type { VTSuiteWorkbench, TelemetryBrowseRequest } from './workbench.js';
+import { criterionTelemetryOptions } from './telemetry-options.js';
 import { deliveryTimeout, panelForAction, selectionTimeout, type WindowAction, type WindowMessage, type WindowReply } from './window-bridge.js';
 
 type Json = Record<string, any>;
@@ -17,25 +18,12 @@ function matchingDefinitions(definitions: Json[], query: string) {
   const term = query.trim().toLocaleLowerCase();
   if (!term) return [];
   if (term.length > 256) throw new Error('遥测搜索词过长，请缩短后重试。');
-  const words = term.split(/\s+/u);
-  const limit = 51;
-  const buckets: Json[][] = [[], [], [], []];
-  for (const row of definitions) {
-    const id = String(row.id ?? row.telemetryId ?? row.identity?.telemetryId ?? '').toLocaleLowerCase();
-    if (!id) continue;
-    const names = [id, row.name, row.displayName, row.variableName].map(s => String(s ?? '').toLocaleLowerCase());
-    const text = [...names, row.sourceName, row.packetName, row.subsystem, row.sourceSymbol, row.originalId,
-      row.sourceId, row.packetId, ...(Array.isArray(row.aliases) ? row.aliases : [])].join(' ').toLocaleLowerCase();
-    if (!words.every(word => text.includes(word))) continue;
-    const rank = id === term ? 0 : names.includes(term) ? 1 : names.some(s => s.startsWith(term)) ? 2 : 3;
-    if (buckets[rank].length < limit) buckets[rank].push(row);
-  }
   // Keep full definitions, including enum tables and all packet bindings.
   // Leave headroom under the bridge message limit for the reply envelope.
   const encoder = new TextEncoder();
   let remaining = 512 * 1024;
   const hits: Json[] = [];
-  for (const row of buckets.flat().slice(0, limit)) {
+  for (const {definition: row} of criterionTelemetryOptions(definitions, term, 51)) {
     remaining -= encoder.encode(JSON.stringify(row)).byteLength + 1;
     // A partial list could turn an ambiguous name into an automatic selection.
     if (remaining < 0) throw new Error('匹配的遥测定义过大，请细化搜索词或使用浏览遥测。');

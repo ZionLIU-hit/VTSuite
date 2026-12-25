@@ -194,3 +194,40 @@
   }
   .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-slot { grid-column: 2; }
 }
+
+
+/* Process rules share the criterion controls with the standalone editor. */
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-inline-condition {
+  display: grid; gap: var(--step-gap); min-width: 0;
+  padding: 7px 10px; border: 1px solid var(--vt-test-line);
+  border-radius: 6px; background: var(--vt-test-panel);
+}
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-row {
+  display: grid; grid-template-columns: var(--step-label) minmax(0, 1fr);
+  gap: var(--step-gap); align-items: center;
+}
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-pair {
+  grid-template-columns: calc(var(--step-label) + 154px) minmax(0, 1fr); gap: 12px;
+}
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-pair > label {
+  display: grid; gap: var(--step-gap);
+}
+.vt-test-inspector-body .vtsm-inline-condition :is(input, select) {
+  width: 100%; min-width: 0; text-overflow: ellipsis;
+}
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-condition-actions {
+  display: flex; gap: 2px; width: auto; margin: 0 0 0 auto;
+}
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-condition-actions button {
+  min-height: 26px; padding: 0 6px; background: transparent; color: var(--vt-test-accent); border: 0;
+}
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-condition-actions button:last-child { color: var(--vt-test-danger, #b42318); }
+.vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-controls > button { min-height: var(--step-control-height); }
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-condition-row { flex-wrap: wrap; }
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-condition-row select { width: auto; }
+@container (max-width: 660px) {
+  .vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-pair { grid-template-columns: minmax(0, 1fr); gap: var(--step-gap); }
+  .vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-controls { flex-wrap: wrap; }
+  .vt-test-inspector-body .vtsm-inline-condition .vtsm-criterion-controls > :is(.vtsm-combo, .vtsm-limits) { flex-basis: 110px; }
+  .vt-test-inspector-body .vtsm-inline-rule .vtsm-interval-line { grid-template-rows: auto; }
+}

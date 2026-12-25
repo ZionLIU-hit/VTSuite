@@ -1,7 +1,7 @@
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { DialogErrorContext, ProfileEditor, type Picker } from '../../vtsuite-monitoring/src/editor.js';
-import { clearModeDrafts, plotReport, independent, newProfile, newRule, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
+import { clearModeDrafts, plotReport, independent, newProfile, newRule, normalizeCriterion, persistableProfile } from '../../vtsuite-monitoring/src/model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
@@ -34,6 +34,11 @@ export function checkedProcessProfile(profile: Json) {
   if (!rule.assertion.criteria.length) throw new Error('请在判读内容中新增判据。');
   for (const key of ['start','end']) {
     const field = rule.judgement_interval[key];
+    const invalid = field.criteria.findIndex((row:Json) => row._editingCondition);
+    if (invalid >= 0) {
+      const label = key === 'start' ? '开始条件' : '结束条件';
+      throw new Error(label + '第 ' + (invalid + 1) + ' 项，' + field.criteria[invalid]._editingCondition);
+    }
     if (field.type === 'CONDITION' && !field.criteria.length)
       throw new Error(key === 'start' ? '请配置开始条件。' : '请配置结束条件。');
   }
@@ -43,8 +48,27 @@ export function checkedProcessProfile(profile: Json) {
 // Newly inserted rows need validation even if the user never edits a field.
 // Keep this bookkeeping outside the serialized draft and never write to the rule library.
 const editedCopies = new WeakSet<Json>();
-export function inlineRuleCopy(profile: Json) {
+export function inlineRuleCopy(profile: Json, definitions?: Json[]) {
   const rule = {...profile.groups[0].rules[0]};
+  // Keep partial text such as "0." or "0x" editable in the controller.
+  // Only touched conditions need normalization. Leave imported criteria intact.
+  rule.judgement_interval = {...rule.judgement_interval};
+  for (const key of ['start','end']) {
+    const field = rule.judgement_interval[key];
+    const criteria = field.criteria.flatMap((row:Json) => {
+      if (!row._editingCondition) return [row];
+      const {_editingCondition, ...input} = row;
+      try {
+        const definition = definitions?.find(d => d.id === row.telemetry_id);
+        return [normalizeCriterion(input, false, definition, definitions)];
+      } catch (error) {
+        // An unfinished hidden row must neither block saving nor reach the runtime.
+        if (field.type !== 'CONDITION') return [];
+        return [{...input, _editingCondition:error instanceof Error ? error.message : String(error)}];
+      }
+    });
+    rule.judgement_interval[key] = {...field, criteria};
+  }
   clearModeDrafts(rule);
   if (rule.judgement_interval.requirement === 'PLOT_ONLY') rule.report = plotReport(rule.report, rule.assertion.criteria);
   editedCopies.add(rule);
@@ -80,7 +104,9 @@ export function insertProcessRule(groups:Json[], anchorId:string, before = false
 }
 
 export async function validateInlineRules(snapshot: Json, validate:(profile:Json)=>Promise<void>) {
-  const edited = summarizeMonitoringRules(snapshot).filter(item => editedCopies.has(item.raw));
+  const edited = summarizeMonitoringRules(snapshot).filter(({raw}) =>
+    editedCopies.has(raw) || ['start','end'].some(key =>
+      (raw as Json).judgement_interval?.[key]?.criteria?.some((row:Json) => row._editingCondition)));
   if (!edited.length) return;
   const profile = newProfile();
   profile.groups[0].rules = edited.map(item => {
@@ -100,7 +126,7 @@ export function ProcessRuleEditor({existing, definitions, commit, browseRule, on
   existing: MonitorRule; definitions: Json[];
   commit(rule: Json): void;
 }) {
-  // Nested condition dialogs keep their own drafts until the user confirms.
+  // The controller keeps in-progress field text while the specification holds normalized values.
   const [controller] = useState(() => {
     const local = new MonitorController(async () => { throw new Error('请在细则中保存草稿。'); });
     local.open(processDraft(existing));
@@ -112,8 +138,8 @@ export function ProcessRuleEditor({existing, definitions, commit, browseRule, on
   React.useLayoutEffect(() => {
     if (last.current === profile) return;
     last.current = profile;
-    commit(inlineRuleCopy(profile));
-  }, [profile, commit]);
+    commit(inlineRuleCopy(profile, definitions));
+  }, [profile, commit, definitions]);
   // Keep the draft controller mounted while the workbench detaches this panel.
   // Native dialogs can only reopen once the panel is back in the document.
   const visible = usePanelVisible();

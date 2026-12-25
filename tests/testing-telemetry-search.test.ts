@@ -1,3 +1,4 @@
+import { criterionTelemetryOptions } from '../packages/vtsuite-library-ui/src/telemetry-options.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
@@ -42,4 +43,27 @@ test('binding stores the name, keeps the ID in a secondary label and drops stale
   assert.match(frozen, /相对高度 = 0 <small class="vt-criterion-id">ALT_9/);
   assert.equal(rebindTelemetry(atom, { telemetryId: 'other', sourceId: '', packetId: '' }).telemetry_name, undefined);
   assert.equal(telemetryLabel(telemetryAtom({ id: 'ALT_9' }), catalog).primary, 'ALT_9');
+});
+
+test('judgment and step searches hide source hashes, keep readable aliases and preserve exact bindings', () => {
+  const sourceId = 'ff80ee11-1234-1234-1234-000000000000', packetId = '80'.repeat(32);
+  const aliases = [sourceId + '/T7', sourceId.replaceAll('-', '_') + '.T7', packetId, '测高'];
+  const field = { id: 'T7', name: '高度', variableName: 'radarAlt', sourceId, packetId, aliases };
+  const fields = [field, { id: 'T80', name: '速度' }, { id: 'T801', name: '帧校验和' },
+    { id: '__vtm_source_1_80__T9', name: '姿态', originalId: 'T9' },
+    { id: '80'.repeat(32), name: '推力', originalId: 'T8' }];
+  for (const options of [criterionTelemetryOptions, (rows: typeof fields, term: string) => telemetryResults(rows, term).rows]) {
+    assert.deepEqual(options(fields, '80').map(row => row.id), ['T80']);
+    assert.deepEqual(options(fields, 'T801').map(row => row.id), ['T801']);
+    assert.deepEqual(options(fields, '校验和').map(row => row.id), ['T801']);
+    assert.deepEqual(options(fields, '姿态').map(row => row.id), ['T9']);
+    assert.deepEqual(options(fields, '推力').map(row => row.id), ['T8']);
+    const [match] = options(fields, '测高 RADAR');
+    assert.equal(match.id, 'T7');
+    assert.doesNotMatch(match.detail, /ff80|8080|__vtm/);
+    assert.deepEqual(telemetryIdentity(telemetryAtom(match.definition)), {telemetryId:'T7',sourceId,packetId});
+  }
+  const [option] = criterionTelemetryOptions(fields, 'RadarALT');
+  assert.equal(option.definition, field);
+  assert.equal(option.detail, 'radarAlt');
 });

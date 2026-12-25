@@ -7,7 +7,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {ProcessRuleEditor, checkedProcessProfile, processDraft, insertProcessRule, inlineRuleCopy, validateInlineRules} from '../packages/vtsuite-testing-ui/src/process-rule-editor.js';
 import {summarizeMonitoringRules} from '../packages/vtsuite-testing-ui/src/companion-monitoring.js';
 
-test('a new row uses the inline editor and leaves only criterion and condition subdialogs', () => {
+test('a new row uses the inline editor without a rule modal', () => {
   const profile = processDraft();
   const existing = summarizeMonitoringRules({profile})[0];
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
@@ -122,4 +122,46 @@ test('the embedded rule editor shares step sizing without restyling standalone m
   assert.match(css, /\.vtsm-dialog :is\(input[^{}]+\{[^}]*min-height:\s*var\(--step-control-height\)/);
   assert.match(css, /\.vtsm-rule-form\s*\{[^}]*--label-width:\s*var\(--step-label\)/);
   assert.match(css, /\.vtsm-criteria-scroll\s*\{[^}]*height:\s*auto/);
+});
+
+test('start and end conditions expose full editor fields inline, independently of the assertion', () => {
+  const profile = processDraft();
+  const interval = profile.groups[0].rules[0].judgement_interval;
+  const defs = [{id:'T80',name:'状态',dataType:'UInt8'}, {id:'T90',name:'计数',dataType:'UInt16'}];
+  interval.start = {...interval.start, type:'CONDITION', logic:'OR',
+    criteria:[{criterion_id:'a',telemetry_id:'T80',telemetry_name:'状态',op:'between',lower:5,upper:15}]};
+  interval.end = {...interval.end, type:'CONDITION',
+    criteria:[{criterion_id:'b',telemetry_id:'T90',telemetry_name:'计数',op:'counter_increment',increment:3,increment_mode:'exact'}]};
+  const existing = summarizeMonitoringRules({profile})[0];
+  const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
+    existing, definitions:defs, commit(){}, onSaveDraft(){},
+  }));
+  assert.doesNotMatch(html, /<dialog|编辑条件|保存条件/);
+  assert.equal(html.match(/aria-label="搜索遥测变量"/g)?.length,2);
+  assert.match(html,/开始逻辑.*新增开始条件.*开始条件 1.*复制开始条件 1.*状态 · T80.*下限.*上限/s);
+  assert.match(html,/结束逻辑.*新增结束条件.*结束条件 1.*删除结束条件 1.*计数 · T90.*增加次数.*value="3"/s);
+});
+
+test('inline condition edits keep partial values editable, validate before saving and preserve raw targets', async () => {
+  const profile = processDraft(), rule = profile.groups[0].rules[0];
+  rule.assertion.criteria.push({telemetry_id:'T80',op:'greater',value:1});
+  const defs = [{id:'T80', name:'状态',dataType:'UInt8'}];
+  const {start,end} = rule.judgement_interval;
+  const initial = {criterion_id:'a', telemetry_id:'T80',op:'equal',_editingCondition:true,_input_value:'0x'};
+  start.type = end.type = 'CONDITION';
+  start.criteria.push(initial);
+  end.criteria.push({...initial,criterion_id:'b',op:'counter_increment',increment_mode:'exact',_input_value:'3'});
+  const invalid = inlineRuleCopy(profile,defs);
+  await assert.rejects(validateInlineRules(structuredClone({profile:{groups:[{rules:[invalid]}]}}),
+    async()=>assert.fail('invalid condition sent for approval')), /开始条件第 1 项.*十六进制/);
+  start.type='IMMEDIATE';
+  assert.deepEqual(inlineRuleCopy(profile,defs).judgement_interval.start.criteria,[]);
+  start.type='CONDITION';
+  initial._input_value='0x80';
+  const valid = inlineRuleCopy(profile,defs);
+  assert.equal(valid.judgement_interval.start.criteria[0].raw_target,'0x80');
+  assert.equal(valid.judgement_interval.end.criteria[0].increment,3);
+  assert.doesNotMatch(JSON.stringify(valid),/_input_|_editingCondition/);
+  assert.equal(start.criteria[0]._input_value,'0x80');
+  assert.equal(start.criteria[0].raw_target,undefined);
 });

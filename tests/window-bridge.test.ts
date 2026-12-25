@@ -215,3 +215,18 @@ test('record links are delivered once to the history owner with their frozen sco
   await telemetry.poll(); await main.poll(); await main.poll(); await testing.poll();
   assert.deepEqual(received, [event]);
 });
+
+test('detached search removes source hashes before the reply limit while keeping selected metadata', async () => {
+  const { testing, telemetry } = fixture();
+  const sourceId = 'ff80ee11-1234-1234-1234-000000000000';
+  const match = { id: 'A780', name: '实际温度', aliases: [sourceId + '/A780'], sourceId };
+  const rows = [...Array.from({length: 70}, (_, index) => ({
+    id: 'T' + index, sourceId, aliases: [sourceId.replaceAll('-', '_') + '.T' + index]
+  })), match];
+  telemetry.workbench.telemetrySelection = { definitions: () => rows, browse() {} };
+  const search = testing.links.telemetrySelection!.search!;
+  const result = search('80');
+  await telemetry.poll();
+  await testing.poll();
+  assert.deepEqual(await result, [match]);
+});
