@@ -22,6 +22,7 @@ public:
                 PublicationLoader publication, ArchiveWriter archive = {}, ArchiveAcknowledger acknowledgeArchive = {});
   ~TestingRunner();
   bool isExecuting() const;
+  bool isExecuting(const ResourceScope& scope, const QString& specificationId) const;
   static bool validExpectationTiming(const QJsonObject& expectation);
   // Retain the queue lock until the snapshot is removed so a new run or queue
   // item cannot acquire this version between checking and unlinking it.

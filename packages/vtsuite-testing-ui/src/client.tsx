@@ -632,7 +632,8 @@ function mount(ctx: Context) {
         saveRunMeta(modelId, run.runId, { runPurpose: 'INITIAL' });
         if (c.getSnapshot().modelId === modelId) {
           c.started(run);
-          selectMonitor();
+          // The launch may finish after the operator has switched to review.
+          if (!signal.aborted) selectMonitor();
         }
       }}
       onEditQueueItem={editQueue}

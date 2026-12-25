@@ -44,6 +44,23 @@ test('one approval publishes the reviewed revision once and refreshes both views
   assert.ok(!isPublished({ ...draft, specification_id: 'other' }, state.catalogPublications));
 });
 
+test('live run updates preserve review of another specification and publication leaves the run selected', async () => {
+  const { controller, draft, operations } = fixture();
+  const run = { runId: 'active', specificationId: 'other', publicationRevision: 3,
+    mode: 'EXECUTE' as const, status: 'RUNNING', steps: [], abnormals: [] };
+  controller.started(run);
+  const pending = controller.publish();
+  const updated = { ...run, status: 'WAITING_CONFIRMATION' };
+  controller.patch({ liveRuns: [updated] });
+  await pending;
+  const state = controller.getSnapshot();
+  assert.deepEqual(operations, ['approvePublication']);
+  assert.equal(state.phase, 'review');
+  assert.equal(state.publication?.specification_id, draft.specification_id);
+  assert.deepEqual(state.liveRuns, [updated]);
+  assert.deepEqual(state.monitorTarget, { kind: 'live', runId: run.runId });
+});
+
 test('changed preflight or blocking errors cannot authorize a publication', async () => {
   const { controller, operations } = fixture('new');
   await controller.publish();

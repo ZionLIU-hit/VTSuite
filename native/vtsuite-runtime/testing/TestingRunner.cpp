@@ -403,9 +403,9 @@ struct TestingRunner::Impl {
     }
   }
 
-  bool isExecuting() const {
-    for (const auto& [id, run] : runs) if (run->active() && run->execute()) return true;
-    return false;
+  const Run* executingRun() const {
+    for (const auto& [id, run] : runs) if (run->active() && run->execute()) return run.get();
+    return nullptr;
   }
   Run& find(const ResourceScope& scope, const QJsonObject& params) {
     const auto it = runs.find(params.value("runId").toString());
@@ -744,7 +744,7 @@ struct TestingRunner::Impl {
   }
   QJsonObject review(const ResourceScope& scope, const QJsonObject& params) {
     require(scope.actor.value("kind") == "ui", "HUMAN_APPROVAL_REQUIRED", "请从测试工作台审阅发令清单。");
-    require(!isExecuting(), "EXECUTE_BUSY", "已有主动执行任务，结束后可启动下一项。");
+    require(!executingRun(), "EXECUTE_BUSY", "已有主动执行任务，结束后可启动下一项。");
     const auto itemId = params.value("queueItemId").toString();
     QJsonObject item, publication;
     if (itemId.isEmpty()) {
@@ -993,7 +993,7 @@ struct TestingRunner::Impl {
     return active;
   }
   QJsonObject startExecute(const ResourceScope& scope, const QJsonObject& params) {
-    require(!isExecuting(), "EXECUTE_BUSY", "已有主动执行任务运行。");
+    require(!executingRun(), "EXECUTE_BUSY", "已有主动执行任务运行。");
     const auto grantId = params.value("grantId").toString();
     const auto it = grants.find(grantId);
     require(it != grants.end() && it->modelId == scope.modelId && it->expires > QDateTime::currentMSecsSinceEpoch(),
@@ -1950,7 +1950,11 @@ std::unique_ptr<QLockFile> TestingRunner::guardPublicationRemoval(const Resource
   }
   return lock;
 }
-bool TestingRunner::isExecuting() const { return impl_->isExecuting(); }
+bool TestingRunner::isExecuting() const { return impl_->executingRun() != nullptr; }
+bool TestingRunner::isExecuting(const ResourceScope& scope, const QString& specificationId) const {
+  const auto* run = impl_->executingRun();
+  return run && run->scope.modelId == scope.modelId && run->item.value("specificationId") == specificationId;
+}
 QJsonObject TestingRunner::call(const QString& method, const QJsonObject& params, const ResourceScope& scope) {
   return impl_->call(method, params, scope);
 }

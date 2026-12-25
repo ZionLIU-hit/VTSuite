@@ -41,11 +41,14 @@ QJsonObject TestService::call(const QString& method, const QJsonObject& params) 
     }
     return {{"status", "OK"}};
   }
-  const bool compiling = method.startsWith("test.import.") || method == "test.spec.preflight" ||
-    method == "test.spec.diff" || method == "test.spec.submitReview" ||
+  // Imports can affect multiple drafts. Review operations target just one
+  // specification, while the runner owns its already frozen publication.
+  require(!method.startsWith("test.import.") || !runner_.isExecuting(), "TEST_EXECUTION_BUSY",
+          "主动执行正在运行，结束后可以导入细则。");
+  const bool reviewing = method == "test.spec.preflight" || method == "test.spec.diff" || method == "test.spec.submitReview" ||
     method == "test.publish.review" || method == "test.publish.approve";
-  require(!compiling || !runner_.isExecuting(), "TEST_EXECUTION_BUSY",
-          "主动执行正在运行。结束后可以导入、预检或发布细则。");
+  require(!reviewing || !runner_.isExecuting(scope, params.value("specificationId").toString()), "TEST_EXECUTION_BUSY",
+          "该细则正在主动执行，结束后可以送审、预检或发布。其他细则可正常审核。");
   if (method.startsWith("test.spec.") || method.startsWith("test.import.") || method.startsWith("test.publish."))
     return specifications_.call(method, params, scope);
   if (method.startsWith("test.record.")) return records_.call(method, params, scope);

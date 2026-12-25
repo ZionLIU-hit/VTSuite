@@ -185,6 +185,76 @@ struct Fixture {
 class TestingRunnerTest final : public QObject {
   Q_OBJECT
 private slots:
+  void reviewOnlyLocksTheExecutingSpecification() {
+    try {
+      QTemporaryDir root;
+      QVERIFY(root.isValid());
+      EventStore events(root.path());
+      const QString secret(64, 'x');
+      int attempts = 0;
+      auto tc = std::make_shared<TcService>(root.path(), events, secret,
+        [&](const QByteArray&, const QString&, quint16, QString*) { ++attempts; return -1; });
+      TestService service(tc, std::make_shared<TmService>(root.path()), events, secret);
+      const QJsonObject scope{{"modelId", "model"}, {"rootPath", root.path()}, {"sources", QJsonArray{}},
+                              {"actor", QJsonObject{{"kind", "ui"}}}};
+      auto call = [&](const QString& method, QJsonObject args) {
+        args["modelId"] = "model";
+        args["scope"] = scope;
+        return service.call(method, args);
+      };
+      auto rejected = [&](const QString& method, const QJsonObject& args) -> QString {
+        try { call(method, args); } catch (const RuntimeError& error) { return error.code; }
+        return {};
+      };
+      auto sign = [&](QJsonObject args) {
+        args["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(
+          args.value("bindingMessage").toString().toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+        return args;
+      };
+      auto submit = [&](const QString& id) {
+        const QJsonObject step{{"step_kind", "TEXT"}, {"step_id", "s1"}, {"step_name", id},
+          {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "PREVIOUS_STEP"}, {"delay_ms", 60000}}}};
+        const QJsonObject doc{{"specification_id", id}, {"name", id}, {"steps", QJsonArray{step}}};
+        const auto draft = call("test.spec.saveDraft", {{"specification", doc}}).value("specification").toObject();
+        QJsonObject args{{"specificationId", id}, {"expectedRevision", draft.value("revision")}};
+        args["expectedRevision"] = call("test.spec.submitReview", args).value("specification").toObject().value("revision");
+        args["bindingMessage"] = call("test.publish.review", args).value("bindingMessage");
+        return args;
+      };
+      const auto first = submit("first");
+      const auto publication = call("test.publish.approve", sign(first)).value("publication").toObject();
+      const QJsonObject ref{{"specificationId", "first"}, {"publicationRevision", 1}};
+      const auto grant = call("test.execute.reviewGrant", ref);
+      const auto start = sign({{"grantId", grant.value("grantId")}, {"bindingMessage", grant.value("bindingMessage")}});
+      const auto run = call("test.execute.start", start).value("run").toObject();
+      QCOMPARE(run.value("status").toString(), "RUNNING");
+      const QJsonObject runRef{{"runId", run.value("runId")}};
+      const QJsonObject plan{{"runId", run.value("runId")}, {"planStepId", "s1"}};
+      const auto original = call("test.run.snapshot", plan);
+      for (const auto method : {"test.spec.submitReview", "test.spec.preflight", "test.spec.diff",
+                                "test.publish.review", "test.publish.approve"})
+        QCOMPARE(rejected(method, sign(first)), "TEST_EXECUTION_BUSY");
+      QCOMPARE(rejected("test.import.preview", {}), "TEST_EXECUTION_BUSY");
+      const auto second = submit("second");
+      QVERIFY(call("test.spec.preflight", second).value("preflight").toObject().value("errors").toArray().isEmpty());
+      QCOMPARE(call("test.spec.diff", second).value("previousRevision").toInt(), 0);
+      QCOMPARE(rejected("test.publish.approve", second), "HUMAN_APPROVAL_REQUIRED");
+      const auto other = call("test.publish.approve", sign(second)).value("publication").toObject();
+      QCOMPARE(other.value("specification_id").toString(), "second");
+      QCOMPARE(call("test.run.snapshot", plan), original);
+      QCOMPARE(call("test.run.snapshot", runRef).value("run").toObject().value("status").toString(), "RUNNING");
+      QCOMPARE(call("test.publish.get", ref).value("publication").toObject().value("snapshot_sha256"),
+               publication.value("snapshot_sha256"));
+      QCOMPARE(rejected("test.execute.reviewGrant", {{"specificationId", "second"}, {"publicationRevision", 1}}), "EXECUTE_BUSY");
+      QCOMPARE(rejected("test.execute.start", start), "EXECUTE_BUSY");
+      call("test.execute.pause", runRef);
+      QCOMPARE(rejected("test.spec.preflight", first), "TEST_EXECUTION_BUSY");
+      QCOMPARE(call("test.spec.preflight", second).value("status").toString(), "OK");
+      call("test.execute.stop", runRef);
+      QCOMPARE(call("test.spec.preflight", first).value("status").toString(), "OK");
+      QCOMPARE(attempts, 0);
+    } catch (const RuntimeError& error) { QFAIL(qPrintable(error.code + ": " + error.message)); }
+  }
   void reportReceiptIsAnIndependentEvent() {
     QTemporaryDir dir;
     EventStore events(dir.path());
