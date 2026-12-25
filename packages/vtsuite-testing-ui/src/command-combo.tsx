@@ -83,7 +83,7 @@ export function CommandCombo({ label, selected, title, items, onSelect, loading 
           const directory = item.folder.split('/').pop();
           const group = item.kind === 'bin' ? directory || item.category : item.category || directory;
           return <div role="option" aria-selected={active === index} id={listId + '-' + index} key={item.key}
-            title={[item.name, item.code, group, item.path].filter(Boolean).join(' · ')} onClick={() => choose(item)}>
+            title={[item.name, item.code, group].filter(Boolean).join(' · ')} onClick={() => choose(item)}>
             <span>{highlight(item.name)}</span>
             <small>{highlight([item.code, group].filter(Boolean).join(' · '))}</small>
           </div>;

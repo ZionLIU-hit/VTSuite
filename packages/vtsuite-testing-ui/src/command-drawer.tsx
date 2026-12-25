@@ -170,7 +170,7 @@ export function CommandDrawer({ modelId, resources, protocol, selectProtocol, bu
       : { kind: 'command', modelId, resourceId: item.protocolResourceId!, name: item.row.label, commandId: item.row.id };
     const path = item.folder && item.category && !item.folder.endsWith('/' + item.category)
       ? item.folder + ' · ' + item.category : item.folder || item.category || '未分类';
-    const info = [item.name, item.code, item.category, item.path].filter(Boolean).join('\n');
+    const info = [item.name, item.code, item.category].filter(Boolean).join('\n');
     return <div key={item.key} className="vt-command-row" data-tooltip={info} aria-disabled={blocked}
       {...commandDragProps(blocked ? undefined : drag)}
       onDoubleClick={event => {

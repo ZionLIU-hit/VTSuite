@@ -209,7 +209,7 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
           const key = bin ? row.id : commandKey(item.resourceId, row.id);
           const detail = by === 'folder' && row.category && !row.displayFolder ? row.category : group;
           return <button key={key} disabled={busy} aria-current={value === key || undefined}
-            {...commandDragProps(!mode && !busy ? item : undefined)} onClick={() => insert(item)} title={row.path ?? row.label}>
+            {...commandDragProps(!mode && !busy ? item : undefined)} onClick={() => insert(item)} title={row.label}>
             <span>{highlight(row.label)}</span><small>{highlight(detail)}</small><b>{mode ? '选择' : '插入'}</b>
           </button>;
         })}

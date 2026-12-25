@@ -28,7 +28,8 @@ test('authoring lists protocol files and only opened workset pages with runtime 
   const { protocols, bins } = await loadCommandFiles(read);
   assert.deepEqual(protocols, [{ id: protocol, label: 'TC.json' }]);
   assert.deepEqual(bins.map(item => item.id), [a, b]);
-  assert.notEqual(bins[0].label, bins[1].label);
+  assert.equal(bins[0].label, 'one.bin');
+  assert.equal(bins[1].label, 'one.bin');
   assert.equal(bins[1].targetType, 'dynamics');
   assert.deepEqual(calls.sort(), ['tc.bin.list/0', 'tc.bin.list/1', 'tc.protocol.list/0']);
 });

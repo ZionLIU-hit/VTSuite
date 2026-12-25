@@ -165,21 +165,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
       throw new Error('遥控资源分页异常，请刷新后重试。');
     offset = next;
   }
-  const options = [...result.values()];
-  if (!commands) {
-    const names = new Set<string>(), duplicates = new Set<string>();
-    for (const { label } of options) {
-      if (names.has(label)) duplicates.add(label);
-      names.add(label);
-    }
-    for (const item of options) {
-      if (item.path && duplicates.has(item.label)) {
-        item.originalLabel = item.label;
-        item.label = item.path.endsWith(item.label) ? item.path : item.label + ' · ' + item.path;
-      }
-    }
-  }
-  return options;
+  return [...result.values()];
 }
 
 export const loadProtocolFiles = (read: CommandRead, signal?: AbortSignal) =>
