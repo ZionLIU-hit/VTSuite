@@ -586,6 +586,7 @@ function mount(ctx: Context) {
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
       {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
+        executing={state.liveRuns.some(run => run.mode === 'EXECUTE' && isLive(run.status))}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
         initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}

@@ -10,9 +10,9 @@ const nodeNames: Record<string,string> = {
   SerialPort:'串口', TCP:'TCP', TPDU:'TPDU'
 };
 
-export function ImportDialog({ modelId, call, close, imported, spreadsheets, directories, resources, definitions }: {
+export function ImportDialog({ modelId, call, close, imported, spreadsheets, directories, resources, definitions, executing = false }: {
   modelId: string; call: Call; close(): void; imported(specification: Specification): void;
-  spreadsheets: ResourceChoice[]; directories: ResourceChoice[]; resources: EditorResources; definitions: Json[];
+  spreadsheets: ResourceChoice[]; directories: ResourceChoice[]; resources: EditorResources; definitions: Json[]; executing?: boolean;
 }) {
   const [file, setFile] = useState<File>();
   const [resourceId, setResource] = useState('');
@@ -64,6 +64,7 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
       setNotice(result.notice);
       return;
     }
+    if (executing) throw new Error('主动执行正在运行，暂不支持导入 Excel，结束后可重试。');
     const source = file ? { fileName: file.name, bytesBase64: await uploadBytes(file) } : { resourceId };
     const result = await call<{ preview: Preview }>('test.import.preview', { ...source, ...(name.trim() ? { name: name.trim() } : {}), ...(sheet.trim() ? { sheet: sheet.trim() } : {}) });
     setPreview(result.preview); setSelectedId(''); setNeedsCheck(false);
@@ -110,9 +111,11 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
       {directories.length > 0 && <button disabled={busy || needsCheck} onClick={() => setSaveAs(value => !value)} aria-expanded={saveAs}>导出 7 列 Excel…</button>}
       <button disabled={busy} onClick={recheck}>重新校验</button>
       <button className="vt-test-primary" disabled={busy || needsCheck || blocked || !preview.specification.steps.length} onClick={apply}>创建草稿</button>
-    </> : <button className="vt-test-primary" disabled={busy || (!file && !resourceId)} onClick={createPreview}>{busy ? progress != null ? progress===100 ? '匹配工作集…' : '读取序列 '+progress+'%' : '正在转换…' : '生成预览'}</button>}
+    </> : <button className="vt-test-primary" disabled={busy || (!file && !resourceId) || (executing && !isSequence && !isJson)} onClick={createPreview}>{busy ? progress != null ? progress===100 ? '匹配工作集…' : '读取序列 '+progress+'%' : '正在转换…' : '生成预览'}</button>}
   </>}>
     {error && <p className="vt-test-inline-alert" role="alert">{error}</p>}
+    {executing && !jsonSpec && !sequence && !preview && !isSequence && !isJson &&
+      <p className="vt-test-inline-alert" role="status">主动执行正在运行，暂不支持导入 Excel（结束后可用）。仍可直接导入原生 JSON 细则（.vtspec.json / .json）或主控序列（.ts）。</p>}
     {notice && <p role="status">{notice}</p>}
     {jsonSpec ? <>
       <div className="vt-test-toolbar"><strong>{jsonSpec.draft.name}</strong><span>原生 JSON</span><span>{jsonSpec.rows.length} 步</span>
@@ -143,7 +146,7 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
     </> : !preview ? <div className="vt-test-import-form">
       <p>主控序列（.ts）、原生细则（.vtspec.json / .json）或 Excel（DMS 7 列、11 列工作程序表、飞行程序判读表）</p>
       <fieldset disabled={busy} className="vt-test-form-grid">
-        {spreadsheets.length > 0 && <SelectField label="型号库中的工作簿" value={resourceId}
+        {spreadsheets.length > 0 && !executing && <SelectField label="型号库中的工作簿" value={resourceId}
           options={ [['', '从电脑选择文件'], ...spreadsheets.map(item => [item.id, item.label] as [string, string])] }
           onChange={value => { setResource(value); setFile(undefined); }}/>}
         {!resourceId && <label className="vt-test-field"><span>选择文件</span><input aria-label="选择文件" type="file" accept=".xls,.xlsx,.ts,.json" onChange={event => {

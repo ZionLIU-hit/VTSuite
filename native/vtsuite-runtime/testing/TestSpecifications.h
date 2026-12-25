@@ -2,6 +2,7 @@
 
 #include "ResourceScope.h"
 #include <QHash>
+#include <functional>
 
 namespace vtsuite {
 class TcService;
@@ -13,6 +14,9 @@ public:
   QJsonObject call(const QString& method, const QJsonObject& p, const ResourceScope& scope);
   QJsonObject currentPublication(const ResourceScope& scope, const QJsonObject& p);
   QJsonObject publication(const ResourceScope& scope, const QJsonObject& p) const;
+  // Called between compiled steps of a preflight so an active run on the
+  // same thread is not stalled while another specification is reviewed.
+  void setYield(std::function<void()> yield) { yield_ = std::move(yield); }
 
 private:
   struct Preview {
@@ -33,5 +37,6 @@ private:
   TmService& tm_;
   QString operatorSecret_;
   QHash<QString, Preview> previews_;
+  std::function<void()> yield_;
 };
 }

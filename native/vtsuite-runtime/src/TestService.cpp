@@ -19,7 +19,9 @@ TestService::TestService(std::shared_ptr<TcService> tc, std::shared_ptr<TmServic
       },
       [this](const ResourceScope& scope, const QJsonObject& p) {
         return records_.acknowledge(scope, p);
-      }) {}
+      }) {
+  specifications_.setYield([this] { runner_.serviceDue(); });
+}
 
 QJsonObject TestService::call(const QString& method, const QJsonObject& params) {
   const ResourceScope scope(params);

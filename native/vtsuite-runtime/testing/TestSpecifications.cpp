@@ -913,6 +913,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     }
     for (const auto& entry : sourceSteps) {
       RequestGuard::checkpoint();
+      if (yield_) yield_();
       auto step = entry.toObject();
       const auto oldId = step.value("step_id").toString(), id = ids.value(oldId);
       const auto kind = step.value("step_kind").toString();
@@ -1101,6 +1102,7 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   bool t0Seen = false;
   for (qsizetype index = 0; index < steps.size(); ++index) {
     RequestGuard::checkpoint();
+    if (yield_) yield_();
     const auto step = steps[index].toObject();
     const auto id = step.value("step_id").toString();
     const auto kind = step.value("step_kind").toString();

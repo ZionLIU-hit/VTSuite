@@ -407,6 +407,20 @@ struct TestingRunner::Impl {
     for (const auto& [id, run] : runs) if (run->active() && run->execute()) return run.get();
     return nullptr;
   }
+  bool ticking = false;
+  // Never re-enter a tick. Look each run up again; a tick may start or prune runs.
+  void serviceDue() {
+    if (ticking) return;
+    QStringList due;
+    for (const auto& [id, run] : runs)
+      if (run->active() && run->timer.isActive() && run->timer.remainingTime() == 0) due.append(id);
+    for (const auto& id : due) {
+      const auto it = runs.find(id);
+      if (it == runs.end() || !it->second->active() || !it->second->timer.isActive()) continue;
+      it->second->timer.stop();
+      tick(*it->second);
+    }
+  }
   Run& find(const ResourceScope& scope, const QJsonObject& params) {
     const auto it = runs.find(params.value("runId").toString());
     require(it != runs.end() && it->second->scope.modelId == scope.modelId, "TEST_RUN_NOT_FOUND", "未找到当前型号的运行任务。");
@@ -1795,6 +1809,8 @@ struct TestingRunner::Impl {
   }
   void tick(Run& task) {
     if (!task.active()) return;
+    struct Reentry { bool& flag; bool previous; ~Reentry() { flag = previous; } } reentry{ticking, ticking};
+    ticking = true;
     task.wakeAtNs.reset();
     try { tickRun(task); }
     catch (const std::exception& e) {
@@ -1955,6 +1971,7 @@ bool TestingRunner::isExecuting(const ResourceScope& scope, const QString& speci
   const auto* run = impl_->executingRun();
   return run && run->scope.modelId == scope.modelId && run->item.value("specificationId") == specificationId;
 }
+void TestingRunner::serviceDue() { impl_->serviceDue(); }
 QJsonObject TestingRunner::call(const QString& method, const QJsonObject& params, const ResourceScope& scope) {
   return impl_->call(method, params, scope);
 }

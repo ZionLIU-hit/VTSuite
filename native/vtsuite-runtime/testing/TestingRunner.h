@@ -23,6 +23,9 @@ public:
   ~TestingRunner();
   bool isExecuting() const;
   bool isExecuting(const ResourceScope& scope, const QString& specificationId) const;
+  // Run overdue scheduler ticks now. Long review compilation shares this
+  // thread and calls it between steps so active runs keep their cadence.
+  void serviceDue();
   static bool validExpectationTiming(const QJsonObject& expectation);
   // Retain the queue lock until the snapshot is removed so a new run or queue
   // item cannot acquire this version between checking and unlinking it.
