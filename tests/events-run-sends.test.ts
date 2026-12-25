@@ -16,12 +16,13 @@ test('run folding follows the newest send, keeps manual sends and correlated ala
     event(4, { runId: undefined }), event(5, { type: 'test.run.abnormal' }),
     event(6, { runId: undefined, details: { runId: 'run-1' } }),
   ]);
-  const { rows, runs } = groupRunSends(groups, 'send');
-  assert.equal(runs.size, 3);
-  assert.deepEqual(rows.map(row => 'groups' in row ? row.groups.map(g => g.latest.seq) : row.latest.seq),
-    [[6, 1], 5, 4, [3], [2]]);
+  for (const category of ['business', 'all', 'send']) {
+    const { rows, runs } = groupRunSends(groups, category);
+    assert.equal(runs.size, 3);
+    assert.deepEqual(rows.map(row => 'groups' in row ? row.groups.map(g => g.latest.seq) : row.latest.seq),
+      [[6, 1], 5, 4, [3], [2]]);
+  }
   assert.equal(groupRunSends(groups, 'alert').rows, groups);
-  assert.equal(groupRunSends(groups, 'business').rows, groups);
   assert.equal(groupRunSends(groups, 'diagnostic').rows, groups);
 });
 
@@ -29,9 +30,11 @@ test('backfill joins request phases before counting sends and warning states', (
   const first = event(1, { requestId: 'a', status: 'LOCAL_SENDING' });
   const last = event(3, { requestId: 'a', runId: undefined, type: 'tc.send.uncertain', status: 'STATE_UNCERTAIN' });
   const page = mergeEventPage([last], [first, event(2), last], 0);
-  const batch = [...groupRunSends(eventGroups(page), 'send').runs.values()][0];
-  assert.equal(batch.flagged, 1);
-  assert.deepEqual(batch.groups.map(group => group.phases.map(phase => phase.seq)), [[3, 1], [2]]);
+  for (const category of ['business', 'send']) {
+    const batch = [...groupRunSends(eventGroups(page), category).runs.values()][0];
+    assert.equal(batch.flagged, 1);
+    assert.deepEqual(batch.groups.map(group => group.phases.map(phase => phase.seq)), [[3, 1], [2]]);
+  }
   const afterClear = mergeEventPage(page, [event(4, { severity: 'warning' })], 3);
   assert.deepEqual(afterClear.map(item => item.seq), [4]);
   assert.equal(groupRunSends(eventGroups(afterClear), 'send').runs.size, 1);

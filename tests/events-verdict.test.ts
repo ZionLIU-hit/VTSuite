@@ -24,14 +24,20 @@ const render = (event: VTSuiteEvent) => renderToStaticMarkup(React.createElement
   event, onSelect() {}, flagged: event.severity !== 'info', selected: false,
 }));
 
-test('all and verdict timelines preserve repeated alarm edges ordered by observation, while send folds by run', () => {
+test('the default timeline folds sends while keeping delayed alarm edges in observation order', () => {
   const trigger = verdict(3, 'ALARM_STARTED', { criteria: [{ telemetry_name: '电压', actual_value: 0, unit: 'V' }] },
     { observed_at_utc: utc(1) });
   const recovery = verdict(4, 'ALARM_RECOVERED', { criteria: [{ telemetry_name: '电压', actual_display: '27.3 V' }] });
   const next = verdict(5, 'ALARM_STARTED', { criteria: [{ telemetry_name: '电压', actual_value: 1 }] });
   const merged = mergeEventPage([send(2, 'a'), trigger, recovery], [recovery, next, send(6, 'b')], 0);
   const groups = eventGroups(merged);
-  for (const category of ['business', 'all', 'alert', 'verdict']) {
+  for (const category of ['business', 'all']) {
+    const result = groupRunSends(groups, category);
+    assert.equal(result.runs.size, 1);
+    assert.deepEqual(result.rows.map(r => 'latest' in r ? r.latest.seq : r.groups.map(g => g.latest.seq)),
+      [[6, 2], 5, 4, 3]);
+  }
+  for (const category of ['alert', 'verdict']) {
     const result = groupRunSends(groups, category);
     assert.equal(result.runs.size, 0);
     assert.deepEqual(result.rows.map(r => 'latest' in r ? r.latest.seq : 0), [6, 5, 4, 2, 3]);

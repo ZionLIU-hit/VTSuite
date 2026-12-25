@@ -50,9 +50,10 @@ test('range and select-all use only eligible rows of the current filter, retaini
   assert.deepEqual(changeChecked(all, visible), hidden);
 });
 
-test('a folded run indicates checked children, but only expanded command rows participate in a range', () => {
+for (const category of ['business', 'send']) test(`${category}: a folded run indicates checked children, but only expanded command rows participate in a range`, () => {
   const events = [send(1), send(2, { runId: 'R' }), send(3, { runId: 'R' })];
-  const { rows, runs } = groupRunSends(eventGroups(events), 'send');
+  const { rows, runs } = groupRunSends(eventGroups(events), category);
+  assert.equal(rows.length, 2);
   assert.deepEqual(selectableRows(rows, new Set(), 'M').map(e => e.seq), [1]);
   const visible = selectableRows(rows, new Set(['R']), 'M');
   assert.deepEqual(visible.map(e => e.seq), [3, 2, 1]);
@@ -64,9 +65,12 @@ test('a folded run indicates checked children, but only expanded command rows pa
   const html = (expanded: boolean) => renderToStaticMarkup(React.createElement(RunSendRows,
     { batch, selection, expanded, onSelect() {}, onHistory() {} }));
   const folded = html(false);
+  assert.match(folded, /aria-expanded="false"/);
+  assert.doesNotMatch(folded, /data-run-command|切换模式/);
   assert.match(folded, /已选 1 条发令/);
   assert.doesNotMatch(folded, /type="checkbox"/);
   const opened = html(true);
+  assert.equal(opened.match(/data-run-command="true"/g)?.length, 2);
   assert.equal(opened.match(/<td\b/g)?.length, 24);
   assert.equal(opened.match(/type="checkbox"/g)?.length, 2);
   assert.equal(opened.match(/data-checked="true"/g)?.length, 1);

@@ -12,20 +12,26 @@ export function eventRunName(event?: VTSuiteEvent) {
     if (typeof name === 'string' && name.trim()) return name.trim();
 }
 
+// Verdict batches can arrive late. Position a folded run at its newest send,
+// keeping the archive sequence intact for pagination and boundary lookups.
+function timelineOrder<T extends EventGroup | RunSends>(rows: T[], category: string): T[] {
+  if (category === 'send' || category === 'diagnostic' ||
+      !rows.some(row => 'latest' in row && row.latest.type.startsWith('tm.verdict.'))) return rows;
+  const timed = rows.map(row => {
+    const latest = 'latest' in row ? row.latest : row.groups[0].latest;
+    return { row, ms: eventTimeMs(latest), seq: latest.seq };
+  });
+  timed.sort((a, b) => b.ms - a.ms || b.seq - a.seq);
+  return timed.map(item => item.row);
+}
+
 // The input is newest-first and already de-duplicated by request. Only send
 // records participate, even if an alarm carries the very same run id.
 export function groupRunSends(groups: EventGroup[], category: string) {
   const rows: (EventGroup | RunSends)[] = [];
   const runs = new Map<string, RunSends>();
-  if (category !== 'send') {
-    // Monitor batches can arrive after later commands. Keep archive cursors
-    // sequence-based and order only the visible timeline by observation time.
-    if (category === 'diagnostic' || !groups.some(g => g.latest.type.startsWith('tm.verdict.')))
-      return { rows: groups, runs };
-    const timed = groups.map(group => ({ group, ms: eventTimeMs(group.latest) }));
-    timed.sort((a, b) => b.ms - a.ms || b.group.latest.seq - a.group.latest.seq);
-    return { rows: timed.map(item => item.group), runs };
-  }
+  if (category !== 'send' && category !== 'business' && category !== 'all')
+    return { rows: timelineOrder(groups, category), runs };
   for (const group of groups) {
     const { latest, phases } = group;
     const runId = isSend(latest) && phases.map(item => item.runId || item.details?.runId)
@@ -48,7 +54,7 @@ export function groupRunSends(groups: EventGroup[], category: string) {
     }
     if (phases.some(item => item.severity !== 'info' || ['STATE_UNCERTAIN', 'LOCAL_SEND_FAILED'].includes(item.status))) run.flagged++;
   }
-  return { rows, runs };
+  return { rows: timelineOrder(rows, category), runs };
 }
 
 // Look up each displayed run once, independently of command polling and
