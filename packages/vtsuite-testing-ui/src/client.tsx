@@ -51,6 +51,7 @@ import { ReportController } from './report-controller.js';
 import { ProcessArchive } from './process-history.js';
 import type { RenderReportPlot } from '../../vtsuite-library-ui/src/report-types.js';
 import { ReportPreview } from './report-preview.js';
+import workbenchStyles from '../../vtsuite-library-ui/src/vt-workbench.css';
 import reportStyles from './report-preview.css';
 import rulePickerStyles from './monitor-rule-picker.css';
 import { Running } from './running.js';
@@ -184,7 +185,7 @@ function mount(ctx: Context) {
   };
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = headerStyles + '\n' + hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + headerStyles + '\n' + hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;

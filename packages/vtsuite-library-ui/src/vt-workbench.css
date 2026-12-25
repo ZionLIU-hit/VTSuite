@@ -1,0 +1,479 @@
+/* ==========================================================================
+   VTSuite 全局紧凑型工程台规范 (1920×1080 Tokens + Layout Primitives)
+   ========================================================================== */
+
+:root {
+  /* 字体 */
+  --vt-font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --vt-font-mono: "Consolas", "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", monospace;
+
+  /* 字号：1920×1080 半号放大工程台标尺 */
+  --vt-text-xs: 12px;
+  --vt-text-sm: 13.5px;
+  --vt-text-md: 15px;
+
+  /* 尺寸：严格锁死行高与控件高度 */
+  --vt-row-h: 32px;
+  --vt-head-h: 30px;
+  --vt-ctrl-h: 28px;
+  --vt-radius: 3px;
+
+  /* 间距 */
+  --vt-sp-1: 4px;
+  --vt-sp-2: 8px;
+  --vt-sp-3: 12px;
+
+  /* 中性色 */
+  --vt-bg-base: #ffffff;
+  --vt-bg-subtle: #f5f7fa;
+  --vt-bg-hover: #f0f4fa;
+  --vt-bg-active: #eef4ff;
+
+  --vt-border: #dcdfe6;
+  --vt-border-light: #ebeef5;
+  --vt-accent: #2563eb;
+
+  --vt-text-primary: #1f2329;
+  --vt-text-secondary: #606266;
+  --vt-text-muted: #909399;
+
+  /* 语义状态色 */
+  --vt-pass-fg: #15803d;
+  --vt-pass-bg: #dcfce7;
+  --vt-run-fg: #1d4ed8;
+  --vt-run-bg: #dbeafe;
+  --vt-fail-fg: #b91c1c;
+  --vt-fail-bg: #fee2e2;
+  --vt-pending-fg: #64748b;
+  --vt-pending-bg: #f1f5f9;
+}
+
+.vt-scope,
+.vt-scope * {
+  box-sizing: border-box;
+}
+
+.vt-scope {
+  font-family: var(--vt-font-sans);
+  font-size: var(--vt-text-sm);
+  line-height: 1.4;
+  color: var(--vt-text-primary);
+}
+
+.vt-num {
+  font-family: var(--vt-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.vt-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   状态标签 / 胶囊 / 圆点
+   ========================================================================== */
+
+.vt-tag,
+.vt-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: var(--vt-radius);
+  font-size: var(--vt-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.vt-tag--cmd {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+}
+
+.vt-badge--pass    { color: var(--vt-pass-fg);    background: var(--vt-pass-bg); }
+.vt-badge--run     { color: var(--vt-run-fg);     background: var(--vt-run-bg); }
+.vt-badge--fail    { color: var(--vt-fail-fg);    background: var(--vt-fail-bg); }
+.vt-badge--pending { color: var(--vt-pending-fg); background: var(--vt-pending-bg); }
+
+.vt-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+  flex: none;
+}
+.vt-dot--fail { background: var(--vt-fail-fg); }
+.vt-dot--pass { background: var(--vt-pass-fg); }
+.vt-dot--run  { background: var(--vt-run-fg); }
+
+/* ==========================================================================
+   Grid 锁定列表格 + 紧凑展开行
+   ========================================================================== */
+
+.vt-grid-table {
+  --vt-cols: 24px 30px 48px minmax(240px, 1fr) 74px 86px 72px;
+  border: 1px solid var(--vt-border);
+  border-radius: var(--vt-radius);
+  background: var(--vt-bg-base);
+}
+
+.vt-grid-head,
+.vt-grid-row {
+  display: grid;
+  grid-template-columns: var(--vt-cols);
+  align-items: center;
+  column-gap: var(--vt-sp-2);
+  padding: 0 var(--vt-sp-2);
+}
+
+.vt-grid-head {
+  height: var(--vt-head-h);
+  background: var(--vt-bg-subtle);
+  border-bottom: 1px solid var(--vt-border);
+  color: var(--vt-text-secondary);
+  font-size: var(--vt-text-xs);
+  font-weight: 600;
+}
+
+.vt-grid-item {
+  border-bottom: 1px solid var(--vt-border-light);
+}
+.vt-grid-item:last-child {
+  border-bottom: none;
+}
+
+.vt-grid-row {
+  min-height: var(--vt-row-h);
+  transition: background-color 0.1s ease;
+}
+.vt-grid-row:hover {
+  background: var(--vt-bg-hover);
+}
+
+.vt-grid-item.is-active {
+  background: var(--vt-bg-active);
+  box-shadow: inset 3px 0 0 var(--vt-accent);
+}
+
+.vt-cell-right {
+  text-align: right;
+  justify-self: end;
+}
+
+.vt-step-main {
+  display: flex;
+  align-items: center;
+  gap: var(--vt-sp-2);
+  min-width: 0;
+}
+
+.vt-step-name {
+  font-weight: 500;
+  color: var(--vt-text-primary);
+}
+
+.vt-inline-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--vt-radius);
+  background: #e0ecff;
+  color: var(--vt-run-fg);
+  font-size: var(--vt-text-xs);
+  white-space: nowrap;
+}
+
+.vt-grid-expand {
+  padding: 6px var(--vt-sp-2) 7px var(--vt-expand-indent, 108px);
+  background: rgba(245, 247, 250, 0.72);
+  border-top: 1px dashed var(--vt-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 16px;
+  font-size: var(--vt-text-xs);
+}
+
+.vt-kv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.vt-kv-k { color: var(--vt-text-muted); }
+.vt-kv-v { color: var(--vt-text-primary); }
+
+/* ==========================================================================
+   判读面板头部 + 工具栏（控件区与数据区隔离）
+   ========================================================================== */
+
+.vt-panel {
+  border: 1px solid var(--vt-border);
+  border-radius: var(--vt-radius);
+  background: var(--vt-bg-base);
+}
+
+.vt-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vt-sp-2);
+  padding: 7px var(--vt-sp-3) 5px;
+}
+
+.vt-panel-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--vt-sp-2);
+  min-width: 0;
+}
+
+.vt-panel-title {
+  font-size: var(--vt-text-md);
+  font-weight: 600;
+  color: var(--vt-text-primary);
+}
+
+.vt-panel-cond {
+  padding: 0 var(--vt-sp-3) 7px;
+  font-size: var(--vt-text-xs);
+  color: var(--vt-text-secondary);
+  border-bottom: 1px solid var(--vt-border-light);
+}
+
+.vt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vt-sp-2);
+  padding: 6px var(--vt-sp-3);
+  background: var(--vt-bg-subtle);
+  border-bottom: 1px solid var(--vt-border);
+}
+
+.vt-ctrl-group {
+  display: inline-flex;
+  align-items: center;
+}
+
+.vt-btn,
+.vt-select,
+.vt-input {
+  height: var(--vt-ctrl-h);
+  min-height: var(--vt-ctrl-h);
+  padding: 0 8px;
+  border: 1px solid var(--vt-border);
+  border-radius: var(--vt-radius);
+  background: var(--vt-bg-base);
+  color: var(--vt-text-primary);
+  font-size: var(--vt-text-xs);
+  line-height: 1;
+}
+
+.vt-input:focus,
+.vt-select:focus,
+.vt-textarea:focus {
+  outline: none;
+  border-color: var(--vt-accent);
+}
+
+.vt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.vt-btn:hover:not(:disabled) {
+  border-color: var(--vt-accent);
+  color: var(--vt-accent);
+}
+.vt-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vt-btn--primary {
+  background: var(--vt-accent);
+  border-color: var(--vt-accent);
+  color: #ffffff;
+}
+.vt-btn--primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.vt-ctrl-group > .vt-btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-right: -1px;
+}
+.vt-ctrl-group > .vt-select {
+  border-radius: 0;
+}
+.vt-ctrl-group > .vt-btn:last-child {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -1px;
+}
+
+.vt-link-btn {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  color: var(--vt-accent);
+  font-size: var(--vt-text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vt-link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.vt-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vt-sp-2);
+  font-size: var(--vt-text-xs);
+  color: var(--vt-text-secondary);
+}
+
+.vt-divider {
+  width: 1px;
+  height: 13px;
+  background: var(--vt-border);
+  flex: none;
+}
+
+/* ==========================================================================
+   遥测实测键值对
+   ========================================================================== */
+
+.vt-telem-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  font-family: var(--vt-font-mono);
+  font-size: var(--vt-text-xs);
+}
+.vt-telem-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1px;
+}
+.vt-telem-k { color: var(--vt-text-muted); }
+.vt-telem-v { color: var(--vt-text-primary); font-weight: 500; }
+.vt-telem-arrow { color: var(--vt-text-muted); margin-inline: 2px; }
+
+/* ==========================================================================
+   双栏紧凑配置 / 规则编辑表单
+   ========================================================================== */
+
+.vt-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vt-sp-2);
+}
+
+.vt-form-section {
+  border: 1px solid var(--vt-border);
+  border-radius: var(--vt-radius);
+  background: var(--vt-bg-base);
+}
+
+.vt-form-section-head {
+  height: var(--vt-head-h);
+  padding: 0 var(--vt-sp-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--vt-bg-subtle);
+  border-bottom: 1px solid var(--vt-border);
+  font-size: var(--vt-text-xs);
+  font-weight: 600;
+  color: var(--vt-text-secondary);
+}
+
+.vt-form-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--vt-form-cols, 2), minmax(0, 1fr));
+  gap: 7px 16px;
+  padding: var(--vt-sp-2) var(--vt-sp-3);
+}
+
+.vt-field {
+  display: grid;
+  grid-template-columns: var(--vt-label-w, 84px) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--vt-sp-2);
+  min-width: 0;
+}
+
+.vt-field--full {
+  grid-column: 1 / -1;
+}
+
+.vt-field--top {
+  align-items: start;
+}
+
+.vt-field-label {
+  text-align: right;
+  font-size: var(--vt-text-xs);
+  color: var(--vt-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vt-field--top > .vt-field-label {
+  padding-top: 5px;
+}
+
+.vt-field-ctrl {
+  display: flex;
+  align-items: center;
+  gap: var(--vt-sp-1);
+  min-width: 0;
+}
+
+.vt-field-ctrl > .vt-input,
+.vt-field-ctrl > .vt-select,
+.vt-field-ctrl > .vt-textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+.vt-textarea {
+  padding: 5px 8px;
+  border: 1px solid var(--vt-border);
+  border-radius: var(--vt-radius);
+  background: var(--vt-bg-base);
+  color: var(--vt-text-primary);
+  font-family: var(--vt-font-mono);
+  font-size: var(--vt-text-xs);
+  line-height: 1.4;
+  resize: vertical;
+  min-height: 54px;
+}
+
+.vt-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--vt-sp-2);
+  padding: 6px var(--vt-sp-3);
+  background: var(--vt-bg-subtle);
+  border-top: 1px solid var(--vt-border);
+}

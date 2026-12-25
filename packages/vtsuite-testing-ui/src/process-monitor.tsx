@@ -26,33 +26,47 @@ export function EventDetail({row,index,select,query,queryEvent}:{
   row:ProcessRow;index:number;select(index:number):void; query?(alarm?:Occurrence):void; queryEvent?(event:Json):void;
 }) {
   const [limit,setLimit] = useState(50);
-  const events = row.cycles[index]?.events ?? row.events;
+  const currentCycle = row.cycles[index];
+  const events = currentCycle?.events ?? row.events;
   const list = events.slice(-limit).reverse();
-  return <div className="vt-pr-events">
-    <div><b>{row.rule.name}</b>　{row.rule.intervalText}　{row.rule.timingText === '默认' ? '' : row.rule.timingText}</div>
+  const badgeClass = row.alarm ? 'vt-badge vt-badge--fail'
+    : row.active ? 'vt-badge vt-badge--run'
+    : row.state === '通过' || row.state === '已完成' ? 'vt-badge vt-badge--pass'
+    : 'vt-badge vt-badge--pending';
+  const condition = [row.rule.intervalText, row.rule.timingText === '默认' ? '' : row.rule.timingText].filter(Boolean).join(' · ');
+  return <div className="vt-pr-events vt-scope vt-panel">
+    <div className="vt-panel-head">
+      <div className="vt-panel-title-wrap">
+        <strong className="vt-panel-title">{row.rule.name}</strong>
+        {row.state && <span className={badgeClass}>{row.state}</span>}
+      </div>
+      {query && currentCycle?.start != null && <button type="button" className="vt-link-btn vt-lookup-history"
+        title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>}
+    </div>
+    {condition && <div className="vt-panel-cond">{condition}</div>}
     {row.variables.length > 4 && <details className="vt-pr-vars"><summary>关联遥测（{row.variables.length}）</summary>
       <div className="vt-pr-var-grid">{row.variables.map((v, i) =>
         <span key={variableKey(v) + ':' + i} title={[v.name, v.telemetryId].filter(Boolean).join(' · ')}>
           {v.name || v.telemetryId}{v.name && v.telemetryId && v.name !== v.telemetryId && <small>{v.telemetryId}</small>}
         </span>)}</div>
     </details>}
-    <CycleHistory row={row} index={index} select={select} query={query}/>
-    {!list.length && <span>暂无判读事件</span>}
-    {!!list.length && <details open={row.recording}><summary>区间事件（{events.length}）</summary>
+    <CycleHistory row={row} index={index} select={select} query={query} inPanelHeader/>
+    {!list.length && <div className="vt-pr-empty-note">暂无判读事件</div>}
+    {!!list.length && <details className="vt-pr-event-fold" open={row.recording}><summary>区间事件（{events.length}）</summary>
     {list.map((e:Json,i)=>{
       const v = e.evidence ?? {};
       const time = eventTime(e);
       return <div key={e.event_id || i} className="vt-pr-event">
-        <time title={e.observed_at_utc || e.occurred_at_utc}>{timeText(time,true)}</time>
+        <time className="vt-num" title={e.observed_at_utc || e.occurred_at_utc}>{time!=null ? timeText(time,true) : ''}</time>
         <span>{row.plotOnly && e.kind.endsWith('_STARTED') ? '绘图区间开始' :
           row.plotOnly && e.kind.endsWith('_ENDED') ? '绘图区间结束' : names[e.kind] || e.message || e.kind}</span>
         <span>{row.plotOnly ? '' : v.previous_value != null || v.previous_display != null ? changeText(e) :
           (v.criteria ?? []).map((c:Json)=>sampleText(c, '计算值', true)).filter(Boolean).join('，')
           || v.indeterminate_reason_text || e.message || ''}
-          {queryEvent && time!=null && <button className="vt-lookup-history" onClick={()=>queryEvent(e)}>查历史</button>}</span>
+          {queryEvent && time!=null && <button type="button" className="vt-link-btn vt-lookup-history" onClick={()=>queryEvent(e)}>查历史</button>}</span>
       </div>;
     })}
-    {events.length>limit && <button onClick={()=>setLimit(n=>n+100)}>更早的记录</button>}
+    {events.length>limit && <button type="button" className="vt-btn" onClick={()=>setLimit(n=>n+100)}>更早的记录</button>}
     </details>}
   </div>;
 }

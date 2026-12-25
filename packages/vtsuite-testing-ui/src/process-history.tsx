@@ -11,54 +11,93 @@ export function timeText(t?:number, precise=false) {
   if (t == null || !Number.isFinite(t)) return '—';
   return clock.format(t) + (precise ? '.' + String(new Date(t).getMilliseconds()).padStart(3,'0') : '');
 }
-function duration(start?:number,end?:number) {
-  return start == null || end == null || end < start ? '—' : formatDuration(end-start);
+function durationText(start?:number,end?:number) {
+  return start == null || end == null || end < start ? '' : formatDuration(end-start);
+}
+function renderMeasuredTokens(text?: string) {
+  if (!text) return null;
+  const parts = text.split(/[，,；;]+/).map(part => part.trim()).filter(Boolean);
+  return <>{parts.map((part, idx) => {
+    const eq = part.indexOf('=');
+    if (eq > 0 && eq < part.length - 1) {
+      return <span className="vt-telem-item" key={idx}>
+        <span className="vt-telem-k">{part.slice(0, eq).trim()}=</span>
+        <span className="vt-telem-v">{part.slice(eq + 1).trim()}</span>
+      </span>;
+    }
+    return <span className="vt-telem-v" key={idx}>{part}</span>;
+  })}</>;
 }
 const kinds:Record<string,string> = {
   ALARM_STARTED:'告警',ALARM_OCCURRED:'告警',PROMPT_STARTED:'提示',PROMPT_OCCURRED:'提示',
   COUNTER_INCREASED:'计数触发',RULE_FAILED:'判读失败',VIOLATION_STARTED:'异常',VIOLATION_LOGGED:'记录异常',
 };
 
-export function CycleHistory({row,index,select,query}:{
-  row:ProcessRow; index:number; select(index:number):void; query?(alarm?:Occurrence):void;
+export function CycleHistory({row,index,select,query,inPanelHeader=false}:{
+  row:ProcessRow; index:number; select(index:number):void; query?(alarm?:Occurrence):void; inPanelHeader?:boolean;
 }) {
   const [limit,more] = useState(50);
   const current = row.cycles[index];
   if (!current) return null;
   const stop = current.active ? Date.now() : current.end;
+  const dur = durationText(current.start, stop);
   const events = current.occurrences;
+  const rangeLabel = current.start != null
+    ? timeText(current.start,true) + ' – ' + (current.active ? '现在' : current.end != null ? timeText(current.end,true) : '')
+    : '';
   return <div className="vt-pr-cycle">
-    <div className="vt-pr-cycle-head">
-      <b>{row.plotOnly?'绘图区间':row.recording?'记录区间':'判读区间'}</b>
-      <button disabled={!index} onClick={()=>select(index-1)}>上一区间</button>
-      <select aria-label="查看历史区间" value={index} onChange={e=>select(Number(e.target.value))}>
-        {row.cycles.map((c,i)=><option key={i} value={i}>第 {i+1} 次 · {timeText(c.start)} · {c.state}
-          {c.alarm?' · 有异常':''}</option>)}
-      </select>
-      <button disabled={index===row.cycles.length-1} onClick={()=>select(index+1)}>下一区间</button>
-      <span>{timeText(current.start,true)} – {current.active?'现在':timeText(current.end,true)}</span>
-      <span>持续 {duration(current.start,stop)}</span>
-      {!row.plotOnly && <span>{row.recording?'变化 '+current.changes+' 次':'触发 '+events.length+' 次'}</span>}
-      {query && current.start!=null && <button type="button" className="vt-lookup-history"
-        title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>}
+    <div className="vt-toolbar">
+      <div className="vt-ctrl-group">
+        <button type="button" className="vt-btn" aria-label="上一区间" title="上一区间" disabled={!index} onClick={()=>select(index-1)}>‹</button>
+        <select className="vt-select" aria-label="查看历史区间" value={index} onChange={e=>select(Number(e.target.value))}>
+          {row.cycles.map((c,i)=><option key={i} value={i}>第 {i+1} 次 · {c.start != null ? timeText(c.start) : '未开始'} · {c.state}
+            {c.alarm?' · 有异常':''}</option>)}
+        </select>
+        <button type="button" className="vt-btn" aria-label="下一区间" title="下一区间" disabled={index===row.cycles.length-1} onClick={()=>select(index+1)}>›</button>
+      </div>
+      <div className="vt-metrics">
+        {rangeLabel && <span className="vt-num">{rangeLabel}</span>}
+        {rangeLabel && dur && <span className="vt-divider" aria-hidden="true"/>}
+        {dur && <span className="vt-num">持续 {dur}</span>}
+        {!row.plotOnly && <>
+          {(rangeLabel || dur) && <span className="vt-divider" aria-hidden="true"/>}
+          <span className="vt-num">{row.recording?'变化 '+current.changes+' 次':'触发 '+events.length+' 次'}</span>
+        </>}
+        {!inPanelHeader && query && current.start!=null && <>
+          <span className="vt-divider" aria-hidden="true"/>
+          <button type="button" className="vt-link-btn vt-lookup-history"
+            title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>
+        </>}
+      </div>
     </div>
-    {!row.plotOnly && current.measured && <div>末次实测　{current.measured}</div>}
-    {!!events.length && <div className="vt-pr-alarms" data-query={!!query}>
-      <div className="vt-pr-alarm"><b>触发</b><b>发生时间</b><b>恢复时间</b><b>持续时长</b><b>实测（触发 → 恢复）</b>{query && <b>历史</b>}</div>
+    {!row.plotOnly && !events.length && current.measured && <div className="vt-pr-latest">
+      <span className="vt-kv-k">末次实测</span>
+      <div className="vt-telem-list">{renderMeasuredTokens(current.measured)}</div>
+    </div>}
+    {!!events.length && <div className="vt-grid-table vt-pr-alarms" data-query={!!query}>
+      <div className="vt-grid-head">
+        <span>触发</span><span>发生时间</span><span>恢复时间</span><span className="vt-cell-right">持续时长</span>
+        <span>实测（触发 → 恢复）</span>{query && <span className="vt-cell-right">历史</span>}
+      </div>
       {events.slice(-limit).reverse().map((event,i)=>{
         const recovered = event.recovered != null;
-        return <div className="vt-pr-alarm" key={events.length-i}>
-          <span>#{events.length-i} {kinds[event.kind]}</span>
-          <time>{timeText(event.start,true)}</time>
-          <span>{recovered ? timeText(event.recovered,true) : event.ongoing ? current.active ? '尚未恢复' : '结束时未恢复' : '—'}</span>
-          <span>{event.ongoing || recovered ? duration(event.start,event.recovered ?? stop) : '瞬时'}</span>
-          <span>{event.measured || '—'}{recovered && ' → ' + (event.recoveredValue || '—')}</span>
-          {query && event.start!=null && <button type="button" className="vt-lookup-history"
+        const alarmDur = event.ongoing || recovered ? durationText(event.start, event.recovered ?? stop) : '瞬时';
+        const isAlarm = event.kind === 'ALARM_STARTED' || event.kind === 'ALARM_OCCURRED' || event.kind === 'RULE_FAILED' || event.kind === 'VIOLATION_STARTED' || event.kind === 'VIOLATION_LOGGED';
+        return <div className="vt-grid-item" key={events.length-i}><div className="vt-grid-row">
+          <span className="vt-num"><i className={'vt-dot ' + (isAlarm ? 'vt-dot--fail' : 'vt-dot--run')} aria-hidden="true"/>#{events.length-i} {kinds[event.kind]}</span>
+          <time className="vt-num">{event.start != null ? timeText(event.start,true) : ''}</time>
+          <span className={recovered ? 'vt-num' : 'vt-kv-k'}>{recovered ? timeText(event.recovered,true) : event.ongoing ? current.active ? '尚未恢复' : '结束时未恢复' : ''}</span>
+          <span className="vt-num vt-cell-right">{alarmDur}</span>
+          <span className="vt-telem-list">
+            {renderMeasuredTokens(event.measured)}
+            {recovered && event.recoveredValue && <><span className="vt-telem-arrow">→</span>{renderMeasuredTokens(event.recoveredValue)}</>}
+          </span>
+          {query && <span className="vt-cell-right">{event.start!=null && <button type="button" className="vt-link-btn vt-lookup-history"
             aria-label={'第 '+(events.length-i)+' 次触发查历史'} title="查询本次触发至恢复的遥测，前后各扩展 5 秒"
-            onClick={()=>query(event)}>查历史</button>}
-        </div>;
+            onClick={()=>query(event)}>查历史</button>}</span>}
+        </div></div>;
       })}
-      {events.length>limit && <button onClick={()=>more(n=>n+100)}>更早的触发</button>}
+      {events.length>limit && <div className="vt-pr-more"><button type="button" className="vt-btn" onClick={()=>more(n=>n+100)}>更早的触发</button></div>}
     </div>}
   </div>;
 }

@@ -78,7 +78,7 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   assert.equal(rows.length, 4);
   assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 = 0.*2\.300 s/s);
   assert.doesNotMatch(rows[0], /<time |vt-run-times|T\+/);
-  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*<td class="vt-reading-index">1<\/td>.*test1.*<td class="vt-reading-index">2<\/td>.*test1/s);
+  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*<td class="vt-reading-index vt-num">1<\/td>.*test1.*<td class="vt-reading-index vt-num">2<\/td>.*test1/s);
   assert.match(rows[2], /"2".*单选分支.*选择通道/s);
   assert.match(rows[3], /"3".*说明/s);
   assert.doesNotMatch(rows[2] + rows[3], /T\+|>0 ms</);
@@ -93,7 +93,7 @@ test('failed command verdicts stay with the command row', () => {
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo',
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /切换模式.*<td class="vt-reading-index">2<\/td>.*test1.*>0<.*未满足/s);
+  assert.match(html, /切换模式.*<td class="vt-reading-index vt-num">2<\/td>.*test1.*>0<.*未满足/s);
   assert.doesNotMatch(html, /纯判读|vt-run-axis/);
 });
 
@@ -227,7 +227,7 @@ test('sample overview shows actual bounds without changing criterion order or lo
   assert.match(visibleText(html), /▸ 样本明细 \(3 · 帧 9007199254740992–9007199254740993 · 时龄 15–28 ms\)/);
   assert.match(html, /<div class="vt-run-samples-wrap" hidden="">/);
   const body = visibleText(html.split(/<table class="vt-run-samples"[^>]*>/)[1]);
-  assert.equal(body, '# 时间 帧 时龄 1 09:42:16.965 9007199254740993 15 ms 2 09:42:16.900 9007199254740992 28 ms 3 09:42:16.902 — 19 ms');
+  assert.equal(body, '# 时间 帧 时龄 1 09:42:16.965 9007199254740993 15 ms 2 09:42:16.900 9007199254740992 28 ms 3 09:42:16.902 19 ms');
 });
 
 test('missing sample fields and midnight crossings are explicit in the expanded four-column table', () => {
@@ -240,7 +240,7 @@ test('missing sample fields and midnight crossings are explicit in the expanded 
   ]});
   assert.match(visibleText(html), /▸ 样本明细 \(3 · 帧 303 · 时龄 0 ms\)/);
   const body = visibleText(html.split(/<table class="vt-run-samples"[^>]*>/)[1]);
-  assert.equal(body, '# 时间 帧 时龄 1 23:59:59.900 — — 3 — — 0 ms 4 2026-12-14 00:00:00.050 303 —');
+  assert.equal(body, '# 时间 帧 时龄 1 23:59:59.900 3 0 ms 4 2026-12-14 00:00:00.050 303');
 });
 
 test('reading table puts action column last and highlights frame gaps or stale ages in sample summary', () => {

@@ -184,37 +184,52 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  </>}
  <div className={single?'vtsm-single-rule':'vtsm-editor-grid'}>
  {!single && <RuleTree editor={e} select={patch=>c.edit(patch)} action={treeAction} rename={()=>groupName.current?.select()}/>}
- <div className="vtsm-rule-form" key={e.selected}>{rule?<>
- <section className="vtsm-rule-basics">
-  {single ? <div className="vtsm-inline-title"><strong>基本信息</strong>{enabled}</div> : <strong>基本信息</strong>}
-  <div className="vtsm-info-grid">
-  <div className="vtsm-profile-row"><label>规则名称<input ref={single?.nameRef} value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></label><label>说明<input value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></label></div>
-  <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={setMode}/>{compare&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
-  </div>
- </section>
- <section className="vtsm-schedule">
-  <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
-  <div className="vtsm-interval-line">
-   <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>
-   <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
-  </div>
-  {conditionSummaryList('start')}
-  <div className="vtsm-interval-line">
-   <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>changeBoundary('end',v)}/>
-   <div className="vtsm-boundary-slot">
-   {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :null}
-   {conditionRow('end')}
+ <div className="vtsm-rule-form vt-scope vt-form" key={e.selected}>{rule?<>
+ <section className="vtsm-rule-basics vt-form-section">
+  <div className="vt-form-section-head"><strong>基本信息</strong>{single && enabled}</div>
+  <div className="vtsm-info-grid vt-form-grid">
+   <label className="vt-field"><span className="vt-field-label">规则名称</span><span className="vt-field-ctrl"><input className="vt-input" ref={single?.nameRef} value={rule.name} onChange={event=>updateRule(r=>r.name=event.target.value)}/></span></label>
+   <label className="vt-field"><span className="vt-field-label">说明</span><span className="vt-field-ctrl"><input className="vt-input" value={rule.description} onChange={event=>updateRule(r=>r.description=event.target.value)}/></span></label>
+   <div className="vtsm-modes">
+    <div className="vt-field"><span className="vt-field-label">判读模式</span><span className="vt-field-ctrl"><select className="vt-select" aria-label="判读模式" value={rule.judgement_interval.requirement} onChange={ev=>setMode(ev.target.value)}>{modes.map(([key,text])=><option key={key} value={key}>{text}</option>)}</select></span></div>
+    {compare&&<div className="vtsm-handling">
+     <div className="vt-field"><span className="vt-field-label">异常处理</span><span className="vt-field-ctrl"><select className="vt-select" aria-label="异常处理" value={rule.alarm_action} onChange={ev=>updateRule(r=>r.alarm_action=ev.target.value)}>{[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]].map(([key,text])=><option key={key} value={key}>{text}</option>)}</select></span></div>
+     {rule.judgement_interval.requirement==='HOLD'&&<div className="vt-field"><span className="vt-field-label">触发条件</span><span className="vt-field-ctrl"><select className="vt-select" aria-label="触发条件" value={rule.alarm_direction} onChange={ev=>updateRule(r=>r.alarm_direction=ev.target.value)}>{[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]].map(([key,text])=><option key={key} value={key}>{text}</option>)}</select></span></div>}
+    </div>}
    </div>
   </div>
-  {conditionSummaryList('end')}
-  <div className="vtsm-time-line">
-   <span>时间约束</span>
-   <div className="vtsm-time-fields">
-   <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
-   {compare&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
-   {compare&&<div className="vtsm-extra-time">
-   {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}
-   </div>}
+ </section>
+ <section className="vtsm-schedule vt-form-section">
+  <div className="vt-form-section-head"><strong>{plot?'绘图时段':'判读时机与约束'}</strong></div>
+  <div className="vt-form-grid">
+   <div className="vtsm-interval-line vt-field vt-field--full">
+    <span className="vt-field-label">开始</span>
+    <span className="vt-field-ctrl">
+     <select className="vt-select" aria-label="开始" value={rule.judgement_interval.start.type} onChange={ev=>changeBoundary('start',ev.target.value)}>{[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]].map(([key,text])=><option key={key} value={key}>{text}</option>)}</select>
+     <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
+    </span>
+   </div>
+   {conditionSummaryList('start') && <div className="vt-field--full">{conditionSummaryList('start')}</div>}
+   <div className="vtsm-interval-line vt-field vt-field--full">
+    <span className="vt-field-label">结束</span>
+    <span className="vt-field-ctrl">
+     <select className="vt-select" aria-label="结束" value={rule.judgement_interval.end.type} onChange={ev=>changeBoundary('end',ev.target.value)}>{[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]].map(([key,text])=><option key={key} value={key} disabled={key==='START_FALSE'&&rule.judgement_interval.start.type!=='CONDITION'}>{text}</option>)}</select>
+     <div className="vtsm-boundary-slot">
+      {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :null}
+      {conditionRow('end')}
+     </div>
+    </span>
+   </div>
+   {conditionSummaryList('end') && <div className="vt-field--full">{conditionSummaryList('end')}</div>}
+   <div className="vtsm-time-line vt-field vt-field--full">
+    <span className="vt-field-label">时间约束</span>
+    <div className="vtsm-time-fields">
+     <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
+     {compare&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
+     {compare&&<div className="vtsm-extra-time">
+      {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}
+     </div>}
+    </div>
    </div>
   </div>
  </section>

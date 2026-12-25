@@ -20,6 +20,7 @@ import { MonitorController, type MonitorState } from './controller.js';
 import { copy, independent, persistableProfile, modes, criteriaSummary, intervalSummary, type Json } from './model.js';
 import { criterionView, WithId } from './criterion-view.js';
 import { Modal, Choice, ProfileEditor, DialogErrorContext, type Picker } from './editor.js';
+import workbenchStyles from '../../vtsuite-library-ui/src/vt-workbench.css';
 import styles from './styles.css';
 
 const PANEL = 'vtsuite-monitoring' as MainPanelId;
@@ -119,7 +120,7 @@ function mount(ctx: Context) {
 
   ctx.effect(() => {
     const style = document.createElement('style');
-    style.textContent = styles + '\n' + selectionStyles;
+    style.textContent = workbenchStyles + '\n' + styles + '\n' + selectionStyles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
