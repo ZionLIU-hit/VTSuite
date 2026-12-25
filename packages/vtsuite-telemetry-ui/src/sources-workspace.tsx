@@ -176,7 +176,7 @@ export function SourcesWorkspace({ controller, state, recordingLabel }: {
             <p className="vtm-channel-meta">网卡：{iface?.name ?? (unavailable ? '不可用：' + item.interfaceName : item.interfaceName || '自动选择')} · 组播：{item.multicastGroup || '无'} · 来源：{sourceNames || '未绑定'}</p>
             {unavailable && <p className="vtm-error">保存的网络接口目前不可用，请在数据源设置中选择其他网卡或自动选择。</p>}
             <div className="vtm-channel-detail-bar">
-              {diagnostic ? <dl className="vtm-channel-stats">{[['接收', diagnostic.receivedDatagrams], ['解码', diagnostic.decodedFrames], ['拒绝', diagnostic.rejectedFrames]].map(([label, value]) =>
+              {diagnostic ? <dl className="vtm-channel-stats">{[['解码', diagnostic.decodedFrames]].map(([label, value]) =>
                 <div key={String(label)}><dt>{String(label)}</dt><dd>{String(value ?? 0)}</dd></div>)}</dl> : <span className="vtm-muted">暂无运行数据</span>}
               <span className="vtm-flex"/>
               {activeResourceId && !activeIsSet && !item.protocolResourceId && <button className="vtm-btn-compact"
@@ -441,8 +441,8 @@ function ChannelStatus({ status }: { status?: Definition }) {
   return <dl className="vtm-receiver-status">
     {[
       ['接收状态', status.running ? '运行中' : '已停止'], ['主遥测端口', status.port ?? '—'],
-      ['动力学端口', status.dynamicsPort ?? '—'], ['接收报文', status.receivedDatagrams ?? 0],
-      ['解码成功', status.decodedPackets ?? 0], ['拒绝 / 解码失败', status.rejectedPackets ?? 0],
+      ['动力学端口', status.dynamicsPort ?? '—'],
+      ['解码成功', status.decodedPackets ?? 0],
       ['当前值更新', status.valueUpdates ?? 0], ['原始报文记录', status.recording?.raw?.committed ?? 0],
       ['观测样本', status.recording?.typed?.stored_rows ?? 0], ['待归档分片', status.recording?.typed?.archive_backlog ?? 0],
     ].map(([label, value]) => <div key={String(label)}><dt>{String(label)}</dt><dd>{String(value ?? 0)}</dd></div>)}

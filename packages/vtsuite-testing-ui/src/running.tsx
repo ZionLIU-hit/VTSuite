@@ -3,7 +3,7 @@ import { ProcessMonitor, type SampleCall } from './process-monitor.js';
 import type { ProcessRow } from './process-runtime.js';
 import { abnormalHistory, eventHistory, readingVariable, stepHistory, stepTimes } from './run-history.js';
 import { planReader, RunPlan } from './run-plan.js';
-import { RunColumns } from './run-columns.js';
+import { RunColumns, ReadingTable } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { ReportPolicy } from '../../vtsuite-library-ui/src/report-types.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -919,60 +919,60 @@ function RunEvidence({ run, step, rows, brief, history }: {
       const text = readable(reasonText(entry));
       return text && text !== brief && text !== '—' && <div key={i} className="vt-run-message">{text}</div>;
     })}
-    {!!criteria.length && <div className="vt-reading">
-      {indices.size > 1 && <div className="vt-reading-tools">
-        <strong>{phase}结果</strong>
-        <span>已满足 {matchedCount} / {indices.size}</span>
-        {asJson(asJson(step.judgement).criteria).logic === 'OR' && <span>任一满足</span>}
-        {!!unresolved.length && <label><input type="checkbox" checked={filtered} onChange={e=>setOnlyIssues(e.target.checked)}/>只看未满足和待确认</label>}
-      </div>}
-      <div className="vt-reading-scroll"><table aria-label={phase + '明细'}>
-        <colgroup>
-          <col className="vt-reading-col-index"/>
-          <col className="vt-reading-col-name"/>
-          <col className="vt-reading-col-id"/>
-          <col className="vt-reading-col-expected"/>
-          <col className="vt-reading-col-actual"/>
-          <col className="vt-reading-col-status"/>
-          {history && <col className="vt-reading-history"/>}
-        </colgroup>
-        <thead><tr><th>序号</th><th>遥测名称</th><th>ID</th>
-          <th>预期</th><th>实测</th><th className="vt-reading-status">判读状态</th>{history && <th className="vt-reading-history">操作</th>}</tr></thead>
-        <tbody>{criteria.map((entry, index) => {
-          if (filtered && entry.criterionState === 'TRUE') return null;
-          const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
-          const variable = history && readingVariable(entry,criterion);
-          const missing = entry.reason === 'NOT_RECEIVED';
-          const invalid = ['STALE','INVALID_QUALITY','BEFORE_WATERLINE','HISTORY_MISSING','RAW_UNAVAILABLE','UNBOUND'].includes(String(entry.reason));
-          const expression = readable(criterion.expression ?? entry.expression);
-          const target = readable(entry.target ?? entry.expected ?? entry.targetValue);
-          const rule = expression || (criterion.op ? readable(summarizeExpectation({atoms:[{...criterion,telemetry_ref:'变量'} as Atom]})).replace(/^变量\s*/, '') : target);
-          const reason = missing ? (ended ? '结束前未收到遥测' : '尚未收到遥测')
-            : entry.criterionState === 'TRUE' ? '已满足'
-            : entry.criterionState === 'FALSE' && (entry.reason === 'READY' || entry.reason === 'CONDITION_UNMET' || !entry.reason)
-              ? '未满足' : readable(reasonText(entry));
-          const state = missing || invalid ? undefined : entry.criterionState;
-          const delta = entry.delta != null && criterion.op === 'counter_increment';
-          return <tr key={index} data-match={state} aria-label={[name,rule].filter(Boolean).join(' ')}>
-            <td>{typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
-            <td className="vt-reading-name">{name && name !== id ? name : expression ? '公式' : '—'}</td>
-            <td className="vt-criterion-id">{id || '—'}</td>
-            <td>{rule || '—'}</td>
-            <td className="vt-reading-actual">{missing || invalid || (!value && !delta) ? '—' : <>
-              {delta && <b>实测增量 {textOf(entry.delta)}</b>}
-              {value && <span className={delta ? 'vt-reading-secondary' : undefined}>
-                <span className={delta || useRaw ? undefined : 'vt-reading-sr'}>{useRaw ? '当前原码' : '当前值'} </span><b>{value}</b></span>}
-              {!useRaw && raw && !expression && raw !== value && !entry.actualDisplay && <small>原码 {raw}</small>}
-            </>}</td>
-            <td className="vt-reading-status"><span className="vt-run-result" data-match={state}>{reason || '待确认'}</span></td>
-            {history && <td className="vt-reading-history">{variable && <button type="button" className="vt-lookup-history"
-              aria-label={'单项查历史 · '+(variable.name || variable.telemetryId)}
-              title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
-              onClick={()=>history(stepHistory(run,step,variable))}>历史</button>}</td>}
-          </tr>;
-        })}</tbody>
-      </table></div>
-    </div>}
+    {!!criteria.length && (() => {
+      const visible = criteria
+        .map((entry, index) => ({ entry, index }))
+        .filter(({ entry }) => !(filtered && entry.criterionState === 'TRUE'));
+      const renderRows = (items: { entry: Json; index: number }[]) => items.map(({ entry, index }) => {
+        const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
+        const variable = history && readingVariable(entry, criterion);
+        const missing = entry.reason === 'NOT_RECEIVED';
+        const invalid = ['STALE', 'INVALID_QUALITY', 'BEFORE_WATERLINE', 'HISTORY_MISSING', 'RAW_UNAVAILABLE', 'UNBOUND'].includes(String(entry.reason));
+        const expression = readable(criterion.expression ?? entry.expression);
+        const target = readable(entry.target ?? entry.expected ?? entry.targetValue);
+        const rule = expression || (criterion.op ? readable(summarizeExpectation({ atoms: [{ ...criterion, telemetry_ref: '变量' } as Atom] })).replace(/^变量\s*/, '') : target);
+        const reason = missing ? (ended ? '结束前未收到遥测' : '尚未收到遥测')
+          : entry.criterionState === 'TRUE' ? '已满足'
+          : entry.criterionState === 'FALSE' && (entry.reason === 'READY' || entry.reason === 'CONDITION_UNMET' || !entry.reason)
+            ? '未满足' : readable(reasonText(entry));
+        const state = missing || invalid ? undefined : entry.criterionState;
+        const delta = entry.delta != null && criterion.op === 'counter_increment';
+        const label = name && name !== id ? name : expression ? '公式' : '—';
+        return <tr key={index} data-match={state} aria-label={[name, rule].filter(Boolean).join(' ')}>
+          <td className="vt-reading-index">{typeof entry.criterionIndex === 'number' ? entry.criterionIndex + 1 : index + 1}</td>
+          <td className="vt-reading-name" title={id && id !== label ? label + ' · ' + id : label}>
+            <span>{label}</span>
+            {id && id !== label && <small className="vt-criterion-id">{id}</small>}
+          </td>
+          <td className="vt-reading-expected" title={rule || undefined}>{rule || '—'}</td>
+          <td className="vt-reading-actual">{missing || invalid || (!value && !delta) ? '—' : <>
+            {delta && <b>实测增量 {textOf(entry.delta)}</b>}
+            {value && <span className={delta ? 'vt-reading-secondary' : undefined}>
+              <span className={delta || useRaw ? undefined : 'vt-reading-sr'}>{useRaw ? '当前原码' : '当前值'} </span><b>{value}</b></span>}
+            {!useRaw && raw && !expression && raw !== value && !entry.actualDisplay && <small>原码 {raw}</small>}
+          </>}</td>
+          <td className="vt-reading-status"><span className="vt-run-result" data-match={state}>{reason || '待确认'}</span></td>
+          {history && <td className="vt-reading-history">{variable && <button type="button" className="vt-lookup-history"
+            aria-label={'单项查历史 · ' + (variable.name || variable.telemetryId)}
+            title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
+            onClick={() => history(stepHistory(run, step, variable))}>历史</button>}</td>}
+        </tr>;
+      });
+      const split = visible.length > 1 ? Math.ceil(visible.length / 2) : visible.length;
+      const groups = visible.length > 1 ? [visible.slice(0, split), visible.slice(split)] : [visible];
+      return <div className="vt-reading">
+        {indices.size > 1 && <div className="vt-reading-tools">
+          <strong>{phase}结果</strong>
+          <span>已满足 {matchedCount} / {indices.size}</span>
+          {asJson(asJson(step.judgement).criteria).logic === 'OR' && <span>任一满足</span>}
+          {!!unresolved.length && <label><input type="checkbox" checked={filtered} onChange={e => setOnlyIssues(e.target.checked)}/>只看未满足和待确认</label>}
+        </div>}
+        <div className="vt-reading-grid" data-columns={groups.length}>
+          {groups.map((items, groupIndex) => <ReadingTable key={groupIndex} label={phase + '明细' + (groups.length > 1 ? ' ' + (groupIndex + 1) : '')}
+            history={!!history}>{renderRows(items)}</ReadingTable>)}
+        </div>
+      </div>;
+    })()}
   </>;
 }
 

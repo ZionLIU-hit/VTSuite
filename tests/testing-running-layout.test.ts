@@ -78,7 +78,7 @@ test('mixed timelines keep source order, command evidence, trigger indices, time
   assert.equal(rows.length, 4);
   assert.match(rows[0], /"0".*aria-expanded="false".*发令.*切换模式.*test1 = 0.*2\.300 s/s);
   assert.doesNotMatch(rows[0], /<time |vt-run-times|T\+/);
-  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*<td>1<\/td>.*test1.*<td>2<\/td>.*test1/s);
+  assert.match(rows[1], /"1".*aria-expanded="true".*纯判读.*等待触发判据超时.*<td class="vt-reading-index">1<\/td>.*test1.*<td class="vt-reading-index">2<\/td>.*test1/s);
   assert.match(rows[2], /"2".*单选分支.*选择通道/s);
   assert.match(rows[3], /"3".*说明/s);
   assert.doesNotMatch(rows[2] + rows[3], /T\+|>0 ms</);
@@ -93,7 +93,7 @@ test('failed command verdicts stay with the command row', () => {
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo',
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /切换模式.*<td>2<\/td>.*test1.*>0<.*未满足/s);
+  assert.match(html, /切换模式.*<td class="vt-reading-index">2<\/td>.*test1.*>0<.*未满足/s);
   assert.doesNotMatch(html, /纯判读|vt-run-axis/);
 });
 
@@ -211,7 +211,7 @@ test('readings omit the redundant write summary but keep command timing and samp
   assert.match(timing, /<button[^>]*class="vt-run-sample-toggle"[^>]*aria-expanded="false"[^>]*>.*样本明细.*\(1 · 帧 103 · 时龄 24 ms\)/);
   assert.match(timing, /<div class="vt-run-samples-wrap" hidden="">/);
   assert.doesNotMatch(business, /vt-run-evidence|TC_004|本机已写入/);
-  assert.match(visibleText(business), /判读状态 1.*当前值 1/);
+  assert.match(visibleText(business), /状态 1.*当前值 1/);
   assert.doesNotMatch(business, /<time |第 103 帧|时龄/);
   assert.match(visibleText(timing), /步骤起止.*本机发令 1 条.*▸ 样本明细 \(1 · 帧 103 · 时龄 24 ms\).*# 时间 帧 时龄 1.*103 24 ms/);
 });
@@ -256,7 +256,7 @@ test('reading table puts action column last and highlights frame gaps or stale a
   const html = renderToStaticMarkup(React.createElement(Running, { initialRun, modelId: 'demo', onHistory() {},
     call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); },
   }));
-  assert.match(html, /<thead><tr><th>序号<\/th><th>遥测名称<\/th><th>ID<\/th><th>预期<\/th><th>实测<\/th><th class="vt-reading-status">判读状态<\/th><th class="vt-reading-history">操作<\/th><\/tr><\/thead>/);
+  assert.match(html, /<thead><tr><th><span>#<\/span><i[^>]*><\/i><\/th><th><span>遥测<\/span><i[^>]*><\/i><\/th><th><span>预期<\/span><i[^>]*><\/i><\/th><th><span>实测<\/span><i[^>]*><\/i><\/th><th class="vt-reading-status"><span>状态<\/span><i[^>]*><\/i><\/th><th class="vt-reading-history"><span>操作<\/span><\/th><\/tr><\/thead>/);
   assert.match(html, /<td class="vt-reading-status"><span class="vt-run-result" data-match="TRUE">已满足<\/span><\/td><td class="vt-reading-history"><button[^>]*class="vt-lookup-history"/);
   assert.match(html, /class="vt-run-sample-toggle is-anomaly" data-anomaly="true" aria-expanded="false" title="存在跳帧，建议展开排查"/);
 
@@ -373,8 +373,8 @@ test('step results compare the frozen value labels, preserve codes and never gue
     telemetryName:'总线模式',actualDisplay:'备用（1）',criterion:{...missing.criterion,op:'enum_equal',value:0,enum_label:'主用'}};
   const html = timeline({stepId:'s',phase:'EXPECTATION',status:'FAIL',diagnostics:[row,
     {...row,criterionIndex:1,actualDisplay:undefined,value:0,reason:'READY',criterionState:'TRUE'}]});
-  assert.match(visibleText(html),/已满足 1 \/ 2.*只看未满足.*遥测名称.*预期.*实测.*总线模式 test1 = 主用（0）.*备用（1）.*未满足/);
-  assert.match(visibleText(html),/未满足 2 总线模式 test1.*当前值 主用（0）/);
+  assert.match(visibleText(html),/已满足 1 \/ 2.*只看未满足.*遥测.*预期.*实测.*总线模式 test1 = 主用（0）.*备用（1）.*未满足/);
+  assert.match(visibleText(html),/未满足.*2 总线模式 test1.*当前值 主用（0）/);
   const legacy = render('FAIL','FAIL',{...row,actualDisplay:undefined});
   assert.doesNotMatch(visibleText(legacy), /主用（1）/);
 });
