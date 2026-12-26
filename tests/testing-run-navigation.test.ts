@@ -4,10 +4,24 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Running } from '../packages/vtsuite-testing-ui/src/running.js';
 import { RunExplorer } from '../packages/vtsuite-testing-ui/src/run-explorer.js';
-import { precedingRecord, recordTime } from '../packages/vtsuite-testing-ui/src/record-explorer.js';
+import { PendingRecordWarning, precedingRecord, recordTime } from '../packages/vtsuite-testing-ui/src/record-explorer.js';
 import type { Run } from '../packages/vtsuite-testing-ui/src/model.js';
 
 async function unexpected(): Promise<never> { throw Error('unexpected action during rendering'); }
+
+test('history warns about pending files separately from a failed listing', () => {
+  assert.equal(renderToStaticMarkup(React.createElement(PendingRecordWarning, {})), '');
+  const html = renderToStaticMarkup(React.createElement(PendingRecordWarning, { warning: {
+    count: 2, files: [
+      { fileName: 'pending-bad.json', code: 'TEST_RECORD_CORRUPT' },
+      { fileName: 'pending-large.json', code: 'RESOURCE_TOO_LARGE' },
+    ],
+  } }));
+  assert.match(html, /role="status"/);
+  assert.match(html, /2 份待归档文件异常，已保留原件。请检查 pending-bad.json/);
+  assert.match(html, /pending-large.json（RESOURCE_TOO_LARGE）/);
+  assert.doesNotMatch(html, /role="alert"/);
+});
 
 test('history is reachable from an idle explorer and replaces the queue', () => {
   const props = { modelId: 'demo', queue: [], liveRuns: [], call: unexpected, onSelectRun: unexpected,

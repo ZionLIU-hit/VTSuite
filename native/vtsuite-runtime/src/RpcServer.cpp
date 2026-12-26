@@ -1,4 +1,7 @@
 #include "RpcServer.h"
+#ifdef Q_OS_WIN
+#include "WindowsContainerPipe.h"
+#endif
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include "SourceRegistry.h"
@@ -87,14 +90,24 @@ void RpcServer::requestShutdown(const char* reason) {
   QTimer::singleShot(20, qApp, &QCoreApplication::quit);
 }
 void RpcServer::registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory) {
-  require(!server_.isListening() && !providers_.contains(name), "DUPLICATE_CAPABILITY", "能力必须在启动监听前注册一次。");
+  require(!listening_ && !providers_.contains(name), "DUPLICATE_CAPABILITY", "能力必须在启动监听前注册一次。");
   capabilities_[name] = QJsonObject{{"version", version}, {"available", true}, {"loaded", false}}; providers_[name] = std::move(factory);
   mainCapabilities_ = capabilities_;
 }
 void RpcServer::listen() {
+  require(!listening_, "IPC_LISTEN_FAILED", "Runtime already listening");
+#ifdef Q_OS_WIN
+  const auto host = bootstrap_.value("parentPid").toInteger(QCoreApplication::applicationPid());
+  if (WindowsContainerPipe::listenIfNeeded(&server_, bootstrap_.value("socketName").toString(),
+      DWORD(host), [this](QLocalSocket* socket) { attachConnection(socket); })) {
+    listening_ = true;
+    return;
+  }
+#endif
   server_.setSocketOptions(QLocalServer::UserAccessOption);
   const bool listening = server_.listen(bootstrap_.value("socketName").toString());
   require(listening, "IPC_LISTEN_FAILED", server_.errorString());
+  listening_ = true;
   connect(&server_, &QLocalServer::newConnection, this, [this] {
     while (auto* socket = server_.nextPendingConnection()) attachConnection(socket);
   });

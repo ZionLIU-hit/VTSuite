@@ -44,7 +44,9 @@ vtc::SymbolDescriptor uniqueFirmwareSymbol(const QList<vtc::SymbolDescriptor>& s
 class TcService final {
 public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;
-  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer = {});
+  TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer = {}, bool communicationEnabled = true);
+  bool communicationEnabled() const { return communicationEnabled_; }
+  void requireCommunication() const;
   // Runtime supplies one common local control domain across DSH profiles.
   void setControlDirectory(const QString& directory) { controlDirectory_ = directory; }
   std::shared_ptr<QLockFile> claimControl();
@@ -102,6 +104,7 @@ private:
   EventStore& events_;
   QString operatorSecret_;
   DatagramWriter datagramWriter_;
+  const bool communicationEnabled_;
   std::map<QString, std::unique_ptr<TcModel>> models_;
 };
 }

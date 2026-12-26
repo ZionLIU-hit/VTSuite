@@ -10,7 +10,16 @@ export type RecordSummary = {
   publicationRevision?: number; startedAtUtc?: string; finishedAtUtc?: string;
   archivedAtUtc?: string; stepCount?: number; abnormalCount?: number;
 };
-type RecordList = { records: RecordSummary[]; nextOffset?: number | null; total?: number };
+type PendingWarning = { count: number; files: Array<{ fileName: string; code: string }> };
+type RecordList = { records: RecordSummary[]; nextOffset?: number | null; total?: number; pendingWarning?: PendingWarning };
+
+export function PendingRecordWarning({ warning }: { warning?: PendingWarning }) {
+  if (!warning?.count) return null;
+  const details = warning.files.map(item => `${item.fileName}（${item.code}）`).join('\n');
+  return <p role="status" className="vt-run-explorer-hint" title={details}>
+    {warning.count} 份待归档文件异常，已保留原件。请检查 {warning.files[0]?.fileName}{warning.count > 1 ? ' 等文件' : ''}。
+  </p>;
+}
 const mode = (item: RecordSummary) => item.mode === 'JUDGE' ? '伴随判读' : '主动执行';
 const title = (item: RecordSummary) => readableRunText(item.name) || '测试运行';
 const result = (item: RecordSummary) => statusLabels[item.status] ?? item.status;
@@ -150,6 +159,7 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
       }}><span aria-hidden="true">↻</span></button>
     </div>
     {error && <p role="alert" className="vt-run-explorer-hint">{error}</p>}
+    {!error && <PendingRecordWarning warning={list.pendingWarning}/>}
     <div className="vt-run-explorer-list" data-list="history">
       {!visible.length && !loading && !error && <p className="vt-run-explorer-hint">{keyword
         ? list.nextOffset != null ? '正在搜索更早记录…' : '没有匹配的记录' : '暂无历史记录'}</p>}

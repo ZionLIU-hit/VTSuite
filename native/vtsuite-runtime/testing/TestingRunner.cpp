@@ -869,6 +869,9 @@ struct TestingRunner::Impl {
       const auto step = entry.toObject();
       if (!selected.contains(stepId(step))) continue;
       for (const auto& value : allCommands(step)) {
+        // A queue item containing a selected send must fail before grant
+        // creation. Pure judgement and no-send selections stay available.
+        tc.requireCommunication();
         auto command = value.toObject();
         const auto key = compact({{"interface", command.value("interface_snapshot")}, {"resource", command.value("dependency")}});
         if (!verified.contains(key)) {
@@ -904,6 +907,8 @@ struct TestingRunner::Impl {
   }
   void openMirror(Run& run, const QJsonObject& config) {
     if (config.isEmpty()) return;
+    require(tc.communicationEnabled() && tm.communicationEnabled(), "CAPABILITY_DISABLED",
+      "通信已关闭，不能监听遥控指令镜像。可取消镜像后进行离线判读。");
     QHostAddress address(config.value("address").toString());
     const int port = config.value("port").toInt();
     require(!address.isNull() && port > 0 && port <= 65535, "MIRROR_INVALID", "指令镜像地址或 UDP 端口无效。");

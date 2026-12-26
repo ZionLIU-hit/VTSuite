@@ -2,6 +2,22 @@
 
 Windows 安装包支持 DSH **0.2.1-rc.3** 和 **0.2.2-rc.5**。安装包包含 VTSuite Native Runtime、依赖和 DSH 插件，目标机需要已安装的 DSH。
 
+## 更新现有 Desktop
+
+1. 完整解压 `VTSuite-Desktop-<提交号>.zip`。退出 DeepSeek Harness、VTSuite 独立窗口及后台 Runtime。
+2. 双击 `Update-VTSuite-Desktop.cmd`。它从压缩包临时提取私有 Python，只处理 `DSH_HOME\profiles\desktop`（默认 `%USERPROFILE%\.dsh\profiles\desktop`）中已有的 VTSuite。无需联网、管理员权限、系统 Python 或 pnpm 安装。
+3. 确认提示的 UI 修订号。重新打开 DSH，检查原型号库、页面和个人配置。软件版本相同仍应核对实际修订号。安装目录中 `desktop-ui-build.json` 的 `sourceRevision` 必须与 `runtime/build-info.json` 一致。
+
+此入口适用于通过本地 TGZ 安装、使用实体 `node_modules/@vtsuite/all` 目录的 Desktop。原有的 12 个插件随聚合包一起切换到统一工作台。非标准锁文件、工作区链接、手工改过的受检文件会使更新停止。请保留原目录，不要手工拆除链接。更新器不改写 Web 配置、型号库、会话、其他插件和 `cordis.patch.yml`。首次安装或更新独立开发 Profile 请使用下一节的安装入口。
+
+更新器在 Desktop Profile 的 `.vtsuite-updates` 中缓存带唯一标识的安装包、上一版软件和包管理记录。请保留该目录。需要退回上一次更新前的版本时，关闭 DSH，在解压目录执行以下命令。
+
+```powershell
+.\Update-VTSuite-Desktop.cmd -Rollback
+```
+
+若文件被占用，解除占用后重试。检测到未完成事务时先恢复原版。恢复期间中断仍可再次执行回滚命令。若提示包管理记录已被其他操作更改，保留备份并核对变更，避免覆盖后续安装。
+
 ## 双击安装
 
 完整解压 ZIP，再双击 `Install-VTSuite.cmd`。安装器会查找已安装的 DSH。若弹出选择框，请选 `DeepSeek Harness.exe` 或 `resources\runtime\cli\bin\dsh.cmd`。安装完成后会打开专用工作区。之后双击 `Start-VTSuite.cmd`。
@@ -61,7 +77,7 @@ pnpm test
 pnpm pack:bundle
 ```
 
-`test` 会先构建，因此测试的是本次生成的 Library 产物。`pack:bundle` 生成 `artifacts/vtsuite-all-0.6.2.tgz` 和 `artifacts/VTSuite-0.6.2-testing-setup.zip`。测试文件在系统临时目录创建并清理，不将真实工程资料加入仓库。打包只包含运行文件、第三方许可和用户文档。
+`test` 会先构建，因此测试的是本次生成的 Library 产物。发布前使用干净提交，并将环境变量 `VTSUITE_PREVIOUS_DESKTOP_MANIFEST` 指向上一版解压目录的 `desktop-ui-update.json`，以继承旧版校验记录。`pack:bundle` 同时生成 `artifacts/vtsuite-all-0.6.2.tgz`、`artifacts/VTSuite-0.6.2-testing-setup.zip` 与 `release/VTSuite-Desktop-<提交号>.zip`。在新解压目录执行 `Update-VTSuite-Desktop.cmd -CheckPackage` 可离线核对 UI、运行时和清单，不改动任何 Profile。
 
 更新：停止这个开发 Profile，重新构建/取得新版包，再运行安装脚本。脚本通过官方插件命令先移除旧 `@vtsuite/all` 再添加新 tarball，避免同版本同路径包仍被 pnpm 缓存；catalog 和其他插件不受影响。手动更新也应 remove 后再 add。之后重启 Profile。
 
@@ -83,4 +99,4 @@ dsh --profile vtsuite-runtime-telecommand-dev --patch .\patches\vtsuite-disabled
 
 用户给定文档提交不是当前 Desktop 版本的保证。开发时核对了本机 0.2.1-rc.3 的 ToolRuntime、参数 schema、Bundle composition、CLI 和原生路径 API。历史 Web 0.2.0-rc.2 不作为本版兼容承诺。
 
-日常 Desktop 更新需先退出 Electron 管理的 Profile，备份后再更新固定构建目录链接。pnpm link 可能通过 workspace overrides 更新实际链接并保留旧 dependencies 字段；应只对齐本插件的新路径，并在重启后核对实际加载版本。详细步骤见 [工作区整合说明](model-workspace.md)。
+历史版本通过 `pnpm link` 安装的开发工作区使用目录链接。更新此类工作区前应先核对实际加载路径和 workspace overrides，详见 [工作区整合说明](model-workspace.md)。

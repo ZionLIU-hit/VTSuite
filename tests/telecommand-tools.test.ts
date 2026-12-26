@@ -29,6 +29,22 @@ export async function setup() {
   const run = (name: string, args: Record<string, unknown> = {}, actor = 'session-tool-a', executionSignal = signal) => tools.find(t => t.name === 'vtsuite_tc_' + name)!.execute(args, { signal: executionSignal, agent: { id: actor } } as never) as Promise<Record<string, any>>;
   return { ...f, library, model, other, source, foreign, service, tools, run, signal, protocol: resourceId(source.id, ''), async dispose() { await service.dispose(); await f.dispose(); } };
 }
+async function configureSimulation(f: Awaited<ReturnType<typeof setup>>, port = 50321) {
+  const { communications } = f.service;
+  const current = await communications.get(f.model.id, f.signal);
+  assert.equal(current.settings!.routes?.length ?? 0, 0);
+  const catalog = {
+    endpoints: [port, port === 50322 ? 50323 : 50322].map((port, i) => ({
+      id: randomUUID(), name: '合成接口' + (i + 1), mode: 'simulation', enabled: true, host: '127.0.0.1', port,
+    })),
+    envelopes: [{ id: randomUUID(), name: '直发', wrapStandard: false }],
+  };
+  const saved = await communications.changeSplit(f.model.id, catalog, current.settings!.revision, true, [], f.signal);
+  assert.equal(saved.status, 'OK');
+  const route = saved.settings!.routes!.find(r => r.port === port)!;
+  return { interfaceId: route.interfaceId, interfaceRevision: saved.settings!.revision };
+}
+
 test('25 default tools call real Native TC, register artifacts in the original Catalog and preserve all 11 library tools', async () => {
   const f = await setup();
   try {
@@ -48,6 +64,8 @@ test('25 default tools call real Native TC, register artifacts in the original C
     assert.equal((await f.run('bin_describe', { resourceId: artifact.resourceId })).status, 'OK');
     assert.equal((await f.run('bin_metadata', { resourceId: artifact.resourceId, operation: 'get' })).metadata.targetType, 'standard');
     assert.equal((await f.run('bin_metadata', { resourceId: artifact.resourceId, operation: 'update', metadata: { targetType: 'dynamics', payloadSemantics: 'full_datagram' } })).metadata.targetType, 'dynamics');
+    assert.equal((await f.run('interface', { operation: 'list' })).interfaces.length, 0);
+    await configureSimulation(f);
     assert.equal((await f.run('interface', { operation: 'list' })).interfaces.length, 2);
     assert.equal((await f.run('bin_read', { resourceId: artifact.resourceId })).hex, preview.hex);
     assert.equal((await f.run('bin_verify', { resourceId: artifact.resourceId })).payloadHash, preview.payloadHash);
@@ -60,24 +78,40 @@ test('25 default tools call real Native TC, register artifacts in the original C
     assert.ok((await f.run('event_query')).events.every((e: any) => e.modelId === f.model.id));
   } finally { await f.dispose(); }
 });
-test('Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send', async () => {
-  const f = await setup(), receiver = createSocket('udp4'), packets: Buffer[] = [];
-  receiver.on('message', data => packets.push(data)); await new Promise<void>(resolve => receiver.bind(0, '127.0.0.1', resolve));
+async function verifyAgentAuthorization(port: number) {
+  const f = await setup();
   try {
     assert.equal((await f.run('runtime_status', {}, 'unbound-session')).status, 'MODEL_CONTEXT_REQUIRED');
     assert.equal((await f.run('protocol_list', { modelId: f.other.id })).status, 'MODEL_SCOPE_DENIED');
     assert.equal((await f.run('protocol_describe', { protocolResourceId: resourceId(f.foreign.id, '') })).status, 'MODEL_SCOPE_DENIED');
     const q = { protocolResourceId: f.protocol, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 2 } };
-    await f.service.forModel('tc.interface.update', { modelId: f.model.id, configuration: { host: '127.0.0.1', port: receiver.address().port, mode: 'simulation' } }, f.signal);
-    const configuration = await f.service.forModel('tc.interface.describe', { modelId: f.model.id }, f.signal);
-    assert.equal((await f.run('interface', { operation: 'update', configuration: { mode: 'real', host: '127.0.0.1', port: receiver.address().port }, approved: true, operatorProof: 'forged' })).status, 'HUMAN_APPROVAL_REQUIRED');
-    assert.deepEqual((await f.service.forModel('tc.interface.describe', { modelId: f.model.id }, f.signal)).configuration, configuration.configuration);
-    const requestId = randomUUID(), prepared = await f.run('send_prepare', { ...q, requestId, runId: 'future-run-reference', stepId: 'future-step-reference', scope: { modelId: f.other.id, actor: { kind: 'ui' } } }); assert.equal(prepared.status, 'PENDING_AUTH'); assert.equal(prepared.request.modelId, f.model.id);
+    const route = await configureSimulation(f, port);
+    const describe = () => f.service.forModel('tc.interface.describe', { modelId: f.model.id, interfaceId: route.interfaceId }, f.signal);
+    const configuration = await describe();
+    assert.equal((configuration.configuration as { port: number }).port, port);
+    assert.equal((await f.run('interface', { operation: 'update', configuration: { mode: 'real', host: '127.0.0.1', port }, approved: true, operatorProof: 'forged' })).status, 'HUMAN_APPROVAL_REQUIRED');
+    assert.deepEqual((await describe()).configuration, configuration.configuration);
+    const requestId = randomUUID(), prepared = await f.run('send_prepare', { ...q, ...route, requestId, runId: 'future-run-reference', stepId: 'future-step-reference', scope: { modelId: f.other.id, actor: { kind: 'ui' } } }); assert.equal(prepared.status, 'PENDING_AUTH'); assert.equal(prepared.request.modelId, f.model.id);
     await assert.rejects(f.service.forAgent('tc.send.confirm', { requestId, bindingMessage: prepared.request.bindingMessage, decision: 'approve', approved: true, operatorProof: 'forged' }, 'session-tool-a', f.signal), { code: 'OPERATOR_ONLY' });
     const denied = await f.service.confirmForOperator({ modelId: f.model.id, requestId, bindingMessage: prepared.request.bindingMessage, decision: 'deny' }, f.signal); assert.equal(denied.status, 'AUTH_REJECTED');
-    const cancelId = randomUUID(); await f.run('send_prepare', { ...q, requestId: cancelId }); assert.equal((await f.run('command_abort', { requestId: cancelId })).request.state, 'CANCELLED');
+    const cancelId = randomUUID(); await f.run('send_prepare', { ...q, ...route, requestId: cancelId }); assert.equal((await f.run('command_abort', { requestId: cancelId })).request.state, 'CANCELLED');
     const aborted = new AbortController(); aborted.abort(); assert.equal((await f.run('command_preview', q, 'session-tool-a', aborted.signal)).status, 'REQUEST_CANCELLED');
-    await new Promise(resolve => setTimeout(resolve, 40)); assert.equal(packets.length, 0);
     const events = await f.run('event_query'); assert.ok(events.events.some((e: any) => e.type === 'tc.send.authorization' && e.status === 'AUTH_REJECTED' && e.runId === 'future-run-reference' && e.stepId === 'future-step-reference'));
-  } finally { receiver.close(); await f.dispose(); }
+    assert.ok(events.events.every((e: any) => e.type !== 'tc.send.udpWritten' && e.type !== 'tc.send.failed' && e.status !== 'AUTH_CONFIRMED'));
+    assert.equal((await f.run('send_status', { requestId })).request.state, 'AUTH_REJECTED');
+  } finally { await f.dispose(); }
+}
+
+test('Agent context cannot override model/source/operator; prepare/confirm/abort remain audited and cannot physically send',
+  () => verifyAgentAuthorization(50321));
+
+test('UDP loopback observes no packets on rejected or cancelled Agent sends', { skip: process.env.VTSUITE_SKIP_UDP === '1' }, async () => {
+  const receiver = createSocket('udp4'), packets: Buffer[] = [];
+  receiver.on('message', data => packets.push(data));
+  try {
+    await new Promise<void>(resolve => receiver.bind(0, '127.0.0.1', resolve));
+    await verifyAgentAuthorization(receiver.address().port);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(packets.length, 0);
+  } finally { receiver.close(); }
 });

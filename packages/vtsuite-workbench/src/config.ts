@@ -87,9 +87,8 @@ export function resolveOptions(profile: string, options: WorkbenchOptions) {
   if (!Array.isArray(off) || off.some(id => !moduleIds.includes(id))) throw new Error('工作台 disabled 包含未知的组件。');
   if (typeof tc !== 'boolean' || typeof tm !== 'boolean') throw new Error('tcEnabled 和 tmEnabled 必须为布尔值。');
   for (const id of off) disabled.add(id);
-  // The Host, client views and Agent tools all consume the native dependency closure.
-  if (!tc || !tcEnabled) disabled.add('vtsuite-telecommand');
-  if (!tm || !tmEnabled) disabled.add('vtsuite-telemetry');
+  // TC/TM flags govern external communication only. Explicit module disables
+  // still remove dependent services, pages and tools.
   if (disabled.has('vtsuite-runtime-host')) {
     for (const id of ['vtsuite-events', 'vtsuite-telemetry', 'vtsuite-history', 'vtsuite-testing']) disabled.add(id);
   }

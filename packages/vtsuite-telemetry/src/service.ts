@@ -535,6 +535,8 @@ export class TelemetryService {
   }
   async request(method: string, args: Json, scope: NativeModelScope, signal: AbortSignal, transientImport = false): Promise<Json> {
     signal.throwIfAborted(); requireValue(telemetryMethods.includes(method), 'METHOD_NOT_FOUND', '未开放此遥测 API。'); this.checkedArguments(scope, args);
+    if (method === 'tm.source.start' || method === 'tm.source.startAll')
+      requireValue(this.runtime.options?.tmEnabled !== false, 'CAPABILITY_DISABLED', '遥测通信已关闭，不能启动接收。');
     let pickedProtocolSourceToken: string | undefined;
     if (typeof args.sourceFileToken === 'string' && ['tm.protocolSet.add', 'tm.protocolSet.replace', 'tm.protocolSet.reimport'].includes(method)) {
       requireValue(!args.sourceResourceId, 'INVALID_ARGUMENT', '普通协议来源不能同时指定文件资源和单文件授权。');

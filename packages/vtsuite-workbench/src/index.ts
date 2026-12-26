@@ -28,16 +28,19 @@ export async function apply(ctx: Context, config: WorkbenchOptions = {}) {
   const reasons = Object.fromEntries([...disabled].map(id => {
     if (disabled.has(runtime.name) && id !== libraryUi.name) return [id, '原生运行服务已禁用。'];
     if (id === testing.name || id === 'vtsuite-testing-ui') {
-      if (!options.runtime.tcEnabled || !options.runtime.tmEnabled) return [id, '测试执行需要同时启用遥测和遥控。'];
+      if (disabled.has(telecommand.name) || disabled.has(telemetry.name)) return [id, '测试执行需要同时启用遥测和遥控。'];
     }
-    if ([monitoring.name, history.name, telemetryUi.name].includes(id) && !options.runtime.tmEnabled)
+    if ([monitoring.name, history.name, telemetryUi.name].includes(id) && disabled.has(telemetry.name))
       return [id, '遥测服务已禁用。'];
-    if (id === telecommandUi.name && !options.runtime.tcEnabled) return [id, '遥控服务已禁用。'];
+    if (id === telecommandUi.name && disabled.has(telecommand.name)) return [id, '遥控服务已禁用。'];
     return [id, '当前工作台配置已禁用此功能。'];
   }));
   ctx.provide('vtsuiteWorkbenchFeatures', { disabled: [...disabled], reasons });
   await ctx.plugin(library, options.library);
-  if (!disabled.has(runtime.name)) await ctx.plugin(runtime, { ...options.runtime, testEnabled: !disabled.has('vtsuite-testing'), runtimeDiagnostics: runtimeDiagnostics === true });
+  if (!disabled.has(runtime.name)) await ctx.plugin(runtime, {
+    ...options.runtime, tcCoreEnabled: !disabled.has(telecommand.name), tmCoreEnabled: !disabled.has(telemetry.name),
+    testEnabled: !disabled.has(testing.name), runtimeDiagnostics: runtimeDiagnostics === true,
+  });
   for (const service of [events, telecommand, telemetry, monitoring, history, testing, telecommandUi, telemetryUi]) {
     if (!disabled.has(service.name)) await ctx.plugin(service);
   }

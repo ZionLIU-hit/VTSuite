@@ -12,6 +12,9 @@ import sys
 SETTINGS = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "cordis.patch.yml",
             "vtsuite-managed-catalog.json", "vtsuite-dsh-command.txt")
 WORKBENCH = "node_modules/@vtsuite/workbench"
+DESKTOP_SUITE = "node_modules/@vtsuite/all"
+DESKTOP_RECORDS = ("package.json", "pnpm-lock.yaml", "node_modules/.pnpm/lock.yaml",
+                   "node_modules/.modules.yaml")
 
 
 def read_json(path: Path):
@@ -39,26 +42,30 @@ def verify(profile: Path, manifest: Path) -> None:
                 raise ValueError(f"Incorrect package content: {relative}")
 
 
-def prepare(profile: Path, backup: Path) -> None:
+def prepare(profile: Path, backup: Path, *, desktop=False) -> None:
     # Copy all small files before touching installed software. Move the tree
     # on the same volume to preserve pnpm links, including absolute junctions.
     if not (profile / "package.json").is_file():
         raise ValueError("The installed profile has no package manifest")
     backup.mkdir(parents=True, exist_ok=False)
-    for name in SETTINGS:
+    records = DESKTOP_RECORDS if desktop else SETTINGS
+    for name in records:
         source = profile / name
-        if source.is_symlink():
+        if source.is_symlink() or (desktop and source.resolve() != source.absolute()):
             raise ValueError(f"Cannot update linked profile setting: {name}")
         if source.exists():
+            (backup / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, backup / name)
-    modules = profile / "node_modules"
+    modules = profile / (DESKTOP_SUITE if desktop else "node_modules")
     checkpoint = {"profile": str(profile.resolve()), "modules": directory_id(modules),
-                  "settings": settings_hashes(backup)}
+                  "desktop": desktop, "settings": settings_hashes(backup, records)}
     # Persist intent before the rename. A retry must distinguish an already
     # restored tree from a failed install, even after a process restart.
-    (backup / "recovery.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+    marker = backup / "recovery.tmp"
+    marker.write_text(json.dumps(checkpoint), encoding="utf-8")
+    marker.replace(backup / "recovery.json")
     if checkpoint["modules"] is not None:
-        modules.rename(backup / "node_modules")
+        modules.rename(backup / ("suite" if desktop else "node_modules"))
 
 
 def directory_id(path: Path):
@@ -73,30 +80,35 @@ def directory_id(path: Path):
     return [info.st_dev, info.st_ino]
 
 
-def settings_hashes(root: Path):
+def settings_hashes(root: Path, records=SETTINGS):
     result = {}
-    for name in SETTINGS:
+    for name in records:
         path = root / name
-        if path.is_symlink():
+        if path.is_symlink() or (records == DESKTOP_RECORDS and path.resolve() != path.absolute()):
             raise ValueError(f"Cannot recover linked setting: {name}")
         if path.exists():
             result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return result
 
 
-def restore(profile: Path, backup: Path) -> None:
+def restore(profile: Path, backup: Path, *, desktop=False) -> None:
     marker = backup / "recovery.json"
     if not marker.is_file():
         raise ValueError("Missing recovery metadata. Preserve this backup for manual recovery.")
     state = read_json(marker)
-    if (state["profile"] != str(profile.resolve()) or "package.json" not in state["settings"]
-            or settings_hashes(backup) != state["settings"]):
+    records = DESKTOP_RECORDS if desktop else SETTINGS
+    if (state.get("desktop", False) != desktop or state["profile"] != str(profile.resolve())
+            or "package.json" not in state["settings"]
+            or settings_hashes(backup, records) != state["settings"]):
         raise ValueError("Wrong profile or incomplete recovery point")
-    modules, saved = profile / "node_modules", backup / "node_modules"
+    modules = profile / (DESKTOP_SUITE if desktop else "node_modules")
+    saved = backup / ("suite" if desktop else "node_modules")
+    if desktop and (modules.resolve() != modules or saved.resolve() != saved):
+        raise ValueError("Cannot recover linked desktop package")
     old = state["modules"]
     active, stored = directory_id(modules), directory_id(saved)
     done = backup / "restored"
-    current = settings_hashes(profile)
+    current = settings_hashes(profile, records)
     if done.exists():
         if active != old or current != state["settings"]:
             raise ValueError("Profile changed after recovery")
@@ -112,7 +124,7 @@ def restore(profile: Path, backup: Path) -> None:
         modules.rename(quarantine)
     if stored is not None:
         saved.rename(modules)
-    for name in SETTINGS:
+    for name in records:
         source, target = backup / name, profile / name
         if name in state["settings"]:
             tmp = backup / (name + ".restore")
@@ -120,7 +132,7 @@ def restore(profile: Path, backup: Path) -> None:
             tmp.replace(target)
         elif target.exists():
             target.rename(backup / (name + ".incomplete"))
-    if directory_id(modules) != old or settings_hashes(profile) != state["settings"]:
+    if directory_id(modules) != old or settings_hashes(profile, records) != state["settings"]:
         raise ValueError("Recovery verification failed")
     done.touch(exist_ok=False)
 

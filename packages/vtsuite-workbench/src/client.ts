@@ -1,4 +1,4 @@
-import { mountSharedStyles } from './client-styles.js';
+import { mountControlStyles, mountSharedStyles } from './client-styles.js';
 import type { Context } from '@deepseek-ai/cordis';
 import { eventsRemote } from '../../vtsuite-events/src/remote.js';
 import { mountLibrary } from '../../vtsuite-library-ui/src/client.js';
@@ -50,11 +50,13 @@ export async function apply(ctx: Context, config: {
   await ctx.plugin({
     name: 'vtsuite-library-ui', inject: eventsEnabled ? ['remote.vtsuiteEvents'] : [], apply: mountLibrary,
   }, { eventsEnabled, disabled: config.disabled, initializeLibrary: config.initializeLibrary });
-  mountSharedStyles(ctx, new Set(active.map(view => view.id)), disabled);
+  const activeIds = new Set(active.map(view => view.id));
+  mountSharedStyles(ctx, activeIds, disabled);
   if (contracts.has(historyRemote)) {
     await ctx.plugin({ name: 'vtsuite-report-plot', inject: ['vtsuiteWorkbench', 'remote.vtsuiteHistory'], apply: mountReportPlot });
   }
   for (const { id, remote, apply } of active) {
     await ctx.plugin({ name: id, inject: ['vtsuiteWorkbench', 'remote.' + remote.descriptors[0].namespace], apply });
   }
+  mountControlStyles(ctx, activeIds);
 }

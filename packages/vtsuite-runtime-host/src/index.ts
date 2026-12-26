@@ -4,12 +4,12 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, realpath } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { RuntimeManager, type RuntimeObservationOptions } from './manager.js';
+import { RuntimeManager, type RuntimeObservationOptions, type RuntimeOptions } from './manager.js';
 export { RuntimeManager, RuntimeFailure } from './manager.js';
 export { VtPolicy, type VtMode } from './vt-policy.js';
 export const name = 'vtsuite-runtime-host';
 export const inject = ['pluginPackages'];
-export async function apply(ctx: Context, config: { tcEnabled?: boolean; tmEnabled?: boolean; testEnabled?: boolean; runtimeDiagnostics?: boolean } = {}) {
+export async function apply(ctx: Context, config: Pick<RuntimeOptions, 'tcEnabled' | 'tmEnabled' | 'tcCoreEnabled' | 'tmCoreEnabled' | 'testEnabled'> & { runtimeDiagnostics?: boolean } = {}) {
   const packages = ctx.get('pluginPackages') as { resolution?: { profileDir?: string }; packageOf(name: string, parentURL: string): { dir: string; manifest: { name: string } } | undefined };
   const profile = packages?.resolution?.profileDir;
   if (!profile || !path.isAbsolute(profile)) throw new Error('VTSuite Runtime requires an official DSH Profile identity.');
@@ -39,7 +39,9 @@ export async function apply(ctx: Context, config: { tcEnabled?: boolean; tmEnabl
       };
     }
   }
-  const manager = new RuntimeManager({ observation, executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey, tcEnabled: config.tcEnabled, tmEnabled: config.tmEnabled, testEnabled: config.testEnabled });
+  const manager = new RuntimeManager({ observation, executable: path.join(bundle.dir, 'runtime', 'vtsuite-runtime.exe'), stateDirectory, profileId: profileKey,
+    tcEnabled: config.tcEnabled, tmEnabled: config.tmEnabled, testEnabled: config.testEnabled,
+    tcCoreEnabled: config.tcCoreEnabled, tmCoreEnabled: config.tmCoreEnabled });
   ctx.provide('vtsuiteRuntime', manager);
   ctx.effect(() => () => manager.dispose());
 }

@@ -57,9 +57,10 @@ std::shared_ptr<QLockFile> TcService::claimControl() {
   control_ = lease;
   return lease;
 }
-TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer)
-  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), datagramWriter_(std::move(writer)) {
-  if (!datagramWriter_) datagramWriter_ = makeTcUdpWriter();
+TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer, bool communicationEnabled)
+  : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), datagramWriter_(std::move(writer)),
+    communicationEnabled_(communicationEnabled) {
+  if (communicationEnabled_ && !datagramWriter_) datagramWriter_ = makeTcUdpWriter();
   QSqlQuery q(events_.database());
   require(q.exec("CREATE TABLE IF NOT EXISTS tc_state(modelId TEXT NOT NULL,key TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(modelId,key))"), "STATE_STORE_ERROR", q.lastError().text());
 }
@@ -131,8 +132,15 @@ ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope
 void TcService::activate(TcModel& m, const ProtocolDocument& doc) {
   auto all = doc.commands; all.append(m.catalog.generatedArtifacts()); m.catalog.replace(all);
 }
+void TcService::requireCommunication() const {
+  require(communicationEnabled_, "CAPABILITY_DISABLED", "遥控通信已关闭，不能发令。");
+}
 QJsonObject TcService::call(const QString& method, const QJsonObject& incoming) {
   RequestGuard::checkpoint();
+  // Keep inspection, cancellation and rejection of existing requests available.
+  if (method == "tc.send.prepare" || method == "tc.command.send" || method == "tc.bin.send"
+      || method == "tc.artifact.send" || (method == "tc.send.confirm" && incoming.value("decision") != "deny"))
+    requireCommunication();
   auto p=incoming;
   if(p.contains("tcPayloadId")){
     const ResourceScope payloadScope(p);

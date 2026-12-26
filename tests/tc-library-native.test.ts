@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +7,17 @@ import { tcFixture } from './tc-fixtures.js';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { presentEvent } from '../packages/vtsuite-events/src/presentation.js';
 const code = (expected: string) => (error: any) => error.code === expected;
+
+// A new model has no implicit send destination. Supply the same explicit
+// interface/envelope snapshot the Host would attach to a prepare-only request.
+function simulatedRoute(f: Awaited<ReturnType<typeof tcFixture>>) {
+  const interfaceId = randomUUID(), interfaceRevision = randomUUID();
+  Object.assign(f.scope, { interfaceConfigurations: { revision: interfaceRevision, routes: [{
+    interfaceId, interfaceName: '合成接口 · 直发', targetType: 'standard', host: '127.0.0.1',
+    port: 50321, mode: 'simulation', enabled: true, wrapStandard: false,
+  }] } });
+  return { interfaceId, interfaceRevision };
+}
 
 test('a native library can be empty; three definitions share one file, categories and full metadata survive atomic save/as/export', async () => {
   const f = await tcFixture();
@@ -71,7 +83,7 @@ test('business events hide protocol diagnostics and preserve request-time comman
   const f = await tcFixture();
   try {
     const q = { protocolResourceId: f.protocolResourceId, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 }, requestId: 'event-snapshot' };
-    await f.call('tc.protocol.open', q); const prepared = await f.call('tc.send.prepare', q);
+    await f.call('tc.protocol.open', q); const prepared = await f.call('tc.send.prepare', { ...q, ...simulatedRoute(f) });
     const page = await f.call('event.query', { category: 'business' }); assert.equal((page.events as any[]).length, 1);
     const row = (page.events as any[])[0]; assert.equal(row.type, 'tc.send.requested'); assert.equal(row.detailsDeferred, true);
     const full = (await f.call('event.describe', { eventId: row.eventId })).event as any;
@@ -108,9 +120,10 @@ test('directory BIN import is a reviewed atomic copy plan; source changes invali
     f.scope.sources.push({ id: 'source-imported-bin', modelId: f.scope.modelId, absolutePath: copied.path, type: 'file', displayName: 'Copied BIN reference', category: 'protocol', resourceKind: 'command_library' });
     const importedResourceId = resourceId('source-imported-bin', '');
     await f.call('tc.bin.metadata.update', { resourceId: importedResourceId, metadata: { targetType: copied.targetType, payloadSemantics: copied.payloadSemantics } });
-    await assert.rejects(f.call('tc.send.prepare', { requestId: 'unknown-import', resourceId: importedResourceId }), code('PAYLOAD_SEMANTICS_REQUIRED'));
+    const route = simulatedRoute(f);
+    await assert.rejects(f.call('tc.send.prepare', { ...route, requestId: 'unknown-import', resourceId: importedResourceId }), code('PAYLOAD_SEMANTICS_REQUIRED'));
     await f.manager.restart();
-    await assert.rejects(f.call('tc.send.prepare', { requestId: 'unknown-import-after-restart', resourceId: importedResourceId }), code('PAYLOAD_SEMANTICS_REQUIRED'));
+    await assert.rejects(f.call('tc.send.prepare', { ...route, requestId: 'unknown-import-after-restart', resourceId: importedResourceId }), code('PAYLOAD_SEMANTICS_REQUIRED'));
     assert.deepEqual(await readFile(path.join(f.resources, 'a.bin')), Buffer.from([1, 2, 3]));
     assert.deepEqual(await readFile(path.join(f.resources, 'b.bin')), Buffer.from([7, 8, 9]));
     assert.deepEqual(await readFile(path.join(f.resources, 'nested/a.bin')), Buffer.from([10, 11, 12]));
@@ -154,7 +167,7 @@ test('fixed protocol constants edit the actual encoded field after save/reopen, 
     const decoded = (await f.call('tc.command.decode', { ...q, hex: after.hex })).decoded as any;
     assert.equal(decoded.matches[0].fields.find((field: any) => field.field_index === 0).remark, '模式常量说明');
     assert.equal((await f.call('tc.command.preview', { ...q, parameters: { Mode: 1, Value: 513 } })).hex, after.hex, 'instance values cannot override protocol constants');
-    await f.call('tc.send.prepare', { ...q, requestId: 'constant-snapshot', parameters: { Mode: 99, Value: 513 } });
+    await f.call('tc.send.prepare', { ...q, ...simulatedRoute(f), requestId: 'constant-snapshot', parameters: { Mode: 99, Value: 513 } });
     const event = ((await f.call('event.query', { type: 'tc.send.requested' })).events as any[])[0];
     const full = (await f.call('event.describe', { eventId: event.eventId })).event as any; assert.equal(full.details.parameters.Mode, 42);
   } finally { await f.dispose(); }

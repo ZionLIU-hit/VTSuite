@@ -24,7 +24,9 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #include <climits>
+#include <memory>
 #include <utility>
+#include <vector>
 
 namespace vtsuite {
 namespace {
@@ -111,8 +113,14 @@ QString evidenceHash(const QJsonObject& run, const QJsonObject& publication) {
   return sha256(QJsonDocument(QJsonArray{run, publication}).toJson(QJsonDocument::Compact));
 }
 
-QJsonObject readRecord(const QString& path, const ResourceScope& scope, bool verify = true) {
+QJsonObject readRecord(const QString& path, const ResourceScope& scope, bool verify = true,
+                       const QString& pendingId = {}) {
   auto record = readJson(path);
+  if (!pendingId.isEmpty()) {
+    require(record.value("modelId") == scope.modelId &&
+            record.value("summary").toObject().value("runId") == pendingId,
+            "TEST_RECORD_CORRUPT", "待归档证据与所属型号或运行编号不符。");
+  }
   require(record.value("modelId") == scope.modelId, "TEST_RECORD_NOT_FOUND", "未找到当前型号中的测试档案。");
   require(record.value("schemaVersion") == 1, "TEST_RECORD_CORRUPT", "测试档案格式无法读取。");
   if (verify) {
@@ -161,7 +169,34 @@ bool publishPending(const QString& directory, const QString& runId, const Resour
   return QFile::rename(pending, finalPath);
 }
 
-void recoverPending(const ResourceScope& scope, const QString& requested = {}) {
+// The caller holds both the directory lock and this run's claim. Only a
+// directory listing may skip malformed staged evidence. Never suppress errors
+// from an existing final record, publication, cancellation or file access.
+struct PendingWarnings {
+  int count = 0;
+  QJsonArray files;
+};
+
+void recoverClaimed(const ResourceScope& scope, const QString& directory, const QFileInfo& file,
+                    PendingWarnings* warnings = nullptr) {
+  QString runId;
+  QJsonObject staged;
+  try {
+    runId = checkedRunId(file.completeBaseName().mid(8));
+    staged = readRecord(file.filePath(), scope, true, runId);
+  } catch (const RuntimeError& error) {
+    if (!warnings || (error.code != "TEST_RECORD_CORRUPT" && error.code != "RESOURCE_TOO_LARGE" &&
+                      error.code != "INVALID_ARGUMENT")) throw;
+    ++warnings->count;
+    if (warnings->files.size() < 5)
+      warnings->files.append(QJsonObject{{"fileName", file.fileName()}, {"code", error.code}});
+    return;
+  }
+  require(publishPending(directory, runId, scope, staged.value("evidenceSha256").toString(), staged),
+          "TEST_RECORD_WRITE_FAILED", "已有待归档证据，暂时无法完成归档。");
+}
+
+void recoverPending(const ResourceScope& scope, const QString& requested, PendingWarnings* warnings = nullptr) {
   const auto directory = recordDirectory(scope, "records", false);
   if (directory.isEmpty()) return;
   const auto files = QDir(directory).entryInfoList({requested.isEmpty() ? QStringLiteral("pending-*.json")
@@ -171,12 +206,13 @@ void recoverPending(const ResourceScope& scope, const QString& requested = {}) {
   lockRecords(lock);
   for (const auto& file : files) {
     RequestGuard::checkpoint();
-    const auto runId = checkedRunId(file.completeBaseName().mid(8));
     QLockFile claim(file.filePath() + ".lock");
-    if (!claim.tryLock(0) || !QFileInfo::exists(file.filePath())) continue;
-    const auto staged = readRecord(file.filePath(), scope);
-    require(publishPending(directory, runId, scope, staged.value("evidenceSha256").toString(), staged),
-            "TEST_RECORD_WRITE_FAILED", "已有待归档证据，暂时无法完成归档。");
+    if (!claim.tryLock(0)) {
+      require(claim.error() == QLockFile::LockFailedError, "TEST_RECORD_WRITE_FAILED", "无法锁定待归档证据。");
+      continue;
+    }
+    if (!QFileInfo::exists(file.filePath())) continue;
+    recoverClaimed(scope, directory, file, warnings);
   }
 }
 
@@ -222,18 +258,26 @@ int intParameter(const QJsonObject& p, const char* key, int fallback, int minimu
 QJsonObject listRecords(const ResourceScope& scope, const QJsonObject& parameters) {
   const auto offset = intParameter(parameters, "offset", 0, 0, INT_MAX);
   const auto limit = intParameter(parameters, "limit", 30, 1, 200);
+  PendingWarnings warnings;
+  recoverPending(scope, {}, &warnings);
   const auto directory = recordDirectory(scope, "records", false);
   if (directory.isEmpty()) return {{"records", QJsonArray{}}, {"total", 0}, {"nextOffset", QJsonValue::Null}};
   const auto files = QDir(directory).entryInfoList({"run-*.json"}, QDir::Files | QDir::NoSymLinks, QDir::Time);
   const auto total = files.size();
-  RpcPageBudget budget({});
+  QJsonObject result;
+  if (warnings.count)
+    result["pendingWarning"] = QJsonObject{{"count", warnings.count}, {"files", warnings.files}};
+  RpcPageBudget budget(result);
   QJsonArray records;
   for (qsizetype i = offset; i < total && records.size() < limit; ++i) {
     const auto record = readRecord(files.at(i).absoluteFilePath(), scope, false);
     if (!budget.append(records, record.value("summary").toObject())) break;
   }
   const auto next = offset + records.size();
-  return {{"records", records}, {"total", total}, {"nextOffset", next < total ? QJsonValue(next) : QJsonValue::Null}};
+  result["records"] = records;
+  result["total"] = total;
+  result["nextOffset"] = next < total ? QJsonValue(next) : QJsonValue::Null;
+  return result;
 }
 
 QJsonArray pageRows(const QJsonArray& rows, int offset, int limit, RpcPageBudget& budget, bool summaryOnly) {
@@ -589,6 +633,18 @@ QJsonObject TestRecords::remove(const ResourceScope& scope, const QJsonObject& p
   if (directory.isEmpty()) return {{"deleted", QJsonArray{}}};
   QLockFile lock(QDir(directory).filePath(".write.lock"));
   lockRecords(lock);
+  // Resolve only selected IDs before removing any evidence. Hold their claims
+  // through deletion so a concurrent archive cannot recreate a deleted run.
+  std::vector<std::unique_ptr<QLockFile>> claims;
+  for (const auto& runId : ids) {
+    RequestGuard::checkpoint();
+    const auto pending = pendingPath(directory, runId);
+    auto claim = std::make_unique<QLockFile>(pending + ".lock");
+    require(claim->tryLock(0), "TEST_RECORD_BUSY", "所选记录正在归档，请稍后重试。");
+    claims.push_back(std::move(claim));
+    const QFileInfo file(pending);
+    if (file.exists()) recoverClaimed(scope, directory, file);
+  }
   QJsonArray deleted;
   for (const auto& runId : ids) {
     RequestGuard::checkpoint();
@@ -617,16 +673,12 @@ QJsonObject TestRecords::call(const QString& method, const QJsonObject& paramete
     result["status"] = "OK";
     return result;
   };
-  if (method == "test.record.list") {
-    recoverPending(scope);
-    return ok(listRecords(scope, parameters));
-  }
-  if (method == "test.record.delete") recoverPending(scope);
-  else if (parameters.contains("runId") && method != "test.record.exportChunk")
+  if (method == "test.record.list") return ok(listRecords(scope, parameters));
+  if (method == "test.record.delete") return ok(remove(scope, parameters));
+  if (parameters.contains("runId") && method != "test.record.exportChunk")
     recoverPending(scope, checkedRunId(parameters.value("runId").toString()));
   if (method == "test.record.exportChunk") return ok(exportChunk(scope, parameters));
   if (method == "test.record.ackAbnormal") return ok(acknowledge(scope, parameters));
-  if (method == "test.record.delete") return ok(remove(scope, parameters));
   require(method == "test.record.get" || method == "test.record.draft" || method == "test.record.exportCsv" || method == "test.record.exportXlsx"
           || method == "test.record.exportDocx", "METHOD_NOT_FOUND", "未知测试档案操作。");
   const auto runId = checkedRunId(parameters.value("runId").toString());

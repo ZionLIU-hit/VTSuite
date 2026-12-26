@@ -86,10 +86,14 @@ test('built Host honors legacy Profile restrictions and reads DOCX with its adja
   assert.deepEqual(services.search.limits, { maxDepth: 5, maxEntries: 50000, timeoutMs: 2000 });
   assert.equal(ctx.vtsuiteRuntime.options.tcEnabled, false);
   assert.equal(ctx.vtsuiteRuntime.options.tmEnabled, false);
-  assert.equal(ctx.vtsuiteRuntime.status().state, 'STOPPED');
-  assert.equal(tools.get('vtsuite_tc_command_search'), undefined);
+  assert.equal(ctx.vtsuiteRuntime.options.tcCoreEnabled, true);
+  assert.equal(ctx.vtsuiteRuntime.options.tmCoreEnabled, true);
+  const features = ctx.get('vtsuiteWorkbenchFeatures') as { disabled: string[] };
+  assert.deepEqual(features.disabled.sort(), ['vtsuite-telecommand-ui', 'vtsuite-testing-ui']);
+  assert.ok(tools.get('vtsuite_tc_command_search'));
+  assert.ok(tools.get('vtsuite_test_list'));
   assert.ok(!registry.local.list().some(d => d.namespace === 'vtsuiteTc'));
-  assert.ok(!registry.local.list().some(d => d.namespace === 'vtsuiteTesting'));
+  assert.ok(registry.local.list().some(d => d.namespace === 'vtsuiteTesting'));
   const { signal } = new AbortController();
   const model = await services.catalog.create({ name: '读取验证' }, signal);
   const word = path.join(profile, 'test.docx');
@@ -113,5 +117,7 @@ test('disabled service dependencies remain closed and malformed controls do not 
   assert.ok(options.disabled.has('vtsuite-telemetry-ui') && options.disabled.has('vtsuite-monitoring'));
   assert.ok(options.disabled.has('vtsuite-history') && options.disabled.has('vtsuite-testing-ui'));
   await writeFile(path.join(root, 'cordis.patch.yml'), '- id: vtsuite-runtime-host\n  config: {tcEnabled: !!js "true"}\n');
-  assert.equal(resolveOptions(root, { tcEnabled: true }).runtime.tcEnabled, false);
+  const legacy = resolveOptions(root, { tcEnabled: true });
+  assert.equal(legacy.runtime.tcEnabled, false);
+  assert.equal(legacy.disabled.size, 0);
 });

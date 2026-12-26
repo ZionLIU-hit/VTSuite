@@ -56,6 +56,8 @@ QJsonObject monitoringProfile(const QJsonArray& rules) {
 }
 
 struct Fixture {
+  explicit Fixture(bool allowTc = true, bool allowTm = true) : tcEnabled(allowTc), tmEnabled(allowTm) {}
+  const bool tcEnabled, tmEnabled;
   QTemporaryDir directory;
   QString secret = QString(64, 'x');
   int sentCount = 0;
@@ -73,8 +75,8 @@ struct Fixture {
       if (onWrite) onWrite(sentCount);
       lastWrite = bytes;
       return bytes.size();
-    }};
-  TmService tm{directory.path()};
+    }, tcEnabled};
+  TmService tm{directory.path(), {}, tmEnabled};
   TestingRunner runner{tc, tm, events, secret,
     [this](const ResourceScope& scope, const QJsonObject& params) {
       require(scope.modelId == "test-model" && params.value("specificationId") == "test-spec" && params.value("publicationRevision") == 1,
@@ -222,6 +224,30 @@ struct Fixture {
 class TestingRunnerTest final : public QObject {
   Q_OBJECT
 private slots:
+  void communicationOffKeepsOfflineWork() {
+    Fixture f(false, false);
+    QVERIFY(f.setup(false)); // opens BIN metadata and prepares a frozen preview
+    auto errorOf = [](auto operation) -> QString {
+      try { operation(); } catch (const RuntimeError& e) { return e.code; }
+      return {};
+    };
+    for (const auto method : {"tc.send.prepare", "tc.command.send", "tc.bin.send", "tc.artifact.send", "tc.send.confirm"})
+      QCOMPARE(errorOf([&]{ f.tc.call(method, f.arguments({{"decision", "approve"}})); }), QString("CAPABILITY_DISABLED"));
+    QCOMPARE(errorOf([&]{ f.tc.call("tc.send.confirm", f.arguments({{"decision", "deny"}})); }), QString("REQUEST_ID_REQUIRED"));
+    QCOMPARE(errorOf([&]{ f.tc.sendFrozenForTesting(ResourceScope(f.arguments()), {}, "run", "step"); }), QString("CAPABILITY_DISABLED"));
+    for (const auto method : {"tm.source.start", "tm.source.startAll"})
+      QCOMPARE(errorOf([&]{ f.tm.call(method, f.arguments()); }), QString("CAPABILITY_DISABLED"));
+    const auto queued = f.call("test.queue.add", f.pubArgs()).value("item").toObject();
+    QCOMPARE(f.failure("test.execute.reviewGrant", {{"queueItemId", queued.value("queueItemId")}}), QString("CAPABILITY_DISABLED"));
+    QCOMPARE(f.call("test.queue.list").value("queue").toArray().size(), 1);
+    QCOMPARE(f.failure("test.judge.start", f.pubArgs({{"mirror", QJsonObject{{"port", 0}}}})), QString("CAPABILITY_DISABLED"));
+    f.setOfflineStep({{"step_id", "note"}, {"step_kind", "TEXT"}, {"step_name", "No send"}});
+    QCOMPARE(f.sample("01"), 1);
+    const auto judge = f.call("test.judge.start", f.pubArgs({{"sendCommands", false}}));
+    QVERIFY(!judge.value("run").toObject().value("runId").toString().isEmpty());
+    QCOMPARE(f.awaitArchive().value("status").toString(), QString("PASS"));
+    QCOMPARE(f.sentCount, 0);
+  }
   void onlyCurrentRunCanStopTheTransfer() {
     DispatchStop gate;
     gate.bind("A","a");

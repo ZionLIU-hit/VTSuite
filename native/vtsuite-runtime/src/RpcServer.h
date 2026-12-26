@@ -44,6 +44,7 @@ private:
   RpcHandler tmHandler_;
   std::unique_ptr<EventStore> events_;
   QLocalServer server_;
+  bool listening_{false};
   QHash<QString, RpcHandler> handlers_;
   QHash<QString, CapabilityFactory> providers_;
   QJsonObject capabilities_;

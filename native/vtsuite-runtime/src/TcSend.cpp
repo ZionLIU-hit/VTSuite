@@ -940,6 +940,7 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
 QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
                                             const QString& runId, const QString& stepId, const QJsonObject& recordingContext,
                                             DispatchStop* stop) {
+  requireCommunication();
   checkFrozenForTesting(scope, frozen, true);
   const auto byteText = frozen.value("wire_hex").toString().toLatin1();
   const auto payloadText = frozen.value("command_payload_hex").toString().toLatin1();

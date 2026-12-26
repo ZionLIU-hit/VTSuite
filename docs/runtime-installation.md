@@ -12,12 +12,24 @@
 
 ## 组件与生命周期
 
-插件管理页展示一个“VTSuite 工作台（综合库与遥控）”，展开后有：综合库服务、运行服务、公共事件、遥控服务与工具、型号库工作台、遥控工作台。可通过正式组件开关分别启用。
+在 Profile 的 `cordis.patch.yml` 中，统一工作台沿用 `vtsuite-library` 条目。以下示例关闭遥控和遥测通信，重启该 Profile 后生效。若已有该条目，请合并到原有 `config` 中，保留型号库路径等设置。
+
+```yaml
+- id: vtsuite-library
+  config:
+    tcEnabled: false
+    tmEnabled: false
+```
+
+- `tcEnabled: false` 禁止提交及批准发送请求，并阻止含发令步骤的队列获得执行授权。仍可编辑协议、预览和生成指令、读取 BIN、拒绝待审请求。
+- `tmEnabled: false` 禁止启动遥测接收，包括批量启动。仍可离线解码、编辑协议、查询监视和历史数据。
+- 任一通信开关关闭时，禁止监听指令镜像。未启用镜像的离线判读可以运行。通信开关不隐藏页面，测试细则、审核、运行台和报告仍可使用。
+- 旧 Profile 中 `vtsuite-runtime-host` 的同名通信开关仍生效。旧配置或统一工作台任一处设为 `false`，对应通信就会关闭。显式禁用组件的 `disabled` 设置仍会移除该组件及其依赖方。
 
 - 只启用综合库和型号工作台时不需要 Native 进程。
 - 遥控 Host 声明 tc 能力依赖，即使关闭遥控 UI，Agent 工具仍能工作。
 - 同 Profile 所有消费者共享 Runtime。消费者释放只移除自己的租约，最后一个释放时安全停止。
-- 显式禁用 TC 后依赖消费者得到 CAPABILITY_DISABLED，不启动旧 VTC。
+- 通信关闭时，受限操作返回 `CAPABILITY_DISABLED`。显式禁用遥控或遥测服务时，请求对应 Core 也会收到该错误。
 - Host 正常退出会请求原生 shutdown，保存 SQLite/日志/状态；异常退出显示原因，可从 UI 受控重启。
 - 不会自动重发指令。Runtime 在不确定发送窗口恢复为 STATE_UNCERTAIN，需用户核实。
 

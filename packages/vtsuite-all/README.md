@@ -2,6 +2,10 @@
 
 Windows x64 Release。目标机需安装 DeepSeek Harness 0.2.1-rc.3 或 0.2.2-rc.5。原生 Runtime、SQLite 插件和离线文档运行时随 Bundle 提供。
 
+**更新已安装的桌面插件**　关闭 DSH 和独立窗口，完整解压后双击 `Update-VTSuite-Desktop.cmd`。适用于本地 TGZ 安装的实体插件目录。需要恢复上一版时，关闭 DSH 后运行 `Update-VTSuite-Desktop.cmd -Rollback`。旧版开发链接与恢复说明见 [安装文档](docs/installation.md)。
+
+**首次安装独立开发工作区**
+
 1. 完整解压 ZIP，双击 **Install-VTSuite.cmd**，按提示选择已安装的 DSH。
 2. 以后通过 **Start-VTSuite.cmd** 进入专用工作区。选择型号，登记并加载所需遥测协议。
 3. 在遥测工作区开始、停止录制，在历史查询工作区打开录制目录，选择会话、变量及时间。可以从实时遥测行或监视事件带入查询草稿。

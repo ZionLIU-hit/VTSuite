@@ -2117,10 +2117,17 @@ QJsonObject TmService::recordingContext(const QString& databasePath, const QJson
   if (!session.isEmpty()) context["recordingId"] = session;
   return context;
 }
-TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateDirectory_(state),worker_(new TmWorker(std::move(state),std::move(sink))){worker_->moveToThread(&thread_);thread_.start();}
+TmService::TmService(QString state, std::function<void(QJsonObject)> sink, bool communicationEnabled)
+  : stateDirectory_(state), worker_(new TmWorker(std::move(state), std::move(sink))),
+    communicationEnabled_(communicationEnabled) {
+  worker_->moveToThread(&thread_);
+  thread_.start();
+}
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}
 QJsonObject TmService::call(const QString& method,const QJsonObject& parameters,
                             const std::shared_ptr<TestingWindow>& window){
+  if (method == "tm.source.start" || method == "tm.source.startAll")
+    require(communicationEnabled_, "CAPABILITY_DISABLED", "遥测通信已关闭，不能启动接收。");
   QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();
   auto onModel=[&](auto operation){QMetaObject::invokeMethod(worker_,[&]{try{RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();operation();RequestGuard::checkpoint();}catch(...){error=std::current_exception();}},Qt::BlockingQueuedConnection);if(error)std::rethrow_exception(error);};
   if (method == "tm.recording.recover") return recoverRecordings(ResourceScope(parameters));

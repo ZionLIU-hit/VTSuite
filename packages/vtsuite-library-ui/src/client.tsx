@@ -61,7 +61,11 @@ interface PanelWebView {
   addEventListener(name: 'message', callback: (e: MessageEvent) => void): void;
   removeEventListener(name: 'message', callback: (e: MessageEvent) => void): void;
 }
-const nativeView = () => (window as Window & { chrome?: { webview?: PanelWebView } }).chrome?.webview;
+// WebView2 also hosts ordinary DSH Web pages. Only VTSuite.Panel gets native
+// placement bounds in its launch payload and handles the close handshake.
+const nativeView = () => getStandaloneWindow()?.bounds
+  ? (window as Window & { chrome?: { webview?: PanelWebView } }).chrome?.webview
+  : undefined;
 function isWebPage() {
   return /^https?:$/.test(window.location.protocol) && !('dshDesktop' in window) && !nativeView();
 }

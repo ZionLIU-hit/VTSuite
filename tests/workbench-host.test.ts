@@ -121,22 +121,26 @@ test('one workbench owns the shared Host services, Remote contracts and tools ac
   for (const tcEnabled of [false, true]) for (const tmEnabled of [false, true]) {
     const fork = await ctx.plugin(workbench, { catalogPath, tcEnabled, tmEnabled, runtimeDiagnostics: tcEnabled && tmEnabled });
     const ui = ctx.get('vtsuiteLibraryUi') as LibraryUiHost;
-    const { disabled, reasons } = await ui.request('workbench.features', {}, signal) as {disabled: string[]; reasons?: Record<string, string>};
-    assert.equal(!!ctx.vtsuiteRuntime.options.observation, tcEnabled && tmEnabled);
-    if (!tcEnabled || !tmEnabled) assert.match(reasons?.['vtsuite-testing-ui'] ?? '', /遥测和遥控/);
+    assert.deepEqual(await ui.request('workbench.features', {}, signal), { status: 'OK', disabled: [] });
     const runtime = ctx.vtsuiteRuntime;
-    for (const [capability, enabled, panel, tool, namespace] of [
-      ['tc', tcEnabled, 'vtsuite-telecommand-ui', 'tc_command_search', 'vtsuiteTc'],
-      ['tm', tmEnabled, 'vtsuite-telemetry-ui', 'tm_live_snapshot', 'vtsuiteTm'],
-      ['test', tcEnabled && tmEnabled, 'vtsuite-testing-ui', 'test_list', 'vtsuiteTesting'],
-    ] as const) {
-      assert.equal(!disabled.includes(panel), enabled, panel);
-      assert.equal(Boolean(tools.get('vtsuite_' + tool)), enabled, tool);
-      assert.equal(typert.local.list().some(d => d.namespace === namespace), enabled, namespace);
-      if (!enabled) await assert.rejects(runtime.acquire('disabled-check', [capability]), { code: 'CAPABILITY_DISABLED' });
+    assert.equal(!!runtime.options.observation, tcEnabled && tmEnabled);
+    assert.equal(runtime.options.tcEnabled, tcEnabled);
+    assert.equal(runtime.options.tmEnabled, tmEnabled);
+    assert.equal(runtime.options.tcCoreEnabled, true);
+    assert.equal(runtime.options.tmCoreEnabled, true);
+    assert.equal(runtime.options.testEnabled, true);
+    assert.deepEqual(tools.schemas().map(tool => tool.name).sort(), lastToolNames);
+    assert.deepEqual(typert.local.list().map(d => d.namespace + '/' + d.method).sort(), endpoints);
+    const scope = { modelId: 'offline', actor: { kind: 'ui' as const }, sources: [] };
+    if (!tcEnabled) {
+      for (const method of ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'])
+        await assert.rejects(ctx.vtsuiteTelecommand.request(method, {}, scope, signal), { code: 'CAPABILITY_DISABLED' });
+      await assert.rejects(ctx.vtsuiteTelecommand.confirmForOperator({ decision: 'approve' }, signal), { code: 'CAPABILITY_DISABLED' });
     }
-    assert.equal(!disabled.includes('vtsuite-history'), tmEnabled);
-    assert.equal(!disabled.includes('vtsuite-monitoring'), tmEnabled);
+    if (!tmEnabled) {
+      for (const method of ['tm.source.start', 'tm.source.startAll'])
+        await assert.rejects(ctx.vtsuiteTelemetry.request(method, {}, scope, signal), { code: 'CAPABILITY_DISABLED' });
+    }
     assert.equal(runtime.status().state, 'STOPPED');
     await fork.dispose();
   }

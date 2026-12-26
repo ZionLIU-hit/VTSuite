@@ -11,7 +11,8 @@ class TestingWindow;
 // Its event loop remains alive while the TC RPC worker serves other requests.
 class TmService final {
 public:
-  explicit TmService(QString stateDirectory, std::function<void(QJsonObject)> eventSink = {});
+  explicit TmService(QString stateDirectory, std::function<void(QJsonObject)> eventSink = {}, bool communicationEnabled = true);
+  bool communicationEnabled() const { return communicationEnabled_; }
   ~TmService();
   QJsonObject call(const QString& method, const QJsonObject& parameters,
                    const std::shared_ptr<TestingWindow>& window = {});
@@ -21,5 +22,6 @@ private:
   HistoryService history_;
   QThread thread_;
   TmWorker* worker_;
+  const bool communicationEnabled_;
 };
 }

@@ -215,6 +215,8 @@ export class TelecommandService {
   async request(method: string, args: Record<string, unknown>, scope: NativeModelScope, signal: AbortSignal, pickedFile?: { absolutePath: string; category: string }, checkOwner?: () => void): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     if (!api.has(method)) throw new RuntimeFailure('METHOD_NOT_FOUND', '未开放此遥控 API。');
+    if (preparesSend(method) && this.runtime.options?.tcEnabled === false)
+      throw new RuntimeFailure('CAPABILITY_DISABLED', '遥控通信已关闭，不能提交发令请求。');
     await this.startup;
     if (this.runtime.status().state !== 'READY') throw new RuntimeFailure(this.startupError?.code ?? 'RUNTIME_UNAVAILABLE', '遥控服务不可用：' + (this.startupError?.message ?? this.runtime.status().error ?? '请检查或受控重启 Runtime。'));
     if (method.startsWith('tc.interface.')) return this.communicationScope.run(scope, async () => {
@@ -559,6 +561,8 @@ export class TelecommandService {
     return result;
   }
   async confirmForOperator(args: Record<string, unknown>, signal: AbortSignal, checkOwner?: () => void) {
+    if (args.decision !== 'deny' && this.runtime.options?.tcEnabled === false)
+      throw new RuntimeFailure('CAPABILITY_DISABLED', '遥控通信已关闭，不能确认发令。');
     const scope = await this.configuredScope(await this.access.forModel(args.modelId, signal), signal, true);
     checkOwner?.();
     return this.runtime.confirmOperatorAction('tc.send.confirm', this.access.nativeArguments(scope, args), signal);

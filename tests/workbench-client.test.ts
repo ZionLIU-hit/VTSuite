@@ -300,6 +300,22 @@ test('a detached monitoring window offers no unavailable report, history or tele
   await client.dispose();
 });
 
+for (const panel of [undefined, 'vtsuite-telemetry', 'vtsuite-history']) {
+  test('shared action and selection styles follow panel defaults in ' + (panel ?? 'main'), async t => {
+    const { styles, start } = await fixture(t, panel);
+    const client = await start();
+    const order = [...styles].map(s => s.dataset.pluginCss);
+    const controls = order.indexOf('@vtsuite/controls');
+    for (const name of (panel ? [panel] : ['vtsuite-telemetry', 'vtsuite-history'])) {
+      const plugin = name === 'vtsuite-telemetry' ? '@vtsuite/telemetry-ui' : '@vtsuite/history';
+      assert.ok(order.includes(plugin) && order.indexOf(plugin) < controls, order.join(', '));
+    }
+    checkSharedStyles(styles, ['library-ui/src/vtm-buttons.css', 'telemetry-ui/src/selection-basket.css']);
+    await client.dispose();
+    assert.equal(styles.size, 0);
+  });
+}
+
 test('a detached telemetry workspace requests no unrelated service contracts', async t => {
   const { remotes, routes, start } = await fixture(t, 'vtsuite-telemetry');
   const client = await start();

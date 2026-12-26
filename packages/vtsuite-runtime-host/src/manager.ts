@@ -19,7 +19,9 @@ interface RuntimeResponse {
   historyChunk?: string;
   last?: boolean;
 }
-export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; testEnabled?: boolean; timeoutMs?: number; observation?: RuntimeObservationOptions }
+export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string;
+  /** Communication permissions are distinct from installed Core services. */
+  tcEnabled?: boolean; tmEnabled?: boolean; tcCoreEnabled?: boolean; tmCoreEnabled?: boolean; testEnabled?: boolean; timeoutMs?: number; observation?: RuntimeObservationOptions }
 function unrefChild(child: ChildProcessWithoutNullStreams) {
   child.unref();
   for (const stream of child.stdio) if (stream instanceof Socket) stream.unref();
@@ -66,9 +68,9 @@ export class RuntimeManager {
   }
   async acquire(id: string, capabilities: string[], signal?: AbortSignal) {
     if (!id || capabilities.some(c => c !== 'tc' && c !== 'tm' && c !== 'test')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');
-    if (capabilities.includes('tc') && this.options.tcEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TC Core 已明确禁用。');
-    if (capabilities.includes('tm') && this.options.tmEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TM Core 已明确禁用。');
-    if (capabilities.includes('test') && (this.options.tcEnabled === false || this.options.tmEnabled === false || this.options.testEnabled === false)) {
+    if (capabilities.includes('tc') && this.options.tcCoreEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TC Core 已明确禁用。');
+    if (capabilities.includes('tm') && this.options.tmCoreEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TM Core 已明确禁用。');
+    if (capabilities.includes('test') && (this.options.tcCoreEnabled === false || this.options.tmCoreEnabled === false || this.options.testEnabled === false)) {
       throw new RuntimeFailure('CAPABILITY_DISABLED', '测试细则需要同进程 TC 和 TM 能力。');
     }
     this.checkOpen();
@@ -170,7 +172,10 @@ export class RuntimeManager {
         });
         child.stdout.once('end', () => { if (!stdout.includes('"state":"READY"')) finish(new RuntimeFailure('RUNTIME_START_FAILED', stderr || 'Runtime 没有就绪。')); });
         signal?.addEventListener('abort', abort, { once: true });
-        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false, testEnabled: this.options.testEnabled !== false }) + '\n');
+        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid,
+          tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false,
+          tcCoreEnabled: this.options.tcCoreEnabled !== false, tmCoreEnabled: this.options.tmCoreEnabled !== false,
+          testEnabled: this.options.testEnabled !== false }) + '\n');
       });
       await ready;
       signal.throwIfAborted();
@@ -230,7 +235,7 @@ export class RuntimeManager {
       this.instanceId = randomUUID();
       if (hello.available) {
         const available = hello.available as Record<string, unknown>;
-        const tc = this.options.tcEnabled !== false, tm = this.options.tmEnabled !== false;
+        const tc = this.options.tcCoreEnabled !== false, tm = this.options.tmCoreEnabled !== false;
         if (Boolean(available.tc) !== tc || Boolean(available.tm) !== tm || Boolean(available.test) !== (tc && tm && this.options.testEnabled !== false))
           throw new RuntimeFailure('CAPABILITY_MISMATCH', '原生能力与工作台配置不一致，请核对当前安装版本。');
       }

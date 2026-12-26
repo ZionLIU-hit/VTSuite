@@ -19,8 +19,37 @@ test('native TC is available without UI; multiple consumers share one process; d
     assert.equal((await f.call('tc.interface.list')).status, 'OK');
     await f.manager.release('test-consumer-without-ui'); assert.equal(f.manager.status().state, 'STOPPED');
     const { RuntimeManager } = await import('../packages/vtsuite-runtime-host/src/manager.js');
-    const disabled = new RuntimeManager({ executable: f.manager.options.executable, stateDirectory: path.join(f.root, 'disabled'), tcEnabled: false });
+    const disabled = new RuntimeManager({ executable: f.manager.options.executable, stateDirectory: path.join(f.root, 'disabled'), tcCoreEnabled: false });
     await assert.rejects(disabled.acquire('consumer', ['tc']), hasCode('CAPABILITY_DISABLED')); assert.equal(disabled.status().state, 'STOPPED');
+    await disabled.dispose();
+  } finally { await f.dispose(); }
+});
+
+test('native TC and TM switches keep offline services available and gate their own transport independently', async () => {
+  const f = await tcFixture();
+  try {
+    await f.manager.release('test-consumer-without-ui');
+    const { RuntimeManager } = await import('../packages/vtsuite-runtime-host/src/manager.js');
+    for (const tcEnabled of [false, true]) for (const tmEnabled of [false, true]) {
+      const offline = new RuntimeManager({ executable: f.manager.options.executable,
+        stateDirectory: path.join(f.root, 'offline-' + tcEnabled + '-' + tmEnabled), tcEnabled, tmEnabled });
+      try {
+        await offline.acquire('offline', ['tc', 'tm', 'test']);
+        const request = { scope: f.scope, modelId: f.scope.modelId };
+        const protocol = { ...request, protocolResourceId: f.protocolResourceId };
+        assert.equal((await offline.call('tc.interface.list', request)).status, 'OK');
+        assert.equal((await offline.call('tc.protocol.open', protocol)).commandCount, 1);
+        const preview = await offline.call('tc.command.preview', { ...protocol, commandId: 'TC-DEMO', parameters: { Mode: 1, Value: 513 } });
+        assert.equal(preview.checksumValid, true);
+        assert.equal((await offline.call('tm.source.status', request)).status, 'OK');
+        // No request ID, receiver configuration or active TM protocol. Enabled
+        // paths must stop at argument validation before any network operation.
+        for (const method of ['tc.send.prepare', 'tc.command.send', 'tc.bin.send', 'tc.artifact.send'])
+          await assert.rejects(offline.call(method, request), hasCode(tcEnabled ? 'REQUEST_ID_REQUIRED' : 'CAPABILITY_DISABLED'), method);
+        await assert.rejects(offline.call('tm.source.start', request), hasCode(tmEnabled ? 'PROTOCOL_REQUIRED' : 'CAPABILITY_DISABLED'));
+        if (!tmEnabled) await assert.rejects(offline.call('tm.source.startAll', request), hasCode('CAPABILITY_DISABLED'));
+      } finally { await offline.dispose(); }
+    }
   } finally { await f.dispose(); }
 });
 test('protocol open, metadata/search, preview, generation, readback, optimistic edits and export use native Core', async () => {

@@ -5,6 +5,7 @@
 #include "TmService.h"
 #include <QMessageAuthenticationCode>
 #include "RuntimeError.h"
+#include "RequestGuard.h"
 #include "testing/TestRecords.h"
 #include "testing/TestingRunner.h"
 
@@ -380,6 +381,95 @@ private slots:
     QCOMPARE(restarted.call("test.record.list", {}, scope).value("total").toInt(), 2);
     const auto record = restarted.call("test.record.get", {{"runId", "abc-run-1"}}, scope);
     QCOMPARE(record.value("evidenceSha256").toString(), digest);
+  }
+
+  void malformedPendingDoesNotBlockOtherRuns() {
+    using namespace vtsuite;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto scope = scopeFor(root);
+    const TestRecords records;
+    records.archive(scope, exampleRun(), examplePublication());
+    const auto good = recordFile(root);
+    QVERIFY(!good.isEmpty());
+    const auto dir = QFileInfo(good).dir();
+    QFile bad(dir.filePath("pending-bad.json"));
+    QVERIFY(bad.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+    QCOMPARE(bad.write("{"), 1);
+    bad.close();
+    auto later = exampleRun();
+    later["runId"] = "zvalid";
+    const auto staged = dir.filePath("pending-zvalid.json");
+    {
+      QLockFile writer(dir.filePath(".write.lock"));
+      QVERIFY(writer.tryLock(0));
+      QVERIFY(records.archive(scope, later, examplePublication()).value("archivePending").toBool());
+    }
+    QLockFile claim(staged + ".lock");
+    QVERIFY(claim.tryLock(0));
+    const auto first = records.call("test.record.list", {}, scope);
+    QCOMPARE(first.value("total").toInt(), 1);
+    const auto warning = first.value("pendingWarning").toObject();
+    QCOMPARE(warning.value("count").toInt(), 1);
+    const auto sample = warning.value("files").toArray().first().toObject();
+    QCOMPARE(sample.value("fileName").toString(), "pending-bad.json");
+    QCOMPARE(sample.value("code").toString(), "TEST_RECORD_CORRUPT");
+    QVERIFY(QFileInfo::exists(staged));
+    const QJsonObject batch{{"runIds", QJsonArray{"abc-run-1", "zvalid"}}};
+    QCOMPARE(errorFrom([&] { records.call("test.record.delete", batch, scope); }), "TEST_RECORD_BUSY");
+    QVERIFY(QFileInfo::exists(good));
+    claim.unlock();
+    {
+      RequestGuard cancelled(std::make_shared<std::atomic_bool>(true), 0);
+      QCOMPARE(errorFrom([&] { records.call("test.record.list", {}, scope); }), "REQUEST_CANCELLED");
+    }
+    QVERIFY(QFileInfo::exists(staged));
+    const TestRecords restarted;
+    for (int i = 0; i < 2; ++i) {
+      const auto page = restarted.call("test.record.list", {{"limit", 1}}, scope);
+      QCOMPARE(page.value("total").toInt(), 2);
+      QCOMPARE(page.value("nextOffset").toInt(), 1);
+      QCOMPARE(page.value("pendingWarning").toObject(), warning);
+      QVERIFY(!QFileInfo::exists(staged));
+      QCOMPARE(restarted.call("test.record.get", {{"runId", "abc-run-1"}}, scope).value("status").toString(), "OK");
+    }
+    for (const auto& op : {"test.record.get", "test.record.delete"})
+      QCOMPARE(errorFrom([&] { restarted.call(op, {{"runId", "bad"}}, scope); }), "TEST_RECORD_CORRUPT");
+    QCOMPARE(restarted.call("test.record.delete", batch, scope).value("deleted").toArray(), batch.value("runIds").toArray());
+    QCOMPARE(restarted.call("test.record.list", {}, scope).value("total").toInt(), 0);
+    QCOMPARE(readBounded(bad.fileName(), 1024), QByteArray("{"));
+    QVERIFY(bad.rename(dir.filePath("pending-bad.json.kept")));
+    QVERIFY(!restarted.call("test.record.list", {}, scope).contains("pendingWarning"));
+  }
+
+  void targetedDeleteLeavesUnrelatedPendingUntouchedAndFinalErrorsPropagate() {
+    using namespace vtsuite;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto scope = scopeFor(root);
+    const TestRecords records;
+    records.archive(scope, exampleRun(), examplePublication());
+    const auto good = recordFile(root);
+    QVERIFY(!good.isEmpty());
+    const auto dir = QFileInfo(good).dir();
+    const auto pending = dir.filePath("pending-abc-run-1.json");
+    QVERIFY(QFile::copy(good, pending));
+    auto other = exampleRun();
+    other["runId"] = "other";
+    records.archive(scope, other, examplePublication());
+    const QJsonObject target{{"runId", "other"}};
+    QCOMPARE(errorFrom([&] { records.call("test.record.delete", target, scopeFor(root, "model-one", "agent")); }),
+             "OPERATOR_REQUIRED");
+    QCOMPARE(records.call("test.record.delete", target, scope).value("deleted").toArray(), QJsonArray{"other"});
+    QVERIFY(QFileInfo::exists(pending));
+    QFile broken(good);
+    QVERIFY(broken.open(QIODevice::Truncate | QIODevice::WriteOnly));
+    QCOMPARE(broken.write("{"), 1);
+    broken.close();
+    // Publishing a valid pending file must not hide damage in the existing final record.
+    QCOMPARE(errorFrom([&] { records.call("test.record.list", {}, scope); }), "TEST_RECORD_CORRUPT");
+    QVERIFY(QFileInfo::exists(pending));
+    QCOMPARE(readBounded(good, 1024), QByteArray("{"));
   }
 
   void archivesOneImmutableRunAndSeparatesModels() {
