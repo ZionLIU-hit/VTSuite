@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 update = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/offline-update.py"))
 
@@ -77,6 +78,112 @@ class OfflineUpdateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version"):
             update["verify"](probe, manifest)
         self.assert_original()
+
+    def test_restore_can_retry_after_configuration_lock(self):
+        for old in (True, False):
+            for partial in (True, False):
+                with self.subTest(old=old, partial=partial), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    live, backup = root / "profile", root / "recovery"
+                    live.mkdir()
+                    (live / "package.json").write_bytes(b"{}")
+                    config = live / "cordis.patch.yml"
+                    config.write_bytes(b"old")
+                    model = live / "model"
+                    model.write_bytes(b"unchanged")
+                    modules = live / "node_modules"
+                    if old:
+                        modules.mkdir()
+                        (modules / "runtime").write_bytes(b"original")
+                        (modules / "other-plugin").write_bytes(b"sibling")
+                    update["prepare"](live, backup)
+                    config.write_bytes(b"changed")
+                    if partial:
+                        modules.mkdir()
+                        (modules / "partial").write_bytes(b"partial")
+                    replace = Path.replace
+
+                    def locked(source, target):
+                        if target == config:
+                            raise PermissionError("simulated configuration lock")
+                        return replace(source, target)
+
+                    with patch.object(Path, "replace", locked):
+                        with self.assertRaises(PermissionError):
+                            update["restore"](live, backup)
+                    for _ in range(2):
+                        update["restore"](live, backup)
+                        self.assertEqual(config.read_bytes(), b"old")
+                        self.assertEqual(modules.exists(), old)
+                        self.assertEqual(model.read_bytes(), b"unchanged")
+                        if old:
+                            self.assertEqual((modules / "runtime").read_bytes(), b"original")
+                            self.assertEqual((modules / "other-plugin").read_bytes(), b"sibling")
+                        if partial:
+                            self.assertEqual((backup / "incomplete/partial").read_bytes(), b"partial")
+
+    def test_missing_backup_cannot_be_reported_as_success(self):
+        update["prepare"](self.live, self.backup)
+        (self.backup / "node_modules").rename(self.root / "lost")
+        active = self.live / "node_modules"
+        active.mkdir()
+        (active / "new").write_bytes(b"new")
+        with self.assertRaises(ValueError):
+            update["restore"](self.live, self.backup)
+        self.assertEqual((active / "new").read_bytes(), b"new")
+
+    def test_recovery_point_is_bound_to_its_profile(self):
+        update["prepare"](self.live, self.backup)
+        other = self.root / "other"
+        other.mkdir()
+        with self.assertRaises(ValueError):
+            update["restore"](other, self.backup)
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertTrue((self.backup / "node_modules").is_dir())
+
+    def test_failed_quarantine_or_rename_can_resume(self):
+        for location in ("live", "backup"):
+            with self.subTest(location=location), tempfile.TemporaryDirectory() as tmp:
+                live, backup = Path(tmp) / "profile", Path(tmp) / "backup"
+                original = live / "node_modules"
+                original.mkdir(parents=True)
+                (original / "runtime").write_bytes(b"old")
+                (live / "package.json").write_bytes(b"{}")
+                update["prepare"](live, backup)
+                original.mkdir()
+                (original / "partial").write_bytes(b"new")
+                locked = original if location == "live" else backup / "node_modules"
+                rename = Path.rename
+
+                def interrupted(source, target):
+                    if source == locked:
+                        raise PermissionError("simulated directory lock")
+                    return rename(source, target)
+
+                with patch.object(Path, "rename", interrupted):
+                    with self.assertRaises(PermissionError):
+                        update["restore"](live, backup)
+                update["restore"](live, backup)
+                self.assertEqual((original / "runtime").read_bytes(), b"old")
+                self.assertEqual((backup / "incomplete/partial").read_bytes(), b"new")
+
+    def test_corrupt_settings_backup_is_refused(self):
+        update["prepare"](self.live, self.backup)
+        (self.backup / "package.json").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            update["restore"](self.live, self.backup)
+        self.assertEqual((self.live / "package.json").read_bytes(), self.files["package.json"])
+        self.assertTrue((self.backup / "node_modules").is_dir())
+
+    def test_consumed_backup_does_not_revert_later_edits(self):
+        update["prepare"](self.live, self.backup)
+        update["restore"](self.live, self.backup)
+        target = self.live / "cordis.patch.yml"
+        target.write_bytes(b"later edit")
+        with self.assertRaises(ValueError):
+            update["restore"](self.live, self.backup)
+        self.assertEqual(target.read_bytes(), b"later edit")
+        self.assertTrue((self.live / "node_modules").is_dir())
 
 
 if __name__ == "__main__":

@@ -52,29 +52,77 @@ def prepare(profile: Path, backup: Path) -> None:
         if source.exists():
             shutil.copy2(source, backup / name)
     modules = profile / "node_modules"
-    if modules.is_symlink() or (hasattr(modules, "is_junction") and modules.is_junction()):
-        raise ValueError("Profile node_modules must be a local directory.")
-    if modules.exists():
+    checkpoint = {"profile": str(profile.resolve()), "modules": directory_id(modules),
+                  "settings": settings_hashes(backup)}
+    # Persist intent before the rename. A retry must distinguish an already
+    # restored tree from a failed install, even after a process restart.
+    (backup / "recovery.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+    if checkpoint["modules"] is not None:
         modules.rename(backup / "node_modules")
 
 
+def directory_id(path: Path):
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        raise ValueError("Unexpected link in recovery path")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not path.is_dir() or not info.st_ino:
+        raise ValueError("Cannot identify local software directory")
+    return [info.st_dev, info.st_ino]
+
+
+def settings_hashes(root: Path):
+    result = {}
+    for name in SETTINGS:
+        path = root / name
+        if path.is_symlink():
+            raise ValueError(f"Cannot recover linked setting: {name}")
+        if path.exists():
+            result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
 def restore(profile: Path, backup: Path) -> None:
-    # Quarantine an incomplete install rather than recursively deleting it.
-    if not (backup / "package.json").is_file():
-        raise ValueError("Incomplete recovery point")
-    modules = profile / "node_modules"
-    if modules.exists():
-        modules.rename(backup / "incomplete")
-    if (backup / "node_modules").exists():
-        (backup / "node_modules").rename(modules)
+    marker = backup / "recovery.json"
+    if not marker.is_file():
+        raise ValueError("Missing recovery metadata. Preserve this backup for manual recovery.")
+    state = read_json(marker)
+    if (state["profile"] != str(profile.resolve()) or "package.json" not in state["settings"]
+            or settings_hashes(backup) != state["settings"]):
+        raise ValueError("Wrong profile or incomplete recovery point")
+    modules, saved = profile / "node_modules", backup / "node_modules"
+    old = state["modules"]
+    active, stored = directory_id(modules), directory_id(saved)
+    done = backup / "restored"
+    current = settings_hashes(profile)
+    if done.exists():
+        if active != old or current != state["settings"]:
+            raise ValueError("Profile changed after recovery")
+        return
+    if stored is not None and stored != old:
+        raise ValueError("Unexpected backup directory")
+    if old is not None and stored is None and active != old:
+        raise ValueError("Original software directory missing")
+    if active is not None and active != old:
+        quarantine = backup / "incomplete"
+        if quarantine.exists():
+            raise ValueError("Unexpected second incomplete installation")
+        modules.rename(quarantine)
+    if stored is not None:
+        saved.rename(modules)
     for name in SETTINGS:
         source, target = backup / name, profile / name
-        if source.exists():
+        if name in state["settings"]:
             tmp = backup / (name + ".restore")
             shutil.copy2(source, tmp)
             tmp.replace(target)
         elif target.exists():
             target.rename(backup / (name + ".incomplete"))
+    if directory_id(modules) != old or settings_hashes(profile) != state["settings"]:
+        raise ValueError("Recovery verification failed")
+    done.touch(exist_ok=False)
 
 
 if __name__ == "__main__":
