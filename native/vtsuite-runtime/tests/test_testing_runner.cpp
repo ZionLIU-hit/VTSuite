@@ -1,4 +1,5 @@
 #include "EventStore.h"
+#include "RequestGuard.h"
 #include "TestService.h"
 #include "tm/history/HistoryCacheCoordinator.h"
 #include <QScopeGuard>
@@ -185,6 +186,36 @@ struct Fixture {
 class TestingRunnerTest final : public QObject {
   Q_OBJECT
 private slots:
+  void reviewCancellationDoesNotCancelDueRun_data() {
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("review-cancelled") << true;
+    QTest::newRow("review-expired") << false;
+  }
+  void reviewCancellationDoesNotCancelDueRun() {
+    QFETCH(bool, cancel);
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    const auto review = fixture.call("test.execute.reviewGrant", fixture.pubArgs());
+    const auto args = fixture.signedArgs({{"grantId", review.value("grantId")}, {"bindingMessage", review.value("bindingMessage")}});
+    const auto id = fixture.call("test.execute.start", args).value("run").toObject().value("runId").toString();
+    {
+      // This is the exact callback used when a long review yields on the TC worker.
+      auto cancelled = std::make_shared<std::atomic_bool>(cancel);
+      RequestGuard reviewGuard(cancelled, cancel ? 0 : QDateTime::currentMSecsSinceEpoch() - 1);
+      for (int i = 0; i < 4 && !fixture.sentCount; ++i) {
+        QThread::msleep(32);
+        fixture.runner.serviceDue();
+      }
+      QVERIFY_EXCEPTION_THROWN(RequestGuard::checkpoint(), RuntimeError);
+      QVERIFY(RequestGuard::cancellation() == cancelled);
+    }
+    const auto state = fixture.state(id);
+    QVERIFY2(state.value("status") != "FAIL", qPrintable(state.value("failureCode").toString()));
+    QCOMPARE(fixture.sentCount, 1);
+    QCOMPARE(fixture.awaitArchive().value("status").toString(), QString("PASS"));
+    QCOMPARE(fixture.sentCount, 1);
+  }
+
   void reviewOnlyLocksTheExecutingSpecification() {
     try {
       QTemporaryDir root;

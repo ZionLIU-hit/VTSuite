@@ -1,6 +1,7 @@
 #include "TestingRunner.h"
 #include "StepPlan.h"
 #include "EventStore.h"
+#include "RequestGuard.h"
 #include "ResourceScope.h"
 #include "RuntimeError.h"
 #include "TcService.h"
@@ -343,6 +344,7 @@ struct TestingRunner::Impl {
     int index = 0;
     qint64 eventCursor = 0;
     QElapsedTimer clock;
+    std::shared_ptr<std::atomic_bool> cancellation = std::make_shared<std::atomic_bool>(false);
     QTimer timer;
     qint64 pausedAtNs = -1, pausedTotalNs = 0;
     std::optional<qint64> wakeAtNs;
@@ -1908,6 +1910,9 @@ struct TestingRunner::Impl {
     struct Reentry { bool& flag; bool previous; ~Reentry() { flag = previous; } } reentry{ticking, ticking};
     ticking = true;
     task.wakeAtNs.reset();
+    // A review may lend this thread to the scheduler. Its cancellation token,
+    // deadline and core checkpoints belong to that RPC, not the active run.
+    RequestGuard runGuard(task.cancellation, 0);
     try { tickRun(task); }
     catch (const std::exception& e) {
       const auto* error = dynamic_cast<const RuntimeError*>(&e);
