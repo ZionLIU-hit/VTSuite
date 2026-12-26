@@ -14,6 +14,7 @@ public:
         quint64 frameSequence = 0;
         int frameOrdinal = 0;
         qint64 receiveTimestampNs = 0;
+        qint64 receiveMonotonicNs = 0;
     };
 
     struct ValidSample {
@@ -74,5 +75,6 @@ private:
     quint64 lastBatchSequence_ = 0;
     int lastFrameOrdinal_ = 0;
     qint64 lastFrameReceiveTimeNs_ = 0;
+    qint64 lastFrameMonotonicNs_ = 0;
     quint64 invalidUpdateCount_ = 0;
 };

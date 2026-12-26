@@ -272,6 +272,8 @@ struct TelemetryBatch
     int logicalFrameOrdinal = 0;
     quint64 decodeGeneration = 0;
     QString sourceChannel;
+    // Local only. Never reconstructed from a recording or a remote clock.
+    qint64 receiveMonotonicNs = 0;
 };
 
 Q_DECLARE_METATYPE(TelemetryRecordToken)

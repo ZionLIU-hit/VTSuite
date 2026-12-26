@@ -1,5 +1,6 @@
 #include <QUuid>
 #include "UdpTelemetrySource.h"
+#include <chrono>
 #include "ProtocolJsonCodec.h"
 #include "DatagramRouting.h"
 #include "core/TelemetryProtocolAccess.h"
@@ -474,7 +475,7 @@ bool UdpTelemetrySource::captureNextDecodedFrame(const QString& filePath, QStrin
     return true;
 }
 
-bool UdpTelemetrySource::decodeAndEmit(const QByteArray& packet, qint64 timestampNs,
+bool UdpTelemetrySource::decodeAndEmit(const QByteArray& packet, qint64 timestampNs, qint64 receiveMonotonicNs,
                                        const LegacyFrameDecoder* decoder,
                                        bool dynamicsTraffic,
                                        int logicalFrameOrdinal,
@@ -512,6 +513,7 @@ bool UdpTelemetrySource::decodeAndEmit(const QByteArray& packet, qint64 timestam
         return false;
     }
     batch.batchSequence = ++batchSequence_;
+    batch.receiveMonotonicNs = receiveMonotonicNs;
     batch.observation = observation_;
     batch.rawRecord = pendingRawRecord_;
     batch.logicalFrameOrdinal = logicalFrameOrdinal;
@@ -581,6 +583,10 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
             return;
         }
         ++processed;
+        // Stamp before reading, so a slow decoder cannot move an earlier
+        // datagram across a concurrent command's response boundary.
+        const auto receiveMonotonicNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
         const QNetworkDatagram datagram = receiver->receiveDatagram();
         if (!datagram.isValid()) continue;
         ++receivedDatagramCount_;
@@ -625,7 +631,7 @@ void UdpTelemetrySource::readPendingDatagrams(QUdpSocket* receiver)
                 ++logicalFrameCount_;
                 const auto* selected = logicalDynamics ? (dynamicsDecoderConfigured_ ? &dynamicsDecoder_ : nullptr) : (mainDecoderConfigured_ ? &mainDecoder_ : nullptr);
                 const bool accepted = decodeAndEmit(
-                    frame, timestampNs, selected, logicalDynamics, ordinal, canonical, report);
+                    frame, timestampNs, receiveMonotonicNs, selected, logicalDynamics, ordinal, canonical, report);
                 if (!accepted && report) {
                     QJsonObject rejection{
                         {QStringLiteral("logicalFrameOrdinal"), ordinal},

@@ -1693,8 +1693,13 @@ struct TestingRunner::Impl {
     auto sent = run.currentRow().value("sentCommands").toArray();
     sent.append(receipt);
     replaceCurrent(run, {{"sentCommands", sent}});
-    run.criterionContext["waterline_sequence"] = checkpoint.value("sequence");
-    run.criterionContext["waterline_receive_ns"] = receipt.value("sentAtNs");
+    if (run.requiresTelemetry) {
+      // Preserve the later sequence captured while taking the baseline.
+      const auto prior = integer(run.criterionContext.value("waterline_sequence"));
+      run.criterionContext["waterline_sequence"] = QString::number(qMax(prior, integer(checkpoint.value("sequence"))));
+      run.criterionContext["waterline_receive_ns"] = receipt.value("sentAtNs");
+      run.criterionContext["waterline_monotonic_ns"] = receipt.value("responseBoundaryNs");
+    }
     ++run.commandIndex;
     if (run.commandIndex == run.commandSequence.size()) startExpectation(run, run.criterionContext);
   }

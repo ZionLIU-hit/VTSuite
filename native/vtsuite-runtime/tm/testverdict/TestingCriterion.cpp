@@ -331,11 +331,13 @@ QString sampleIssue(const TelemetryRuntimeValue& sample,
     const auto minimumSequence = unsignedValue(context.value("waterline_sequence")).value_or(0);
     const auto minimumReceiveNs = unsignedValue(context.value("waterline_receive_ns")).value_or(0);
     const auto receiveNs = unsignedValue(diagnostic.value("receive_time_ns")).value_or(0);
-    if (minimumSequence > 0) {
-        if (stamp.sequence <= minimumSequence) return QStringLiteral("BEFORE_WATERLINE");
-    } else if (minimumReceiveNs > 0 && receiveNs < minimumReceiveNs) {
+    // A frame may advance the sequence between preflight and the UDP write.
+    // Compare the process-local receive time as well, including within one UTC ms.
+    const auto boundary = unsignedValue(context.value("waterline_monotonic_ns")).value_or(0);
+    if ((minimumSequence > 0 && stamp.sequence <= minimumSequence)
+        || (minimumReceiveNs > 0 && receiveNs < minimumReceiveNs)
+        || (boundary > 0 && (stamp.receiveMonotonicNs <= 0 || quint64(stamp.receiveMonotonicNs) <= boundary)))
         return QStringLiteral("BEFORE_WATERLINE");
-    }
     return {};
 }
 

@@ -110,6 +110,7 @@ bool TelemetryStore::initialize(QVector<TelemetryDefinition> definitions, QStrin
     lastBatchSequence_ = 0;
     lastFrameOrdinal_ = 0;
     lastFrameReceiveTimeNs_ = 0;
+    lastFrameMonotonicNs_ = 0;
     invalidUpdateCount_ = 0;
     if (error) {
         error->clear();
@@ -125,6 +126,7 @@ void TelemetryStore::resetRuntimeValues()
     lastBatchSequence_ = 0;
     lastFrameOrdinal_ = 0;
     lastFrameReceiveTimeNs_ = 0;
+    lastFrameMonotonicNs_ = 0;
     invalidUpdateCount_ = 0;
 }
 
@@ -186,11 +188,12 @@ void TelemetryStore::applyBatch(const TelemetryBatch& batch)
         ++totalValueUpdates_;
         rememberSample(update.telemetryIndex, {
             totalValueUpdates_, batch.batchSequence, batch.logicalFrameOrdinal,
-            batch.timestampNs}, definition.formula.has_value() && !definition.isDerived);
+            batch.timestampNs, batch.receiveMonotonicNs}, definition.formula.has_value() && !definition.isDerived);
     }
     lastBatchSequence_ = batch.batchSequence;
     lastFrameOrdinal_ = batch.logicalFrameOrdinal;
     lastFrameReceiveTimeNs_ = batch.timestampNs;
+    lastFrameMonotonicNs_ = batch.receiveMonotonicNs;
 }
 
 void TelemetryStore::setCalculatedValue(int index, double engineeringValue,
@@ -229,7 +232,8 @@ void TelemetryStore::setCalculatedValue(int index, double engineeringValue,
     rememberSample(index, {totalValueUpdates_,
                            revisesDecodedSample ? previousStamp.frameSequence : lastBatchSequence_,
                            lastFrameOrdinal_,
-                           lastFrameReceiveTimeNs_ > 0 ? lastFrameReceiveTimeNs_ : timestampNs},
+                           lastFrameReceiveTimeNs_ > 0 ? lastFrameReceiveTimeNs_ : timestampNs,
+                           lastFrameMonotonicNs_},
                    false, revisesDecodedSample);
 }
 

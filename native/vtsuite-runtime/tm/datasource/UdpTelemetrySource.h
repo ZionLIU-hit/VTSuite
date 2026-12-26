@@ -114,7 +114,7 @@ private:
     bool bindChannel(QUdpSocket* target, quint16 port, const QString& channel);
     void closeChannel(QUdpSocket* target, const QString& channel);
     void readPendingDatagrams(QUdpSocket* receiver);
-    bool decodeAndEmit(const QByteArray& packet, qint64 timestampNs,
+    bool decodeAndEmit(const QByteArray& packet, qint64 timestampNs, qint64 receiveMonotonicNs,
                        const LegacyFrameDecoder* decoder, bool dynamicsTraffic,
                        int logicalFrameOrdinal,
                        bool requireCanonicalMatch = false,

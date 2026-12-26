@@ -931,6 +931,57 @@ private slots:
                           << "candidateElapsedMs=" << candidateMs;
     }
 
+    void monotonicReceiveBoundaryWithinOneUtcMillisecond()
+    {
+        TelemetryDefinition a;
+        a.id = QStringLiteral("TME.A");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({a}, &error), qPrintable(error));
+        TelemetryUpdate u;
+        u.telemetryIndex = 0; u.rawValue = 5; u.quality = DataQuality::Valid;
+        TelemetryBatch batch;
+        batch.timestampNs = 1000000000;
+        batch.updates = {u};
+        const QJsonObject gate{{"waterline_receive_ns", "1000000000"},
+                               {"waterline_monotonic_ns", "2000"}, {"now_ns", "1000000000"}};
+        for (const auto rx : {0, 1999, 2000, 2001}) {
+            batch.receiveMonotonicNs = rx;
+            store.applyBatch(batch);
+            const auto result = VerdictEngine::evaluateTestingCriterion(store,
+                {{"kind","FORMULA"}, {"expression","TME.A.value == 5"}}, gate);
+            QCOMPARE(result.value("state") == "TRUE", rx > 2000);
+        }
+    }
+
+    void sequenceCannotAdmitPreSendTelemetry()
+    {
+        TelemetryDefinition a;
+        a.id = QStringLiteral("TME.A");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({a}, &error), qPrintable(error));
+        TelemetryUpdate u;
+        u.telemetryIndex = 0; u.rawValue = 5; u.quality = DataQuality::Valid;
+        TelemetryBatch batch;
+        batch.timestampNs = 1000000000;
+        batch.updates = {u};
+        store.applyBatch(batch);
+        const QJsonObject gate{{"waterline_sequence", QString::number(store.totalValueUpdates())},
+                               {"waterline_receive_ns", "1002000000"}, {"now_ns", "1003000000"}};
+        auto result = [&] {
+            return VerdictEngine::evaluateTestingCriterion(store,
+                {{"kind", "FORMULA"}, {"expression", "TME.A.value == 5"}}, gate);
+        };
+        batch.timestampNs = 1001000000; // higher sequence, still before write
+        store.applyBatch(batch);
+        QVERIFY(result().value("state").toString() != "TRUE");
+        QVERIFY(QJsonDocument(result()).toJson().contains("BEFORE_WATERLINE"));
+        batch.timestampNs = 1003000000;
+        store.applyBatch(batch);
+        QCOMPARE(result().value("state").toString(), QStringLiteral("TRUE"));
+    }
+
     void testingFormulaSupportsChineseOperatorsBooleansAndSameMsSequenceWaterline()
     {
         TelemetryDefinition a, b;
