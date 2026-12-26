@@ -41,6 +41,7 @@ test('staging and immediate send have distinct controls and transfer identifies 
   assert.doesNotMatch(base,/复核发送|确认本次发送/);
   for (const status of ['STATE_UNCERTAIN','PENDING_AUTH']) {
     const after = render({ ...state, pending:[{ ...row, result: status }] });
+    if (status === 'STATE_UNCERTAIN') assert.match(after, /待核实/);
     assert.match(after, /<button[^>]*disabled[^>]*>立即发送第 1 条/);
   }
   const dialog = render({ ...state, modal: { kind:'pending-transfer', keys:[row.key], destination:{name:'离线草稿',stepCount:2} } });

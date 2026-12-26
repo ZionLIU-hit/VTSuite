@@ -10,7 +10,7 @@ import { acceptsContent, canSendPending, requiresRoute, routeKey, routeOptions, 
 
 const dragType = 'application/x-vtsuite-pending-item';
 const statuses: Record<string, string> = {
-  PENDING_AUTH: '待授权', STATE_UNCERTAIN: '状态未知', LOCAL_SENDING: '写入中', CANCELLED: '已取消',
+  PENDING_AUTH: '待授权', STATE_UNCERTAIN: '待核实', LOCAL_SENDING: '写入中', CANCELLED: '已取消',
   LOCAL_SEND_FAILED: '写入失败', AUTH_REJECTED: '已拒绝', EXPIRED: '已过期'
 };
 export function useSendRoutes(c: TelecommandController, s: TcState) {

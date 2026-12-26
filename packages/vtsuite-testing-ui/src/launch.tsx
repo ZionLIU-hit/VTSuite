@@ -16,6 +16,7 @@ export type LaunchMeta = { parentRunId?: string; runPurpose?: RunPurpose };
 type LaunchDialogProps = {
   publication: Publication;
   mode: LaunchMode;
+  stopping?: boolean;
   item?: QueueItem;
   initialSelectedSteps?: string[];
   parentRunId?: string;
@@ -131,7 +132,7 @@ function useLaunchGrant(call: Call, expected?: Partial<QueueItem>) {
 }
 
 function LaunchSetup({
-  publication, mode, item, initialSelectedSteps, parentRunId, runPurpose = 'INITIAL',
+  publication, mode, item, stopping, initialSelectedSteps, parentRunId, runPurpose = 'INITIAL',
   call, startExecution, close, queued, started,
 }: Omit<LaunchDialogProps, 'publication'> & { publication: Awaited<ReturnType<typeof loadLaunchPublication>> }) {
   const steps = publication.specification.steps;
@@ -157,7 +158,8 @@ function LaunchSetup({
   const issue = useMemo(() => mode === 'judge' || monitorOnly ? undefined : selectionIssue(publication, selected, t0PresetSeconds),
     [mode, monitorOnly, publication, selected, t0PresetSeconds]);
   const marked = React.useRef<HTMLInputElement>(null);
-  const needsGrant = mode === 'direct' && sendCommands;
+  const waitingForStop = stopping && mode !== 'queue';
+  const needsGrant = !waitingForStop && mode === 'direct' && sendCommands;
   const authorization = useLaunchGrant(call, useMemo(() => needsGrant && !issue && (selectedSteps.length || monitorOnly) ? {
     ...publicRef(publication), selectedSteps, t0PresetSeconds, f0OffsetSeconds, sendCommands: true, endStrategy,
   } : undefined, [needsGrant, issue, publication, selectedSteps, monitorOnly, t0PresetSeconds, f0OffsetSeconds, endStrategy]));
@@ -211,7 +213,7 @@ function LaunchSetup({
     : mode === 'queue' ? (item ? '编辑队列项设置' : '加入测试队列')
     : purposeLabel || '启动测试';
   const durationValid = endStrategy.mode !== 'FIXED_DURATION' || (durationSeconds(endStrategy) >= 0.001 && durationSeconds(endStrategy) <= 604800);
-  const canSubmit = !durationValid ? false
+  const canSubmit = !durationValid || waitingForStop ? false
     : mode === 'judge' ? (!judgeSubset || selected.size > 0 || monitorOnly) && (!mirror || !!address.trim() && !!port && port <= 65535)
     : !issue && (mode === 'queue' ? (selected.size > 0 || monitorOnly) : (!sendCommands ? (selected.size > 0 || monitorOnly) : !!grant));
   return <Dialog className="vt-launch" title={title} close={safeClose} actions={<>
@@ -219,6 +221,7 @@ function LaunchSetup({
     <button className="vt-test-primary" disabled={busy || !canSubmit} onClick={() => void submit()}>
       {busy ? '处理中…' : mode === 'queue' ? (item ? '保存设置' : '加入队列') : !sendCommands ? '启动判读' : authorization.pending ? '校验中…' : '启动执行'}</button>
   </>}>
+    {waitingForStop && <p className="vt-test-inline-alert vt-launch-alert" role="status">停止请求尚未完成，请等待运行结束后再启动。</p>}
     {error && (needsReception(error)
       ? <TelemetryStartAlert dismiss={() => setError('')}/>
       : <p className="vt-test-inline-alert vt-launch-alert" role="alert">{error}</p>)}

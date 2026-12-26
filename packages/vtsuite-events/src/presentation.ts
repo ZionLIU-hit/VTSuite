@@ -1,6 +1,7 @@
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import type { VTSuiteEvent } from './types.js';
 import { verdictDetails, verdictTime, verdictView } from './verdict.js';
+export const uncertainSendMessage = '发令状态待核实，请核对发令记录。不会自动重发。';
 const states: Record<string, string> = {
   ALARM: '告警',
   STEP_PASSED: '步骤通过', STEP_FAILED: '步骤失败', STEP_INCOMPLETE: '步骤未完成', END_TRIGGERED: '结束条件触发',

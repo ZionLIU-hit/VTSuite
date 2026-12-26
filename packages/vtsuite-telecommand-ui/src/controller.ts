@@ -1,3 +1,4 @@
+import { uncertainSendMessage } from '../../vtsuite-events/src/presentation.js';
 import { controlDraft, withControlIds, type ControlDraft } from './control-ids.js';
 import { fieldMovePatch, type FieldEdge } from './field-order.js';
 import { notifyCommandChange } from '../../vtsuite-library-ui/src/command-notifications.js';
@@ -487,6 +488,8 @@ export class TelecommandController {
       }
     }
     const result = await this.call(operation, { ...args, ...(modelId ? { modelId } : {}) }, signal);
+    // A conclusive report of uncertainty must not enter lost-reply recovery.
+    if (operation === 'confirm_send' && result.status === 'STATE_UNCERTAIN') return result;
     if (!allowed.has(result.status)) throw new Error(`${result.status}：${result.message ?? '操作未完成，请检查服务状态或资料。'}`);
     return result;
   }
@@ -2071,7 +2074,7 @@ export class TelecommandController {
       !(Date.now() >= req.binding?.expiresUtcMs);
     const finish = (response?: TcResult) => {
       const receipt = response?.request;
-      const state = receipt?.requestId === requestId && receipt.modelId === id &&
+      const state = response?.status !== 'STATE_UNCERTAIN' && receipt?.requestId === requestId && receipt.modelId === id &&
         receipt.logicalPayloadHash === row.hash && receipt.bindingMessage === req.bindingMessage &&
         receipt.payloadHash === req.payloadHash && receipt.state &&
         (receipt.state !== 'LOCAL_UDP_WRITTEN' || ['OK', 'EXISTING_REQUEST', 'LOCAL_UDP_WRITTEN'].includes(response!.status))
@@ -2089,7 +2092,8 @@ export class TelecommandController {
       const response = await this.request('confirm_send', { requestId, bindingMessage: req.bindingMessage, decision: 'approve' }, id, undefined, stillCurrent);
       const state = finish(response);
       if (state === 'LOCAL_SEND_FAILED') this.patch({ error: row.name + ' 写入失败。' + (response.request?.error || '') }, id);
-      else if (state !== 'LOCAL_UDP_WRITTEN') this.patch({ error: '请核对发令记录，本次不会自动重发。' }, id);
+      else if (state !== 'LOCAL_UDP_WRITTEN') this.patch({ error: state === 'STATE_UNCERTAIN'
+        ? uncertainSendMessage : '请核对发令记录，本次不会自动重发。' }, id);
       return state;
     } catch (error) {
       // Recover the same request after a lost reply. Never issue a second write.
@@ -2099,6 +2103,7 @@ export class TelecommandController {
         if (response.request?.state === 'PENDING_AUTH') response = await this.api('tc.command.abort', { requestId }, id);
       } catch { response = undefined; }
       const state = finish(response);
+      if (state === 'STATE_UNCERTAIN') throw Error(uncertainSendMessage, { cause: error });
       if (state !== 'LOCAL_UDP_WRITTEN') throw error;
       return state;
     }
@@ -2131,7 +2136,8 @@ export class TelecommandController {
   private reviewedResult(id: string, modal: NonNullable<TcState['modal']>, result: TcResult) {
     const req = modal.request, receipt = result.request;
     // A mismatched receipt must not replace the reviewed packet or update another queue row.
-    const matched = receipt?.requestId === req.requestId && receipt?.modelId === id &&
+    const matched = (result.status !== 'STATE_UNCERTAIN' || receipt?.state === 'STATE_UNCERTAIN') &&
+      receipt?.requestId === req.requestId && receipt?.modelId === id &&
       receipt?.logicalPayloadHash === req.logicalPayloadHash && receipt?.payloadHash === req.payloadHash &&
       receipt?.bindingMessage === req.bindingMessage &&
       (receipt?.state !== 'LOCAL_UDP_WRITTEN' || ['OK', 'EXISTING_REQUEST', 'LOCAL_UDP_WRITTEN'].includes(result.status));
@@ -2143,6 +2149,7 @@ export class TelecommandController {
       modal: state === 'CANCELLED' || (modal.routeReview && written) ? null :
         { kind: 'send-result', request: matched ? { ...receipt, state } : { ...req, state }, result: state },
       notice: state === 'CANCELLED' ? '已取消，可重新选择接口。' :
+        state === 'STATE_UNCERTAIN' ? uncertainSendMessage :
         written ? '本机 UDP 已写入；设备执行结果未知。' : '请求状态：' + state }, id);
     return state;
   }

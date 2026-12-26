@@ -1,3 +1,4 @@
+import { uncertainSendMessage } from '../../vtsuite-events/src/presentation.js';
 import { protocolStructures } from './protocol-structures.js';
 import { protocolFilename, invalidProtocolName, ProtocolFilenameInput } from './protocol-filename.js';
 import { PacketReview } from './packet-review.js';
@@ -141,7 +142,7 @@ export function SimpleModal({ controller, library, pickDirectory }: ModalProps) 
       onClose={modal.routeReview && reviewing ? cancel : undefined} footer={footer}>
       <p className={request.state === 'LOCAL_UDP_WRITTEN' ? 'vtc-send-local-success' : 'vtc-warning'}>
         {request.state === 'LOCAL_UDP_WRITTEN' ? '本机 UDP 已写入。设备执行结果未知。' :
-          request.state === 'STATE_UNCERTAIN' ? '发送状态不确定，请核对发令记录。不会自动重发。' :
+          request.state === 'STATE_UNCERTAIN' ? uncertainSendMessage :
           request.state === 'LOCAL_SEND_FAILED' ? '本机写入失败，请核对发令记录。不会自动重发。' :
           pending ? '尚未发送。请核对型号、报文与发送目标。' : `请求状态：${request.state}；设备执行结果未知。`}
       </p>

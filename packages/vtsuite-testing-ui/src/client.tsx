@@ -172,7 +172,8 @@ export function mountTesting(ctx: Context) {
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
-      const { dirty, busy, liveRuns } = c.getSnapshot();
+      const { dirty, busy, liveRuns, stops } = c.getSnapshot();
+      if (stops.getSnapshot().size) return '停止请求尚未完成，请等待运行结束。';
       if (dirty) return '请先保存或放弃测试细则草稿。';
       if (busy || launchOpen || monitorModalState?.kind === 'launch') return '请先完成当前测试操作。';
       if (reports.get().runs) return '请先完成测试报告编辑。';
@@ -218,14 +219,14 @@ export function mountTesting(ctx: Context) {
     // The run workspace may unmount while the test continues on the host.
     let checkingRun = false;
     const watchRun = setInterval(async () => {
-      const { modelId, liveRuns } = c.getSnapshot();
+      const { modelId, liveRuns, stops } = c.getSnapshot();
       if (!(library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL)) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
-          || !liveRuns.some(run => isLive(run.status))) return;
+          || (!stops.getSnapshot().size && !liveRuns.some(run => isLive(run.status)))) return;
       checkingRun = true;
       try {
         const result = await c.call(modelId)<{ runs?: Run[]; run?: Run }>('test.run.snapshot');
         if (c.getSnapshot().liveRuns === liveRuns && (library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL))) {
-          const nextRuns = result.runs ?? (result.run ? [result.run] : []);
+          const nextRuns = c.getSnapshot().stops.reconcile(result.runs ?? (result.run ? [result.run] : []));
           c.patch({ liveRuns: nextRuns }, modelId);
           notifyFailures(modelId, nextRuns);
         }
@@ -352,6 +353,7 @@ export function mountTesting(ctx: Context) {
   function Workspace(props: PanelProps) {
     const visible = usePanelVisible();
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const pending = useSyncExternalStore(state.stops.subscribe, state.stops.getSnapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const [agentOpen, setAgentOpen] = useState(false);
     const [eventsCollapsed, setEventsCollapsed] = useState(true);
@@ -581,7 +583,7 @@ export function mountTesting(ctx: Context) {
       {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         executing={state.liveRuns.some(run => run.mode === 'EXECUTE' && isLive(run.status))}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
-      {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
+      {modal?.kind === 'launch' && <LaunchDialog key={modelId} stopping={!!pending.size} mode={modal.mode} publication={modal.publication} item={modal.item}
         initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}
         call={call} startExecution={startExecution} close={close} started={runStarted} queued={() => {
           if (c.getSnapshot().modelId === modelId) { close(); c.bumpMonitor(); c.patch({ notice: modal.item ? '已保存测试序列项设置。' : '已加入测试序列。' }); selectMonitor(); }
@@ -597,7 +599,8 @@ export function mountTesting(ctx: Context) {
       setMonitorModal({ kind: 'launch', mode: 'queue', item,
         publication: { specification_id: item.specificationId, publication_revision: item.publicationRevision, name: item.name } });
     };
-    return <RunExplorer key={modelId} active={active}
+    const pending = useSyncExternalStore(state.stops.subscribe, state.stops.getSnapshot);
+    return <RunExplorer key={modelId} active={active} stopping={!!pending.size}
       modelId={modelId}
       queue={state.queue}
       liveRuns={state.liveRuns}
@@ -628,6 +631,7 @@ export function mountTesting(ctx: Context) {
           c.started(run);
           // The launch may finish after the operator has switched to review.
           if (!signal.aborted) selectMonitor();
+          return run;
         }
       }}
       onEditQueueItem={editQueue}
@@ -642,6 +646,7 @@ export function mountTesting(ctx: Context) {
   function MonitorWorkspace(props: MonitorPanelProps) {
     const visible = usePanelVisible();
     const state = useSyncExternalStore(c.subscribe, c.getSnapshot);
+    const pending = useSyncExternalStore(state.stops.subscribe, state.stops.getSnapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
     const modal = useSyncExternalStore(subscribeMonitorModal, getMonitorModal);
     const report = useSyncExternalStore(reports.subscribe,reports.get);
@@ -696,7 +701,7 @@ export function mountTesting(ctx: Context) {
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
           : <div className="vt-console-tests" hidden={watchRules}>
             <ProcessArchive.Provider value={archivePlot}>
-            <Running processView={view === 'process'} onSteps={() => setView('steps')} sampleCall={sampleCall} activeView={!watchRules}
+            <Running stops={state.stops} processView={view === 'process'} onSteps={() => setView('steps')} sampleCall={sampleCall} activeView={!watchRules}
             onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
             onExportRecord={(runId, format) => c.act(async (id, request) => {
@@ -743,7 +748,7 @@ export function mountTesting(ctx: Context) {
         Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.testing-run-agent', {})}
         openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => setAgentOpen(false)}
         onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}
-      {modal?.kind === 'launch' && <LaunchDialog key={modelId} mode={modal.mode} publication={modal.publication} item={modal.item}
+      {modal?.kind === 'launch' && <LaunchDialog key={modelId} stopping={!!pending.size} mode={modal.mode} publication={modal.publication} item={modal.item}
         initialSelectedSteps={modal.selectedSteps} parentRunId={modal.parentRunId} runPurpose={modal.runPurpose}
         call={call} startExecution={startExecution} close={close} started={runStarted} queued={() => {
           if (c.getSnapshot().modelId === modelId) { close(); c.bumpMonitor(); c.patch({ notice: modal.item ? '已保存测试序列项设置。' : '已加入测试序列。' }); }

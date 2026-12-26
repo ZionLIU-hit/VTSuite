@@ -1,3 +1,4 @@
+import { RunStops } from './run-control.js';
 import { specificationEnd, validateEnd } from './end-strategy.js';
 import { bulkLabels, type LibraryAction } from './spec-selection.js';
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
@@ -11,7 +12,7 @@ export type TestingState = {
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; folders: string[]; authorStepId: string;
   showMonitor?: boolean; catalogReady?: boolean;
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
-  queue: QueueItem[]; liveRuns: Run[]; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
+  queue: QueueItem[]; liveRuns: Run[]; stops: RunStops; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
   commandUndo?: Pick<TestingState, 'draft' | 'dirty' | 'authorStepId' | 'phase' | 'preflight' | 'diff' | 'publications' | 'publication' | 'viewingRelease'>;
 };
@@ -59,7 +60,7 @@ function pendingStep(row: Json, modelId: string): Step {
 }
 const initial = (modelId: string): TestingState => ({
   modelId, phase: 'author', authorStepId: '', dirty: false, busy: false, listed: [], folders: [], publications: [], catalogPublications: [],
-  queue: [], liveRuns: [], monitorRefreshTick: 0, notice: '', error: '',
+  queue: [], liveRuns: [], stops: new RunStops(), monitorRefreshTick: 0, notice: '', error: '',
 });
 export type Approval = { bindingMessage: string; preflight: Preflight };
 // Draft files are immutable inputs to publication. Compare exact source revisions,
@@ -116,7 +117,7 @@ export class TestingController {
   private readonly listing = new Map<string, number>();
   private readonly models = new Map<string, TestingState>();
   private readonly listeners = new Set<() => void>();
-  constructor(private readonly request: (modelId: string, method: string, args: Json) => Promise<object>, readonly ui: Specialized,
+  constructor(private readonly request: (modelId: string, method: string, args: Json) => Promise<object>, private readonly control: Specialized,
     private readonly validateDraftRules?: (modelId: string, snapshot: Json) => Promise<void>) {}
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
@@ -154,8 +155,23 @@ export class TestingController {
     this.emit();
     if (modelId) void this.list(modelId).catch(error => this.patch({ error: this.message(error) }, modelId));
   }
+  private checkStop(modelId: string, method: string, args: Json) {
+    const pending = this.models.get(modelId)?.stops.getSnapshot();
+    if (!pending?.size) return;
+    if (method === 'startExecution' || method === 'test.judge.start' ||
+        (['confirmStep', 'test.execute.pause', 'test.execute.resume', 'test.run.finishMonitoring'].includes(method)
+          && pending.has(String(args.runId))))
+      throw Error('停止请求尚未完成，请等待运行结束。');
+  }
+  readonly ui: Specialized = async (id, method, args) => {
+    this.checkStop(id, method, args);
+    return this.control(id, method, args);
+  };
   call(modelId: string): Call {
-    return async <T extends object = Json>(method: string, args: Json = {}) => this.request(modelId, method, args) as Promise<T>;
+    return async <T extends object = Json>(method: string, args: Json = {}) => {
+      this.checkStop(modelId, method, args);
+      return this.request(modelId, method, args) as Promise<T>;
+    };
   }
   message(error: unknown) { return error instanceof Error ? error.message : String(error); }
   async act(action: (modelId: string, call: Call) => Promise<void | Partial<TestingState>>) {

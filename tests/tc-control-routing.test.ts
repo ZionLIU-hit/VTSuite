@@ -247,6 +247,14 @@ test('only a matching local write closes a manual review, including after a lost
     assert.equal(result.modal?.request.state, patch.state ?? 'STATE_UNCERTAIN');
     assert.doesNotMatch(result.notice, /已写入/);
   }
+  calls.length = 0;
+  c.patch({ modal });
+  response = { ...receipt, state: 'STATE_UNCERTAIN' };
+  await c.confirmSend('approve', request.requestId);
+  await c.confirmSend('approve', request.requestId);
+  assert.deepEqual(calls, ['confirm_send']);
+  assert.equal(c.getSnapshot().modal?.request.state, 'STATE_UNCERTAIN');
+  assert.match(c.getSnapshot().notice, /待核实.*不会自动重发/);
   lost = true;
   response = receipt;
   calls.length = 0;

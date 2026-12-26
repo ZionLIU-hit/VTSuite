@@ -338,3 +338,42 @@ test('step results compare the frozen value labels, preserve codes and never gue
   const legacy = render('FAIL','FAIL',{...row,actualDisplay:undefined});
   assert.doesNotMatch(visibleText(legacy), /主用（1）/);
 });
+
+test('an uncertain send or a gap in continuous verdicts takes priority over generic step failures', () => {
+  const step = { stepId: 's', name: '切换模式', status: 'FAIL', message: '步骤执行失败' };
+  const uncertain = timeline(step, { status: 'FAIL', failureCode: 'STATE_UNCERTAIN', stepId: 's' });
+  assert.match(visibleText(uncertain), /发令状态待核实.*发令记录.*不会自动重发/);
+  assert.doesNotMatch(uncertain, /STATE_UNCERTAIN|本机已写入/);
+  const gap = timeline(step, { status: 'FAIL', failureCode: 'VERDICT_STREAM_GAP', stepId: 's' });
+  assert.match(visibleText(gap), /数据缺口.*连续判读/);
+  assert.doesNotMatch(gap, /VERDICT_STREAM_GAP/);
+});
+
+test('a pre-command sample cannot satisfy an ended verdict, even with an obsolete TRUE flag', () => {
+  const html = render('FAIL', 'FAIL', { ...missing, reason: 'BEFORE_WATERLINE', criterionState: 'TRUE', value: 987 });
+  assert.match(visibleText(html), /结束前未收到发令后的新样本/);
+  assert.doesNotMatch(html, /已满足|等待发令后的新样本|>987</);
+});
+
+test('accepted stop locks the matching live controls until a verified terminal response', async () => {
+  const { RunStops } = await import('../packages/vtsuite-testing-ui/src/run-control.js');
+  const stops = new RunStops();
+  const initialRun: Run = { status: 'PAUSED', runId: 'active', mode: 'EXECUTE', steps: [], abnormals: [] };
+  const view = (run: Run) => renderToStaticMarkup(React.createElement(Running, { initialRun: run, stops, modelId: 'demo',
+    call: async () => { throw Error('unexpected call'); }, confirmStep: async () => { throw Error('unexpected confirmation'); } }));
+  await stops.request(initialRun, async <T extends object>() => ({stopPending:true,runId:initialRun.runId}) as unknown as T);
+  const html = view(initialRun);
+  assert.match(html, /role="status">停止已受理，等待当前指令结束/);
+  assert.match(html, /<button[^>]*disabled[^>]*>继续/);
+  assert.match(html, /<button[^>]*disabled[^>]*>停止…/);
+  assert.doesNotMatch(html, /已停止/);
+  const other = view({ ...initialRun, runId:'other' });
+  assert.doesNotMatch(other, /停止已受理|<button[^>]*disabled[^>]*>停止…/);
+});
+
+test('the final operator-stop message distinguishes a completed local write from a cancelled command', () => {
+  const html = timeline({stepId:'s', status:'WAITING', kind:'COMMAND', phase:'SENDING', startedAtUtc:'2026-12-13T13:08:13Z'},
+    {status:'STOPPED',failureCode:'OPERATOR_STOPPED',message:'当前指令已写入，已停止后续执行。'});
+  assert.match(html,/当前指令已写入，已停止后续执行/);
+  assert.doesNotMatch(html,/触发前停止|停止请求中|停止已受理/);
+});

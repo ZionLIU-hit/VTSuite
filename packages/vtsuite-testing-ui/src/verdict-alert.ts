@@ -1,7 +1,13 @@
 import { isLive, type Run } from './model.js';
+import { uncertainSendMessage } from '../../vtsuite-events/src/presentation.js';
+
+export function runFailureMessage(code: unknown) {
+  if (code === 'STATE_UNCERTAIN') return uncertainSendMessage;
+  if (code === 'VERDICT_STREAM_GAP') return '存在数据缺口，无法完成连续判读。';
+}
 
 export function runHasProblem(run: Run): boolean {
-  if (run.monitorFailed) return true;
+  if (run.monitorFailed || runFailureMessage(run.failureCode)) return true;
   if (['FAIL', 'ABORTED', 'TIMEOUT'].includes(run.status)) return true;
   if (Array.isArray(run.abnormals) && run.abnormals.some(a => !a.acknowledgements?.length)) return true;
   if (Array.isArray(run.steps) && run.steps.some(s => s.status === 'FAIL' || s.status === 'TIMEOUT')) return true;
@@ -43,7 +49,14 @@ export function createVerdictAlertTracker() {
 
       for (const run of runs) {
         const runName = run.name || run.specificationId || run.runId;
+        const issue = runFailureMessage(run.failureCode);
         let hasItemForRun = false;
+        if (issue) {
+          const key = `${run.runId}:failure:${run.failureCode}`;
+          if (!isSeed && !seen.has(key)) messages.push(`「${runName}」${issue}`);
+          seen.add(key);
+          hasItemForRun = true;
+        }
 
         if (Array.isArray(run.steps)) {
           run.steps.forEach((step, idx) => {
@@ -52,7 +65,7 @@ export function createVerdictAlertTracker() {
             if (seen.has(key)) return;
             seen.add(key);
             hasItemForRun = true;
-            if (!isSeed) {
+            if (!isSeed && !issue) {
               messages.push(`「${runName}」第 ${idx + 1} 步「${step.name || step.stepId}」判读失败`);
             }
           });
@@ -65,8 +78,8 @@ export function createVerdictAlertTracker() {
             if (seen.has(key)) continue;
             seen.add(key);
             hasItemForRun = true;
-            if (!isSeed) {
-              messages.push(`「${runName}」过程判读告警：${abnormal.message || abnormal.code || '判读异常'}`);
+            if (!isSeed && !(issue && abnormal.code === run.failureCode)) {
+              messages.push(`「${runName}」过程判读告警：${runFailureMessage(abnormal.code) || abnormal.message || abnormal.code || '判读异常'}`);
             }
           }
         }

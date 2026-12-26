@@ -78,3 +78,17 @@ test('verdict alert tracker seeds history silently and alerts once per new failu
   assert.match(second.message, /执行失败或判读未通过/);
   assert.equal(tracker.collect('M1', [ended, oldFail]), undefined);
 });
+
+test('safety-related run summaries explain the failure once even when step evidence is absent', () => {
+  const tracker = createVerdictAlertTracker();
+  tracker.collect('demo', []);
+  for (const [failureCode, expected] of [
+    ['STATE_UNCERTAIN', /发令状态待核实.*不会自动重发/],
+    ['VERDICT_STREAM_GAP', /数据缺口.*连续判读/],
+  ] as const) {
+    const run: Run = { runId: failureCode, name: '试验', status: 'FAIL', mode: 'EXECUTE',
+      steps: [], abnormals: [], failureCode };
+    assert.match(tracker.collect('demo', [run])?.message ?? '', expected);
+    assert.equal(tracker.collect('demo', [run]), undefined);
+  }
+});

@@ -10,7 +10,7 @@ function bindSelected(c: TelecommandController) {
   c.setPendingInterface(c.getSnapshot().currentPending, boundRoute);
 }
 
-function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'written' | 'unknown'; failWrite?: boolean } = {}) {
+function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'written' | 'unknown'; failWrite?: boolean; uncertain?: boolean } = {}) {
   let prepared: any;
   let model = 'A', notify = () => {};
   const calls: any[] = [];
@@ -24,6 +24,8 @@ function fixture(options: { beforeReturn?: (request: any) => void; lost?: 'writt
       assert.equal(args.decision, 'approve');
       assert.equal(args.bindingMessage, prepared.bindingMessage);
       if (options.lost) throw Error('reply lost');
+      if (options.uncertain) return { status:'STATE_UNCERTAIN', code:'STATE_UNCERTAIN', request: {
+        ...prepared, state:'STATE_UNCERTAIN', errorCode:'STATE_UNCERTAIN', deviceResult:'UNKNOWN' } };
       if (options.failWrite) return { status:'LOCAL_SEND_FAILED', request: {
         ...prepared, state:'LOCAL_SEND_FAILED', error:'mock failure' } };
       return { status: 'LOCAL_UDP_WRITTEN', request: { ...prepared, state:'LOCAL_UDP_WRITTEN' } };
@@ -179,6 +181,21 @@ test('lost acknowledgement reads status once and never replays an uncertain data
     assert.equal(c.getSnapshot().pending[0].result, lost === 'written' ? 'LOCAL_UDP_WRITTEN' : 'STATE_UNCERTAIN');
     assert.equal(c.getSnapshot().modal, null);
   }
+});
+
+test('an explicit uncertain receipt ends a batch without recovery, a second write or a false success', async t => {
+  const { c, calls } = fixture({ uncertain: true }); t.after(() => c.dispose());
+  await c.enqueueBins(['first','second']);
+  const keys = c.getSnapshot().pending.map(row => row.key);
+  for (const key of keys) c.setPendingInterface(key, boundRoute);
+  assert.deepEqual(await c.sendChecked(keys), []);
+  assert.deepEqual(c.getSnapshot().pending.map(row => row.result), ['STATE_UNCERTAIN', undefined]);
+  assert.equal(c.getSnapshot().eventsCollapsed, false);
+  assert.match(c.getSnapshot().error, /待核实.*不会自动重发/);
+  await c.sendChecked(keys);
+  assert.equal(calls.filter(row => row.method === 'tc.command.status').length, 0);
+  assert.equal(calls.filter(row => row.method === 'tc.send.prepare').length, 1);
+  assert.equal(calls.filter(row => row.decision === 'approve').length, 1);
 });
 
 test('manual write failure stays in the queue and does not launch dialogs or automatic retries', async t => {

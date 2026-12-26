@@ -1,3 +1,4 @@
+import { queueDecision } from './run-control.js';
 import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { needsReception, startError, TelemetryStartAlert } from './start-alert.js';
@@ -28,6 +29,7 @@ const queueMeta = (item: QueueItem) => {
 export function RunExplorer({
   modelId,
   active = true,
+  stopping = false,
   queue,
   liveRuns,
   activeRunId, monitorTarget, onSelectRecord, onReport, refreshTick,
@@ -41,6 +43,7 @@ export function RunExplorer({
 }: {
   modelId: string;
   active?: boolean;
+  stopping?: boolean;
   queue: QueueItem[];
   liveRuns: Run[];
   activeRunId?: string;
@@ -50,7 +53,7 @@ export function RunExplorer({
   refreshTick?: number;
   call: Call;
   onRefresh(): void;
-  onStartQueueItem(item: QueueItem, signal: AbortSignal): void | Promise<void>;
+  onStartQueueItem(item: QueueItem, signal: AbortSignal): void | Promise<Run | void>;
   onEditQueueItem(item: QueueItem): void;
   onSelectRun(runId: string): void;
   onOpenReview(): void;
@@ -125,8 +128,8 @@ export function RunExplorer({
   const menuIndex = menu ? queue.findIndex(item => item.queueItemId === menu.queueItemId) : -1;
   const menuItem = active ? queue[menuIndex] : undefined;
 
-  const start = async (item: QueueItem) => {
-    const blocked = item.sendCommands !== false && currentlySending;
+  const start = async (item: QueueItem, automatic = false) => {
+    const blocked = stopping || (!automatic && autoRunning) || (item.sendCommands !== false && currentlySending);
     if (!active || showingRecords || blocked || busy || pendingStart.current) return;
     const pending = new AbortController();
     pendingStart.current = pending;
@@ -135,7 +138,13 @@ export function RunExplorer({
     setBusy(true);
     setError('');
     try {
-      await onStartQueueItem(item, pending.signal);
+      const run = await onStartQueueItem(item, pending.signal);
+      if (automatic && !pending.signal.aborted) {
+        if (!run?.runId) {
+          setAutoRunning(false);
+          setAutoNotice('启动结果待核实，自动队列已暂停。');
+        } else lastAutoRunId.current = run.runId;
+      }
     } catch (reason) {
       if (!pending.signal.aborted) {
         setError(startError(reason));
@@ -150,33 +159,37 @@ export function RunExplorer({
   };
 
   useEffect(() => {
-    if (!autoRunning || !active || showingRecords || busy || pendingStart.current) return;
-    const tracked = lastAutoRunId.current ? liveRuns.find(r => r.runId === lastAutoRunId.current) : undefined;
-    if (tracked && isLive(tracked.status)) return;
-    if (tracked && !isLive(tracked.status)) {
-      lastAutoRunId.current = '';
-      if (stopOnFail && tracked.status !== 'PASS') {
-        setAutoRunning(false);
-        setAutoNotice('前序任务未通过，自动队列已暂停。');
+    if (!autoRunning || !active || showingRecords || busy || pendingStart.current || stopping) return;
+    if (lastAutoRunId.current) {
+      const tracked = liveRuns.find(r => r.runId === lastAutoRunId.current);
+      const decision = queueDecision(tracked, stopOnFail);
+      if (decision === 'wait') {
+        setAutoNotice(!tracked || !isLive(tracked.status) ? '等待核实前序任务的结束状态。' : '');
         return;
       }
+      if (decision !== 'advance') {
+        setAutoRunning(false);
+        setAutoNotice(decision === 'uncertain' ? '发令状态待核实，自动队列已暂停。请核对发令记录，不会自动重发。'
+          : decision === 'stopped' ? '前序任务已中止，自动队列已暂停。' : '前序任务未通过，自动队列已暂停。');
+        return;
+      }
+      // A fresh terminal result can precede the queue refresh. Never launch the same item twice.
+      if (tracked?.queueItemId && queue.some(item => item.queueItemId === tracked.queueItemId)) return;
+      lastAutoRunId.current = '';
+      setAutoNotice('');
     }
-    if (currentRuns.some(r => r.mode === 'EXECUTE')) return;
+    const executing = currentRuns.find(r => r.mode === 'EXECUTE');
+    if (executing) {
+      lastAutoRunId.current = executing.runId;
+      return;
+    }
     if (!queue.length) {
       setAutoRunning(false);
       setAutoNotice('队列中所有测试已执行完成。');
       return;
     }
-    const next = queue[0];
-    if (next.sendCommands !== false && currentlySending) return;
-    void start(next);
-  }, [autoRunning, active, showingRecords, busy, queue, liveRuns, currentRuns, currentlySending, stopOnFail]);
-
-  useEffect(() => {
-    if (autoRunning && currentRuns.length && !lastAutoRunId.current) {
-      lastAutoRunId.current = currentRuns[0].runId;
-    }
-  }, [autoRunning, currentRuns]);
+    void start(queue[0], true);
+  }, [autoRunning, active, showingRecords, busy, queue, liveRuns, currentRuns, stopping, stopOnFail]);
 
   const updateQueue = async (method: string, args: Record<string, unknown>) => {
     if (busy) return;
@@ -261,7 +274,7 @@ export function RunExplorer({
               <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)}/>
               <span>失败暂停</span>
             </label>
-            <button type="button" className="vt-run-queue-btn is-primary" disabled={busy || (!autoRunning && !queue.length)} onClick={() => {
+            <button type="button" className="vt-run-queue-btn is-primary" disabled={busy || (!autoRunning && (stopping || !queue.length))} onClick={() => {
               setAutoNotice('');
               if (autoRunning) { setAutoRunning(false); lastAutoRunId.current = ''; }
               else { lastAutoRunId.current = ''; setAutoRunning(true); }
@@ -318,7 +331,7 @@ export function RunExplorer({
                 <div className="vt-run-row-actions">
                   <button type="button" className="vt-run-row-action vt-run-start"
                     title={item.sendCommands !== false && currentlySending ? '已有主动执行运行中' : (item.sendCommands === false ? '以只判读模式启动 ' : '授权并立即启动 ') + name}
-                    aria-label={'启动 ' + name} disabled={busy || (item.sendCommands !== false && currentlySending) || !active} onClick={() => void start(item)}>
+                    aria-label={'启动 ' + name} disabled={busy || stopping || autoRunning || (item.sendCommands !== false && currentlySending) || !active} onClick={() => void start(item)}>
                     {starting === item.queueItemId ? '启动中' : '启动'}
                   </button>
                   <button type="button" className="vt-run-row-action" disabled={busy} title="更多队列操作" aria-label={'更多操作 ' + name} aria-haspopup="menu"
@@ -339,7 +352,7 @@ export function RunExplorer({
 
     {menu && menuItem && createPortal(<div className="vt-run-explorer-menu" ref={menuRef} id={menuId}
       role="menu" aria-label={`${menuItem.name || menuItem.specificationId} 队列操作`} style={{ left: menu.x, top: menu.y }}>
-        <button role="menuitem" disabled={busy || currentlySending} onClick={() => void start(menuItem)}>启动执行</button>
+        <button role="menuitem" disabled={busy || stopping || autoRunning || currentlySending} onClick={() => void start(menuItem)}>启动执行</button>
         <button role="menuitem" disabled={busy} onClick={() => { setMenu(undefined); onEditQueueItem(menuItem); }}>编辑步骤与预置…</button>
         <hr/>
         <button role="menuitem" disabled={busy || menuIndex === 0} onClick={() => { setMenu(undefined); reorder(menuIndex, menuIndex - 1); }}>上移</button>
