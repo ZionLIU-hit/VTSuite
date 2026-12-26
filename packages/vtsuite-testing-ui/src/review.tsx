@@ -180,7 +180,7 @@ function Criteria({ value, title, timing, fallback }: {
 }
 
 function TimingBadge({ compact, full, subtle }: { compact: string; full: string; subtle?: boolean }) {
-  return <span className={'vt-review-timing' + (subtle ? ' is-default' : '')} title={full}>
+  return <span className={'vt-review-timing' + (subtle ? ' is-default' : '')} title={compact !== full ? full : undefined}>
     <ClockIcon /><span>{compact}</span>
   </span>;
 }
@@ -294,7 +294,9 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
           timing={conditional ? (() => {
             const limitText = '等待上限 ' + (dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时');
             const extras = [
+              !!dispatch?.delay_ms && '开始延迟 ' + formatDuration(dispatch.delay_ms),
               !!dispatch?.criteria_group?.stable_for_ms && '连续满足 ' + formatDuration(dispatch.criteria_group.stable_for_ms),
+              !!dispatch?.after_condition_delay_ms && '满足后延时 ' + formatDuration(dispatch.after_condition_delay_ms),
               !!dispatch?.criteria_group?.max_age_ms && '有效期 ' + formatDuration(dispatch.criteria_group.max_age_ms),
             ].filter(Boolean) as string[];
             const full = [limitText, ...extras].join(' · ');
@@ -302,7 +304,8 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
             return <TimingBadge compact={full} full={full} subtle={!hasCustom}/>;
           })() : undefined}
           fallback={conditional ? '未设置触发条件' : undefined}/>
-        {timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
+        {!conditional && timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
+        {conditional && dispatch?.anchor?.startsWith('ANCHOR_') && <div className="vt-review-anchor">基于 {dispatch.anchor === 'ANCHOR_T0' ? 'T0' : dispatch.anchor === 'ANCHOR_F0' ? 'F0' : dispatch.anchor}</div>}
       </section>}
       <ResultCriteria value={step.expectation}/>
       {command && <Parameters payload={step.payload ?? {}} commands={commands} loader={loader}/>}

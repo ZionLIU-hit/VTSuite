@@ -135,7 +135,6 @@ export function InlineTimingBar({ id, open, onClose, toggleRef, children }: {
         toggleRef?.current?.focus();
       }
     }}>
-    <span className="vt-timing-bar-label">时间约束</span>
     {children}
   </div>;
 }
@@ -169,12 +168,11 @@ export function ExpectationTimingBar({ id, value, update, branchTrigger = false,
   return <InlineTimingBar id={id} open={open} onClose={onClose} toggleRef={toggleRef}>
     {!branchTrigger && <SecondsField label="开始延迟" minimumMs={0} value={value.start_delay_ms ?? 0}
       onChange={start_delay_ms => update({ ...value, start_delay_ms })}/>}
-    {!branchTrigger && <div className="vt-timing-item">
-      <SecondsField label="结果判读时限" minimumMs={0} value={value.timeout_ms ?? 0}
+    {!branchTrigger && <div className="vt-timing-item" title="0 表示不限时">
+      <SecondsField label="判读时限" minimumMs={0} value={value.timeout_ms ?? 0}
         onChange={timeout_ms => update({ ...value, timeout_ms })}/>
-      <small>0 表示不限时</small>
     </div>}
-    <SecondsField label="连续满足时长" minimumMs={0} value={value.stable_for_ms ?? 0}
+    <SecondsField label="连续满足" minimumMs={0} value={value.stable_for_ms ?? 0}
       onChange={stable_for_ms => update({ ...value, stable_for_ms })}/>
     {!branchTrigger && <SecondsField label="满足后延时" minimumMs={0} value={value.after_condition_delay_ms ?? 0}
       onChange={after_condition_delay_ms => update({ ...value, after_condition_delay_ms })}/>}

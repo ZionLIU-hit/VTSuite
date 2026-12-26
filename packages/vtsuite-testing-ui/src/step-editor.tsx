@@ -208,12 +208,11 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
           onChange={delay_ms => patch({ delay_ms })}/>
         <SecondsField label="连续满足" minimumMs={0} value={group.stable_for_ms ?? 0}
           onChange={stable_for_ms => changeGroup({ ...group, stable_for_ms })}/>
-        <SecondsField label="条件满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms ?? 0}
+        <SecondsField label="满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms ?? 0}
           onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
-        <div className="vt-timing-item">
-          <SecondsField label="触发条件等待上限" minimumMs={0} value={waitLimit}
+        <div className="vt-timing-item" title="0 表示不限时">
+          <SecondsField label="等待上限" minimumMs={0} value={waitLimit}
             onChange={timeout_ms => patch({ timeout_ms })}/>
-          <small>0 表示不限时</small>
         </div>
         <MaxAgeField value={group.max_age_ms} onChange={max_age_ms => changeGroup({ ...group, max_age_ms })}/>
       </InlineTimingBar>

@@ -651,12 +651,42 @@
 }
 .vtsm-dialog .vtsm-criteria-block button.vtsm-add-criterion:hover { background: #dbeafe; }
 .vtsm-dialog .vtsm-criteria-scroll {
-  height: 156px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px;
+  height: auto; min-height: 96px; max-height: 260px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 6px; background: var(--sm-layer);
+}
+.vtsm-criteria-grid-head {
+  display: flex; align-items: center; gap: 12px; padding: 5px 12px;
+  font-size: 12px; font-weight: 600; color: var(--sm-form-label);
+  background: #f8fafc; border-bottom: 1px solid #e5e7eb;
+}
+.vtsm-criteria-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px;
+}
+.vtsm-criteria-card {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 6px 10px; border: 1px solid var(--sm-border); border-radius: 5px;
+  background: var(--sm-bg); cursor: pointer; font-size: 13.5px;
+  transition: border-color .12s, background-color .12s;
+}
+.vtsm-criteria-card:hover { background: color-mix(in srgb, var(--sm-accent) 6%, var(--sm-layer)); border-color: color-mix(in srgb, var(--sm-accent) 35%, var(--sm-border)); }
+.vtsm-criteria-card.selected { background: color-mix(in srgb, var(--sm-accent) 12%, var(--sm-layer)) !important; border-color: var(--sm-accent); }
+.vtsm-criteria-card-idx {
+  flex: none; min-width: 19px; height: 19px; display: inline-grid; place-items: center;
+  border-radius: 999px; background: #eef2f7; color: var(--sm-form-label);
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.vtsm-criteria-card-name { flex: 0 1 46%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.vtsm-criteria-card-expr { flex: 1 1 54%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sm-text); text-align: right; font-variant-numeric: tabular-nums; }
+.vtsm-criteria-empty-box {
+  display: flex; align-items: center; justify-content: center;
+  min-height: 76px; padding: 12px; color: #8993a2; font-size: 13.5px; text-align: center;
 }
 .vtsm-dialog .vtsm-criteria-block :is(table,th) { font-size: 14.5px; }
 .vtsm-dialog .vtsm-criteria-block th { background: #f8fafc; color: var(--sm-form-label); height: 36px; padding-block: 0; }
 .vtsm-dialog .vtsm-criteria-empty td {
   height: 120px; text-align: center; color: #8993a2; white-space: normal; border-bottom: 0;
+}
+@container (max-width: 640px) {
+  .vtsm-criteria-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .vtsm-dialog.boundary .vtsm-criteria-scroll { margin-top: 10px; }
 .vtsm-rule-form > details { margin-top: 0 !important; border-color: var(--sm-divider) !important; }

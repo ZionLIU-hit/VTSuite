@@ -47,7 +47,7 @@ test('expanded plan shows all rules, anchor, timing, manual gate and branch over
       { branch_id: 'b', name: '分支乙', criteria_group: { atoms: [atom] },
         expectation: { atoms: [{ ...atom, telemetry_ref: '速度', op: 'less', value: 10 }] } }],
   } }));
-  assert.match(html, /上一步结束后 3 s.*再延时 0.05 s.*人工确认.*满足以下任一条件.*定向（2）.*备份机.*x.raw &gt; 5.*时限 12 s/s);
+  assert.match(html, /上一步结束后 3 s.*再延时 0.05 s.*人工确认.*满足以下任一条件.*时限 12 s.*定向（2）.*备份机.*x.raw &gt; 5/s);
   assert.match(html, /分支甲.*判读准则.*连续满足 0.3 s.*时限 5 s.*分支乙 · 已选中.*速度 &lt; 10/s);
 });
 

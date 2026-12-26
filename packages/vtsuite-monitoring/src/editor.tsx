@@ -38,15 +38,21 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false,definiti
    </div>
   </header>
   <div className="vtsm-criteria-scroll">
-   <table><thead><tr><th>遥测变量</th><th>{record?'变化记录':'判据'}</th></tr></thead><tbody>
-    {!value.criteria.length&&<tr className="vtsm-criteria-empty"><td colSpan={2}>暂无判据，点击右上角「+ 新增判据」添加</td></tr>}
-    {value.criteria.map((c:Json,index:number)=>{
-     const {name,detail,summary}=criterionView(c,definitions);
-     return <tr key={c.criterion_id} className={selected===index?'selected':''} onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}>
-      <td title={detail?name+' · '+detail:name}><WithId text={name} detail={detail}/></td>
-      <td>{record?'记录实际变化':summary}</td>
-     </tr>;
-    })}</tbody></table>
+   {!value.criteria.length ? <div className="vtsm-criteria-empty-box" data-label="遥测变量">暂无判据，点击右上角「+ 新增判据」添加</div> : <>
+    <div className="vtsm-criteria-grid-head" aria-hidden="true"><span>遥测变量</span><span>{record?'变化记录':'判据'}</span></div>
+    <div className="vtsm-criteria-grid" role="listbox" aria-label={title+'列表'}>
+     {value.criteria.map((c:Json,index:number)=>{
+      const {name,detail,summary}=criterionView(c,definitions);
+      return <div key={c.criterion_id} role="option" aria-selected={selected===index}
+       className={'vtsm-criteria-card'+(selected===index?' selected':'')}
+       onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}>
+       <span className="vtsm-criteria-card-idx">{index+1}</span>
+       <span className="vtsm-criteria-card-name" title={detail?name+' · '+detail:name}><WithId text={name} detail={detail}/></span>
+       <span className="vtsm-criteria-card-expr" title={record?'记录实际变化':summary}>{record?'记录实际变化':summary}</span>
+      </div>;
+     })}
+    </div>
+   </>}
   </div>
  </section>;
 }
@@ -154,16 +160,18 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   };
   const editRows=(fn:(rows:Json[])=>void)=>updateRule(r=>fn(r.judgement_interval[which].criteria));
   return <div className="vtsm-boundary-table" role="region" aria-label={label+'列表'}>
-   {!field.criteria.length ? <div className="vtsm-boundary-empty">尚未配置条件，点击「+ 新增条件」添加</div> : <table>
-    <thead><tr><th className="vtsm-boundary-name">遥测变量</th><th className="vtsm-boundary-summary">判据</th><th className="vtsm-boundary-actions">操作</th></tr></thead>
-    <tbody>{field.criteria.map((value:Json,index:number)=>{
+   {!field.criteria.length ? <div className="vtsm-boundary-empty">尚未配置条件，点击「+ 新增条件」添加</div> : <div className="vtsm-boundary-grid">
+    {field.criteria.map((value:Json,index:number)=>{
      const {name,detail,summary}=criterionView(value,picker.definitions());
      const title=label+' '+(index+1);
      const move=(delta:number)=>editRows(rows=>rows.splice(index+delta,0,...rows.splice(index,1)));
-     return <tr key={value.criterion_id??index} onDoubleClick={()=>openEdit(index)}>
-      <td className="vtsm-boundary-name" title={detail?name+' · '+detail:name}><WithId text={name} detail={detail}/></td>
-      <td className="vtsm-boundary-summary" title={summary}>{summary}</td>
-      <td className="vtsm-boundary-actions">
+     return <div key={value.criterion_id??index} className="vtsm-boundary-card" onDoubleClick={()=>openEdit(index)}>
+      <div className="vtsm-boundary-card-main">
+       <span className="vtsm-criteria-card-idx">{index+1}</span>
+       <span className="vtsm-boundary-name" title={detail?name+' · '+detail:name}><WithId text={name} detail={detail}/></span>
+       <span className="vtsm-boundary-summary" title={summary}>{summary}</span>
+      </div>
+      <div className="vtsm-boundary-actions">
        <button type="button" aria-label={'编辑'+title} onClick={()=>openEdit(index)}>编辑</button>
        <button type="button" aria-label={'复制'+title} onClick={()=>editRows(rows=>rows.splice(index+1,0,independent(value)))}>复制</button>
        {field.criteria.length>1&&<>
@@ -171,10 +179,10 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
         <button type="button" aria-label={'下移'+title} disabled={index===field.criteria.length-1} onClick={()=>move(1)}>下移</button>
        </>}
        <button type="button" aria-label={'删除'+title} onClick={()=>editRows(rows=>rows.splice(index,1))}>删除</button>
-      </td>
-     </tr>;
-    })}</tbody>
-   </table>}
+      </div>
+     </div>;
+    })}
+   </div>}
   </div>;
  };
  if(s.browsing)return null;

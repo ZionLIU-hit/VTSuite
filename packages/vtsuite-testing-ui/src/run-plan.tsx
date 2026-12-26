@@ -1,4 +1,5 @@
 import { CriterionLine } from './telemetry-label.js';
+import { ClockIcon } from './editor-card.js';
 import React, { useEffect, useState } from 'react';
 import { describeExpectation, summarizeDispatch, type Call, type Branch, type Expectation, type RunStep, type Step } from './model.js';
 import { formatDuration } from './duration.js';
@@ -32,17 +33,41 @@ function Rule({ label, group, timing, limit }: {
   const afterDelay = group?.after_condition_delay_ms;
   const maxAge = group?.max_age_ms;
   if (!timing && !lines.length && !stable && !startDelay && !afterDelay) return null;
-  return <div className="vt-run-rule">
-    <span>{label}</span>
-    <div>
-      {timing && <span>{timing}</span>}
-      {lines.map((line, i) => <span key={i}><CriterionLine group={group} index={i} text={line}/></span>)}
-      {!!startDelay && <small>开始延迟 {formatDuration(startDelay)}</small>}
-      {!!stable && <small>连续满足 {formatDuration(stable)}</small>}
-      {!!afterDelay && <small>满足后延时 {formatDuration(afterDelay)}</small>}
-      {!!maxAge && <small>数据有效期 {formatDuration(maxAge)}</small>}
-      {limit && <small>{limit}</small>}
+  const multiple = lines.length > 2 && /^满足以下/.test(lines[0]);
+  const logicLine = multiple ? lines[0] : '';
+  const items = multiple ? lines.slice(1).map((text, i) => ({ index: i + 1, lineIndex: i + 1, text }))
+    : lines.map((text, i) => ({ index: i + 1, lineIndex: i, text }));
+  const timings = [
+    startDelay ? '开始延迟 ' + formatDuration(startDelay) : '',
+    stable ? '连续满足 ' + formatDuration(stable) : '',
+    afterDelay ? '满足后延时 ' + formatDuration(afterDelay) : '',
+    maxAge ? '数据有效期 ' + formatDuration(maxAge) : '',
+    limit ?? '',
+  ].filter(Boolean);
+  const columns = items.length > 1 ? 2 : 1;
+  const half = columns === 2 ? Math.ceil(items.length / 2) : items.length;
+  const groups = columns === 2 ? [items.slice(0, half), items.slice(half)] : [items];
+  return <div className="vt-run-rule vt-reading">
+    <div className="vt-plan-head">
+      <strong>{label}</strong>
+      {timing && <span className="vt-plan-meta">{timing}</span>}
+      {logicLine && <span className="vt-plan-meta">{logicLine}</span>}
+      {timings.length > 0 && <span className="vt-plan-timing">
+        <ClockIcon /><span>{timings.join(' · ')}</span>
+      </span>}
     </div>
+    {items.length > 0 && <div className="vt-reading-grid" data-columns={columns}>
+      {groups.map((slice, col) => <div key={col} className="vt-reading-scroll vt-plan-scroll">
+        <table>
+          <colgroup><col style={{ width: '34px' }}/><col/></colgroup>
+          <thead><tr><th>#</th><th>条件</th></tr></thead>
+          <tbody>{slice.map(item => <tr key={item.index}>
+            <td className="vt-num">{item.index}</td>
+            <td><CriterionLine group={group} index={item.lineIndex} text={item.text}/></td>
+          </tr>)}</tbody>
+        </table>
+      </div>)}
+    </div>}
   </div>;
 }
 

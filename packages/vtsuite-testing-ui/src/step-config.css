@@ -166,9 +166,6 @@
   display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center; gap: var(--step-gap) 20px;
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes:has(.vtsm-handling label + label) {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes > label {
   display: grid; grid-template-columns: var(--step-label) minmax(0, 1fr); align-items: center;
 }
@@ -214,7 +211,7 @@
 }
 
 
-/* Unified full-width table for process rule start/end conditions matching CriteriaTable. */
+/* Unified 2-column card grid for process rule start/end conditions matching CriteriaTable. */
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table {
   width: 100%;
   border: 1px solid var(--vt-test-line);
@@ -223,40 +220,40 @@
   overflow: hidden;
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-empty {
-  padding: 14px 12px;
+  padding: 12px;
   text-align: center;
   color: var(--vt-test-muted);
   font-size: .94em;
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table table {
-  width: 100%; border-collapse: collapse; table-layout: fixed;
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px;
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table th {
-  height: 34px; padding: 0 12px; text-align: left;
-  background: var(--vt-test-panel); color: var(--vt-test-muted);
-  border-bottom: 1px solid var(--vt-test-line); font-weight: 600; font-size: .94em;
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+  padding: 5px 8px; border: 1px solid var(--vt-test-line); border-radius: 5px;
+  background: var(--vt-test-panel);
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table th.vtsm-boundary-actions {
-  text-align: right;
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table tr + tr td {
-  border-top: 1px solid var(--vt-test-line);
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table tbody tr:hover td {
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card:hover {
   background: color-mix(in srgb, var(--vt-test-accent) 6%, var(--vt-test-panel));
+  border-color: color-mix(in srgb, var(--vt-test-accent) 35%, var(--vt-test-line));
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table td {
-  padding: 7px 12px; vertical-align: middle; font-size: .98em;
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card-main {
+  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
+}
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-name {
+  flex: 0 1 46%; min-width: 0; font-weight: 500;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-name { width: 40%; font-weight: 500; }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-summary { width: 38%; color: var(--vt-test-text); }
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-summary {
+  flex: 1 1 54%; min-width: 0; color: var(--vt-test-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions {
-  width: 22%; text-align: right; white-space: nowrap;
+  flex: none; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap;
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button {
-  min-height: 26px; height: 26px; padding: 0 7px; border: 0; border-radius: 4px;
-  background: transparent; color: var(--vt-test-accent); font-size: .92em;
+  min-height: 24px; height: 24px; padding: 0 5px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--vt-test-accent); font-size: .88em;
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--vt-test-accent) 12%, transparent);
@@ -267,10 +264,14 @@
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button:last-child:hover:not(:disabled) {
   background: color-mix(in srgb, var(--vt-test-bad, #b42318) 10%, transparent);
 }
+@container (max-width: 640px) {
+  .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @container (max-width: 720px) {
   .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid,
-  .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes,
-  .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes:has(.vtsm-handling label + label) {
+  .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes {
     grid-template-columns: minmax(0, 1fr);
   }
   .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes > label,
