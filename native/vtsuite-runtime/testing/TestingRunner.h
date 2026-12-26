@@ -6,6 +6,7 @@
 #include <memory>
 
 namespace vtsuite {
+class DispatchStop;
 class EventStore;
 class ResourceScope;
 class TcService;
@@ -21,6 +22,7 @@ public:
   TestingRunner(TcService&, TmService&, EventStore&, QString operatorSecret,
                 PublicationLoader publication, ArchiveWriter archive = {}, ArchiveAcknowledger acknowledgeArchive = {});
   ~TestingRunner();
+  void setDispatchStop(std::shared_ptr<DispatchStop> stop);
   bool isExecuting() const;
   bool isExecuting(const ResourceScope& scope, const QString& specificationId) const;
   // Run overdue scheduler ticks now. Long review compilation shares this

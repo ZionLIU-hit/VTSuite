@@ -13,7 +13,7 @@ class TmService;
 class TestService final {
 public:
   TestService(std::shared_ptr<TcService> tc, std::shared_ptr<TmService> tm, EventStore& events,
-              const QString& operatorSecret);
+              const QString& operatorSecret, std::shared_ptr<DispatchStop> stop = {});
   QJsonObject call(const QString& method, const QJsonObject& params);
 
 private:

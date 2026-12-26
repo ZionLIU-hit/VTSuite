@@ -1,4 +1,5 @@
 #include "TestingRunner.h"
+#include "DispatchStop.h"
 #include "StepPlan.h"
 #include "EventStore.h"
 #include "RequestGuard.h"
@@ -410,6 +411,7 @@ struct TestingRunner::Impl {
   PublicationLoader loadPublication;
   ArchiveWriter archive;
   ArchiveAcknowledger acknowledgeArchive;
+  std::shared_ptr<DispatchStop> dispatchStop;
   std::map<QString, std::unique_ptr<Run>> runs;
   QHash<QString, Grant> grants;
   std::map<QString, Mirror> mirrors;
@@ -575,6 +577,7 @@ struct TestingRunner::Impl {
   void finish(Run& run, const QString& state, const QString& code = {}, const QString& message = {}) {
     if (!run.active()) return;
     run.continuity.clear();
+    if (run.execute() && dispatchStop) dispatchStop->bind({}, {});
     run.timer.stop();
     run.freeze();
     run.state = state;
@@ -1024,6 +1027,7 @@ struct TestingRunner::Impl {
       throw;
     }
     runs.emplace(id, std::move(run));
+    if (active.execute() && dispatchStop) dispatchStop->bind(active.scope.modelId, id);
     // A short delay in one run must not increase polling in other sessions.
     active.timer.setSingleShot(true);
     active.timer.setTimerType(Qt::PreciseTimer);
@@ -1730,10 +1734,14 @@ struct TestingRunner::Impl {
     const auto layouts = run.publication.value("review_layouts").toObject();
     const auto key = layouts.value("byCommand").toObject().value(command.value("physical_step_id").toString()).toString();
     if (!key.isEmpty()) command["review_layout"] = layouts.value("maps").toObject().value(key);
-    const auto receipt = tc.sendFrozenForTesting(run.scope, command, run.id, stepId(run.current()), run.recordingContext);
+    const auto receipt = tc.sendFrozenForTesting(run.scope, command, run.id, stepId(run.current()), run.recordingContext, dispatchStop.get());
     auto sent = run.currentRow().value("sentCommands").toArray();
     sent.append(receipt);
     replaceCurrent(run, {{"sentCommands", sent}});
+    if (dispatchStop && dispatchStop->endTransfer()) {
+      finish(run, "STOPPED", "OPERATOR_STOPPED", "当前指令已写入，已停止后续执行。");
+      return;
+    }
     if (run.requiresTelemetry) {
       // Preserve the later sequence captured while taking the baseline.
       const auto prior = integer(run.criterionContext.value("waterline_sequence"));
@@ -1928,6 +1936,10 @@ struct TestingRunner::Impl {
     }
   }
   void tickRun(Run& run) {
+    if (run.execute() && dispatchStop && dispatchStop->requested()) {
+      finish(run, "STOPPED", "OPERATOR_STOPPED", "操作员停止运行任务。");
+      return;
+    }
     if (run.execute()) ensureSafety(run);
     else {
       observeLocal(run);
@@ -1969,6 +1981,10 @@ struct TestingRunner::Impl {
       const auto code = error ? error->code : QStringLiteral("TEST_RUNTIME_FAILED");
       const auto message = error ? error->message : QString::fromUtf8(e.what());
       try {
+        if (code == "OPERATOR_STOPPED") {
+          finish(task, "STOPPED", code, message);
+          return;
+        }
         try { abnormal(task, code, message, task.currentRow().value("diagnostics").toArray()); }
         catch (const std::exception& logError) { qWarning() << "Testing abnormal publication failed:" << logError.what(); }
         finish(task, "FAIL", code, message);
@@ -2100,6 +2116,9 @@ TestingRunner::TestingRunner(TcService& tc, TmService& tm, EventStore& events, Q
     PublicationLoader publication, ArchiveWriter archive, ArchiveAcknowledger acknowledgeArchive)
   : impl_(std::make_unique<Impl>(tc, tm, events, std::move(operatorSecret), std::move(publication), std::move(archive), std::move(acknowledgeArchive))) {}
 TestingRunner::~TestingRunner() = default;
+void TestingRunner::setDispatchStop(std::shared_ptr<DispatchStop> stop) {
+  impl_->dispatchStop = std::move(stop);
+}
 std::unique_ptr<QLockFile> TestingRunner::guardPublicationRemoval(const ResourceScope& scope, const QString& id, int revision) {
   auto lock = lockQueue(scope);
   for (const auto& value : readQueue(scope)) {

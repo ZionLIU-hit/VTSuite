@@ -1,4 +1,5 @@
 #include "RpcServer.h"
+#include "RpcTestConnection.h"
 #include "TmService.h"
 #include "ResourceScope.h"
 #include "protocol/XmlProtocolCodec.h"
@@ -20,8 +21,8 @@ private:
   void exerciseImport(bool complete) {
     QTemporaryDir directory(QDir::currentPath()+"/tm-import-live-XXXXXX");QVERIFY(directory.isValid());
     QVector<TelemetryDefinition> definitions;for(int i=0;i<6000;++i){TelemetryDefinition d;d.id=QString("T%1").arg(i,4,10,QLatin1Char('0'));d.name=d.id;d.sourceSymbol=d.id;d.dataType=TelemetryDataType::UInt8;d.streamPosition=i;d.declaredLength=1;definitions.append(d);}QString error;QVERIFY2(XmlProtocolCodec::saveToFile(directory.filePath("large.xml"),definitions,"large","6000 definitions",&error),qPrintable(error));
-    const auto pipe="tm-import-live-"+QUuid::createUuid().toString(QUuid::WithoutBraces);RpcServer server({{"stateDirectory",directory.path()},{"socketName",pipe},{"profileId","profile"},{"token",QString(64,'t')}});server.registerCapabilityProvider("tm","1.0",[&](EventStore&)->RpcHandler{auto tm=std::make_shared<TmService>(directory.path());return [tm](const QString& method,const QJsonObject& p){return tm->call(method,p);};});server.listen();
-    QLocalSocket client;QByteArray buffer;QMap<QString,QJsonObject> responses;connect(&client,&QLocalSocket::readyRead,[&]{buffer+=client.readAll();while(buffer.contains('\n')){auto end=buffer.indexOf('\n');auto message=QJsonDocument::fromJson(buffer.left(end)).object();buffer.remove(0,end+1);responses[message.value("id").toString()]=message;}});client.connectToServer(pipe);QTRY_COMPARE_WITH_TIMEOUT(client.state(),QLocalSocket::ConnectedState,1000);
+    const auto pipe="tm-import-live-"+QUuid::createUuid().toString(QUuid::WithoutBraces);RpcServer server({{"stateDirectory",directory.path()},{"socketName",pipe},{"profileId","profile"},{"token",QString(64,'t')}});server.registerCapabilityProvider("tm","1.0",[&](EventStore&)->RpcHandler{auto tm=std::make_shared<TmService>(directory.path());return [tm](const QString& method,const QJsonObject& p){return tm->call(method,p);};});
+    QLocalSocket client;QByteArray buffer;QMap<QString,QJsonObject> responses;connect(&client,&QLocalSocket::readyRead,[&]{buffer+=client.readAll();while(buffer.contains('\n')){auto end=buffer.indexOf('\n');auto message=QJsonDocument::fromJson(buffer.left(end)).object();buffer.remove(0,end+1);responses[message.value("id").toString()]=message;}});QVERIFY(RpcTestConnection::open(server, client));QTRY_COMPARE_WITH_TIMEOUT(client.state(),QLocalSocket::ConnectedState,1000);
     const auto send=[&](QString id,QString method,QJsonObject p={}){p["protocolVersion"]=1;p["deadlineUtcMs"]=double(QDateTime::currentMSecsSinceEpoch()+120000);client.write(QJsonDocument(QJsonObject{{"jsonrpc","2.0"},{"id",id},{"method",method},{"params",p}}).toJson(QJsonDocument::Compact)+'\n');client.flush();};
     const auto wait=[&](const QString& id,int milliseconds){QElapsedTimer timer;timer.start();while(!responses.contains(id)&&timer.elapsed()<milliseconds)QTest::qWait(5);return responses.contains(id);};
     send("hello","runtime.hello",{{"profileId","profile"},{"token",QString(64,'t')}});QVERIFY(wait("hello",1000));send("caps","runtime.requireCapabilities",{{"capabilities",QJsonArray{"tm"}}});QVERIFY(wait("caps",1000));QVERIFY(!responses["caps"].contains("error"));

@@ -51,6 +51,7 @@ RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), 
   if (error) { worker_.quit(); worker_.wait();tmRpcWorker_.quit();tmRpcWorker_.wait();tmReadRpcWorker_.quit();tmReadRpcWorker_.wait();historyRpcWorker_.quit();historyRpcWorker_.wait();testRecordWorker_.quit();testRecordWorker_.wait(); std::rethrow_exception(error); }
 }
 RpcServer::~RpcServer() {
+  stop_->shutdown();
   for (const auto& token : activeTokens_) token->store(true);
   server_.close(); for (auto* socket : server_.findChildren<QLocalSocket*>()) socket->abort();
   QMetaObject::invokeMethod(testRecordExecutor_, []{}, Qt::BlockingQueuedConnection);
@@ -72,6 +73,7 @@ void RpcServer::appendEvent(QJsonObject event) {
 void RpcServer::requestShutdown(const char* reason) {
   if (stopping_) return;
   stopping_ = true;
+  stop_->shutdown();
   qInfo().noquote() << "Runtime shutdown requested:" << reason << "pid=" << QCoreApplication::applicationPid() << "active=" << busy_.load();
   for (const auto& token : activeTokens_) token->store(true);
   QTimer::singleShot(20, qApp, &QCoreApplication::quit);
@@ -86,7 +88,10 @@ void RpcServer::listen() {
   const bool listening = server_.listen(bootstrap_.value("socketName").toString());
   require(listening, "IPC_LISTEN_FAILED", server_.errorString());
   connect(&server_, &QLocalServer::newConnection, this, [this] {
-    while (auto* socket = server_.nextPendingConnection()) {
+    while (auto* socket = server_.nextPendingConnection()) attachConnection(socket);
+  });
+}
+void RpcServer::attachConnection(QLocalSocket* socket) {
       socket->setReadBufferSize(FrameLimit + 1);
       struct State { QByteArray buffer; bool authenticated = false; QHash<QString, std::shared_ptr<std::atomic_bool>> pending; };
       auto state = std::make_shared<State>();
@@ -136,6 +141,23 @@ void RpcServer::listen() {
             continue;
           }
           if (stopping_) { reject(RuntimeError("RUNTIME_STOPPING", "Runtime 正在安全停止。")); continue; }
+          if (method == "test.execute.stop") {
+            // Authenticate and check scope before crossing the worker boundary.
+            // The normal RPC remains synchronous unless the UI opts into a
+            // pending acknowledgement. Acknowledgement never means STOPPED.
+            try {
+              const ResourceScope scope(params);
+              require(scope.actor.value("kind") == "ui", "HUMAN_APPROVAL_REQUIRED", "请从测试工作台控制运行任务。");
+              RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble()));
+              RequestGuard::checkpoint();
+              const auto runId = params.value("runId").toString();
+              if (stop_->request(scope.modelId, runId) && params.value("acceptPending").toBool()) {
+                reply({{"jsonrpc","2.0"}, {"id",id}, {"result",QJsonObject{
+                    {"status","OK"}, {"stopPending",true}, {"runId",runId}}}});
+                continue;
+              }
+            } catch (const RuntimeError& e) { reject(e); continue; }
+          }
           if (method.startsWith("tm.testing.")) {
             reject(RuntimeError("METHOD_NOT_FOUND", "此方法仅供测试细则内核调用。"));
             continue;
@@ -176,8 +198,6 @@ void RpcServer::listen() {
           }, Qt::QueuedConnection);
         }
       });
-    }
-  });
 }
 QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
   if (method == "runtime.hello" || method == "runtime.version" || method == "runtime.status" || method == "runtime.health") return runtimeInformation(bootstrap_, method, capabilities_, busy_.load(), false);

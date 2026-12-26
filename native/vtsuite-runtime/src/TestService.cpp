@@ -7,7 +7,7 @@
 
 namespace vtsuite {
 TestService::TestService(std::shared_ptr<TcService> tc, std::shared_ptr<TmService> tm, EventStore& events,
-                         const QString& operatorSecret)
+                         const QString& operatorSecret, std::shared_ptr<DispatchStop> stop)
   : tc_(std::move(tc)), tm_(std::move(tm)), events_(events),
     specifications_(*tc_, *tm_, operatorSecret),
     runner_(*tc_, *tm_, events, operatorSecret,
@@ -20,6 +20,7 @@ TestService::TestService(std::shared_ptr<TcService> tc, std::shared_ptr<TmServic
       [this](const ResourceScope& scope, const QJsonObject& p) {
         return records_.acknowledge(scope, p);
       }) {
+  runner_.setDispatchStop(std::move(stop));
   specifications_.setYield([this] { runner_.serviceDue(); });
 }
 

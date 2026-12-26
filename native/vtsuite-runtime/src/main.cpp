@@ -62,8 +62,8 @@ int main(int argc, char** argv) {
       });
     }
     if (tcEnabled && tmEnabled) {
-      server.registerCapabilityProvider("test", "1.0", [getTc, getTm, operatorSecret](vtsuite::EventStore& events) -> vtsuite::RpcHandler {
-        auto tests = std::make_shared<vtsuite::TestService>(getTc(events), getTm(), events, operatorSecret);
+      server.registerCapabilityProvider("test", "1.0", [getTc, getTm, operatorSecret, stop = server.dispatchStop()](vtsuite::EventStore& events) -> vtsuite::RpcHandler {
+        auto tests = std::make_shared<vtsuite::TestService>(getTc(events), getTm(), events, operatorSecret, stop);
         return [tests](const QString& method, const QJsonObject& params) { return tests->call(method, params); };
       });
     }

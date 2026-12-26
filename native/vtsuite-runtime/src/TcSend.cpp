@@ -1,4 +1,5 @@
 #include "TcService.h"
+#include "testing/DispatchStop.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include <QByteArrayList>
@@ -935,7 +936,8 @@ void TcService::checkFrozenForTesting(const ResourceScope& scope, const QJsonObj
   require(!protocol.isEmpty() || !binId.isEmpty() || !artifactId.isEmpty(), "PUBLICATION_INVALID", "固化指令缺少来源指纹。");
 }
 QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
-                                            const QString& runId, const QString& stepId, const QJsonObject& recordingContext) {
+                                            const QString& runId, const QString& stepId, const QJsonObject& recordingContext,
+                                            DispatchStop* stop) {
   checkFrozenForTesting(scope, frozen, true);
   const auto byteText = frozen.value("wire_hex").toString().toLatin1();
   const auto payloadText = frozen.value("command_payload_hex").toString().toLatin1();
@@ -976,6 +978,7 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   journal.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,'LOCAL_SENDING',?)");
   journal.addBindValue(requestId); journal.addBindValue(scope.modelId); journal.addBindValue(compact(details));
   RequestGuard::checkpoint();
+  require(!stop || stop->beginTransfer(), "OPERATOR_STOPPED", "已在提交发送前停止。");
   require(journal.exec() && journal.numRowsAffected() == 1, "DISPATCH_JOURNAL_ERROR", "发送记录已存在或无法持久化。请检查设备状态后人工复核，避免重复发送。");
   const auto state = dispatchJournaled(events_, scope, requestId, details, datagramWriter_, frames, bytes.size(),
     [&](bool sent) {

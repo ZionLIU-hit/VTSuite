@@ -1,5 +1,6 @@
 #pragma once
 #include "EventStore.h"
+#include "testing/DispatchStop.h"
 #include <QLocalServer>
 #include <QHash>
 #include <QThread>
@@ -19,9 +20,13 @@ public:
   void requestShutdown(const char* reason);
   void appendEvent(QJsonObject event);
   void registerCapabilityProvider(const QString& name, const QString& version, CapabilityFactory factory);
+  std::shared_ptr<DispatchStop> dispatchStop() const { return stop_; }
   const QJsonObject& bootstrap() const { return bootstrap_; }
 private:
+  friend struct RpcTestConnection;
+  void attachConnection(QLocalSocket* socket);
   QJsonObject invoke(const QString& method, const QJsonObject& params);
+  const std::shared_ptr<DispatchStop> stop_ = std::make_shared<DispatchStop>();
   QJsonObject bootstrap_;
   QThread worker_;
   QObject* executor_;

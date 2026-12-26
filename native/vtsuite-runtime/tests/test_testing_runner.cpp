@@ -1,5 +1,9 @@
 #include "EventStore.h"
 #include "RequestGuard.h"
+#include "RpcServer.h"
+#include "RpcTestConnection.h"
+#include <QLocalSocket>
+#include <QSemaphore>
 #include "TestService.h"
 #include "tm/history/HistoryCacheCoordinator.h"
 #include <QScopeGuard>
@@ -54,6 +58,7 @@ struct Fixture {
   QTemporaryDir directory;
   QString secret = QString(64, 'x');
   int sentCount = 0;
+  std::function<void(int)> onWrite;
   QByteArray lastWrite;
   QJsonArray archives;
   QEventLoop archiveLoop;
@@ -62,6 +67,7 @@ struct Fixture {
   TcService tc{directory.path(), events, secret,
     [this](const QByteArray& bytes, const QString&, quint16, QString*) {
       ++sentCount;
+      if (onWrite) onWrite(sentCount);
       lastWrite = bytes;
       return bytes.size();
     }};
@@ -73,11 +79,12 @@ struct Fixture {
       return publication;
     }, [this](const ResourceScope&, const QJsonObject& run, const QJsonObject&) { archives.append(run); if (archiveLoop.isRunning()) archiveLoop.quit(); return QJsonObject{}; }};
 
-  bool setup(bool manual = true) {
+  bool setup(bool manual = true, bool split = false) {
     if (!directory.isValid()) return false;
     const auto path = directory.filePath("payload.bin");
     QFile binary(path);
-    if (!binary.open(QIODevice::WriteOnly) || binary.write(QByteArray::fromHex("010203")) != 3) return false;
+    const auto payload = split ? QByteArray(2004, 'x') : QByteArray::fromHex("010203");
+    if (!binary.open(QIODevice::WriteOnly) || binary.write(payload) != payload.size()) return false;
     binary.close();
     QFile tmFile(directory.filePath("tm.json"));
     if (!tmFile.open(QIODevice::WriteOnly)) return false;
@@ -99,8 +106,20 @@ struct Fixture {
       {"mode", "simulation"}, {"wrapStandard", false}};
     auto other = endpoint;
     other["port"] = 50007;
-    const QJsonObject profile{{"schemaVersion", 1}, {"revision", "test-legacy"},
+    QJsonObject profile{{"schemaVersion", 1}, {"revision", "test-legacy"},
       {"standard", endpoint}, {"dynamics", other}};
+    const auto routeId = QStringLiteral("35fd4d03-0de9-4be6-85a0-d63f03baedaa");
+    if (split) {
+      auto route = endpoint;
+      route["interfaceId"] = routeId;
+      route["interfaceName"] = "Offline split";
+      route["targetType"] = "standard";
+      route["wrapStandard"] = true;
+      route["standardEnvelope"] = "sunwise_control";
+      route["controlNode"] = "VXWORK";
+      route["controlDefaults"] = QJsonObject{{"function_id", 1}, {"interface_id", 2}, {"unit_id", 3}, {"split_994", true}};
+      profile["routes"] = QJsonArray{route};
+    }
     scope["interfaceConfigurations"] = profile;
     if (!QDir().mkpath(directory.filePath(".vtsuite"))) return false;
     QFile settings(directory.filePath(".vtsuite/communications.json"));
@@ -110,13 +129,19 @@ struct Fixture {
     const auto resourceId = ResourceScope::id("bin", "");
     auto params = arguments({{"resourceId", resourceId}, {"metadata", QJsonObject{{"targetType", "standard"}, {"payloadSemantics", "command_payload"}}}});
     tc.call("tc.bin.metadata.update", params);
+    if (split) params["interfaceId"] = routeId;
     auto command = tc.previewForTesting(params);
     command["physical_step_id"] = "dispatch#cmd-0";
     const QJsonObject send{{"step_id", "dispatch"}, {"step_kind", "COMMAND"}, {"step_name", "Send"},
       {"require_manual_confirm", manual}, {"establishes_anchor", "T0"}};
     const QJsonObject tail{{"step_id", "tail"}, {"step_kind", "TEXT"}, {"step_name", "After T0"},
       {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "ANCHOR_T0"}, {"delay_ms", 1}}}};
-    const QJsonObject frozen{{"step_id", "dispatch"}, {"compiled_commands", QJsonArray{command}}};
+    QJsonArray commands{command};
+    if (split) {
+      command["physical_step_id"] = "dispatch#cmd-1";
+      commands.append(command);
+    }
+    const QJsonObject frozen{{"step_id", "dispatch"}, {"compiled_commands", commands}};
     publication = {{"specification_id", "test-spec"}, {"publication_revision", 1}, {"snapshot_sha256", "test-fixture-fixture"},
       {"frozen_steps", QJsonArray{frozen}}, {"specification", QJsonObject{{"name", "Runner fixture"}, {"steps", QJsonArray{send, tail}}}}};
     return true;
@@ -186,6 +211,111 @@ struct Fixture {
 class TestingRunnerTest final : public QObject {
   Q_OBJECT
 private slots:
+  void onlyCurrentRunCanStopTheTransfer() {
+    DispatchStop gate;
+    gate.bind("A","a");
+    QVERIFY(!gate.request("B","a"));
+    QVERIFY(!gate.request("A","old"));
+    QVERIFY(!gate.requested());
+    QVERIFY(gate.beginTransfer());
+    QVERIFY(gate.request("A","a"));
+    QVERIFY(gate.endTransfer());
+    QVERIFY(!gate.beginTransfer());
+    gate.bind("A","b");
+    QVERIFY(!gate.request("A","a"));
+    QVERIFY(!gate.requested());
+    gate.shutdown();
+    QVERIFY(!gate.beginTransfer());
+  }
+
+  void stopAcceptedDuringPhysicalTransfer_data() {
+    QTest::addColumn<int>("holdAt");
+    QTest::newRow("first-fragment") << 1;
+    QTest::newRow("middle-fragment") << 2;
+  }
+  void stopAcceptedDuringPhysicalTransfer() {
+    QFETCH(int, holdAt);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSemaphore held, resume;
+    std::atomic_int writes{0};
+    const auto pipe = QStringLiteral("p0-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    RpcServer server({{"stateDirectory",dir.path()}, {"socketName",pipe},
+                      {"profileId","test-profile"}, {"token",QString(64,'t')}});
+    server.registerCapabilityProvider("test","1.0",[&](EventStore&) -> RpcHandler {
+      auto f = std::make_shared<Fixture>();
+      f->runner.setDispatchStop(server.dispatchStop());
+      require(f->setup(false, true), "SETUP_FAILED", "split fixture");
+      f->onWrite = [&](int i) {
+        writes = i;
+        if (i == holdAt) { held.release(); resume.tryAcquire(1, 5000); }
+      };
+      return [f](const QString& method, const QJsonObject& params) -> QJsonObject {
+        if (method == "test.fixture.start") {
+          auto grant = f->call("test.execute.reviewGrant", f->pubArgs());
+          return f->call("test.execute.start", f->signedArgs({{"grantId",grant["grantId"]},
+                                                             {"bindingMessage",grant["bindingMessage"]}}));
+        }
+        return f->runner.call(method, params, ResourceScope(params));
+      };
+    });
+    QLocalSocket socket;
+    QMap<QString,QJsonObject> replies;
+    QObject::connect(&socket, &QLocalSocket::readyRead, &socket, [&] {
+      while (socket.canReadLine()) {
+        const auto response = QJsonDocument::fromJson(socket.readLine()).object();
+        replies.insert(response.value("id").toString(), response);
+      }
+    });
+    auto releaseWriter = qScopeGuard([&] { resume.release(); });
+    QVERIFY(RpcTestConnection::open(server, socket));
+    QTRY_COMPARE(socket.state(), QLocalSocket::ConnectedState);
+    auto send = [&](QString id, QString method, QJsonObject args) {
+      args["protocolVersion"] = 1;
+      args["deadlineUtcMs"] = double(QDateTime::currentMSecsSinceEpoch()+10000);
+      socket.write(QJsonDocument(QJsonObject{{"jsonrpc","2.0"},{"id",id},{"method",method},{"params",args}})
+                   .toJson(QJsonDocument::Compact)+'\n');
+      socket.flush();
+    };
+    send("hello","runtime.hello",{{"profileId","test-profile"},{"token",QString(64,'t')}});
+    QTRY_VERIFY(replies.contains("hello"));
+    send("caps","runtime.requireCapabilities",{{"capabilities",QJsonArray{"test"}}});
+    QTRY_VERIFY(replies.contains("caps"));
+    QVERIFY2(!replies["caps"].contains("error"), QJsonDocument(replies["caps"]).toJson().constData());
+    send("start","test.fixture.start",{});
+    QTRY_VERIFY(replies.contains("start"));
+    const auto id = replies["start"]["result"].toObject().value("run").toObject().value("runId").toString();
+    QVERIFY2(!id.isEmpty(), QJsonDocument(replies["start"]).toJson().constData());
+    QTRY_VERIFY_WITH_TIMEOUT(held.available(), 2000);
+    QJsonObject args{{"modelId","test-model"},{"runId",id},{"acceptPending",true},
+                     {"scope",QJsonObject{{"modelId","test-model"},{"actor",QJsonObject{{"kind","ui"}}}}}};
+    auto invalid = args;
+    invalid["scope"] = QJsonObject{{"modelId", "test-model"}, {"actor", QJsonObject{{"kind", "agent"}}}};
+    send("wrongActor","test.execute.stop",invalid);
+    invalid = args;
+    invalid["modelId"] = "another-model";
+    send("wrongModel","test.execute.stop",invalid);
+    send("stop","test.execute.stop",args);
+    QTRY_VERIFY_WITH_TIMEOUT(replies.contains("stop"), 1200);
+    QVERIFY(replies["wrongActor"].contains("error"));
+    QVERIFY(replies["wrongModel"].contains("error"));
+    QVERIFY(replies["stop"]["result"].toObject().value("stopPending").toBool());
+    QCOMPARE(replies["stop"]["result"].toObject().value("runId").toString(), id);
+    QCOMPARE(writes.load(), holdAt);
+    resume.release();
+    send("after","test.run.snapshot",args);
+    QTRY_VERIFY(replies.contains("after"));
+    const auto run = replies["after"]["result"].toObject().value("run").toObject();
+    QCOMPARE(run.value("status").toString(), QString("STOPPED"));
+    QCOMPARE(writes.load(), 3); // finish the approved transfer only, no second command
+    const auto sent = run.value("steps").toArray().first().toObject().value("sentCommands").toArray();
+    QCOMPARE(sent.size(), 1);
+    const auto receipt = sent.first().toObject();
+    QCOMPARE(receipt.value("datagramCount").toInt(), 3);
+    QVERIFY(receipt.value("responseBoundaryNs").toString().toLongLong() >
+            receipt.value("sentMonotonicNs").toString().toLongLong());
+  }
+
   void reviewCancellationDoesNotCancelDueRun_data() {
     QTest::addColumn<bool>("cancel");
     QTest::newRow("review-cancelled") << true;

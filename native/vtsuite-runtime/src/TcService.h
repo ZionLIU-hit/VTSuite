@@ -10,6 +10,7 @@
 #include <memory>
 #include <functional>
 namespace vtsuite {
+class DispatchStop;
 struct ProtocolDocument {
   QString modelId;
   QString resourceId;
@@ -48,7 +49,8 @@ public:
   QJsonObject refreshTestingBin(const ResourceScope& scope, QJsonObject command);
   void checkFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen, bool checkResources);
   QJsonObject sendFrozenForTesting(const ResourceScope& scope, const QJsonObject& frozen,
-                                   const QString& runId, const QString& stepId, const QJsonObject& recordingContext = {});
+                                   const QString& runId, const QString& stepId, const QJsonObject& recordingContext = {},
+                                   DispatchStop* stop = nullptr);
 private:
   struct PreparedDatagram {
     QByteArray payload, bytes;
