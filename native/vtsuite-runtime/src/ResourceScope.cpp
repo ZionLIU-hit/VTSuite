@@ -374,7 +374,7 @@ QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString
       const auto [directory, depth] = directories.takeLast(); require(depth <= 12, "RESOURCE_DEPTH_LIMIT", "资源目录深度超过 12 层，请选择具体子目录。");
       QDirIterator entries(directory, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::NoIteratorFlags);
       while (entries.hasNext()) { entries.next(); const auto f = entries.fileInfo();
-        require(++visited <= 10000, "RESOURCE_LIST_LIMIT", "资源超过 10000 项，请指定来源或子目录。"); require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
+        require(++visited <= 50000, "RESOURCE_LIST_LIMIT", "资源超过 50000 项，请指定来源或子目录。"); require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
         if (f.isSymLink() || f.isJunction()) continue;
         if (f.isDir()) { if (!kind.isEmpty() && effectiveSource(f.canonicalFilePath()).value("resourceKind").toString("unspecified") != kind) continue; directories.append({f.absoluteFilePath(), depth + 1}); } else append(f.absoluteFilePath(), f);
       }

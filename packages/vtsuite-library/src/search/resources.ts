@@ -73,7 +73,7 @@ export class ResourceResolver {
 }
 export interface SearchLimits { maxEntries: number; maxDepth: number; timeoutMs: number }
 export class ResourceSearchService {
-  constructor(readonly catalog: CatalogService, readonly limits: SearchLimits = { maxEntries: 10000, maxDepth: 12, timeoutMs: 5000 }) {}
+  constructor(readonly catalog: CatalogService, readonly limits: SearchLimits = { maxEntries: 50000, maxDepth: 12, timeoutMs: 15000 }) {}
   async search(args: { query: string; modelId?: string; sourceId?: string; limit?: number; offset?: number }, signal: AbortSignal) {
     const limit = integer(args.limit, 30, 1, 100, 'limit');
     const offset = integer(args.offset, 0, 0, 100000, 'offset');

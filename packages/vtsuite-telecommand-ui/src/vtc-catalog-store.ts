@@ -50,7 +50,7 @@ function indexRows(data: Buffer) {
   if (obj?.schema_version !== '1.0' || !obj.bins || typeof obj.bins !== 'object' || Array.isArray(obj.bins))
     invalid('bin-settings.json 版本或索引格式无效。');
   const rows = Object.entries(obj.bins as Record<string, Json>);
-  if (rows.length > 10000) invalid('一次最多导入 10000 条 BIN。');
+  if (rows.length > 50000) invalid('一次最多导入 50000 条 BIN。');
   const paths = new Set<string>(), ids = new Set<string>();
   for (const [key, item] of rows) {
     const binding = item?.main_control_binding;

@@ -24,7 +24,7 @@ export interface LibraryOptions { catalogPath?: string; maxEntries?: number; max
 export function createServices(options: LibraryOptions = {}, native?: NativeAdapter) {
   const catalog = new CatalogService(options.catalogPath);
   const resolver = new ResourceResolver(catalog);
-  const search = new ResourceSearchService(catalog, { maxEntries: options.maxEntries ?? 10000, maxDepth: options.maxDepth ?? 12, timeoutMs: options.timeoutMs ?? 5000 });
+  const search = new ResourceSearchService(catalog, { maxEntries: options.maxEntries ?? 50000, maxDepth: options.maxDepth ?? 12, timeoutMs: options.timeoutMs ?? 15000 });
   return { catalog, project: new ProjectService(catalog), resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
 }
 export function createTools(services: ReturnType<typeof createServices>): ToolDefinition[] {
