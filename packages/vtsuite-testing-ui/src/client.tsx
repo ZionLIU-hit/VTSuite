@@ -170,7 +170,6 @@ export function mountTesting(ctx: Context) {
     const alert = alertTracker.collect(modelId, runs);
     if (alert) void library.call('system_alert', alert).catch(() => {});
   };
-  let lastRuntimeUpdate = 0;
   ctx.effect(() => {
     const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles;
     document.head.append(style);
@@ -226,12 +225,12 @@ export function mountTesting(ctx: Context) {
     let checkingRun = false;
     const watchRun = setInterval(async () => {
       const { modelId, liveRuns, stops } = c.getSnapshot();
-      if (!(library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL)) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
-          || (!stops.getSnapshot().size && !liveRuns.some(run => isLive(run.status)))) return;
+      if (!(library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL)) || checkingRun ||
+          !reports.needsFallback(modelId, !!stops.getSnapshot().size || liveRuns.some(run => isLive(run.status)))) return;
       const observed = stops.getSnapshot();
       checkingRun = true;
       try {
-        const result = await c.call(modelId)<{ runs?: Run[]; run?: Run }>('test.run.snapshot');
+        const result = await reports.readSummary(modelId);
         if (c.getSnapshot().modelId === modelId && c.getSnapshot().stops === stops && stops.getSnapshot() === observed
             && c.getSnapshot().liveRuns === liveRuns && (library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL))) {
           const { runs, complete } = readRunSnapshot(result);
@@ -241,7 +240,7 @@ export function mountTesting(ctx: Context) {
         }
       } catch { /* A failed read cannot establish that the run has stopped. */ }
       finally { checkingRun = false; }
-    }, 2500);
+    }, 2000);
     const previous = workbench.testing;
     const previousReports = workbench.report;
     library.windows.recovery = reports.recoveryText;
@@ -701,7 +700,8 @@ export function mountTesting(ctx: Context) {
       const service = ctx.get('remote.vtsuiteMonitoring') as { request(op: string, params: Json): Promise<unknown> } | undefined;
       if (!service) throw new Error('判读服务尚未就绪。');
       return getResult(await service.request(operation, args));
-    }, (id, runtime) => workbench.monitoring?.observe?.(id, runtime)), [state.modelId]);
+    }, (id, runtime) => workbench.monitoring?.observe?.(id, runtime),
+    workbench, () => library.getSnapshot().runtimeIdentity?.instanceId ?? ''), [state.modelId, shared.runtimeIdentity?.instanceId]);
     // Explorer navigation and newly launched runs must always reveal the selected test.
     useEffect(() => setView('steps'), [state.modelId]);
     useEffect(() => setView(previous => previous === 'library' ? 'steps' : previous), [state.monitorTarget]);
@@ -740,7 +740,7 @@ export function mountTesting(ctx: Context) {
         {!modelId ? <Empty title="请先选择测试型号" actions={<button className="vt-test-primary" onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button>}>运行监视、测试序列与历史记录按型号管理。</Empty>
           : <div className="vt-console-tests" hidden={watchRules}>
             <ProcessArchive.Provider value={archivePlot}>
-            <Running stops={state.stops} processView={view === 'process'} onSteps={() => setView('steps')} sampleCall={sampleCall} activeView={!watchRules}
+            <Running readSummary={reports.readSummary} stops={state.stops} processView={view === 'process'} onSteps={() => setView('steps')} sampleCall={sampleCall} activeView={!watchRules}
             onMetaChange={() => c.bumpMonitor()} reportPolicy={report.policy} onReportPolicy={reports.setPolicy} onReport={reports.openRecords} key={modelId} modelId={modelId} call={call} initialRun={state.initialRun}
             monitorTarget={state.monitorTarget}
             onExportRecord={(runId, format) => c.act(async (id, request) => {
@@ -749,7 +749,7 @@ export function mountTesting(ctx: Context) {
               return { notice: '已导出历史记录（' + ({ Csv: 'CSV', Xlsx: 'XLSX', Docx: 'Word' })[format] + '）。' };
             })}
             refreshTick={state.monitorRefreshTick}
-            onSyncRuntime={(liveRuns, queue) => { lastRuntimeUpdate = Date.now(); c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); notifyFailures(modelId, liveRuns); }}
+            onSyncRuntime={(liveRuns, queue) => { c.patch({ liveRuns, queue }, modelId); reports.observe(liveRuns); notifyFailures(modelId, liveRuns); }}
             onLaunchPublication={(mode, publication, opts) => setMonitorModal({
               kind: 'launch', mode, publication,
               selectedSteps: opts?.selectedSteps, parentRunId: opts?.parentRunId, runPurpose: opts?.runPurpose,

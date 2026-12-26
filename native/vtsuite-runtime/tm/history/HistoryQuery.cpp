@@ -12,7 +12,7 @@
 #include "ProtocolJsonCodec.h"
 #include "LegacyFrameDecoder.h"
 #include "DatagramRouting.h"
-#include "TelemetryManager.h"
+#include "RecordedBatch.h"
 #include "core/TelemetryRawFormatter.h"
 #include "HistorySampleStore.h"
 #include "HistoryTrendSummary.h"
@@ -99,33 +99,7 @@ struct Decoder {
         return profile;
     }
     void applyRecorded(const TelemetryBatch& decoded,qint64 receiveNs) {
-        effective={};
-        if(receiveNs>0) {manager.applyBatch(decoded);return;}
-        auto recorded=decoded;recorded.timestampNs=receiveNs;
-        for(auto& update:recorded.updates)update.timestampNs=receiveNs;
-        QVector<QPair<bool,qint64>> priorValidity;priorValidity.reserve(store.size());
-        for(int index=0;index<store.size();++index) {
-            const auto& runtime=store.runtimeValue(index);
-            priorValidity.append({runtime.hasValidSample,runtime.lastValidSampleTimestampNs});
-        }
-        manager.applyBatch(recorded);
-        // TelemetryStore's missing-time fallback is correct for live batches,
-        // but this packet has an explicit recorded time of zero. Restore the
-        // recorded source/receive/last-valid values only on this sentinel path.
-        for(const auto& update:effective.updates) {
-            if(update.telemetryIndex<0||update.telemetryIndex>=store.size())continue;
-            auto runtime=store.runtimeValue(update.telemetryIndex);
-            runtime.sourceTimestampNs=update.timestampNs;
-            runtime.receiveTimestampNs=receiveNs;
-            if(runtime.quality==DataQuality::Valid) {
-                runtime.hasValidSample=true;
-                runtime.lastValidSampleTimestampNs=receiveNs;
-            } else {
-                runtime.hasValidSample=priorValidity.at(update.telemetryIndex).first;
-                runtime.lastValidSampleTimestampNs=priorValidity.at(update.telemetryIndex).second;
-            }
-            store.restoreRuntimeValue(update.telemetryIndex,runtime);
-        }
+        VtmHistory::applyRecordedBatch(manager, store, decoded, receiveNs, effective);
     }
     QJsonObject checkpoint(const QSet<QString>& stateIds) const {
         QJsonArray values;

@@ -1,6 +1,6 @@
 import { unregisterUnavailable } from './unregister-unavailable.js';
 import { WindowBridgeHost } from './window-bridge-host.js';
-import { categoryPaths, isProtocolDirectory, isRecordingSidecar, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
+import { categoryPaths, isProtocolDirectory, RESOURCE_CATEGORIES, resourceCategory, sourceResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
 import type { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -14,8 +14,7 @@ import type {} from '@deepseek-ai/dsh-api-workspace-controller';
 import type {} from '@deepseek-ai/dsh-workspace';
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools';
 import { projectFolders, type createServices } from '../../vtsuite-library/src/index.js';
-import { libraryRemote, type UiSource } from './remote.js';
-import { TelemetryFileKinds } from './telemetry-file-kind.js';
+import { libraryRemote } from './remote.js';
 import path from 'node:path';
 import { copyFile, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -36,7 +35,6 @@ export const inject = ['vtsuiteLibrary', 'typert', 'tools', 'sessionController',
 export class LibraryUiHost extends TypertRemoteService {
   private readonly windowBridge = new WindowBridgeHost();
   static inject = inject;
-  private readonly telemetryKinds = new TelemetryFileKinds();
   private readonly offlineSettings: ModelCommunicationSettingsService;
   readonly windowManager = new WindowManager();
   constructor(ctx: Context) {
@@ -51,7 +49,7 @@ export class LibraryUiHost extends TypertRemoteService {
     if (operation === 'workbench.features') return { status: 'OK', disabled: features?.disabled ?? [],
       ...(features?.disabled.length ? { reasons: features.reasons } : {}) };
     if (features?.disabled.includes(name)) return { status: 'CAPABILITY_DISABLED', message: '型号工作台已关闭。' };
-    const { catalog, native, project, search, resolver } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
+    const { catalog, native, project, snapshots, telemetryDocumentKinds, resolver } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
     const tc = (() => { try { return this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { return undefined; } })();
     // TC can arrive after the library or be replaced during a reload.
     const communicationSettings = tc?.communications ?? this.offlineSettings;
@@ -214,27 +212,9 @@ export class LibraryUiHost extends TypertRemoteService {
         return { status: 'OK', catalogRevision: await catalog.revision(signal), ...this.windowManager.getSharedState() };
       }
       if (operation === 'snapshot') {
-        const catalogRevision = await catalog.revision(signal);
-        const models = await call('model_list', {}), sources = await call('source_list', {});
-        if (models.status !== 'OK') return models;
-        if (sources.status !== 'OK') return sources;
-        const enhanced = await Promise.all((models.models as { id: string }[]).map(async model => {
-          const result = await search.search({ query: '', modelId: model.id, limit: 1 }, signal);
-          return { ...model, hasFiles: result.results.length > 0, contentUnknown: result.reasons.some(reason => reason !== 'MAX_RESULTS') };
-        }));
-        const visibleSources = (sources.sources as UiSource[]).filter(source =>
-          !isRecordingSidecar(path.basename(source.absolutePath), source.type === 'directory'));
-        const identified = await Promise.all(visibleSources.map(async source => {
-          if (!source.exists || source.type !== 'file' || source.resourceKind !== 'tm_protocol') return source;
-          const file = await sourceRoot(source, signal).catch(() => { signal.throwIfAborted(); return undefined; });
-          if (!file) return source;
-          const classification = await this.telemetryKinds.inspect(file);
-          return classification ? { ...source, telemetryKind: classification.kind, telemetryName: classification.name,
-            documentType: classification.documentType, documentValid: classification.valid, documentError: classification.reason } : source;
-        }));
-        if (catalogRevision !== await catalog.revision(signal)) throw new Error('型号库已更新，请重试。');
+        const snapshot = await snapshots.read(signal, args.refreshDirectories === true);
         const runtimeIdentity = this.ctx.get('vtsuiteRuntime')?.identity?.();
-        return { status: 'OK', runtimeIdentity, models: enhanced, sources: identified, catalogPath: catalog.filename, catalogSelection: catalog.selection, catalogRevision, ...this.windowManager.getSharedState() };
+        return { status: 'OK', runtimeIdentity, ...snapshot, catalogPath: catalog.filename, catalogSelection: catalog.selection, ...this.windowManager.getSharedState() };
       }
       if (operation === 'source_unregister_unavailable')
         return await unregisterUnavailable(catalog, args, signal, () => this.windowManager.getSharedState().activeModelId);
@@ -309,7 +289,7 @@ export class LibraryUiHost extends TypertRemoteService {
           const isWorkbook = resource.extension === 'xlsx';
           const document = isWorkbook && !(await catalog.load(signal)).sources.some(source =>
             source.id === resource.sourceId && source.modelId === modelId && isProtocolDirectory(source, 'tm_protocol'))
-            ? undefined : await this.telemetryKinds.inspect(resource.absolutePath);
+            ? undefined : await telemetryDocumentKinds.inspect(resource.absolutePath);
           return {
             status: 'OK',
             resourceId: resource.resourceId,

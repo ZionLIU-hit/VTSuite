@@ -1,5 +1,6 @@
 import type { ReportBridge, ReportExport, ReportPolicy, ReportRun, RenderReportPlot } from '../../vtsuite-library-ui/src/report-types.js';
 import { type Call, type Run, isLive } from './model.js';
+import { readRunSnapshot } from './run-control.js';
 import { readReportRun } from './report-run.js';
 import { prepareReport, reportFolder } from './report-preview.js';
 import { exportReport } from './report-upload.js';
@@ -30,32 +31,57 @@ export class ReportController implements ReportBridge {
   private listeners = new Set<() => void>();
   private jobs = Promise.resolve();
   private seen = new Set<string>();
-  private polling = false;
+  private generation = 0;
+  private pending?: Promise<{runs?: Run[]; run?: Run}>;
+  private observedAt?: number;
   private suspended = false;
   private draft?: ReportDraft;
   rememberDraft = (draft: ReportDraft) => { if (this.view.runs && !this.suspended) this.draft = draft; };
   recoveryText = () => this.draft ? JSON.stringify(this.draft, null, 2) : '';
   suspend() {
     this.suspended = true;
-    clearInterval(this.timer);
+    this.resetSummary();
   }
-  private timer?: ReturnType<typeof setInterval>;
   constructor(private host: Host) {}
   get = () => this.view;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(view: View) { this.view = view; this.listeners.forEach(fn => fn()); }
-  private watch() {
-    clearInterval(this.timer);
-    if (!this.suspended && this.modelId && this.policy() === 'auto') this.timer = setInterval(() => void this.poll(), 2000);
+  private resetSummary() {
+    this.generation++;
+    this.pending = undefined;
+    this.observedAt = undefined;
+  }
+  // Only the unfiltered summary is shared. Detail, queue and stop confirmation
+  // requests must always go directly to the host.
+  readSummary = (id: string) => {
+    this.check(id);
+    if (this.pending) return this.pending;
+    const generation = this.generation;
+    const pending = this.host.call(id)<{runs?:Run[]; run?:Run}>('test.run.snapshot').then(result => {
+      if (generation !== this.generation) throw Error('运行摘要已过期。');
+      const {runs} = readRunSnapshot(result);
+      this.observedAt = Date.now();
+      this.observe(runs);
+      return result;
+    }).finally(() => {
+      if (this.pending === pending) this.pending = undefined;
+    });
+    this.pending = pending;
+    return pending;
+  };
+  needsFallback(id: string, active: boolean) {
+    return !this.suspended && !!id && id === this.modelId && !this.pending &&
+      (active || this.policy() === 'auto') && (this.observedAt === undefined || Date.now() - this.observedAt >= 1800);
   }
   select(id: string) {
     const resuming = this.suspended;
     this.suspended = false;
     if (id === this.modelId) {
-      if (resuming) { this.watch(); void this.poll(); }
+      if (resuming && id && this.policy() === 'auto') void this.readSummary(id).catch(() => {});
       return;
     }
     this.draft = undefined;
+    this.resetSummary();
     this.modelId = id;
     this.since = Date.now();
     let policy: ReportPolicy = 'preview';
@@ -64,7 +90,6 @@ export class ReportController implements ReportBridge {
       if (saved === 'manual' || saved === 'auto') policy = saved;
     } catch { /* Storage is optional in an embedded WebView. */ }
     this.publish({policy,serial:this.view.serial + 1});
-    this.watch();
   }
   policy = () => this.view.policy;
   setPolicy = (policy: ReportPolicy) => {
@@ -72,18 +97,7 @@ export class ReportController implements ReportBridge {
     this.since = Date.now();
     this.publish({...this.view,policy});
     try { localStorage.setItem(setting(this.modelId),policy); } catch { /* Keep the session choice. */ }
-    this.watch();
   };
-  private async poll() {
-    const id = this.modelId;
-    if (this.suspended || !id || this.polling || this.policy() !== 'auto') return;
-    this.polling = true;
-    try {
-      const { runs = [] } = await this.host.call(id)<{runs:Run[]}>('test.run.snapshot');
-      if (id === this.modelId && this.policy() === 'auto') this.observe(runs);
-    } catch { /* The next snapshot retries after a runtime reconnect. */ }
-    finally { this.polling = false; }
-  }
   observe = (runs: Run[]) => {
     if (this.suspended || this.policy() !== 'auto') return;
     const id = this.modelId;
@@ -91,12 +105,12 @@ export class ReportController implements ReportBridge {
       if (isLive(run.status) || !run.finishedAtUtc || !(Date.parse(String(run.finishedAtUtc)) >= this.since)) continue;
       // A failed early read would consume the one-shot report key before recovery.
       if (run.archiveStatus && run.archiveStatus !== 'ARCHIVED') continue;
-      this.enqueue('testing',run.runId,() => readReportRun(this.host.call(id),id,run.runId));
+      this.enqueue('testing',run.runId,() => readReportRun(this.host.call(id),id,run.runId),run.publicationRevision);
     }
   };
-  private enqueue(kind:string,runId:string,read:()=>Promise<ReportRun>) {
+  private enqueue(kind:string,runId:string,read:()=>Promise<ReportRun>, revision?: number) {
     const id = this.modelId;
-    const key = JSON.stringify([id,kind,runId]);
+    const key = JSON.stringify([id,kind,runId,revision]);
     if (this.seen.has(key)) return;
     this.seen.add(key);
     let writing = false;
@@ -157,5 +171,5 @@ export class ReportController implements ReportBridge {
     this.draft = undefined;
     this.publish({policy:this.policy(),serial:this.view.serial + 1});
   };
-  dispose() { this.select(''); clearInterval(this.timer); }
+  dispose() { this.select(''); }
 }

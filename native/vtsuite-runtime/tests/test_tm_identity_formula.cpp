@@ -5,6 +5,7 @@
 #include "protocol/ProtocolImportDraft.h"
 #include "protocol/ProtocolJsonCodec.h"
 #include "protocol/XmlProtocolCodec.h"
+#include "testverdict/TelemetryCalculation.h"
 #include "testverdict/VerdictEngine.h"
 #include "testverdict/TestingWindow.h"
 
@@ -821,6 +822,46 @@ private slots:
                          .engineeringValue, 34.0);
             QCOMPARE(store.runtimeValue(outputIndexBySource.value(QStringLiteral("source-b")))
                          .engineeringValue, 297.0);
+        }
+    }
+
+    void calculationMatchesSharedCurveVectors()
+    {
+        QFile file(QFINDTESTDATA("calculation-vectors.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto cases = QJsonDocument::fromJson(file.readAll()).array();
+        QVERIFY(!cases.isEmpty());
+        for (const auto& item : cases) {
+            const auto row = item.toObject();
+            const auto method = row.value("method").toString();
+            QVector<TelemetryDefinition> defs(2);
+            defs[0].id = "A"; defs[1].id = "B";
+            defs[0].unit = "V"; defs[1].unit = row.value("unitB").toString("V");
+            TelemetryStore store;
+            QString error;
+            QVERIFY2(store.initialize(defs, &error), qPrintable(error));
+            for (int index = 0; index < 2; ++index) {
+                if (index && row.value("missingB").toBool()) continue;
+                const auto input = index ? row : QJsonObject{};
+                TelemetryBatch batch;
+                batch.timestampNs = 1000000000LL + input.value("delayNs").toInteger();
+                batch.observation = {input.value("sourceB").toString("rx"), input.value("epochB").toString("e"),
+                                     input.value("clockB").toString("utc"), quint64(input.value("segmentB").toInt(1))};
+                TelemetryUpdate update;
+                update.telemetryIndex = index;
+                update.rawValue = index ? 4 : -3;
+                update.quality = DataQuality::Valid;
+                batch.updates = {update};
+                store.applyBatch(batch);
+            }
+            QJsonArray ids{"A","B"};
+            if (method == "ABS") ids = QJsonArray{"A"};
+            if (row.value("unknownB").toBool()) ids = QJsonArray{"A","C"};
+            if (row.value("reverse").toBool()) ids = QJsonArray{"B","A"};
+            const auto result = evaluateTelemetryCalculation(&store, {{"method",method},{"telemetry_ids",ids}});
+            QCOMPARE(result.reason, row.value("error").toString());
+            QCOMPARE(result.valid, row.contains("expected"));
+            if (result.valid) QCOMPARE(result.value, row.value("expected").toDouble());
         }
     }
 

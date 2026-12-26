@@ -1,3 +1,4 @@
+import { frozenCalculations, type CalculationJob } from './report-calculations.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { mkdir, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -420,7 +421,46 @@ export class HistoryService {
       session.version = args.version;
       return { status: 'OK' };
     }
-    return this.request(operation, args, { id, model: model ?? workstation }, signal);
+    const scope = {id, model:model ?? workstation};
+    if (operation === 'query.calculations') {
+      const query = this.readQuery(args.queryId, scope);
+      const {sourceIds,variableIds,fromNs,toNs} = query.request;
+      if (query.ownerKind !== 'ui' || query.ownerReleased || !Array.isArray(sourceIds) || sourceIds.length !== 1 ||
+          !Array.isArray(variableIds) || typeof fromNs !== 'string' || typeof toNs !== 'string')
+        throw new RuntimeFailure('QUERY_NOT_FOUND','需要本窗口所属型号的单录制冻结查询。');
+      const queryId = String(args.queryId), recordingId = String(sourceIds[0]);
+      const identity = {status:'OK',queryId,recordingId,fromNs,toNs};
+      const columns = new Set(variableIds);
+      if (!Array.isArray(args.jobs) || !args.jobs.length || args.jobs.length > 16 ||
+          !Array.isArray(args.breaks) || JSON.stringify(args).length > 1_048_576)
+        return {...identity,localFallback:true};
+      const jobs:CalculationJob[] = args.jobs;
+      for (const job of jobs) {
+        if (!Array.isArray(job?.columns) || !job.columns.length || job.columns.length > 128 ||
+            !Array.isArray(job.criterion?.calculation?.telemetry_ids) || job.criterion.calculation.telemetry_ids.length > 128 ||
+            job.columns.some(pair=>!Array.isArray(pair) || typeof pair[0] !== 'string' || !columns.has(pair[1])) ||
+            (job.maximumDataAgeMs != null && !Number.isSafeInteger(job.maximumDataAgeMs)))
+          return {...identity,localFallback:true};
+      }
+      const breaks = new Map<string,Set<string>>();
+      for (const entry of args.breaks) {
+        if (!Array.isArray(entry) || !columns.has(entry[0]) || !Array.isArray(entry[1]))
+          throw new RuntimeFailure('INVALID_ARGUMENT','计算曲线断点与冻结查询不符。');
+        breaks.set(entry[0],new Set(entry[1]));
+      }
+      const warnings = new Set<string>();
+      const curves = await frozenCalculations(async (op,params)=>{
+        const page = await this.request(op,params,scope,signal);
+        if (page.status === 'PARTIAL_RESULT') warnings.add('仅返回部分历史数据');
+        else if (page.status !== 'OK') throw new RuntimeFailure('HISTORY_PAGE_FAILED',String(page.message || '历史分页失败。'));
+        return {...page,status:page.status};
+      },queryId,recordingId,{from:BigInt(fromNs),to:BigInt(toNs)},jobs,breaks,warnings,true);
+      return curves ? {...identity,curves,warnings:[...warnings]} : {...identity,localFallback:true};
+    }
+    const result = await this.request(operation, args, scope, signal);
+    if (operation === 'query.describe' && this.queries.get(String(args.queryId))?.ownerKind === 'ui')
+      return {...result,reportCalculations:true};
+    return result;
   }
 
   async forAgent(operation: string, args: HistoryRecord, agentId: string | undefined, signal: AbortSignal) {

@@ -1,4 +1,5 @@
-export type IncrementMode = 'any' | 'none' | 'exact';
+import type { IncrementMode } from '../../vtsuite-core/src/testing/counter.js';
+export type { IncrementMode };
 
 // Only the editor uses the suffixed choices. All three persist as counter_increment.
 export const counterChoices: [string, string][] = [

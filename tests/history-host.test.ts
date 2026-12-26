@@ -1309,3 +1309,37 @@ test('history window handoff keeps only live UI handles from the model and rejec
     assert.deepEqual((await ui('window.claim')).state, { tabs: [], templates: state.templates });
   } finally { await service.dispose(); }
 });
+
+test('report calculations are bound to one UI query and coalesce timestamps across raw pages', async () => {
+  const {service,signal,recordingDirectory,model,otherModel,runtime} = await setup();
+  const base = 1760000000000000000n;
+  const call = runtime.call.bind(runtime);
+  const pages = [
+    [[0,8,3],[1,10,4]], [[1,11,2],[2,5,4]], [[3,1,7]],
+  ];
+  runtime.call = async (method,args) => {
+    if (method !== 'tm.history.page') return call(method,args);
+    assert.equal(args.sampling,'raw');
+    const i = Number(args.afterCursor || 0);
+    const rows = pages[i].map(([ms,a,b])=>({timeNs:String(base+BigInt(ms)*1000000n),recordingId:'S1',
+      source:'source',streamEpoch:'epoch',clockDomain:'clock',timeSegment:ms < 2 ? 1 : 2,
+      values:{V1:{engineering:a,quality:'VALID'},V2:{engineering:b,quality:'VALID'}}}));
+    return {status:'OK',queryId:args.queryId,rows,hasMore:i+1<pages.length,nextCursor:String(i+1)} as any;
+  };
+  try {
+    const modelId = model.id;
+    const {queryId} = await service.forUi('query.open',{modelId,directory:recordingDirectory,
+      variableIds:['V1','V2'],sourceIds:['S1'],fromNs:String(base),toNs:String(base+120000000000n)},signal);
+    assert.equal((await service.forUi('query.describe',{modelId,queryId},signal)).reportCalculations,true);
+    const args = {queryId,modelId,breaks:[],jobs:[{columns:[['A','V1'],['B','V2']],
+      criterion:{calculation:{method:'DIFFERENCE',telemetry_ids:['A','B']}}}]};
+    const result = await service.forUi('query.calculations',args,signal);
+    const [curve] = result.curves as {points:{t:number;value:number;gap:boolean}[];contextIncomplete:boolean}[];
+    assert.deepEqual(curve.points.map(p=>[p.t,p.value,p.gap]),[[0,5,false],[1,9,false],[2,1,true],[3,-6,false]]);
+    assert.equal(curve.contextIncomplete,false);
+    await assert.rejects(service.forUi('query.calculations',{...args,modelId:otherModel.id},signal),{code:'QUERY_NOT_FOUND'});
+    await assert.rejects(service.forAgent('query.calculations',args,undefined,signal),{code:'METHOD_DENIED'});
+    await service.forUi('query.close',{modelId,queryId},signal);
+    await assert.rejects(service.forUi('query.calculations',args,signal),{code:'QUERY_NOT_FOUND'});
+  } finally { await service.dispose(); }
+});

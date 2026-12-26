@@ -1,6 +1,6 @@
-import type { Step, Expectation } from '../../vtsuite-testing-ui/src/model.js';
-import { describeExpectation, summarizeDispatch } from '../../vtsuite-testing-ui/src/review-text.js';
-import { formatDuration } from '../../vtsuite-testing-ui/src/duration.js';
+import type { Step, Expectation } from '../../vtsuite-core/src/testing/step.js';
+import { describeExpectation, summarizeDispatch } from '../../vtsuite-core/src/testing/review-text.js';
+import { formatDuration } from '../../vtsuite-core/src/testing/duration.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';

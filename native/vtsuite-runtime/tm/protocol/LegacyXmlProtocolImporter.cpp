@@ -4,6 +4,7 @@
 #include "TelemetryProtocolModel.h"
 #include "PacketIdentifierValue.h"
 #include "Float32Padding.h"
+#include "PhysicalBitLayout.h"
 #include "formula/FormulaEngine.h"
 
 #include <QCryptographicHash>
@@ -110,19 +111,6 @@ int logicalBitCount(const QVector<QPair<qint64, int>>& positions)
     int count = 0;
     for (const auto& position : positions) count += position.second >= 0 ? 1 : 8;
     return count;
-}
-
-bool hasPhysicalBitLayout(const QJsonObject& definition)
-{
-    if (Float32Padding::isShortMode(definition.value(
-            QStringLiteral("rawFloatPaddingMode")).toString())) return false;
-    if (definition.value(QStringLiteral("bitWidth")).toInt(0) > 0
-        || definition.value(QStringLiteral("isDerivedBitField")).toBool(false)) return true;
-    for (const QJsonValue& value : definition.value(QStringLiteral("positions")).toArray()) {
-        const QJsonObject position = value.toObject();
-        if (position.value(QStringLiteral("bit")).toInt(-1) >= 0) return true;
-    }
-    return false;
 }
 
 void normalizePositionOrder(QVector<QPair<qint64, int>>* positions,
@@ -1325,7 +1313,7 @@ bool importNestedLegacyXml(const QByteArray& bytes, const QFileInfo& source,
                             {QStringLiteral("packetId"), packetId},
                             {QStringLiteral("sourceId"), QString{}}}});
                     definitions.append(definition);
-                    if (hasPhysicalBitLayout(definition))
+                    if (ProtocolLayout::hasPhysicalBitLayout(definition))
                         typeCounts[QStringLiteral("BitField")]++;
                     const QString semanticType = definition.value(
                         QStringLiteral("semanticType")).toString();
@@ -2507,7 +2495,7 @@ bool LegacyXmlProtocolImporter::importFile(const QString& filePath, QJsonObject*
     QHash<QString, int> typeCounts;
     for (const QJsonValue& value : definitions) {
         const QJsonObject definition = value.toObject();
-        if (hasPhysicalBitLayout(definition))
+        if (ProtocolLayout::hasPhysicalBitLayout(definition))
             typeCounts[QStringLiteral("BitField")]++;
         const QString semanticType = definition.value(QStringLiteral("semanticType")).toString();
         if (semanticType == QStringLiteral("Enum"))
@@ -2762,7 +2750,7 @@ bool LegacyXmlProtocolImporter::importSatelliteFile(const QString& filePath,
                 applySatelliteCalibration(&definition, raw, packetIndex, rowIndex, &issues);
                 definition.insert(QStringLiteral("sourceOrder"), ++sourceOrder);
                 definition.insert(QStringLiteral("sourceRowIndex"), rowIndex);
-                if (hasPhysicalBitLayout(definition))
+                if (ProtocolLayout::hasPhysicalBitLayout(definition))
                     typeCounts[QStringLiteral("BitField")]++;
                 const QString semanticType = definition.value(
                     QStringLiteral("semanticType")).toString();

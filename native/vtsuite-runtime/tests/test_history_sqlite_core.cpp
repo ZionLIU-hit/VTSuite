@@ -6,6 +6,11 @@
 #include "history/HistorySqliteCancellation.h"
 #include "history/HistoryStore.h"
 #include "history/simple/Observation.h"
+#include "history/simple/StateTransitionCore.h"
+#include "history/HistorySampleFields.h"
+#include "history/HistoryStateChangeSearch.h"
+#include "history/RecordedBatch.h"
+#include <limits>
 #include "history/simple/CompactObservationData.h"
 #include "history/simple/CompactObservationCodec.h"
 #include "history/simple/ObservationRecorder.h"
@@ -120,6 +125,132 @@ class HistorySqliteCoreTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void exactThresholdAndStateOrderingAgree()
+    {
+        using namespace StateTransitionCore;
+        const auto check = [](Value value, double threshold, int expected) {
+            const auto bound = Value::real(threshold);
+            QCOMPARE(compareIntegerToDouble(value, threshold), expected);
+            QCOMPARE(compareValues(value, bound), expected);
+            QCOMPARE(compareValues(bound, value), -expected);
+            QCOMPARE(sameValue(value, bound), expected == 0);
+        };
+        check(Value::unsignedInteger((quint64(1) << 53) + 1), 0x1p53, 1);
+        check(Value::signedInteger((qint64(1) << 53) - 1), 0x1p53, -1);
+        check(Value::signedInteger(-1), -1.25, 1);
+        check(Value::signedInteger(-2), -1.25, -1);
+        check(Value::signedInteger(std::numeric_limits<qint64>::min()), -0x1p63, 0);
+        check(Value::unsignedInteger(std::numeric_limits<quint64>::max()), 0x1p64, -1);
+        // Adjacent U64 states collapse if converted to doubles before subtraction.
+        using Search = HistoryStateChangeSearch;
+        Search::Request request;
+        request.seriesId = request.telemetryId = "A";
+        request.toNs = 2;
+        VtmPlot::PlotDataSet data;
+        for (int i = 0; i < 2; ++i) {
+            TelemetryPlotSample sample;
+            sample.telemetryId = request.telemetryId;
+            sample.receiveTimestampNs = sample.physicalSequence = i + 1;
+            sample.exactEngineeringText = QString::number((quint64(1) << 53) + i);
+            data.samples[request.telemetryId].append(sample);
+        }
+        QCOMPARE(Search::advance(request, data).status, Search::Status::Found);
+        request.threshold = 1.0;
+        QCOMPARE(Search::advance(request, data).status, Search::Status::Found);
+        request.threshold = 1.5;
+        QCOMPARE(Search::advance(request, data).status, Search::Status::Exhausted);
+        for (const auto bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+            request.threshold = bad;
+            QCOMPARE(Search::advance(request, data).status, Search::Status::Error);
+            QVERIFY(!isComparableValue(Value::real(bad)));
+            QVERIFY(!sameValue(Value::signedInteger(0), Value::real(bad)));
+        }
+    }
+
+    void indexedSamplePreservesSharedFieldsAndSeparateTimeContract()
+    {
+        using namespace HistoryIndexedResult;
+        TypedSample sample;
+        sample.telemetryId = "A";
+        sample.session = "session";
+        sample.source = "src";
+        sample.channel = "ch";
+        sample.sequence = 9007199254740993LL;
+        sample.logicalFrame = 2;
+        sample.timeNs = 13;
+        sample.receiveNs = 9;
+        sample.productionNs = 0;
+        sample.clockDomain = "clock";
+        sample.segment = 7;
+        sample.rawValue = "-1";
+        sample.sourceBytes = QByteArray::fromHex("ff");
+        sample.quality = DataQuality::Valid;
+        sample.runtimeRawBitWidth = 8;
+        sample.runtimeRawSigned = false;
+        sample.runtimeApplicability = 0;
+        const QJsonObject columns{{"A", QJsonObject{{"unit", "s"}}}};
+        const auto common = sampleFields(sample, columns, "v");
+        auto simple = resultSample(sample, {{"definitions", columns}, {"decoder_version", "v"}});
+        QCOMPARE(simple.take("time_ns").toString(), QString("13"));
+        QCOMPARE(simple, common);
+        QCOMPARE(common.value("logical_frame_id").toString(), QString("session:9007199254740993:2"));
+        QCOMPARE(common.value("time_segment").toString(), QString("session:7"));
+        QCOMPARE(common.value("production_ns").toString(), QString("0"));
+        QCOMPARE(common.value("runtime_raw_signed"), QJsonValue(false));
+        QCOMPARE(common.value("runtime_raw_bit_width").toInt(), 8);
+        QCOMPARE(common.value("runtime_applicability").toInt(-1), 0);
+        QCOMPARE(common.value("source_hex").toString(), QString("FF"));
+        sample.productionNs.reset();
+        sample.runtimeRawSigned.reset();
+        const auto fallback = resultSample(sample, {{"column_definitions", columns}});
+        QCOMPARE(fallback.value("unit").toString(), QString("s"));
+        QVERIFY(!fallback.contains("production_ns"));
+        QVERIFY(!fallback.contains("runtime_raw_signed"));
+    }
+
+    void recordedZeroSurvivesFormulaAndInvalidSamples()
+    {
+        TelemetryDefinition input, derived;
+        input.id = input.name = "A";
+        derived.id = derived.name = "B";
+        derived.isDerived = true;
+        FormulaDefinition formula;
+        formula.type = FormulaType::DerivedExpression;
+        formula.expression = "A * 2";
+        formula.dependencies = {"A"};
+        derived.formula = formula;
+        TelemetryStore store;
+        TelemetryManager manager(&store);
+        QString error;
+        QVERIFY2(manager.replaceDefinitions({input, derived}, &error), qPrintable(error));
+        TelemetryBatch batch, effective;
+        QObject::connect(&manager, &TelemetryManager::batchAppliedDetailed, &manager,
+            [&](const TelemetryBatch& updates, qint64) { effective = updates; }, Qt::DirectConnection);
+        batch.timestampNs = 99;
+        batch.updates.append(TelemetryUpdate{0, 4, 99});
+        applyRecordedBatch(manager, store, batch, 0, effective);
+        QCOMPARE(effective.updates.size(), 2);
+        QCOMPARE(store.runtimeValue(1).engineeringValue, 8.0);
+        for (int i : {0, 1}) {
+            const auto& value = store.runtimeValue(i);
+            QVERIFY(value.hasValidSample);
+            QCOMPARE(value.sourceTimestampNs, 0);
+            QCOMPARE(value.receiveTimestampNs, 0);
+            QCOMPARE(value.lastValidSampleTimestampNs, 0);
+        }
+        applyRecordedBatch(manager, store, batch, std::nullopt, effective);
+        QCOMPARE(store.runtimeValue(0).receiveTimestampNs, 99);
+        batch.updates.first().quality = DataQuality::ParseError;
+        applyRecordedBatch(manager, store, batch, 0, effective);
+        QCOMPARE(store.runtimeValue(0).quality, DataQuality::ParseError);
+        QCOMPARE(store.runtimeValue(0).lastValidSampleTimestampNs, 99);
+        QCOMPARE(store.runtimeValue(1).lastValidSampleTimestampNs, 99);
+        batch.updates.first().quality = DataQuality::Valid;
+        applyRecordedBatch(manager, store, batch, 0, effective);
+        QCOMPARE(store.runtimeValue(1).quality, DataQuality::Valid);
+        QCOMPARE(store.runtimeValue(1).lastValidSampleTimestampNs, 0);
+    }
+
     void shardedRotationKeepsLiveAndArchivedSnapshotsExact()
     {
         QTemporaryDir temp;

@@ -1,4 +1,4 @@
-import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
+import { displayCommandCode } from '../../vtsuite-core/src/telecommand/bin-identity.js';
 import type { VTSuiteEvent } from './types.js';
 import { verdictDetails, verdictTime, verdictView } from './verdict.js';
 export const uncertainSendMessage = '发令状态待核实，请核对发令记录。不会自动重发。';

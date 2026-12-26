@@ -123,6 +123,8 @@ test('process reports default to overlaid inputs and compute from raw pages befo
     const result=mode==='result'||mode==='both';
     assert.deepEqual(data.series.map(s=>s.name),[...mode==='result'?[]:['A','B'],...result?['作差(A, B)']:[]]);
     assert.equal(seen.filter(s=>s==='query.page').length,result?2:0);
+    assert.equal([...data.warnings].some(w=>w.includes('仅供显示')),result);
+    if (result) assert.equal(data.series.at(-1)?.contextIncomplete,true);
     assert.deepEqual(reportAxes(data,entry).map(axis=>axis.length),mode==='both'?[2,1]:mode==='result'?[1]:[2]);
     if(result) assert.deepEqual(reportSamples(data.series.at(-1)!,data.window,data.warnings).points.map(p=>[p.time,p.value]),
       [[start+4000000n,5],[start+5000000n,-1]]);
@@ -201,4 +203,47 @@ test('plot-only preserves configured order and full cycle, with same-unit lanes 
     if (original) Object.defineProperty(globalThis,'document',original);
     else Reflect.deleteProperty(globalThis,'document');
   }
+});
+
+test('long report windows use one frozen calculation request and older hosts retain the same display', async () => {
+  const entry={...calculated('result'),endNs:String(start+120000000000n)};
+  const fallback=await readReportPlot(calculationsFixture().call,run,entry);
+  const {call,seen}=calculationsFixture();
+  const {frozenCalculations}=await import('../packages/vtsuite-history/src/report-calculations.js');
+  const window=reportWindow(entry);
+  let calls=0;
+  const data=await readReportPlot(async (op,args)=>{
+    assert.notEqual(op,'query.page');
+    if (op==='query.describe') return {...await call(op,args),reportCalculations:true};
+    if (op!=='query.calculations') return call(op,args);
+    calls++;
+    const warnings=new Set<string>();
+    const curves=await frozenCalculations(call,'q','sample',window,args.jobs as any,new Map(),warnings,true);
+    return {status:'OK',queryId:'q',recordingId:'sample',fromNs:String(window.from),toNs:String(window.to),
+      curves,warnings:[...warnings]};
+  },run,entry);
+  assert.equal(calls,1);
+  assert.equal(seen.at(-1),'query.close');
+  assert.deepEqual(data,fallback);
+});
+
+test('long calculations retain spikes and gaps after arithmetic and defer unordered pages to the local sort', async () => {
+  const {frozenCalculations}=await import('../packages/vtsuite-history/src/report-calculations.js');
+  const jobs:import('../packages/vtsuite-history/src/report-calculations.js').CalculationJob[]=[
+    {columns:[['A','A'],['B','B']],criterion:{calculation:{method:'DIFFERENCE',telemetry_ids:['A','B']}}},
+  ];
+  const rows=Array.from({length:2500},(_,i)=>({timeNs:String(start+BigInt(i)*1000000n),
+    values:{A:{engineering:i+(i===981?876:1),quality:i===1701?'INVALID':'VALID'},B:{engineering:i,quality:'VALID'}}}));
+  const read:HistoryCall=async(_,args)=>{
+    const offset=Number(args.afterCursor);
+    return {status:'OK',queryId:'q',rows:rows.slice(offset,offset+500),hasMore:offset+500<rows.length,nextCursor:String(offset+500)};
+  };
+  const calculate=()=>frozenCalculations(read,'q','s',{from:start,to:start+120000000000n},jobs,new Map(),new Set(),true);
+  const points=(await calculate())![0]!.points;
+  assert.ok(points.length<200);
+  assert.equal(Math.max(...points.map(p=>p.value??0)),876);
+  const cut=points.findIndex(p=>p.value==null);
+  assert.ok(cut>0 && points[cut+1].gap);
+  [rows[499],rows[500]]=[rows[500],rows[499]];
+  assert.equal(await calculate(),undefined);
 });

@@ -74,11 +74,11 @@ export class ResourceResolver {
 export interface SearchLimits { maxEntries: number; maxDepth: number; timeoutMs: number }
 export class ResourceSearchService {
   constructor(readonly catalog: CatalogService, readonly limits: SearchLimits = { maxEntries: 50000, maxDepth: 12, timeoutMs: 15000 }) {}
-  async search(args: { query: string; modelId?: string; sourceId?: string; limit?: number; offset?: number }, signal: AbortSignal) {
+  async search(args: { query: string; modelId?: string; sourceId?: string; limit?: number; offset?: number }, signal: AbortSignal, snapshot?: import("../types.js").Catalog) {
     const limit = integer(args.limit, 30, 1, 100, 'limit');
     const offset = integer(args.offset, 0, 0, 100000, 'offset');
     let matches = 0;
-    const data = await this.catalog.load(signal);
+    const data = snapshot ?? await this.catalog.load(signal);
     if (args.modelId && !data.models.some(m => m.id === args.modelId)) fail('NOT_FOUND', '型号不存在。');
     if (args.sourceId && !data.sources.some(s => s.id === args.sourceId && (!args.modelId || s.modelId === args.modelId))) fail('NOT_FOUND', '指定范围中没有此资料来源。');
     const sources = data.sources.filter(s => (!args.modelId || s.modelId === args.modelId) && (!args.sourceId || s.id === args.sourceId));

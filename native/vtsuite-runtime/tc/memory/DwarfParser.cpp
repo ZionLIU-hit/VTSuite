@@ -1,4 +1,5 @@
 #include "memory/DwarfParser.h"
+#include "memory/ArrayLayout.h"
 #include "core/OperationControl.h"
 
 #include <QFile>
@@ -355,20 +356,6 @@ bool parseUnits(Dwarf_Debug dbg, bool isInfo, DwarfImage *image,
     }
 }
 
-bool checkedMultiply(quint64 left, quint64 right, quint64 *result) {
-    if (!result || (right && left > std::numeric_limits<quint64>::max() / right))
-        return false;
-    *result = left * right;
-    return true;
-}
-
-bool checkedAdd(quint64 left, quint64 right, quint64 *result) {
-    if (!result || left > std::numeric_limits<quint64>::max() - right)
-        return false;
-    *result = left + right;
-    return true;
-}
-
 bool isSignedSubrange(const DwarfImage &dwarf, const DwarfNode &range) {
     const int typeNode = dwarf.refNode(range, DW_AT_type);
     if (typeNode < 0) return false;
@@ -426,38 +413,6 @@ qint64 defaultArrayLowerBound(const DwarfImage &dwarf,
     default:
         return 0;
     }
-}
-
-bool checkedElementProduct(const QList<ArrayDimension> &dimensions,
-                           quint64 *product) {
-    if (!product) return false;
-    *product = 1;
-    for (const auto &dimension : dimensions) {
-        if (!dimension.elementCount
-            || !checkedMultiply(*product, dimension.elementCount, product))
-            return false;
-    }
-    return !dimensions.isEmpty();
-}
-
-quint64 strideMagnitude(qint64 stride) {
-    return stride >= 0 ? quint64(stride) : quint64(-(stride + 1)) + 1;
-}
-
-bool arrayExtent(const QList<ArrayDimension> &dimensions, quint64 scalarSize,
-                 quint64 *extent) {
-    if (!extent || dimensions.isEmpty() || !scalarSize) return false;
-    quint64 lastByte = 0;
-    for (const auto &dimension : dimensions) {
-        if (!dimension.elementCount || !dimension.byteStride) return false;
-        quint64 dimensionEnd = 0;
-        if (!checkedMultiply(dimension.elementCount - 1,
-                             strideMagnitude(dimension.byteStride),
-                             &dimensionEnd)
-            || !checkedAdd(lastByte, dimensionEnd, &lastByte))
-            return false;
-    }
-    return checkedAdd(lastByte, scalarSize, extent);
 }
 
 void assignArrayStrides(QList<ArrayDimension> *dimensions,

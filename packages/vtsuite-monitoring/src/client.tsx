@@ -66,6 +66,7 @@ export function mountMonitoring(ctx: Context) {
       return r.value!;
     },
     (modelId, runtime) => completions.observe(modelId, runtime),
+    ctx.vtsuiteWorkbench, () => library.getSnapshot().runtimeIdentity?.instanceId ?? '',
   );
   const w = ctx.vtsuiteWorkbench;
   const library = w.library;
@@ -134,17 +135,6 @@ export function mountMonitoring(ctx: Context) {
     };
     const off = library.subscribe(sync);
     sync();
-    let hiddenTicks = 0;
-    const timer = setInterval(() => {
-      if (!library.isPanelOwner(PANEL)) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        hiddenTicks = (hiddenTicks + 1) % 5;
-        if (hiddenTicks !== 0) return;
-      } else {
-        hiddenTicks = 0;
-      }
-      void c.poll();
-    }, 600);
     const background = setInterval(() => {
       if (library.isPanelOwner(PANEL)) void completions.checkBackground(c);
     }, 3000);
@@ -155,7 +145,6 @@ export function mountMonitoring(ctx: Context) {
     const unload = (event: BeforeUnloadEvent) => { if (guard()) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', unload);
     return () => {
-      clearInterval(timer);
       clearInterval(background);
       off();
       unregister();
@@ -350,7 +339,11 @@ export function mountMonitoring(ctx: Context) {
     const template = s.templates.find(t => t.templateId === s.selectedTemplate);
     const [ruleId, setRuleId] = useState('');
 
-    useEffect(() => { void c.refresh(); }, [s.modelId]);
+    const sessionId = s.runtime?.profileId === s.selected ? s.runtime.sessionId : profile?.runtime?.sessionId;
+    useEffect(() => {
+      if (!visible || s.busy || !s.selected || tab !== 'profiles') return;
+      return c.watchVisible(600);
+    }, [visible, s.modelId, s.selected, s.busy, tab, sessionId, shared.runtimeIdentity?.instanceId]);
     useEffect(() => { setRuleId(''); }, [s.selected, s.selectedTemplate, tab, s.modelId]);
 
     const activeDoc = tab === 'templates' ? template?.profile : profile;

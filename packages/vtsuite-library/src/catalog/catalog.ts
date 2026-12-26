@@ -208,8 +208,13 @@ export class CatalogService {
       const temp = `${this.filename}.${randomUUID()}.tmp`;
       try {
         const data = await this.load(signal);
+        const before = JSON.stringify(data);
         const result = await change(data);
         checkSignal(signal);
+        if (compromised) throw compromised;
+        // A successful idempotent registration still returns its existing row.
+        // Never replace the file (or bump its revision) on a no-op.
+        if (JSON.stringify(data) === before) return result;
         const file = await open(temp, 'wx');
         try { await file.writeFile(JSON.stringify(data, null, 2), { encoding: 'utf8', signal }); await file.sync(); }
         finally { await file.close(); }

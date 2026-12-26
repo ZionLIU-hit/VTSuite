@@ -8,7 +8,6 @@
 #include <QFileInfo>
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -69,46 +68,8 @@ bool isScalarNumeric(const Value& value)
     return StateTransitionCore::isComparableValue(value);
 }
 
-qint64 signedBits(const Value& value)
-{
-    qint64 result=0;
-    std::memcpy(&result,&value.bits,sizeof(result));
-    return result;
-}
-
-// Compare an exact typed integer with the exact binary value represented by a
-// double. This avoids converting UInt64 observations to double for threshold
-// crossing near the 2^53 precision boundary.
-int compareIntegerToDouble(const Value& integer,double threshold)
-{
-    if(!std::isfinite(threshold))return 0;
-    if(integer.kind==ValueKind::Signed) {
-        const qint64 exact=signedBits(integer);
-        const double lower=-std::ldexp(1.0,63),upper=std::ldexp(1.0,63);
-        if(threshold<lower)return 1;
-        if(threshold>=upper)return -1;
-        double whole=0.0;const double fraction=std::modf(threshold,&whole);
-        const qint64 floorValue=qint64(whole);
-        if(exact<floorValue)return -1;
-        if(exact>floorValue)return 1;
-        if(fraction>0.0)return -1;
-        if(fraction<0.0)return 1;
-        return 0;
-    }
-    if(integer.kind==ValueKind::Unsigned) {
-        const quint64 exact=integer.bits;
-        if(threshold<0.0)return 1;
-        const double upper=std::ldexp(1.0,64);
-        if(threshold>=upper)return -1;
-        double whole=0.0;const double fraction=std::modf(threshold,&whole);
-        const quint64 floorValue=quint64(whole);
-        if(exact<floorValue)return -1;
-        if(exact>floorValue)return 1;
-        return fraction>0.0?-1:0;
-    }
-    const double value=integer.number();
-    return value<threshold?-1:(value>threshold?1:0);
-}
+using StateTransitionCore::signedBits;
+using StateTransitionCore::compareIntegerToDouble;
 
 bool equalValues(const Value& left,const Value& right)
 {

@@ -1,6 +1,6 @@
 import type { HistoryCommandMarker } from './history-command-markers.js';
 import type { Json } from './controller.js';
-import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
+import type { ReportVariable } from '../../vtsuite-core/src/report/report-types.js';
 import type { Request } from './recorded-column.js';
 
 const text = (...values: unknown[]) => values.find((v): v is string => typeof v === 'string' && !!v.trim())?.trim() || '';

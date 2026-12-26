@@ -1,4 +1,5 @@
 #include "protocol/Float32Padding.h"
+#include "protocol/PhysicalBitLayout.h"
 #include "protocol/LegacyFrameDecoder.h"
 #include "protocol/ProtocolImportDraft.h"
 #include "protocol/ProtocolJsonCodec.h"
@@ -76,6 +77,23 @@ class TelemetryFloat32PaddingTest final : public QObject
     }
 
 private slots:
+    void physicalBitLayoutRespectsShortFloatException()
+    {
+        using ProtocolLayout::hasPhysicalBitLayout;
+        QJsonObject field{{"positions", QJsonArray{QJsonObject{{"byte", 1}, {"bit", -1}}}}};
+        QVERIFY(!hasPhysicalBitLayout(field));
+        field["positions"] = QJsonArray{QJsonObject{{"byte", 1}, {"bit", 0}}};
+        QVERIFY(hasPhysicalBitLayout(field));
+        QVERIFY(hasPhysicalBitLayout({{"isDerivedBitField", true}}));
+        QVERIFY(hasPhysicalBitLayout({{"bitWidth", 3}}));
+        field["bitWidth"] = 16;
+        for (auto mode : {Float32Padding::Mode16, Float32Padding::ModeLow16,
+                          Float32Padding::Mode24, Float32Padding::ModeLow24, Float32Padding::ModeBits}) {
+            field["rawFloatPaddingMode"] = QString::fromLatin1(mode);
+            QVERIFY(!hasPhysicalBitLayout(field));
+        }
+    }
+
     void shortFloatWidthsAreRightAlignedAndReinterpretedForBothByteOrders()
     {
         const QVector<QPair<int, quint32>> cases{

@@ -1,10 +1,11 @@
+import { calculationMethods } from '../../vtsuite-core/src/report/criterion-curves.js';
 import { counterChoices, counterSummary } from './counter.js';
 export type Json = Record<string, any>;
 export const copy = <T,>(v: T): T => structuredClone(v);
 export const uid = (kind: string) => kind + '-' + crypto.randomUUID();
 export const modes = [['CHECK_ONCE','单次判读'],['REACH','区间内达标'],['HOLD','持续监视'],['RECORD_CHANGES','仅记录变化'],['PLOT_ONLY','仅绘图']];
 export const operations = [['equal','='],['not_equal','≠'],['greater','>'],['greater_equal','≥'],['less','<'],['less_equal','≤'],['between','范围内'],['outside','范围外'],...counterChoices,['counter_delta','相邻计数变化']];
-export const methods = [['SINGLE','单个遥测'],['SUM','求和'],['DIFFERENCE','作差'],['NORM','模长'],['ABS','绝对值'],['MAX','最大值'],['MIN','最小值'],['SPREAD','多变量一致性']];
+export const methods = [['SINGLE','单个遥测'], ...calculationMethods];
 export function newCriterion(d?: Json): Json { return { criterion_id:uid('criterion'),telemetry_id:d?.id ?? '',telemetry_name:d?.name ?? '',telemetry_type:d?.dataType ?? '',op:'greater_equal',target_configured:false,value_source:'ENGINEERING',content_type:'STANDARD',tolerance_mode:'none' }; }
 export function newRule(d?:Json):Json {return {rule_id:uid('rule'),name:d?.name || '新监视规则',description:'',enabled:true,severity:'WARNING',alarm_action:'ALARM',alarm_direction:'WHEN_FALSE',judgement_interval:{requirement:'CHECK_ONCE',start:{type:'IMMEDIATE',entry_window_ms:500,logic:'AND',criteria:[]},end:{type:'SESSION_END',duration_ms:50000,logic:'AND',criteria:[]}},assertion:{logic:'AND',criteria:d?[newCriterion(d)]:[]},timing:{start_delay_ms:0,continuous_satisfaction_ms:0,abnormal_confirm_ms:0,recovery_confirm_ms:0}};}
 export function newProfile():Json {return {document_type:'vtm.monitoring-profile',schema_version:'1.0',profile_id:uid('profile'),name:'新监视准则',description:'',version:'1.0',groups:[{group_id:uid('group'),name:'常规监视',rules:[]}],update_reminder:{enabled:false,threshold_seconds:10}};}

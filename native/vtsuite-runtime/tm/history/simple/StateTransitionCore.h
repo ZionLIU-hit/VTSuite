@@ -4,6 +4,11 @@
 
 namespace VtmHistory::StateTransitionCore {
 
+// Decode only a Signed value. For threshold comparisons pass a comparable
+// scalar and a finite bound. Do not round stored integers through double.
+[[nodiscard]] qint64 signedBits(const Value& value);
+[[nodiscard]] int compareIntegerToDouble(const Value& integer,double threshold);
+
 // State indexes contain only scalar observations whose value can be compared
 // without losing its stored integer type. Arrays, nulls and non-finite reals
 // break the run; callers must not treat them as a state value.

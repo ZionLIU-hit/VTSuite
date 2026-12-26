@@ -4,8 +4,8 @@ import { constants, createReadStream } from 'node:fs';
 import { appendFile, copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { reportVerdictLabels } from '../../vtsuite-library-ui/src/report-types.js';
-import type { ReportExport, ReportRun } from '../../vtsuite-library-ui/src/report-types.js';
+import { reportVerdictLabels } from '../../vtsuite-core/src/report/report-types.js';
+import type { ReportExport, ReportRun } from '../../vtsuite-core/src/report/report-types.js';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/failure.js';
 

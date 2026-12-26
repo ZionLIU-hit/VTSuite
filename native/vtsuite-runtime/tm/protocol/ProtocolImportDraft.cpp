@@ -2,6 +2,7 @@
 #include "ProtocolJsonCodec.h"
 #include "PhysicalBitOverlapIndex.h"
 #include "Float32Padding.h"
+#include "PhysicalBitLayout.h"
 #include "formula/FormulaEngine.h"
 
 #include <QFile>
@@ -358,19 +359,6 @@ bool typedPositionsMatchLayout(const QJsonArray& positions, const QJsonObject& d
     if (hasBits)
         return streamBit == (highestBitInFirstByte >= 0 ? highestBitInFirstByte : 7);
     return !hasWholeBytes || streamBit == 7;
-}
-
-bool hasPhysicalBitLayout(const QJsonObject& definition)
-{
-    if (Float32Padding::isShortMode(definition.value(
-            QStringLiteral("rawFloatPaddingMode")).toString())) return false;
-    if (definition.value(QStringLiteral("bitWidth")).toInt(0) > 0
-        || definition.value(QStringLiteral("isDerivedBitField")).toBool(false)) return true;
-    for (const QJsonValue& value : definition.value(QStringLiteral("positions")).toArray()) {
-        const QJsonObject position = value.toObject();
-        if (position.value(QStringLiteral("bit")).toInt(-1) >= 0) return true;
-    }
-    return false;
 }
 
 int integerStorageWidth(const QString& type)
@@ -1588,7 +1576,7 @@ void ProtocolImportDraft::rebuildValidation()
             QStringLiteral("isDerivedBitField")).toBool(false);
         const int bitWidth = definition.value(QStringLiteral("bitWidth")).toInt(0);
         const QJsonArray exactPositions = definition.value(QStringLiteral("positions")).toArray();
-        const bool physicalBitLayout = hasPhysicalBitLayout(definition);
+        const bool physicalBitLayout = ProtocolLayout::hasPhysicalBitLayout(definition);
         bool physicalLayoutValid = true;
         if (!derivedBitField && definition.contains(QStringLiteral("bitWidth"))
             && bitWidth < 0) {

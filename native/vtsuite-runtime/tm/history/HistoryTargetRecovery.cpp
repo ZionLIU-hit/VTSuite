@@ -5,7 +5,7 @@
 #include "HistoryRecordReader.h"
 #include "HistorySql.h"
 #include "PacketRouteIndex.h"
-#include "TelemetryManager.h"
+#include "RecordedBatch.h"
 #include "LegacyFrameDecoder.h"
 #include "DatagramRouting.h"
 #include <QElapsedTimer>
@@ -112,35 +112,7 @@ struct Evaluator {
                          [this](const TelemetryBatch& batch,qint64){effective=batch;},Qt::DirectConnection);
     }
     void apply(const TelemetryBatch& batch,qint64 recordedReceiveNs) {
-        effective={};
-        if(recordedReceiveNs>0) {manager.applyBatch(batch);return;}
-        auto recorded=batch;recorded.timestampNs=recordedReceiveNs;
-        for(auto& update:recorded.updates)update.timestampNs=recordedReceiveNs;
-        QVector<QPair<bool,qint64>> priorValidity;priorValidity.reserve(store.size());
-        for(int index=0;index<store.size();++index) {
-            const auto& runtime=store.runtimeValue(index);
-            priorValidity.append({runtime.hasValidSample,runtime.lastValidSampleTimestampNs});
-        }
-        // The live decoder treats timestamp 0 as "not supplied" and substitutes
-        // wall time. A history packet has an explicit recorded receive time.
-        // Normalize before formula evaluation so formulas never see wall time.
-        manager.applyBatch(recorded);
-        // TelemetryStore keeps a live last-valid fallback for timestamp 0.
-        // Correct only this sentinel case after formula evaluation.
-        for(const auto& update:effective.updates) {
-            if(update.telemetryIndex<0||update.telemetryIndex>=store.size())continue;
-            auto runtime=store.runtimeValue(update.telemetryIndex);
-            runtime.sourceTimestampNs=update.timestampNs;
-            runtime.receiveTimestampNs=recordedReceiveNs;
-            if(runtime.quality==DataQuality::Valid) {
-                runtime.hasValidSample=true;
-                runtime.lastValidSampleTimestampNs=recordedReceiveNs;
-            } else {
-                runtime.hasValidSample=priorValidity.at(update.telemetryIndex).first;
-                runtime.lastValidSampleTimestampNs=priorValidity.at(update.telemetryIndex).second;
-            }
-            store.restoreRuntimeValue(update.telemetryIndex,runtime);
-        }
+        VtmHistory::applyRecordedBatch(manager, store, batch, recordedReceiveNs, effective);
     }
 };
 struct Context {

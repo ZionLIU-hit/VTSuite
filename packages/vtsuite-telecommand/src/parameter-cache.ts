@@ -1,7 +1,7 @@
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
-import type { ParameterDefinition, TableInfo } from '../../vtsuite-telecommand-ui/src/parameter-table.js';
+import type { ParameterDefinition, TableInfo } from '../../vtsuite-core/src/telecommand/parameter-table.js';
 
 type Scope = Pick<NativeModelScope, 'modelId' | 'rootPath'>;
 export interface Table extends TableInfo { schemaVersion: 1; modelId: string; rows: ParameterDefinition[] }

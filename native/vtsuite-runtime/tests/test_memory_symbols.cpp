@@ -1,4 +1,5 @@
 #include "memory/MemorySymbols.h"
+#include "memory/ArrayLayout.h"
 #include "memory/DwarfParser.h"
 
 #include <QCoreApplication>
@@ -123,6 +124,25 @@ QByteArray aggregateFixture() {
 class MemorySymbolsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void checkedArraySpanHandlesSignedStridesAndOverflow() {
+        using namespace vtc::memory_internal;
+        const QList<ArrayDimension> matrix{{-1, 0, 2, -16}, {0, 2, 3, 4}};
+        quint64 span = 0, count = 0;
+        QVERIFY(checkedElementProduct(matrix, &count));
+        QCOMPARE(count, quint64(6));
+        QVERIFY(arrayExtent(matrix, 4, &span));
+        QCOMPARE(span, quint64(28)); // Includes padding between rows.
+        const auto limit = std::numeric_limits<quint64>::max();
+        const auto minStride = std::numeric_limits<qint64>::min();
+        QCOMPARE(strideMagnitude(minStride), quint64(1) << 63);
+        QVERIFY(!checkedElementProduct({{0, 1, 2, 4}, {0, 1, limit, 1}}, &count));
+        QVERIFY(!arrayExtent({{0, 2, 3, minStride}}, 1, &span));
+        QVERIFY(!arrayExtent({{0, 1, 2, 1}}, limit, &span));
+        QVERIFY(!arrayExtent({{0, 0, 0, 1}}, 1, &span));
+        QVERIFY(!arrayExtent({{0, 1, 2, 0}}, 1, &span));
+        QVERIFY(!arrayExtent(matrix, 0, &span));
+    }
+
     void memoryWriteRejectsPartialWordsAndInvalidScalars() {
         QString error;
         const auto encode = [&error](const QString &type, const QString &value, const QString &order = "big") {

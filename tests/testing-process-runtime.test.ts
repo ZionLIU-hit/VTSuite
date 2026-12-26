@@ -72,6 +72,8 @@ test('same-axis input overlay, ordered difference, separate result scale and raw
   assert.equal(render('inputs').match(/<svg/g)?.length,1);
   assert.doesNotMatch(render('inputs'),/阈值/);
   assert.match(render('result'),/作差.*阈值/s);
+  assert.match(render('result'),/计算曲线仅供显示/);
+  assert.doesNotMatch(render('inputs'),/仅供显示/);
   assert.equal(render('both').match(/<svg/g)?.length,2);
   const raw=w.read(row.variables,t,undefined,new Set(['a']));
   assert.equal(raw[0].points[0].value,122);

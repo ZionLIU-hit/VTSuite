@@ -78,6 +78,7 @@ export class LibraryController {
   private refreshTask?: Promise<void>;
   private refreshDirectories = false;
   private catalogRevision?: string;
+  private contentRevision?: string;
   private modelRevision = 0;
   private checkingCatalog = false;
   private noticeTimer?: ReturnType<typeof setTimeout>;
@@ -197,7 +198,10 @@ export class LibraryController {
     finally { this.publishing = false; }
     if (this.windows.closed) return false;
     if (selected || snapshot) this.modelRevision = revision;
-    if (snapshot) this.catalogRevision = typeof result.catalogRevision === 'string' ? result.catalogRevision : undefined;
+    if (snapshot) {
+      this.catalogRevision = typeof result.catalogRevision === 'string' ? result.catalogRevision : undefined;
+      this.contentRevision = typeof result.contentRevision === 'string' ? result.contentRevision : undefined;
+    }
     if (changing || (snapshot && this.state.selectedId && !models.some(m => m.id === this.state.selectedId)))
       this.applySelection(selected, snapshot);
     else if (snapshot) this.patch(snapshot);
@@ -327,9 +331,9 @@ export class LibraryController {
     const generation = this.generation;
     this.refreshTask = (async () => {
       try {
-        const result = await this.call('snapshot', {});
+        const result = await this.call('snapshot', { refreshDirectories: this.refreshDirectories });
         if (generation !== this.generation) return;
-        const changeDirectories = this.refreshDirectories || result.catalogRevision !== this.catalogRevision;
+        const changeDirectories = this.refreshDirectories || result.catalogRevision !== this.catalogRevision || result.contentRevision !== this.contentRevision;
         const models = result.models ?? [], sources = result.sources ?? [];
         const catalogPath = typeof result.catalogPath === 'string' ? result.catalogPath : undefined;
         if (!this.syncWindows(result, false, { models, sources, catalogPath, loading: false,

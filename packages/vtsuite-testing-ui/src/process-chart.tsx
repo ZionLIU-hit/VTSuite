@@ -89,6 +89,8 @@ function ChartLane({row,traces,error,left,right,hover,setHover}:Props & {
           <i style={{background:color(t)}}/>{t.label} <b>{sample?.value==null?'—':fmt(sample.value)} {t.unit}</b>
         </button>;
       })}
+      {traces.some(t=>t.computed && t.contextIncomplete) &&
+        <span title="缺少完整的接收来源、流代次或时钟信息，判读以原始记录为准。">计算曲线仅供显示</span>}
       {thresholds.length>0 && <span>阈值 {thresholds.map(fmt).join(' / ')}</span>}
     </div>
     {error ? <div role="status">{error}</div> : !valid ?

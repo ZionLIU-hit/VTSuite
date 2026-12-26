@@ -1,4 +1,4 @@
-import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
+import type { ReportVariable } from '../../vtsuite-core/src/report/report-types.js';
 import type { HistoryResult } from './remote.js';
 
 export type Column = ReportVariable & {id: string; recordingId: string; referenceSourceId?: string; isState?: boolean};

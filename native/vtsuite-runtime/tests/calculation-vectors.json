@@ -1,0 +1,19 @@
+[
+  {"method":"SUM","expected":1},
+  {"method":"DIFFERENCE","expected":-7},
+  {"method":"DIFFERENCE","reverse":true,"expected":7},
+  {"method":"NORM","expected":5},
+  {"method":"ABS","expected":3},
+  {"method":"MAX","expected":4},
+  {"method":"MIN","expected":-3},
+  {"method":"SPREAD","expected":7},
+  {"method":"SPREAD","unitB":"A","error":"UNIT_MISMATCH"},
+  {"method":"SUM","delayNs":1000000000,"expected":1},
+  {"method":"SUM","delayNs":1000000001,"error":"SAMPLE_SKEW"},
+  {"method":"SUM","sourceB":"second","error":"OBSERVATION_CONTEXT_MISMATCH"},
+  {"method":"SUM","epochB":"second","error":"OBSERVATION_CONTEXT_MISMATCH"},
+  {"method":"SUM","clockB":"other","error":"OBSERVATION_CONTEXT_MISMATCH"},
+  {"method":"SUM","segmentB":2,"error":"OBSERVATION_CONTEXT_MISMATCH"},
+  {"method":"SUM","missingB":true,"error":"INVALID_SAMPLE"},
+  {"method":"SUM","unknownB":true,"error":"TELEMETRY_MISSING"}
+]

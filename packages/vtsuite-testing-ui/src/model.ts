@@ -1,74 +1,10 @@
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import type { IncrementMode } from '../../vtsuite-monitoring/src/counter.js';
 
-export type Json = Record<string, unknown>;
+import type { Json, StepKind, Atom, Expectation, Dispatch, Payload, Branch, StepGroup, Step } from '../../vtsuite-core/src/testing/step.js';
+export type * from '../../vtsuite-core/src/testing/step.js';
 export type Phase = 'author' | 'review' | 'run';
-export type StepKind = 'COMMAND' | 'VERDICT' | 'TEXT' | 'CONDITIONAL_SINGLE' | 'CALL' | 'JUMP';
-export type Atom = Json & {
-  kind: 'STRUCTURED' | 'FORMULA';
-  telemetry_name?: string;
-  telemetry_ref?: string | { telemetryId: string; sourceId: string; packetId: string };
-  source_id?: string;
-  packet_id?: string;
-  op?: string;
-  value?: string | number;
-  value_source?: 'ENGINEERING' | 'RAW';
-  tolerance_mode?: string;
-  absolute_tolerance?: number;
-  relative_tolerance?: number;
-  counter_increment?: number;
-  increment?: number;
-  increment_mode?: IncrementMode;
-  expression?: string;
-  partial_logic?: boolean;
-};
-export type Expectation = Json & {
-  mode?: string;
-  timeout_ms?: number;
-  stable_for_ms?: number;
-  start_delay_ms?: number;
-  after_condition_delay_ms?: number;
-  max_age_ms?: number;
-  logic?: 'AND' | 'OR';
-  atoms: Atom[];
-  report?: ReportOptions;
-};
-export type Dispatch = Json & { mode?: string; anchor?: string; delay_ms?: number; timeout_ms?: number; after_condition_delay_ms?: number; criteria_group?: Expectation | null };
-export type Payload = Json & {
-  special_command?: import('./special-commands.js').SpecialCommand;
-  dispatch_mode?: string;
-  command_source?: string;
-  command_id?: string;
-  protocol_resource_id?: string;
-  bin_resource_id?: string;
-  scene_frame?: { number: number; total: number; sha256: string };
-  firmware_resource_id?: string;
-  parameters?: Json;
-  memory_writes?: Json[];
-  physical_commands?: Json[];
-  conditional_branches?: Branch[];
-  target_type?: string;
-  interface_id?: string;
-  interface_name?: string;
-  call_specification_id?: string;
-  publication_revision?: number;
-};
-export type Branch = Json & { branch_id: string; name?: string; dispatch?: Dispatch; criteria_group?: Expectation; payload?: Payload; expectation?: Expectation };
-export type StepGroup = {id:string; name:string};
-export type Step = Json & {
-  step_group?: StepGroup;
-  step_id: string;
-  sequence: number;
-  step_kind: StepKind;
-  step_name: string;
-  description?: string;
-  require_manual_confirm?: boolean;
-  establishes_anchor?: string;
-  target_step_id?: string;
-  dispatch?: Dispatch;
-  payload?: Payload;
-  expectation?: Expectation;
-};
+
 export type Specification = Json & {
   schema_version: '2.0';
   specification_id: string;

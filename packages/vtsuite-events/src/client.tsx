@@ -22,29 +22,45 @@ export function EventPanel(props: EventPanelProps) {
 }
 function ModelEvents(props: EventPanelProps) {
   const { modelId, request, onReviewRequest } = props;
-  const panelActive = useRef(props.active);
-  panelActive.current = props.active;
+  const [foreground, setForeground] = useState(() => typeof document === 'undefined' || !document.hidden);
+  useEffect(() => {
+    const changed = () => setForeground(!document.hidden);
+    document.addEventListener('visibilitychange', changed);
+    return () => document.removeEventListener('visibilitychange', changed);
+  }, []);
   const [localCollapsed, setLocalCollapsed] = useState(false), [localHeight, setLocalHeight] = useState(220), [category, setCategory] = useState('business');
   const collapsed = props.collapsed ?? localCollapsed, height = props.height ?? localHeight;
   const setCollapsed = (value: boolean) => props.onCollapsedChange ? props.onCollapsedChange(value) : setLocalCollapsed(value);
   const setHeight = (value: number) => props.onHeightChange ? props.onHeightChange(value) : setLocalHeight(value);
   const [events, setEvents] = useState<VTSuiteEvent[]>([]), [selected, setSelected] = useState<VTSuiteEvent | null>(null), [error, setError] = useState(''), [exported, setExported] = useState('');
   const [exportOpen, setExportOpen] = useState(false), [clearEpoch, setClearEpoch] = useState(0), [clearing, setClearing] = useState(false);
+  const watching = foreground && !collapsed && props.active !== false;
   const querySignal = useRef<AbortSignal>();
+  const page = useRef({initial:true, cursor:0, cancelRevision:0});
   const [hasOlder, setHasOlder] = useState(false), [loadingOlder, setLoadingOlder] = useState(false);
   const retained = useRef(1200);
+  // Collapsing unmounts the timeline. Keep its position local to this panel.
+  const scroll = useRef({top:0, left:0});
+  const restoreTimeline = React.useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    node.scrollTop = scroll.current.top;
+    node.scrollLeft = scroll.current.left;
+  }, []);
   const drag = useRef<{ y: number; height: number } | null>(null);
   useEffect(() => {
-    if (!modelId || collapsed) return;
-    const stop = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined, cursor = 0, cancelRevision = 0;
-    querySignal.current = stop.signal;
+    page.current = {initial:true, cursor:0, cancelRevision:0};
+    scroll.current = {top:0, left:0};
     setHasOlder(false); setLoadingOlder(false); retained.current = 1200;
     setEvents([]); setSelected(null); setError(''); setExported('');
+  }, [modelId, category, request, clearEpoch]);
+  useEffect(() => {
+    if (!modelId || !watching) return;
+    const stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    querySignal.current = stop.signal;
+    setLoadingOlder(false);
     const receive = async (initial: boolean) => {
-      if (panelActive.current === false) {
-        timer = setTimeout(() => void receive(initial), 750);
-        return;
-      }
+      const { cursor, cancelRevision } = page.current;
       try {
         const result = await request(initial ? 'query' : 'subscribe', { modelId, category, limit: 100, ...(initial ? { latest: true } : { after: cursor }) }, stop.signal);
         if (stop.signal.aborted) return;
@@ -56,8 +72,7 @@ function ModelEvents(props: EventPanelProps) {
           setClearEpoch(value => value + 1);
           return;
         }
-        cancelRevision = revision;
-        cursor = result.cursor ?? cursor;
+        page.current = {initial:false, cursor: result.cursor ?? cursor, cancelRevision:revision};
         if (initial) setHasOlder(!!result.hasMore);
         setEvents(old => {
           const rows = mergeEventPage(initial ? [] : old, result.events ?? [], Number(result.displayBoundary ?? 0));
@@ -67,11 +82,11 @@ function ModelEvents(props: EventPanelProps) {
         timer = setTimeout(() => void receive(false), !initial && result.hasMore ? 0 : 750);
       } catch (e) { if (!stop.signal.aborted) { setError(e instanceof Error ? e.message : String(e)); timer = setTimeout(() => void receive(initial), 2000); } }
     };
-    void receive(true);
+    void receive(page.current.initial);
     return () => { stop.abort(); if (timer) clearTimeout(timer); };
-  }, [modelId, category, collapsed, request, clearEpoch]);
+  }, [modelId, category, watching, request, clearEpoch]);
   useEffect(() => {
-    if (!selected?.detailsDeferred || !modelId || collapsed) return;
+    if (!selected?.detailsDeferred || !modelId || !watching) return;
     const stop = new AbortController(), eventId = selected.eventId;
     void request('describe', { modelId, eventId }, stop.signal).then(result => {
       if (stop.signal.aborted) return;
@@ -81,7 +96,7 @@ function ModelEvents(props: EventPanelProps) {
       if (!stop.signal.aborted) setSelected(current => current?.eventId === eventId ? { ...current, detailsDeferred: false, details: { ...current.details, detailsReadError: String(error) } } : current);
     });
     return () => stop.abort();
-  }, [selected?.eventId, selected?.detailsDeferred, modelId, collapsed, request]);
+  }, [selected?.eventId, selected?.detailsDeferred, modelId, watching, request]);
   const older = async () => {
     const signal = querySignal.current;
     if (!signal || signal.aborted || loadingOlder) return;
@@ -117,8 +132,8 @@ function ModelEvents(props: EventPanelProps) {
       setClearEpoch(v => v + 1);
     } catch(e) { setError(String(e)); } finally { setClearing(false); }
   };
-  const boundaries = useRunBoundaries(request, modelId, runs);
-  const runNames = useRunNames(request, modelId, runs);
+  const boundaries = useRunBoundaries(request, modelId, runs, watching);
+  const runNames = useRunNames(request, modelId, runs, watching);
   const active = selected && groups.find(group => group.phases.some(item => item.eventId === selected.eventId));
   useEffect(() => {
     if (selected && active?.latest.eventId !== selected.eventId) setSelected(active?.latest ?? null);
@@ -160,7 +175,10 @@ function ModelEvents(props: EventPanelProps) {
     {!collapsed && <>
       {multi.error && <div className="vte-multi-error" role="alert">{multi.error}</div>}
       <div className={'vte-body' + (active ? ' has-detail' : '')}>
-        <div className="vte-timeline" aria-label={sendTable ? '发令记录列表' : '统一事件时间线'}>
+        <div className="vte-timeline" aria-label={sendTable ? '发令记录列表' : '统一事件时间线'}
+          ref={restoreTimeline} onScroll={({currentTarget}) => {
+            scroll.current = {top:currentTarget.scrollTop, left:currentTarget.scrollLeft};
+          }}>
           {error && <p role="alert">{error}</p>}
           <EventTable sendTable={sendTable} verdictTable={category === 'verdict'}
             selection={props.onHistory && <input type="checkbox" aria-label="全选当前列表可查记录"

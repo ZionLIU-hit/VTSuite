@@ -92,13 +92,14 @@ export function groupRunSends(groups: EventGroup[], category: string) {
 
 // Look up each displayed run once, independently of command polling and
 // start/end pagination. Avoid rereading deleted archives on every new send.
-export function useRunNames(request: EventRequest, modelId: string, runs: Map<string, RunSends>) {
+export function useRunNames(request: EventRequest, modelId: string, runs: Map<string, RunSends>, active = true) {
   const cache = useRef(new Map<string, string>());
   const [names, setNames] = useState(new Map<string, string>());
   const membership = JSON.stringify([...runs.values()].filter(run => !run.specificationName &&
     run.groups[0].latest.modelId === modelId && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(run.runId))
     .map(run => run.runId).sort());
   useEffect(() => {
+    if (!active) return;
     const stop = new AbortController();
     const ids: string[] = JSON.parse(membership);
     const missing = ids.filter(id => !cache.current.has(runKey(modelId, id)));
@@ -117,56 +118,153 @@ export function useRunNames(request: EventRequest, modelId: string, runs: Map<st
     };
     void resolve().catch(() => {}); // An older host can still show the original events.
     return () => stop.abort();
-  }, [request, modelId, membership]);
+  }, [request, modelId, membership, active]);
   return names;
 }
 
-// Run boundaries are diagnostic events. Query them separately so command
-// pagination, filters, counts and archive export still use their own cursor.
-export function useRunBoundaries(request: EventRequest, modelId: string, runs: Map<string, RunSends>) {
+// Boundary lookups use a separate, ascending cursor for each open run.
+// Batch the visible panels together. Closing the last panel cancels the
+// request but keeps its cursor, never the panel's scroll/selection state.
+type Span = { runId: string; first: number; last: number };
+type Listener = { spans: Span[]; publish(rows: Boundaries): void };
+type RecordState = { value: Boundary; cursor: number };
+
+export class RunBoundaryStore {
+  private listeners = new Set<Listener>();
+  private known = new Map<string, RecordState>();
+  private timer?: ReturnType<typeof setTimeout>;
+  private pending?: AbortController;
+  private dirty = false;
+  constructor(private request: EventRequest, private modelId: string) {}
+
+  get idle() { return !this.listeners.size; }
+  private send(listener: Listener) {
+    const rows: Boundaries = new Map();
+    for (const {runId} of listener.spans) {
+      const row = this.known.get(runId);
+      if (row) rows.set(runId, row.value);
+    }
+    listener.publish(rows);
+  }
+
+  subscribe(spans: Span[], publish: Listener['publish']) {
+    const active = new Set([...this.listeners].flatMap(item => item.spans.map(span => span.runId)));
+    const listener = {spans, publish};
+    this.listeners.add(listener);
+    this.send(listener);
+    if (spans.some(span => !active.has(span.runId))) {
+      if (this.pending) this.dirty = true;
+      else this.schedule(0);
+    }
+    return () => {
+      this.listeners.delete(listener);
+      if (this.idle) {
+        clearTimeout(this.timer);
+        this.pending?.abort();
+        this.pending = undefined;
+        this.dirty = false;
+        while (this.known.size > 1200) this.known.delete(this.known.keys().next().value!);
+      }
+    };
+  }
+
+  private schedule(delay: number) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.refresh(), delay);
+  }
+
+  private async refresh() {
+    if (this.idle || this.pending) return;
+    const spans = new Map<string, Span>();
+    for (const listener of this.listeners) for (const span of listener.spans) {
+      const old = spans.get(span.runId);
+      spans.set(span.runId, old ? {runId: span.runId, first: Math.min(span.first, old.first), last: Math.max(span.last, old.last)} : span);
+    }
+    if (this.known.size > 1200) {
+      for (const id of this.known.keys()) {
+        if (this.known.size <= 1200) break;
+        if (!spans.has(id)) this.known.delete(id);
+      }
+    }
+    const missing = [...spans.values()].filter(s => !this.known.has(s.runId));
+    const open = [...spans.keys()].filter(id => {
+      const row = this.known.get(id)?.value;
+      return row?.start && !row.end;
+    });
+    if (!missing.length && !open.length) return;
+    const stop = this.pending = new AbortController();
+    const read = async (type: string, args: Record<string, unknown>) => {
+      const page = await this.request('query', { modelId:this.modelId, category:'diagnostic', type, limit:200, ...args }, stop.signal);
+      if (page.status !== 'OK') throw Error(page.message ?? page.status);
+      return page;
+    };
+    let retry: number | undefined;
+    try {
+      const near = {
+        latest:true, after:Math.max(0,Math.min(...missing.map(s => s.first)) - 8192),
+        before: Math.max(...missing.map(s => s.last)) + 8192,
+      };
+      const [starts, ends, changes] = await Promise.all([
+        missing.length ? read('test.run.started', near) : undefined,
+        missing.length ? read('test.run.finished', near) : undefined,
+        open.length ? read('test.run.finished', {after:Math.min(...open.map(id => this.known.get(id)!.cursor))}) : undefined,
+      ]);
+      if (stop.signal.aborted) return;
+      for (const span of missing) this.known.set(span.runId, {value:{},cursor:span.last});
+      const events = [...starts?.events ?? [], ...ends?.events ?? [], ...changes?.events ?? []];
+      for (const event of events) {
+        if (!event.runId || event.modelId !== this.modelId || !spans.has(event.runId)) continue;
+        const current = this.known.get(event.runId)!;
+        const key = event.type === 'test.run.started' ? 'start' : 'end';
+        current.value = {...current.value,[key]:event};
+      }
+      if (changes) {
+        const cursor = Math.max(changes.cursor ?? 0, ...(changes.events ?? []).map(event => event.seq));
+        for (const id of open) {
+          const row = this.known.get(id)!;
+          row.cursor = Math.max(row.cursor,cursor);
+        }
+      }
+      if (events.length || missing.length) for (const listener of this.listeners) this.send(listener);
+      if ([...spans.keys()].some(id => {
+        const row = this.known.get(id)?.value;
+        return row?.start && !row.end;
+      })) retry = changes?.hasMore ? 0 : 1800;
+    } catch {
+      retry = 5000; // Boundary context must not block inspection of already loaded sends.
+    } finally {
+      if (this.pending === stop) {
+        this.pending = undefined;
+        if (this.dirty) { this.dirty = false; retry = 0; }
+        if (retry !== undefined && !this.idle) this.schedule(retry);
+      }
+    }
+  }
+}
+
+const feeds = new WeakMap<EventRequest, Map<string,RunBoundaryStore>>();
+function boundaryStore(request: EventRequest, modelId: string) {
+  let models = feeds.get(request);
+  if (!models) feeds.set(request, models = new Map());
+  let store = models.get(modelId);
+  if (!store) {
+    store = new RunBoundaryStore(request,modelId);
+    models.set(modelId,store);
+    for (const [id,old] of models) if (models.size > 8 && old.idle && old !== store) models.delete(id);
+  }
+  return store;
+}
+
+export function useRunBoundaries(request: EventRequest, modelId: string, runs: Map<string, RunSends>, active = true) {
   const [boundaries, setBoundaries] = useState<Boundaries>(new Map());
   const membership = JSON.stringify([...runs.keys()].sort());
   useEffect(() => {
+    if (!active || !modelId) return;
     if (!runs.size) { setBoundaries(new Map()); return; }
-    const stop = new AbortController();
-    const batches = [...runs.values()];
-    const latest = Math.max(...batches.map(batch => batch.groups[0].latest.seq));
-    const earliest = Math.min(...batches.map(batch => batch.groups.at(-1)!.latest.seq));
-    let timer: ReturnType<typeof setTimeout>;
-    // Keep the initial lookup near the visible pages, including runs whose
-    // first command precedes the current page. Never scan from the archive head.
-    const after = Math.max(0, earliest - 8192);
-    const before = latest + 8192;
-    const known: Boundaries = new Map();
-    let cursor = latest;
-    const read = async (type: string, args: Record<string, unknown>) => {
-      const page = await request('query', { modelId, category: 'diagnostic', type, limit: 200, ...args }, stop.signal);
-      if (page.status !== 'OK') throw Error(page.message ?? page.status);
-      return page.events ?? [];
-    };
-    const refresh = async (initial: boolean) => {
-      try {
-        const events = initial
-          ? (await Promise.all(['test.run.started', 'test.run.finished'].map(type => read(type, { after, before, latest: true })))).flat()
-          : await read('test.run.finished', { after: cursor });
-        if (stop.signal.aborted) return;
-        for (const event of events) {
-          cursor = Math.max(cursor, event.seq);
-          if (!event.runId || event.modelId !== modelId || !runs.has(runKey(modelId, event.runId))) continue;
-          const key = event.type === 'test.run.started' ? 'start' : 'end';
-          known.set(event.runId, { ...known.get(event.runId), [key]: event });
-        }
-        if (initial || events.length) setBoundaries(new Map(known));
-        if (batches.some(({ runId }) => known.get(runId)?.start && !known.get(runId)?.end))
-          timer = setTimeout(() => void refresh(false), 1800);
-      } catch {
-        // Missing context must not prevent inspection of the loaded sends.
-        if (!stop.signal.aborted) timer = setTimeout(() => void refresh(initial), 5000);
-      }
-    };
-    void refresh(true);
-    return () => { stop.abort(); clearTimeout(timer); };
-    // A new send in an already displayed run doesn't require a new lookup.
-  }, [request, modelId, membership]);
+    const spans = [...runs.values()].map(({runId,groups}) => ({
+      runId, first:groups.at(-1)!.latest.seq, last:groups[0].latest.seq,
+    }));
+    return boundaryStore(request,modelId).subscribe(spans,setBoundaries);
+  }, [request, modelId, membership, active]);
   return boundaries;
 }

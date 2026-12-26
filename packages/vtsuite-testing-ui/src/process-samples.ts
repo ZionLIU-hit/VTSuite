@@ -5,7 +5,7 @@ import type { ProcessRow } from './process-runtime.js';
 import { variableKey } from './process-runtime.js';
 
 export type Point = CurvePoint & {raw?:number};
-export type Trace = {key:string; label:string; unit:string; points:Point[]; raw?:boolean; computed?:boolean; id?:string};
+export type Trace = {key:string; label:string; unit:string; points:Point[]; raw?:boolean; computed?:boolean; contextIncomplete?:boolean; id?:string};
 export type SampleCall = (method:string,args:Json,signal?:AbortSignal)=>Promise<Json>;
 
 export function sampleNumber(value:unknown) {

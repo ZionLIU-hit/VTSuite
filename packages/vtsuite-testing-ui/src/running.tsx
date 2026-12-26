@@ -65,12 +65,13 @@ function FinishMonitoringAction({ run, disabled, finish }: { run: Run; disabled:
 }
 
 export function Running({
-  modelId, call, initialRun, stops: sharedStops, monitorTarget, refreshTick = 0, onMetaChange, catalog, processView, onSteps, sampleCall, activeView = true,
+  modelId, call, readSummary, initialRun, stops: sharedStops, monitorTarget, refreshTick = 0, onMetaChange, catalog, processView, onSteps, sampleCall, activeView = true,
   onExportRecord, onReport, reportPolicy, onReportPolicy, onSyncRuntime, onLaunchPublication, onReviseSpec, onHistory, confirmStep,
 }: {
   modelId: string;
   call: Call;
   initialRun?: Run;
+  readSummary?(modelId: string): Promise<{runs?: Run[]; run?: Run}>;
   stops?: RunStops;
   processView?: boolean;
   onSteps?(): void;
@@ -229,7 +230,7 @@ export function Running({
       const observed = stops.getSnapshot();
       try {
         const [snapshot, queued] = await Promise.all([
-          call<{ runs?: Run[]; run?: Run }>('test.run.snapshot'),
+          readSummary ? readSummary(modelId) : call<{ runs?: Run[]; run?: Run }>('test.run.snapshot'),
           call<{ queue: QueueItem[] }>('test.queue.list'),
         ]);
         if (disposed || epoch !== controlEpoch.current || clock.hold.current) return;
@@ -268,7 +269,7 @@ export function Running({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [call, refreshTick, visible, stops, pending.size]);
+  }, [call, modelId, readSummary, refreshTick, visible, stops, pending.size]);
   useEffect(() => {
     if (!visible || syncing || section !== 'live' || displayed?.status !== 'RUNNING' || displayed.elapsedMs == null) return;
     const remaining = deadline != null ? deadline - displayed.elapsedMs : displayed.postMonitorRemainingMs;

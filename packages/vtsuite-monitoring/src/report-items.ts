@@ -263,13 +263,13 @@ export class MonitorCompletions {
   }
 
   async checkBackground(c:MonitorController) {
-    const {modelId,selected}=c.getSnapshot();
+    const {modelId}=c.getSnapshot();
     if (this.checking || !modelId) return;
     this.checking = true;
     try {
       for (const profileId of this.active.get(modelId)?.keys() ?? []) {
         if (c.getSnapshot().modelId !== modelId) break;
-        if (profileId !== selected) {
+        if (!c.watching(profileId)) {
           // A transient read failure must not consume the pending completion.
           await c.request('status',{profileId},modelId).catch(() => {});
         }

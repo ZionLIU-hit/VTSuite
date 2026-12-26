@@ -5,7 +5,6 @@
 #include <limits>
 
 namespace VtmHistory::StateTransitionCore {
-namespace {
 qint64 signedBits(const Value& value)
 {
     qint64 result=0;
@@ -43,7 +42,6 @@ int compareIntegerToDouble(const Value& integer,double threshold)
     const double value=integer.number();
     return value<threshold?-1:(value>threshold?1:0);
 }
-} // namespace
 
 bool isComparableValue(const Value& value)
 {

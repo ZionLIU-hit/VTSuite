@@ -1,4 +1,4 @@
-import type { ReportRun, ReportItem } from '../../vtsuite-library-ui/src/report-types.js';
+import type { ReportRun, ReportItem } from '../../vtsuite-core/src/report/report-types.js';
 import type { HistoricalPlotPoint } from './history-plot.js';
 import type { readReportPlot } from './report-plot.js';
 
@@ -193,7 +193,7 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
     const thresholds = i === 0 ? levels : [];
     rows.forEach(({series:s, low, high, points, color}, j) => {
       const y = top - 19 - (rows.length - 1 - j) * 22;
-      const name = s.name + (s.unit ? ' (' + s.unit + ')' : '');
+      const name = (s.contextIncomplete ? '仅供显示 · ' : '') + s.name + (s.unit ? ' (' + s.unit + ')' : '');
       line(left, y, left + 20, y, color);
       text(name, left + 28, y, color, 17, 'left', plotWidth * .50 - 32, true);
       const rangeText = points.length ? '窗内最小 ' + label(low) + '    最大 ' + label(high) : '无有效样本';

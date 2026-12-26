@@ -5,9 +5,9 @@ import lockfile from 'proper-lockfile';
 import type { NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure } from '../../vtsuite-runtime-host/src/manager.js';
 import { ParameterCache, cacheFile, statOptional } from './parameter-cache.js';
-import { compileInjection, injectionName, parameterValue, type ParameterItem } from '../../vtsuite-telecommand-ui/src/parameter-table.js';
-import { compileReplacement, replacementName, type ReplacementRow } from '../../vtsuite-telecommand-ui/src/telemetry-replacement.js';
-import { decodeInjection, decodeReplacement, refineSpecialDecode, type SpecialDecodeContext, type SpecialDecodeSnapshot } from '../../vtsuite-telecommand-ui/src/special-decode.js';
+import { compileInjection, injectionName, parameterValue, type ParameterItem } from '../../vtsuite-core/src/telecommand/parameter-table.js';
+import { compileReplacement, replacementName, type ReplacementRow } from '../../vtsuite-core/src/telecommand/telemetry-replacement.js';
+import { decodeInjection, decodeReplacement, refineSpecialDecode, type SpecialDecodeContext, type SpecialDecodeSnapshot } from '../../vtsuite-core/src/telecommand/special-decode.js';
 
 type Scope = Pick<NativeModelScope, 'modelId' | 'rootPath'>;
 type Supplied = Omit<SpecialDecodeSnapshot, 'commandId'> & { restoreHash?: string };

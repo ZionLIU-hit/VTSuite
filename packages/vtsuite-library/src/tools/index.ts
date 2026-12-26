@@ -4,7 +4,9 @@ import { communicationSettingsFor } from '../catalog/communication-settings.js';
 import { CatalogService } from '../catalog/catalog.js';
 import { ProjectService } from '../catalog/project.js';
 import { decodeResourceId } from '../search/resources.js';
-import { ResourceResolver, ResourceSearchService, sourceRoot } from '../search/resources.js';
+import { LibrarySnapshots, sourceStatus } from '../catalog/snapshot.js';
+import { TelemetryDocumentKinds } from '../telemetry-document-kind.js';
+import { ResourceResolver, ResourceSearchService } from '../search/resources.js';
 import { ResourceReaderService } from '../readers/reader.js';
 import { NativeFileService, type NativeAdapter } from '../native/native.js';
 import { errorResult, text, checkSignal, fail } from '../types.js';
@@ -26,7 +28,9 @@ export function createServices(options: LibraryOptions = {}, native?: NativeAdap
   const catalog = new CatalogService(options.catalogPath);
   const resolver = new ResourceResolver(catalog);
   const search = new ResourceSearchService(catalog, { maxEntries: options.maxEntries ?? 50000, maxDepth: options.maxDepth ?? 12, timeoutMs: options.timeoutMs ?? 15000 });
-  return { catalog, communications: communicationSettingsFor(catalog), project: new ProjectService(catalog), resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
+  const telemetryDocumentKinds = new TelemetryDocumentKinds();
+  const snapshots = new LibrarySnapshots(catalog, search, telemetryDocumentKinds);
+  return { catalog, snapshots, telemetryDocumentKinds, communications: communicationSettingsFor(catalog), project: new ProjectService(catalog), resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
 }
 export function createTools(services: ReturnType<typeof createServices>): ToolDefinition[] {
   const { catalog, search, reader, native } = services;
@@ -77,9 +81,7 @@ export function createTools(services: ReturnType<typeof createServices>): ToolDe
       if (mid && !data.models.some(m => m.id === mid)) fail('NOT_FOUND', '型号不存在。');
       const sources = [];
       for (const s of data.sources.filter(s => !mid || s.modelId === mid)) {
-        checkSignal(signal);
-        try { await sourceRoot(s, signal); sources.push({ ...s, resourceKind: sourceResourceKind(s), sourceId: s.id, path: s.absolutePath, exists: true, status: 'OK' }); }
-        catch (error) { checkSignal(signal); const result = errorResult(error); sources.push({ ...s, resourceKind: sourceResourceKind(s), sourceId: s.id, path: s.absolutePath, exists: false, ...result }); }
+        sources.push((await sourceStatus(s, signal)).row);
       }
       return { status: 'OK', sources };
     }),

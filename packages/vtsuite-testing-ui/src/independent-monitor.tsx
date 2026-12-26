@@ -31,20 +31,8 @@ export function IndependentMonitor({controller: c, modelId, active, openReport, 
   }, [c, active, modelId]);
   useEffect(() => {
     if (!active || !s.selected || disabled) return;
-    let disposed = false, polling = false;
-    const timer = setInterval(async () => {
-      if (polling || document.hidden || c.getSnapshot().busy) return;
-      polling = true;
-      try {
-        const result = await c.request('status', {profileId:s.selected}, modelId);
-        if (!disposed && c.getSnapshot().selected === s.selected && !c.getSnapshot().busy)
-          c.patch({runtime:result.runtime},modelId);
-      } catch (error) {
-        if (!disposed) c.patch({error: error instanceof Error ? error.message : String(error)},modelId);
-      } finally { polling = false; }
-    }, 900);
-    return () => { disposed = true; clearInterval(timer); };
-  }, [active, c, disabled, modelId, s.selected]);
+    return c.watchVisible(900);
+  }, [active, c, disabled, modelId, s.selected, runtime.sessionId]);
 
   useEffect(() => {
     if (!onAlert || !modelId || !profile) return;

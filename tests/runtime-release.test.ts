@@ -38,3 +38,19 @@ test('desktop delivery checks the revision, single workbench, rebuilt runtime, S
     await writeFile(target, original);
   }
 });
+
+test('repacking excludes old extra files and a failed staging step leaves the working delivery untouched', async t => {
+  const { publishOfflineDelivery } = await import(new URL('../scripts/verify-runtime-release.mjs', import.meta.url).href);
+  const { unzipSync } = await import('fflate');
+  const root = await mkdtemp(path.join(tmpdir(), 'delivery-stage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const output = path.join(root, 'artifacts'), previous = path.join(output, 'release', 'extra.txt');
+  await mkdir(path.dirname(previous), { recursive: true });
+  await writeFile(previous, 'private fixture');
+  await assert.rejects(publishOfflineDelivery(output, 'release', async () => { throw Error('interrupted'); }), /interrupted/);
+  assert.equal(await readFile(previous, 'utf8'), 'private fixture');
+  await publishOfflineDelivery(output, 'release', (dir: string) => writeFile(path.join(dir, 'installer.txt'), 'new'));
+  const contents = unzipSync(await readFile(path.join(output, 'release.zip')));
+  assert.deepEqual(Object.keys(contents), ['release/installer.txt']);
+  await assert.rejects(readFile(previous), { code: 'ENOENT' });
+});

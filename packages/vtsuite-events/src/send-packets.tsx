@@ -1,5 +1,5 @@
-import { packetFields, packetHex as normalize } from '../../vtsuite-telecommand-ui/src/packet-fields.js';
-import { PacketHex } from '../../vtsuite-telecommand-ui/src/packet-hex.js';
+import { packetFields, packetHex as normalize } from '../../vtsuite-core/src/telecommand/packet-fields.js';
+import { PacketHex } from '../../vtsuite-library-ui/src/packet-hex.js';
 import { bCommandContent } from './presentation.js';
 import React, { useMemo, useState } from 'react';
 import type { VTSuiteEvent } from './types.js';

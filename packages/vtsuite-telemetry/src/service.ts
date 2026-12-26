@@ -8,7 +8,6 @@ import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { isProtocolDirectory, RECORDING_SUBDIRECTORY, recordingSubdirectory } from '../../vtsuite-library/src/resource-kinds.js';
 import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
-import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-document-kind.js';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
 import { businessPayloadBytes, LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
@@ -47,7 +46,7 @@ export class TelemetryService {
   // telemetry.json snapshot is a valid compare-and-swap baseline.
   private diskPages = new Map<string, TelemetryPage[]>();
   private savedPages = new Map<string, TelemetryPage[]>();
-  private readonly telemetryDocumentKinds = new TelemetryDocumentKinds();
+  private get telemetryDocumentKinds() { return this.library.telemetryDocumentKinds; }
   private readonly pickedProtocolSources = new Map<string, PickedProtocolSource>();
   private locks = new Map<string, Promise<unknown>>();
   constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>) {

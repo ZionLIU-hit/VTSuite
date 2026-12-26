@@ -1,3 +1,4 @@
+import { nearestPoint } from '../../vtsuite-core/src/plot/nearest-point.js';
 import { historyReading, historyStateText, historyTelemetryId } from './history-readings.js';
 import { PlotCalloutContent, PlotPointCallout, PlotSampleLeader, formatCalloutValue, formatCompactCalloutText } from '../../vtsuite-telemetry-ui/src/plot-callout.js';
 export { formatCalloutValue, formatCompactCalloutText } from '../../vtsuite-telemetry-ui/src/plot-callout.js';
@@ -731,38 +732,8 @@ export function findNearestTimeSeriesPoint<T>(
   scaleY: number,
   options: { monotonicX?: boolean; maxDistancePx?: number } = {},
 ): { point: TimeSeriesScreenPoint<T>; distance: number } | undefined {
-  if (!points.length) return undefined;
-  const maxDistancePx = options.maxDistancePx ?? PLOT_HOVER_MAX_DISTANCE_PX;
-  let best: { point: TimeSeriesScreenPoint<T>; distance: number } | undefined;
-  const evaluate = (point: TimeSeriesScreenPoint<T>) => {
-    const dxCss = (point.x - cursorX) * scaleX;
-    const dyCss = (point.y - cursorY) * scaleY;
-    if (!isWithinHoverRadius(dxCss, dyCss, maxDistancePx)) return;
-    const distance = Math.hypot(dxCss, dyCss);
-    if (!best || distance < best.distance) best = { point, distance };
-  };
-  if (options.monotonicX !== false) {
-    const maxDxSvg = maxDistancePx / Math.max(scaleX, 1e-6);
-    let low = 0, high = points.length;
-    while (low < high) {
-      const middle = low + ((high - low) >> 1);
-      if (points[middle]!.x < cursorX) low = middle + 1;
-      else high = middle;
-    }
-    for (let index = low - 1; index >= 0; --index) {
-      const point = points[index]!;
-      if (cursorX - point.x > maxDxSvg) break;
-      evaluate(point);
-    }
-    for (let index = low; index < points.length; ++index) {
-      const point = points[index]!;
-      if (point.x - cursorX > maxDxSvg) break;
-      evaluate(point);
-    }
-    return best;
-  }
-  for (let index = 0; index < points.length; ++index) evaluate(points[index]!);
-  return best;
+  return nearestPoint(points, cursorX, cursorY, scaleX, scaleY,
+    options.maxDistancePx ?? PLOT_HOVER_MAX_DISTANCE_PX, options.monotonicX !== false, isWithinHoverRadius);
 }
 
 // Keep room for the telemetry identifier even when a long CJK name needs eliding.
