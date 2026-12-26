@@ -140,7 +140,7 @@ export function XlsxProtocolModal({ controller }: { controller: TelecommandContr
           {missing && <option value={reference} disabled>原配置已失效</option>}
           {library.choices.map(c => <option key={c.command_id} value={c.command_id}>{c.packet_format === 'zlq' ? 'ZLQ' : c.packet_format === 'custom' ? '自定义' : 'TW2'} · {c.name}（{c.command_id}）</option>)}
           {blank && <option value={blankReference}>空白协议</option>}
-          <option value="">ZLQ（插件默认配置）</option>
+          <option value="">ZLQ（默认配置）</option>
         </select></label>
         <label>补充前置固定 HEX<input value={prefix} placeholder="可选" onChange={e => setPrefix(e.target.value)}/></label>
       </div>

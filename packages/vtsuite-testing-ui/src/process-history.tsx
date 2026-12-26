@@ -111,7 +111,7 @@ export function CycleHistory({row,index,select,query,inPanelHeader=false}:{
 export async function readArchivePlot(history:ArchiveContext | undefined, archive:ReportRun | undefined,
   row:ProcessRow, cycle:ProcessCycle, mode:CurveMode) {
   if (!archive?.databasePath) throw Error('本次运行未关联录制数据库，无法显示历史曲线。');
-  if (!history) throw Error('历史查询插件未加载。');
+  if (!history) throw Error('历史查询服务尚未就绪。');
   if (archive.modelId && archive.modelId !== history.modelId) throw Error('运行档案与当前型号不符。');
   const image = await history.render({...archive,modelId:history.modelId},archivePlotItem(row,cycle,mode));
   if (!image.png) throw Error(image.warning || '该区间没有有效的历史样本。');

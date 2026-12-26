@@ -1,41 +1,7 @@
 - id: ui-sidebar
   disabled: true
 - insert:
+    # Keep the installed Profile's catalogPath, search limits and disable switch.
     - id: vtsuite-library
-      name: '@vtsuite/library'
-      config: {}
-    - id: vtsuite-runtime-host
-      name: '@vtsuite/runtime-host'
-      config:
-        tcEnabled: true
-        tmEnabled: true
-    - id: vtsuite-events
-      name: '@vtsuite/events'
-      config: {}
-    - id: vtsuite-telecommand
-      name: '@vtsuite/telecommand'
-      config: {}
-    - id: vtsuite-library-ui
-      name: '@vtsuite/library-ui'
-      config: {}
-    - id: vtsuite-telecommand-ui
-      name: '@vtsuite/telecommand-ui'
-      config: {}
-    - id: vtsuite-telemetry
-      name: '@vtsuite/telemetry'
-      config: {}
-    - id: vtsuite-telemetry-ui
-      name: '@vtsuite/telemetry-ui'
-      config: {}
-    - id: vtsuite-monitoring
-      name: '@vtsuite/monitoring'
-      config: {}
-    - id: vtsuite-history
-      name: '@vtsuite/history'
-      config: {}
-    - id: vtsuite-testing
-      name: '@vtsuite/testing'
-      config: {}
-    - id: vtsuite-testing-ui
-      name: '@vtsuite/testing-ui'
+      name: '@vtsuite/workbench'
       config: {}

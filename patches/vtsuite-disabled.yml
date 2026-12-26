@@ -1,26 +1,4 @@
-- id: vtsuite-testing-ui
-  disabled: true
-- id: vtsuite-testing
-  disabled: true
 - id: vtsuite-library
-  disabled: true
-- id: vtsuite-runtime-host
-  disabled: true
-- id: vtsuite-events
-  disabled: true
-- id: vtsuite-telecommand
-  disabled: true
-- id: vtsuite-library-ui
-  disabled: true
-- id: vtsuite-telecommand-ui
-  disabled: true
-- id: vtsuite-telemetry
-  disabled: true
-- id: vtsuite-telemetry-ui
-  disabled: true
-- id: vtsuite-monitoring
-  disabled: true
-- id: vtsuite-history
   disabled: true
 - id: ui-sidebar
   disabled: false

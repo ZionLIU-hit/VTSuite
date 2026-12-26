@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "VTSuite Workbench Bundle",
-    "description": "VTSuite DSH 聚合插件"
+    "title": "VTSuite Workbench",
+    "description": "Models, commands, telemetry, monitoring, history, test procedures, execution and reports"
   }
 }

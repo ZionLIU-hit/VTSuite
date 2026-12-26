@@ -20,9 +20,9 @@ import { experimentDataSource, isProtocolDirectory, RECORDING_SUBDIRECTORY, reco
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark, TelemetryMark } from '../../vtsuite-library-ui/src/icons.js';
-import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
+import { isStandaloneWindow } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { watchRecordingRecovery } from './recording-recovery.js';
-import { telemetryRemote, type TmCall } from './remote.js';
+import type { TmCall } from './remote.js';
 import { TelemetryController, selectionLabels, packetDestination, collectPacketGroups, identity, definitionReferences, indexDefinitions, packetKey, packetKeyFromPageId, refKey, type TmState, type Definition, type Page } from './controller.js';
 import { ProtocolExport } from './protocol-export.js';
 import { displayFormula, paddingLabel } from './protocol-exchange.js';
@@ -108,10 +108,8 @@ function TelemetryContextActions({ actions, onChoose }: {
 }
 const PANEL = 'vtsuite-telemetry' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tm-agent': { kind: 'single'; scope: 'session' } } }
-export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 const useTm = (controller: TelemetryController) => useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-export async function apply(root: Context) { if (!shouldMountPlugin(PANEL)) return; await root.remote.$mount(telemetryRemote); root.inject(['remote.vtsuiteTm', 'vtsuiteWorkbench'], mount); }
-function mount(root: Context) {
+export function mountTelemetry(root: Context) {
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
   const remote = ctx.remote as unknown as { vtsuiteTm: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TmCall = async (operation, args, signal) => { const result = await remote.vtsuiteTm.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥测 Host 连接失败。'); return result.value; };

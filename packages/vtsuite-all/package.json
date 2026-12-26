@@ -1,7 +1,7 @@
 {
   "name": "@vtsuite/all",
   "version": "0.6.2",
-  "description": "VTSuite DSH 聚合插件",
+  "description": "VTSuite 测试工作台安装包",
   "type": "module",
   "files": [
     "cordis.patch.yml",
@@ -31,31 +31,9 @@
     "./locale/*.json": "./locale/*.json"
   },
   "dependencies": {
-    "@vtsuite/library": "workspace:*",
-    "@vtsuite/library-ui": "workspace:*",
-    "@vtsuite/runtime-host": "workspace:*",
-    "@vtsuite/events": "workspace:*",
-    "@vtsuite/telecommand": "workspace:*",
-    "@vtsuite/telecommand-ui": "workspace:*",
-    "@vtsuite/telemetry": "workspace:*",
-    "@vtsuite/telemetry-ui": "workspace:*",
-    "@vtsuite/monitoring": "workspace:*",
-    "@vtsuite/history": "workspace:*",
-    "@vtsuite/testing": "workspace:*",
-    "@vtsuite/testing-ui": "workspace:*"
+    "@vtsuite/workbench": "workspace:*"
   },
   "bundledDependencies": [
-    "@vtsuite/library",
-    "@vtsuite/library-ui",
-    "@vtsuite/runtime-host",
-    "@vtsuite/events",
-    "@vtsuite/telecommand",
-    "@vtsuite/telecommand-ui",
-    "@vtsuite/telemetry",
-    "@vtsuite/telemetry-ui",
-    "@vtsuite/monitoring",
-    "@vtsuite/history",
-    "@vtsuite/testing",
-    "@vtsuite/testing-ui"
+    "@vtsuite/workbench"
   ]
 }

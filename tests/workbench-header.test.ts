@@ -6,7 +6,7 @@ import { WorkbenchHeader } from '../packages/vtsuite-library-ui/src/workbench-he
 
 test('all workbenches share title, full model tooltip, context and action order', () => {
   for (const [kind, title] of [
-    ['telecommand','遥控'], ['telemetry','遥测'], ['monitoring','状态监视'],
+    ['telecommand','遥控'], ['telemetry','遥测'], ['monitoring','判读'],
     ['history','历史查询'], ['testing','测试细则'], ['running','运行监视'],
   ] as const) {
     const html = renderToStaticMarkup(React.createElement(WorkbenchHeader, {

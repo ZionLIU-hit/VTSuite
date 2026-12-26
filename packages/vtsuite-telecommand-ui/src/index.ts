@@ -41,7 +41,7 @@ export class TelecommandGateway extends TypertRemoteService {
         if (operation === 'vt_policy_set') { await service.policy.set(args.mode); return { status: 'OK', available: true, ...service.policy.snapshot() }; }
         return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));
       }
-      if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查插件设置。' }));
+      if (operation === 'status') return JSON.parse(JSON.stringify(service ? await service.status() : { status: 'CAPABILITY_UNAVAILABLE', message: '遥控服务未启用或缺少依赖，请检查工作台配置。' }));
       if (operation === 'restart') { if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥控服务未启用或缺少依赖。'); return JSON.parse(JSON.stringify(await service.restartForOperator())); }
       const access = new LibraryScopeResolver(library), scope = await access.forModel(args.modelId, signal);
       if (operation === 'protocol_selection') {

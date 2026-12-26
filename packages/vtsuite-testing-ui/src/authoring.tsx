@@ -323,7 +323,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     setProblem('');
     try {
       const read = resources.readCommand;
-      if (!read || resources.fileError) throw new Error(resources.fileError || '请先启用遥控插件。');
+      if (!read || resources.fileError) throw new Error(resources.fileError || '遥控服务不可用，无法读取指令。');
       if (!protocols.some(file => file.id === item.resourceId)) throw new Error('请刷新遥控资源后重试。');
       const commands = item.kind === 'command' ? await loadCommands(read, item.resourceId, request.signal) : [];
       const step = commandStep(item, { ...resources, protocols }, commands);

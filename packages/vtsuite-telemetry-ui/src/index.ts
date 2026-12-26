@@ -52,7 +52,7 @@ export class TelemetryGateway extends TypertRemoteService {
     try {
       const library = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
       const service = this.ctx.get('vtsuiteTelemetry') as TelemetryService | undefined;
-      if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥测服务未启用，请检查插件依赖。');
+      if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥测服务未启用，请检查工作台配置。');
       if (operation === 'status') return JSON.parse(JSON.stringify(await service.status()));
       if (operation === 'restart') return JSON.parse(JSON.stringify(await service.restartForOperator()));
       if (operation === 'recover_recordings') return await service.recoverRecordings(args.modelId, signal);

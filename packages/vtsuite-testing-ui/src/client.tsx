@@ -20,14 +20,11 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { createVerdictAlertTracker, runIndicator } from './verdict-alert.js';
-import { isStandaloneWindow, shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
-import { telecommandRemote } from '../../vtsuite-telecommand-ui/src/remote.js';
+import { isStandaloneWindow } from '../../vtsuite-library-ui/src/standalone-window.js';
 import monitoringStyles from '../../vtsuite-monitoring/src/styles.css';
-import { monitoringRemote } from '../../vtsuite-monitoring/src/remote.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
-import { testingRemote } from '../../vtsuite-testing/src/remote.js';
 import { useBinDiagnostics } from './bin-diagnostics.js';
 import { Authoring } from './authoring.js';
 import { TelemetrySearch } from './telemetry-combo.js';
@@ -68,7 +65,6 @@ import launchStyles from './launch.css';
 import runningStyles from './running.css';
 import groupStyles from './author-groups.css';
 import processStyles from './process-monitor.css';
-import { telemetryRemote } from '../../vtsuite-telemetry-ui/src/remote.js';
 import reviewStyles from './review.css';
 import reviewCompact from './review-compact.css';
 import { activeCommandSource, currentProtocols } from './command-options.js';
@@ -95,7 +91,6 @@ const noSelection = () => () => {};
 const PANEL = 'vtsuite-testing' as MainPanelId;
 const MONITOR_PANEL = 'vtsuite-testing-run' as MainPanelId;
 const phases: [Phase, string][] = [['author', '编制'], ['review', '审核固化']];
-export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 type PanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.testing-agent'>;
 type MonitorPanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.testing-run-agent'>;
 type Remote = {
@@ -110,18 +105,6 @@ type ModalState =
   | { kind: 'remove' }
   | MonitorModalState;
 
-export async function apply(root: Context) {
-  if (!shouldMountPlugin([PANEL, MONITOR_PANEL])) return;
-  await root.remote.$mount(testingRemote);
-  // The standalone editor still reads saved command files and monitoring profiles.
-  // Mount the service contracts only, without either workspace or controller.
-  if (isStandaloneWindow()) {
-    await root.remote.$mount(telecommandRemote);
-    await root.remote.$mount(monitoringRemote);
-    await root.remote.$mount(telemetryRemote);
-  }
-  root.inject(['remote.vtsuiteTesting', 'vtsuiteWorkbench'], mount);
-}
 function getResult(response: unknown) {
   const envelope = asJson(response);
   if (envelope.ok === false) throw new Error(String(asJson(envelope.error).message ?? '测试服务请求失败。'));
@@ -131,7 +114,7 @@ function getResult(response: unknown) {
   }
   return result;
 }
-function mount(ctx: Context) {
+export function mountTesting(ctx: Context) {
   const workbench: VTSuiteWorkbench = ctx.vtsuiteWorkbench;
   const { library, EventLog } = workbench;
   // The author list shares the explorer slot. Keep its visibility local to this panel.
@@ -144,7 +127,7 @@ function mount(ctx: Context) {
   const rpcArgs = (args: Json) => JSON.parse(JSON.stringify(args)) as Json;
   const validateProfile = async (modelId: string, profile: Json) => {
     const monitoring = ctx.get('remote.vtsuiteMonitoring') as { request(operation: string, args: Json): Promise<unknown> } | undefined;
-    if (!monitoring) throw new Error('状态监视插件未启用。');
+    if (!monitoring) throw new Error('判读服务尚未就绪。');
     const result = getResult(await monitoring.request('validate', rpcArgs({ modelId, profile })));
     if (!result.validation) throw new Error('未收到判读规则校验结果。');
     const validation = asJson(result.validation);
@@ -158,7 +141,7 @@ function mount(ctx: Context) {
   const select = () => library.windows.config ? library.showOwnedPanel(PANEL) : ctx.layout.selectPanel(PANEL);
   const selectMonitor = () => library.windows.config ? library.showOwnedPanel(MONITOR_PANEL) : ctx.layout.selectPanel(MONITOR_PANEL);
   const renderPlot: RenderReportPlot = (run, item) => {
-    if (!workbench.renderReportPlot) throw new Error('历史查询插件未加载。');
+    if (!workbench.renderReportPlot) throw new Error('历史查询服务尚未就绪。');
     return workbench.renderReportPlot(run,item);
   };
   const reports = new ReportController({
@@ -385,7 +368,7 @@ function mount(ctx: Context) {
     const validateCriterion = useMemo<CriterionValidator>(() => criterion => call('test.spec.validateCriterion', { criterion }), [call]);
     const loadMonitoringProfiles = useMemo(() => async () => {
       const monitoring = ctx.get('remote.vtsuiteMonitoring') as { request(operation: string, args: Json): Promise<unknown> } | undefined;
-      if (!monitoring) throw new Error('状态监视插件未启用。');
+      if (!monitoring) throw new Error('判读服务尚未就绪。');
       const result = getResult(await monitoring.request('list', { modelId }));
       return Array.isArray(result.profiles) ? result.profiles.map(asJson) : [];
     }, [modelId]);
@@ -667,12 +650,12 @@ function mount(ctx: Context) {
     const archivePlot = useMemo(()=>({modelId:state.modelId,render:renderPlot}),[state.modelId]);
     const sampleCall = useMemo(() => async (method:string, args:Json, signal?:AbortSignal) => {
       const service = ctx.get('remote.vtsuiteTm') as {request(op:string, args:Json, signal?:AbortSignal):Promise<unknown>} | undefined;
-      if (!service) throw Error('遥测显示插件未启用。');
+      if (!service) throw Error('遥测服务尚未就绪。');
       return getResult(await service.request('api',rpcArgs({...args,modelId:state.modelId,method}),signal));
     },[state.modelId]);
     const judge = useMemo(() => new MonitorController(async (operation, args) => {
       const service = ctx.get('remote.vtsuiteMonitoring') as { request(op: string, params: Json): Promise<unknown> } | undefined;
-      if (!service) throw new Error('判读插件未启用。');
+      if (!service) throw new Error('判读服务尚未就绪。');
       return getResult(await service.request(operation, args));
     }, (id, runtime) => workbench.monitoring?.observe?.(id, runtime)), [state.modelId]);
     // Explorer navigation and newly launched runs must always reveal the selected test.

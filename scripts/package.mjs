@@ -9,7 +9,7 @@ if (!process.env.npm_execpath) throw new Error('Run through pnpm pack:bundle.');
 const pm = process.env.npm_execpath;
 const runPm = (cwd, args) => execFileSync(pm.endsWith('.exe') ? pm : process.execPath, pm.endsWith('.exe') ? args : [pm, ...args], { cwd, stdio: 'inherit', windowsHide: true });
 const manifest = JSON.parse(await readFile('packages/vtsuite-all/package.json', 'utf8')), version = manifest.version;
-const userGuides = ['installation.md', 'sqlite-history.md', 'model-workspace.md', 'library-ui.md',
+const userGuides = ['installation.md', 'architecture.md', 'sqlite-history.md', 'model-workspace.md', 'library-ui.md',
   'resource-kinds.md', 'agent-tools.md', 'telecommand-api.md', 'tc-api-tool-audit.md',
   'tc-agent-api-validation.md', 'telecommand-agent-tools.md'];
 async function copyUserGuides(destination) {
@@ -48,7 +48,13 @@ try {
     if (child.version !== version) throw new Error('Child version mismatch: ' + name);
     delete child.peerDependencies; delete child.devDependencies;
     await mkdir(destination, { recursive: true }); await writeFile(path.join(destination, 'package.json'), JSON.stringify(child, null, 2));
-    for (const file of child.files) { try { await cp(path.join(source, file), path.join(destination, file), { recursive: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+    for (const file of child.files) await cp(path.join(source, file), path.join(destination, file), { recursive: true });
+    const required = [child.main, child.exports['./client'], 'dist/reader-worker.cjs'];
+    if (process.env.VTSUITE_WEBVIEW2_SDK) required.push('dist/panel/VTSuite.Panel.exe');
+    for (const file of required) {
+      const entry = await stat(path.join(destination, file));
+      if (!entry.isFile() || !entry.size) throw new Error('Missing workbench file: ' + file);
+    }
   }
   runPm(stage, ['pack', '--pack-destination', output]);
 } finally {

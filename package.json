@@ -10,7 +10,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc -p packages/vtsuite-library/tsconfig.build.json && tsc --noEmit",
-    "test": "node scripts/build.mjs && tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test": "node scripts/build.mjs && node --import tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test:workbench": "node scripts/build.mjs && node --import tsx --test --test-concurrency=2 tests/workbench-*.test.ts tests/shared-catalog-path.test.ts tests/report-plot.test.ts tests/multi-window.test.ts tests/window-bridge.test.ts tests/panel-ownership.test.ts tests/panel-rail-drag.test.ts tests/tc-window-owner.test.ts tests/testing-run-navigation.test.ts",
     "pack:bundle": "node scripts/package.mjs"
   },
   "devDependencies": {
@@ -19,6 +20,7 @@
     "@deepseek-ai/dsh-api-remotes": "0.2.1-rc.3",
     "@deepseek-ai/dsh-api-session-controller": "0.2.1-rc.3",
     "@deepseek-ai/dsh-api-workspace-controller": "0.2.1-rc.3",
+    "@deepseek-ai/dsh-app-boot": "0.2.1-rc.3",
     "@deepseek-ai/dsh-client-connection": "0.2.1-rc.3",
     "@deepseek-ai/dsh-client-store": "0.2.1-rc.3",
     "@deepseek-ai/dsh-client-ui-conversation": "0.2.1-rc.3",
@@ -52,6 +54,7 @@
     "saxes": "5.0.1",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
+    "yaml": "2.9.1",
     "zod": "4.4.3"
   }
 }

@@ -20,7 +20,7 @@ import { CommunicationSettingsDialog } from '../../vtsuite-library-ui/src/commun
 import { BinImportDialog } from '../../vtsuite-library-ui/src/resource-import-dialogs.js';
 import { FileMenu } from './file-menu.js';
 import { LocalBinDialog, pickLocalBin, type PickedBin } from './local-bin-dialog.js';
-import { telecommandRemote, type TcCall } from './remote.js';
+import type { TcCall } from './remote.js';
 import { TelecommandController } from './controller.js';
 import { ProtocolRoutes } from './protocol-interface.js';
 import { PendingPanel, useSendRoutes } from './pending-panel.js';
@@ -46,16 +46,9 @@ import styles from './styles.css';
 import hexByteStyles from './hex-bytes.css';
 import professionalStyles from './professional.css';
 import resourceStyles from './resources.css';
-import { shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 const PANEL = 'vtsuite-telecommand' as MainPanelId;
 declare module '@deepseek-ai/dsh-client-ui-slots' { interface SlotMap { 'vtsuite.tc-agent': { kind: 'single'; scope: 'session' } } }
-export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
-export async function apply(root: Context) {
-  if (!shouldMountPlugin(PANEL)) return;
-  await root.remote.$mount(telecommandRemote);
-  root.inject(['remote.vtsuiteTc', 'vtsuiteWorkbench'], mount);
-}
-function mount(root: Context) {
+export function mountTelecommand(root: Context) {
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
   const remote = ctx.remote as unknown as { vtsuiteTc: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: any; error?: { message: string } }> } };
   const call: TcCall = async (operation, args, signal) => { const result = await remote.vtsuiteTc.request(operation, args, signal); if (!result.ok) throw new Error(result.error?.message ?? '遥控 Host 连接失败。'); return result.value; };

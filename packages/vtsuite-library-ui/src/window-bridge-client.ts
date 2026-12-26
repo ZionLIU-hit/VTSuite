@@ -6,7 +6,7 @@ type Json = Record<string, any>;
 type Pending = { modelId: string; resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
 const required = <T>(value: T | undefined) => {
-  if (!value) throw new Error('目标插件未加载，请先打开目标工作区。');
+  if (!value) throw new Error('请先打开目标工作区。');
   return value;
 };
 const focus = () => { if (typeof window !== 'undefined') window.focus(); };

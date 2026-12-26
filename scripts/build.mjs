@@ -31,16 +31,27 @@ const readers = await build({
   entryPoints: ['packages/vtsuite-library/src/readers/reader-worker.ts'], bundle: true,
   platform: 'node', format: 'cjs', target: 'node22', outfile: 'packages/vtsuite-library/dist/reader-worker.cjs', metafile: true,
 });
-const uiHost = await build({ entryPoints: ['packages/vtsuite-library-ui/src/index.ts'], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-typert-protocol'], outfile: 'packages/vtsuite-library-ui/dist/index.js', metafile: true });
-const client = await build({ entryPoints: ['packages/vtsuite-library-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' }, write: false, metafile: true });
-const tmClient = await build({ entryPoints: ['packages/vtsuite-telemetry-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'], loader: { '.css': 'text' }, write: false, metafile: true });
-const historyHost = await build({
-  entryPoints: ['packages/vtsuite-history/src/index.ts'], bundle: true, platform: 'node', format: 'esm',
-  target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'],
-  outfile: 'packages/vtsuite-history/dist/index.js', metafile: true,
+// The standalone library build above remains available to its API consumers.
+// DSH loads only the workbench. Bundle all domain sources in a single graph per
+// process so that common resources and window state are not duplicated.
+const workbench = 'packages/vtsuite-workbench';
+const manifest = JSON.parse(await readFile(workbench + '/package.json', 'utf8'));
+const host = await build({
+  entryPoints: [workbench + '/src/index.ts'], bundle: true, platform: 'node', format: 'esm',
+  target: 'node22', banner: nodeBanner, external: Object.keys(manifest.peerDependencies),
+  outfile: workbench + '/dist/index.js', metafile: true,
 });
+const client = await build({
+  entryPoints: [workbench + '/src/client-entry.ts'], bundle: true, platform: 'browser',
+  format: 'cjs', target: 'es2022', external: manifest.dsh.client.external, loader: { '.css': 'text' },
+  write: false, metafile: true,
+});
+const clientCode = `window.__ModuleLoader__.load({id:${JSON.stringify(manifest.name)},factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${client.outputFiles[0].text}\nreturn module.exports;}});\n`;
+await writeFile(workbench + '/dist/client.js', clientCode);
+// The bundled Host resolves these files relative to import.meta.url.
+await copyFile('packages/vtsuite-library/dist/reader-worker.cjs', workbench + '/dist/reader-worker.cjs');
 const licenses = new Map();
-for (const input of new Set([library, readers, uiHost, client, tmClient, historyHost].flatMap(result => Object.keys(result.metafile.inputs)))) {
+for (const input of new Set([library, readers, host, client].flatMap(result => Object.keys(result.metafile.inputs)))) {
   if (!input.includes('node_modules/')) continue;
   let dir = path.dirname(path.resolve(input));
   while (dir !== path.dirname(dir)) {
@@ -60,20 +71,6 @@ const notices = 'Bundled third-party dependencies\n\n' + [...licenses.values()].
 await writeFile('packages/vtsuite-library/THIRD_PARTY_NOTICES.txt', notices);
 await writeFile('packages/vtsuite-all/THIRD_PARTY_NOTICES.txt', notices);
 execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'packages/vtsuite-library/tsconfig.build.json'], { stdio: 'inherit' });
-await mkdir('packages/vtsuite-all/plugins/library', { recursive: true });
-await copyFile(options.outfile, 'packages/vtsuite-all/plugins/library/index.js');
-await copyFile('packages/vtsuite-library/dist/reader-worker.cjs', 'packages/vtsuite-all/plugins/library/reader-worker.cjs');
-console.log('Built standalone Library and self-contained VTSuite bundle.');
-const clientCode = `window.__ModuleLoader__.load({id:'@vtsuite/library-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${client.outputFiles[0].text}\nreturn module.exports;}});\n`;
-await writeFile('packages/vtsuite-library-ui/dist/client.js', clientCode);
-const uiDir = 'packages/vtsuite-all/plugins/library-ui';
-await mkdir(uiDir, { recursive: true });
-const uiManifest = JSON.parse(await readFile('packages/vtsuite-library-ui/package.json', 'utf8'));
-uiManifest.main = 'index.js'; uiManifest.exports = { '.': './index.js', './client': './client.js' };
-uiManifest.dsh.client.external = ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'];
-await writeFile(uiDir + '/package.json', JSON.stringify(uiManifest, null, 2));
-await copyFile('packages/vtsuite-library-ui/dist/index.js', uiDir + '/index.js');
-await copyFile('packages/vtsuite-library-ui/dist/client.js', uiDir + '/client.js');
 // Explicit opt-in keeps regular JS and non-Windows builds independent of the native SDK.
 if (process.argv.includes('--panel') || process.env.VTSUITE_WEBVIEW2_SDK) {
   if (process.platform !== 'win32') throw new Error('The VTSuite desktop panel requires Windows.');
@@ -95,40 +92,11 @@ if (process.argv.includes('--panel') || process.env.VTSUITE_WEBVIEW2_SDK) {
     '/reference:' + path.join(out, 'Microsoft.Web.WebView2.Core.dll'), '/reference:' + path.join(out, 'Microsoft.Web.WebView2.WinForms.dll'),
     path.resolve('native/vtsuite-panel/VTSuite.Panel.cs')],
     { stdio: 'inherit', windowsHide: true });
-  for (const dir of ['packages/vtsuite-library-ui/dist/panel', uiDir + '/panel']) {
-    await mkdir(dir, { recursive: true });
-    for (const name of ['VTSuite.Panel.exe', 'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
-      'Microsoft.Web.WebView2.WinForms.dll', 'LICENSE.txt', 'NOTICE.txt']) {
-      await copyFile('.local/panel-native/' + name, dir + '/' + name);
-    }
+  const panel = workbench + '/dist/panel';
+  await mkdir(panel, { recursive: true });
+  for (const name of ['VTSuite.Panel.exe', 'WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+    'Microsoft.Web.WebView2.WinForms.dll', 'LICENSE.txt', 'NOTICE.txt']) {
+    await copyFile('.local/panel-native/' + name, panel + '/' + name);
   }
 }
-
-console.log('Built VTSuite Client UI and Host Remote adapter.');
-
-// Professional Host modules remain independent of every client UI package.
-for (const folder of ['vtsuite-runtime-host', 'vtsuite-events', 'vtsuite-telecommand', 'vtsuite-telecommand-ui', 'vtsuite-telemetry', 'vtsuite-telemetry-ui', 'vtsuite-monitoring', 'vtsuite-testing', 'vtsuite-testing-ui']) {
-  await build({ entryPoints: [`packages/${folder}/src/index.ts`], bundle: true, platform: 'node', format: 'esm', target: 'node22', banner: nodeBanner, external: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-typert-protocol'], outfile: `packages/${folder}/dist/index.js` });
-}
-await build({ entryPoints: ['packages/vtsuite-events/src/client.tsx'], bundle: true, platform: 'browser', format: 'esm', target: 'es2022', external: ['react', 'react/jsx-runtime'], loader: { '.css': 'text' }, outfile: 'packages/vtsuite-events/dist/client.js' });
-const tcClient = await build({ entryPoints: ['packages/vtsuite-telecommand-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs', target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' }, write: false });
-await writeFile('packages/vtsuite-telecommand-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/telecommand-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${tcClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
-console.log('Built Runtime Host, public events, TC Host/Tools and TC Client UI.');
-await writeFile('packages/vtsuite-telemetry-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/telemetry-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${tmClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
-console.log('Built TM Host/Tools and Telemetry Client UI.');
-
-const monitorClient = await build({entryPoints:['packages/vtsuite-monitoring/src/client.tsx'],bundle:true,platform:'browser',format:'cjs',target:'es2022',external:['react','react/jsx-runtime'],loader:{'.css':'text'},write:false});
-await writeFile('packages/vtsuite-monitoring/dist/client.js',`window.__ModuleLoader__.load({id:'@vtsuite/monitoring',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${monitorClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
-const historyClient = await build({
-  entryPoints: ['packages/vtsuite-history/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs',
-  target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client'],
-  loader: { '.css': 'text' }, write: false,
-});
-await writeFile('packages/vtsuite-history/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/history',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${historyClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
-
-const testingClient = await build({
-  entryPoints: ['packages/vtsuite-testing-ui/src/client.tsx'], bundle: true, platform: 'browser', format: 'cjs',
-  target: 'es2022', external: ['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-conversation/client', '@deepseek-ai/dsh-client-ui-primitives'],
-  loader: { '.css': 'text' }, write: false,
-});
-await writeFile('packages/vtsuite-testing-ui/dist/client.js', `window.__ModuleLoader__.load({id:'@vtsuite/testing-ui',factory:(require)=>{var module={exports:{}};var exports=module.exports;\n${testingClient.outputFiles[0].text}\nreturn module.exports;}});\n`);
+console.log('Built standalone Library and unified VTSuite workbench (Host + Client).');

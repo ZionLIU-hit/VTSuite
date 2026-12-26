@@ -181,6 +181,9 @@ importers:
       '@deepseek-ai/dsh-api-workspace-controller':
         specifier: 0.2.1-rc.3
         version: 0.2.1-rc.3(ff2a46e7f8ebc1b5c6659c8dba110dc4)
+      '@deepseek-ai/dsh-app-boot':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis-plugin-group@1.0.5(@deepseek-ai/cordis-plugin-loader@1.0.6)(@deepseek-ai/cordis@4.0.5))(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)(@deepseek-ai/cordis@4.0.5)(@deepseek-ai/dsh-home-paths@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))(@deepseek-ai/dsh-launch-environment@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))
       '@deepseek-ai/dsh-client-connection':
         specifier: 0.2.1-rc.3
         version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)(@deepseek-ai/dsh-scope@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))
@@ -280,6 +283,9 @@ importers:
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -298,42 +304,9 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: 0.2.1-rc.3
         version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
-      '@vtsuite/events':
+      '@vtsuite/workbench':
         specifier: workspace:*
-        version: link:../vtsuite-events
-      '@vtsuite/history':
-        specifier: workspace:*
-        version: link:../vtsuite-history
-      '@vtsuite/library':
-        specifier: workspace:*
-        version: link:../vtsuite-library
-      '@vtsuite/library-ui':
-        specifier: workspace:*
-        version: link:../vtsuite-library-ui
-      '@vtsuite/monitoring':
-        specifier: workspace:*
-        version: link:../vtsuite-monitoring
-      '@vtsuite/runtime-host':
-        specifier: workspace:*
-        version: link:../vtsuite-runtime-host
-      '@vtsuite/telecommand':
-        specifier: workspace:*
-        version: link:../vtsuite-telecommand
-      '@vtsuite/telecommand-ui':
-        specifier: workspace:*
-        version: link:../vtsuite-telecommand-ui
-      '@vtsuite/telemetry':
-        specifier: workspace:*
-        version: link:../vtsuite-telemetry
-      '@vtsuite/telemetry-ui':
-        specifier: workspace:*
-        version: link:../vtsuite-telemetry-ui
-      '@vtsuite/testing':
-        specifier: workspace:*
-        version: link:../vtsuite-testing
-      '@vtsuite/testing-ui':
-        specifier: workspace:*
-        version: link:../vtsuite-testing-ui
+        version: link:../vtsuite-workbench
 
   packages/vtsuite-events:
     dependencies:
@@ -442,6 +415,21 @@ importers:
       '@deepseek-ai/cordis':
         specifier: ~4.0.5
         version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
+
+  packages/vtsuite-workbench:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: ~4.0.5
+        version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
+      '@deepseek-ai/dsh-native-command':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(216a232736cc22d421973382c4e97320)
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: 0.2.1-rc.3
+        version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)
 
 packages:
 

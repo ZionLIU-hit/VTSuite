@@ -29,7 +29,7 @@ function unquoteYamlString(raw: string): string | undefined {
   return trimmed;
 }
 
-function parseCatalogPathFromPatch(content: string, localAppData: string): string | undefined {
+export function parseCatalogPathFromPatch(content: string, localAppData: string): string | undefined {
   const entry = content.match(/(?:^|\r?\n)- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|'vtsuite-library')[ \t]*(?:\r?\n|$)([\s\S]*?)(?=\r?\n- |$)/);
   if (!entry) return undefined;
   const key = entry[1].match(/(?:^|\r?\n)    catalogPath:[ \t]*([^\r\n]*(?:\r?\n {6,}[^\r\n]*)*)/);

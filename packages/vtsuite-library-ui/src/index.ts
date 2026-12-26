@@ -37,21 +37,24 @@ export class LibraryUiHost extends TypertRemoteService {
   private readonly windowBridge = new WindowBridgeHost();
   static inject = inject;
   private readonly telemetryKinds = new TelemetryFileKinds();
-  private readonly communicationSettings: ModelCommunicationSettingsService;
+  private readonly offlineSettings: ModelCommunicationSettingsService;
   readonly windowManager = new WindowManager();
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
     const { catalog } = ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
-    let tc: TelecommandService | undefined;
-    try { tc = ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { /* TC can be disabled independently. */ }
-    this.communicationSettings = tc?.communications ?? new ModelCommunicationSettingsService(catalog, () => undefined);
+    this.offlineSettings = new ModelCommunicationSettingsService(catalog, () => undefined);
     (ctx.typert as TypertRegistry).register({ package: libraryRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: libraryRemote.descriptors });
     ctx.effect(() => () => this.windowManager.dispose());
   }
   @Remote
   async request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const features = this.ctx.get('vtsuiteWorkbenchFeatures') as { disabled: string[] } | undefined;
+    if (operation === 'workbench.features') return { status: 'OK', disabled: features?.disabled ?? [] };
+    if (features?.disabled.includes(name)) return { status: 'CAPABILITY_DISABLED', message: '型号工作台已关闭。' };
     const { catalog, native, project, search, resolver } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
     const tc = (() => { try { return this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { return undefined; } })();
+    // TC can arrive after the library or be replaced during a reload.
+    const communicationSettings = tc?.communications ?? this.offlineSettings;
     const tools = ['model_create', 'model_list', 'model_update', 'source_register', 'source_list', 'source_update', 'source_unregister', 'resource_search', 'resource_read', 'resource_locate', 'resource_open'];
     const call = async (op: string, input: Record<string, unknown>) => {
       const name = 'vtsuite_' + op, callId = randomUUID() as never;
@@ -120,18 +123,18 @@ export class LibraryUiHost extends TypertRemoteService {
       });
       return { status: 'OK' };
     }
-    if (operation === 'communication.routeDefaults.get') return this.communicationSettings.getRouteDefaults(String(args.modelId ?? ''), signal);
-    if (operation === 'communication.routeDefaults.save') return this.communicationSettings.saveRouteDefaults(
+    if (operation === 'communication.routeDefaults.get') return communicationSettings.getRouteDefaults(String(args.modelId ?? ''), signal);
+    if (operation === 'communication.routeDefaults.save') return communicationSettings.saveRouteDefaults(
       String(args.modelId ?? ''), args.expectedRevision, args.interfaceRevision, args.rules, signal);
-    if (operation === 'communication.get') return this.communicationSettings.get(String(args.modelId ?? ''), signal);
+    if (operation === 'communication.get') return communicationSettings.get(String(args.modelId ?? ''), signal);
     if (operation === 'communication.reviewSplit' || operation === 'communication.saveSplit')
-      return this.communicationSettings.changeSplit(String(args.modelId ?? ''), args.catalog, String(args.expectedRevision ?? ''),
+      return communicationSettings.changeSplit(String(args.modelId ?? ''), args.catalog, String(args.expectedRevision ?? ''),
         operation === 'communication.saveSplit', args.approvals, signal);
-    if (operation === 'communication.check') return this.communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
-    if (operation === 'communication.review') return this.communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
-    if (operation === 'communication.remove') return this.communicationSettings.removeRoute(String(args.modelId ?? ''), String(args.interfaceId ?? ''), String(args.expectedRevision ?? ''), signal);
-    if (operation === 'communication.importControlRoutes') return this.communicationSettings.importControlRoutes(String(args.modelId ?? ''), args.entries, String(args.expectedRevision ?? ''), signal);
-    if (operation === 'communication.update') return this.communicationSettings.update(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), args.bindingMessage, signal);
+    if (operation === 'communication.check') return communicationSettings.check(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, signal);
+    if (operation === 'communication.review') return communicationSettings.review(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.remove') return communicationSettings.removeRoute(String(args.modelId ?? ''), String(args.interfaceId ?? ''), String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.importControlRoutes') return communicationSettings.importControlRoutes(String(args.modelId ?? ''), args.entries, String(args.expectedRevision ?? ''), signal);
+    if (operation === 'communication.update') return communicationSettings.update(String(args.modelId ?? ''), args.targetType as CommunicationTarget, args.configuration, String(args.expectedRevision ?? ''), args.bindingMessage, signal);
     const protocolResource = async (value: unknown, modelId: string, format: 'source' | 'target') => {
       if (typeof value !== 'string') throw Object.assign(new Error('请选择当前型号已登记的协议文件。'), { status: 'INVALID_ARGUMENT' });
       const [sourceId, relative] = decodeResourceId(value), data = await catalog.load(signal), source = data.sources.find(row => row.id === sourceId && row.modelId === modelId);
@@ -469,7 +472,7 @@ export class LibraryUiHost extends TypertRemoteService {
         return { status: 'OK', ...await catalog.removeModel(args.modelId, signal, workspaceSessions, model.workspaceId ? [model.workspaceId] : []) };
       }
       if (operation === 'firmware_status' || operation === 'firmware_select') {
-        if (!tc) return { status: 'TC_UNAVAILABLE', message: '遥控服务尚未加载。型号资料管理仍可继续；启用 VTSuite 遥控插件后可查看固件解析状态。' };
+        if (!tc) return { status: 'TC_UNAVAILABLE', message: '遥控服务尚未就绪，暂时无法查看固件解析状态。仍可管理型号资料。' };
         if (typeof args.modelId !== 'string') return { status: 'INVALID_ARGUMENT', message: '需要型号 ID。' };
         if (operation === 'firmware_status') return await tc.forModel('tc.firmware.status', { modelId: args.modelId }, signal);
         const sourceId = typeof args.sourceId === 'string' ? args.sourceId : '';

@@ -6,7 +6,6 @@ import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
-import { shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { TemplateInsert } from './template-insert.js';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -15,7 +14,6 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
 import { readMonitorReport, MonitorCompletions } from './report-items.js';
-import { monitoringRemote } from './remote.js';
 import { MonitorController, type MonitorState } from './controller.js';
 import { copy, independent, persistableProfile, modes, criteriaSummary, intervalSummary, type Json } from './model.js';
 import { criterionView, WithId } from './criterion-view.js';
@@ -23,7 +21,6 @@ import { Modal, Choice, ProfileEditor, DialogErrorContext, type Picker } from '.
 import styles from './styles.css';
 
 const PANEL = 'vtsuite-monitoring' as MainPanelId;
-export const inject = ['slots', 'layout', 'remote', 'vtsuiteWorkbench'];
 
 const FolderSvg = () => (
   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
@@ -54,13 +51,7 @@ type MenuState = {
   folder?: string;
 };
 
-export async function apply(root: Context) {
-  if (!shouldMountPlugin(PANEL)) return;
-  await root.remote.$mount(monitoringRemote);
-  root.inject(['remote.vtsuiteMonitoring', 'vtsuiteWorkbench'], mount);
-}
-
-function mount(ctx: Context) {
+export function mountMonitoring(ctx: Context) {
   const remote = ctx.remote as unknown as {
     vtsuiteMonitoring: { request(op: string, args: Json): Promise<{ ok: boolean; value?: Json; error?: { message: string } }> };
   };
@@ -86,7 +77,7 @@ function mount(ctx: Context) {
     return c.run('读取监视报告', async () => {
       const run = await readMonitorReport(c, modelId, profileId, sessionId);
       if (c.getSnapshot().modelId !== modelId) return;
-      if (!w.report) throw new Error('请启用测试插件后查看报告。');
+      if (!w.report) throw new Error('测试报告服务尚未就绪，请在运行监视中查看报告。');
       if (!automatic && c.getSnapshot().dialog?.kind === 'history') c.patch({ dialog: undefined });
       w.report.open([run], automatic);
     });

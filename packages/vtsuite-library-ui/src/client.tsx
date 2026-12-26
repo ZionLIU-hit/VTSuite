@@ -20,12 +20,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client';
-import { libraryRemote, type UiModel, type UiSource, type UiResource, type UiResult } from './remote.js';
+import type { UiModel, UiSource, UiResource, UiResult } from './remote.js';
 import { uiResourceId as resourceId } from './remote.js';
 import { ProtocolImportDialog, type ImportProtocolFile, type ImportProtocolTarget } from './resource-import-dialogs.js';
 import type { EventRequest } from '../../vtsuite-events/src/types.js';
 import { EventPanel } from '../../vtsuite-events/src/client.js';
-import { eventsRemote } from '../../vtsuite-events/src/remote.js';
 import type { VTSuiteWorkbench } from './workbench.js';
 import type { ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import type { DirectoryBrowseChild as BrowseChild } from './directory-browser.js';
@@ -370,13 +369,7 @@ function Glyph({ kind }: { kind: 'file' | 'directory' }) {
   return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{kind === 'directory' ? <path d="M3 6h7l2 3h9v11H3V6z"/> : <path d="M6 3h8l4 4v14H6V3zM14 3v5h4M9 12h6M9 16h6"/>}</svg>;
 }
 
-export const inject = ['slots', 'layout', 'remote', 'sessions', 'conversation', 'uiConversation', 'uiWorkspace'];
-export async function apply(root: Context) {
-  await root.remote.$mount(libraryRemote).catch(error => { console.error('[VTSuite] Remote mount failed', error); throw error; });
-  await root.remote.$mount(eventsRemote);
-  root.inject(['remote.vtsuiteLibrary', 'remote.vtsuiteEvents'], mountUi);
-}
-function mountUi(root: Context) {
+export function mountLibrary(root: Context, { eventsEnabled }: { eventsEnabled: boolean }) {
   // Host and Client both augment Cordis Context in the workspace typecheck.
   // The browser half explicitly selects the documented Client sessions face.
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
@@ -402,7 +395,7 @@ function mountUi(root: Context) {
     const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__;
     return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory();
   };
-  const EventLog: VTSuiteWorkbench['EventLog'] = props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}
+  const EventLog: VTSuiteWorkbench['EventLog'] = !eventsEnabled ? () => null : props => <EventPanel {...props} request={requestEvents} onPickDirectory={pickEventDirectory}
     onHistory={event => {
       const history = workbench.links?.history;
       if (!history) { notify('请先启用历史查询。', true); return; }
@@ -1208,7 +1201,7 @@ function DirectoryChildren({ rootSource, relativePath, depth, expanded = false, 
         if (intent === 'sources' && kind !== 'set') throw new Error('只有遥测协议集可以编辑来源。');
         if (intent === 'export' && kind === 'external') throw new Error('原始导入文件不能作为正式遥测协议导出。');
         const action = intent === 'add-source' ? 'add-source' : intent === 'sources' ? 'sources' : intent === 'export' ? 'export' : kind === 'set' ? 'load' : kind === 'protocol' ? 'edit' : 'import';
-        if (!openResource) throw new Error('遥测插件尚未启用，无法打开此遥测协议文件。');
+        if (!openResource) throw new Error('遥测工作区尚未就绪，无法打开此遥测协议文件。');
         const name = typeof result.name === 'string' && result.name.trim() ? result.name : child.name;
         openResource(action, child.resourceId, name);
         return;

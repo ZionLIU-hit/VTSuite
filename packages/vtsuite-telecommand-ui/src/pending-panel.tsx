@@ -135,7 +135,7 @@ export function PendingPanel({ state: s, controller: c, interfaces, testing }: P
   useEffect(() => { setChecked(old => old.filter(k => list.some(r => r.key === k))); }, [list]);
   const rows = selected.length ? selected : list;
   const openTransfer = async () => {
-    if (!testing?.commandDestination || !testing.addCommands) return c.patch({ error: '未加载测试细则插件。' });
+    if (!testing?.commandDestination || !testing.addCommands) return c.patch({ error: '测试细则工作区尚未就绪。' });
     let destination;
     try { destination = await testing.commandDestination(); }
     catch (err) { return c.patch({ error: err instanceof Error ? err.message : String(err) }, s.modelId); }

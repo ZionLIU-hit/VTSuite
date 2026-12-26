@@ -19,7 +19,6 @@ import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js
 import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
-import { shouldMountPlugin } from '../../vtsuite-library-ui/src/standalone-window.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
@@ -36,7 +35,6 @@ import { borrowedFigureVariableIds, HistoryController, historyTabKey, historyVar
 import { selectionToTsv, updateClipboardSelection, type ClipboardCell, type ClipboardMatrix } from './history-copy.js';
 import { defaultReportTemplate, reportSectionNames, reportSections, type HistoryReportTemplate } from './report-template.js';
 import type { HistoryCall } from './remote.js';
-import { historyRemote } from './remote.js';
 import { createReportPlot } from './report-plot.js';
 
 const PANEL = 'vtsuite-history' as MainPanelId;
@@ -192,32 +190,42 @@ type MonitoringTemplateRemote = {
   request(operation: 'templates', args: { modelId: string }): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }>;
 };
 
-export const inject = ['slots', 'layout', 'remote', 'sessions', 'uiWorkspace', 'vtsuiteWorkbench'];
 type PanelProps = PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.history-agent'>;
 
-export async function apply(root: Context) {
-  if (!shouldMountPlugin(PANEL)) return;
-  await root.remote.$mount(historyRemote);
-  root.inject(['remote.vtsuiteHistory', 'vtsuiteWorkbench'], mount);
-}
-
-function mount(root: Context) {
-  const ctx = root as Context & {
-    vtsuiteWorkbench: VTSuiteWorkbench;
-    uiWorkspace: Context['uiWorkspace'] & { pickDirectory(): Promise<string | null> };
-    remote: Context['remote'] & {
-      vtsuiteHistory: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> };
-    };
-    layout: Context['layout'] & { selectPanel(id: MainPanelId | null): void };
+type HistoryContext = Context & {
+  uiWorkspace: Context['uiWorkspace'] & { pickDirectory(): Promise<string | null> };
+  remote: Context['remote'] & {
+    vtsuiteHistory: { request(operation: string, args: Json, signal?: AbortSignal): Promise<{ ok: boolean; value?: Json; error?: { message?: string } }> };
   };
-  const library: ModelLibrary = ctx.vtsuiteWorkbench.library;
-  // The history workspace is available even when the monitoring plugin is disabled.
-  const monitoringTemplatesRemote = () => ctx.get('remote.vtsuiteMonitoring') as MonitoringTemplateRemote | undefined;
-  const call: HistoryCall = async (operation, args, signal) => {
+  layout: Context['layout'] & { selectPanel(id: MainPanelId | null): void };
+};
+
+function historyCall(ctx: HistoryContext): HistoryCall {
+  return async (operation, args, signal) => {
     const response = await ctx.remote.vtsuiteHistory.request(operation, args, signal);
     if (!response.ok) throw new Error(response.error?.message ?? '历史查询 Host 请求失败。');
     return (response.value ?? { status: 'ERROR', message: '历史查询没有返回结果。' }) as import('./remote.js').HistoryResult;
   };
+}
+
+// A detached run workspace needs frozen history queries for reports, but must
+// not start the history controller, claim its panel or poll for agent commands.
+export function mountReportPlot(ctx: Context) {
+  const workbench = ctx.vtsuiteWorkbench;
+  const previous = workbench.renderReportPlot;
+  const render = createReportPlot(historyCall(ctx as HistoryContext));
+  ctx.effect(() => {
+    workbench.renderReportPlot = render;
+    return () => { if (workbench.renderReportPlot === render) workbench.renderReportPlot = previous; };
+  });
+}
+
+export function mountHistory(root: Context) {
+  const ctx = root as HistoryContext;
+  const library: ModelLibrary = ctx.vtsuiteWorkbench.library;
+  // The history workspace is available even when the monitoring plugin is disabled.
+  const monitoringTemplatesRemote = () => ctx.get('remote.vtsuiteMonitoring') as MonitoringTemplateRemote | undefined;
+  const call = historyCall(ctx);
   const requestInModel = async (operation: string, args: Json, modelId: string, signal?: AbortSignal) => {
     const response = await ctx.remote.vtsuiteHistory.request(operation, { ...args, modelId }, signal);
     if (!response.ok) throw new Error(response.error?.message ?? `历史图窗 Host 请求失败：${operation}`);
@@ -265,9 +273,6 @@ function mount(root: Context) {
     style.textContent = styles + calloutStyles + historyPlotStyles + vtmButtons + basketStyles;
     document.head.append(style);
     const previousHistory = ctx.vtsuiteWorkbench.history;
-    const previousReportPlot = ctx.vtsuiteWorkbench.renderReportPlot;
-    const renderReportPlot = createReportPlot(call);
-    ctx.vtsuiteWorkbench.renderReportPlot = renderReportPlot;
     const historyCallbacks: NonNullable<VTSuiteWorkbench['history']> = {
       append: appendLiveSelection,
       fromEvent: appendEventSelection,
@@ -363,7 +368,6 @@ function mount(root: Context) {
       style.remove();
       controller.cancelAll();
       if (ctx.vtsuiteWorkbench.history === historyCallbacks) ctx.vtsuiteWorkbench.history = previousHistory;
-      if (ctx.vtsuiteWorkbench.renderReportPlot === renderReportPlot) ctx.vtsuiteWorkbench.renderReportPlot = previousReportPlot;
       controller.dispose();
     };
   });
@@ -1064,7 +1068,7 @@ function mount(root: Context) {
       }
       const remote = monitoringTemplatesRemote();
       if (!remote) {
-        setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false, error: '请先启用状态监视插件。' });
+        setMonitorPicker({ templates: [], selectedId: '', query: '', loading: false, error: '判读服务不可用，无法读取判读模板。' });
         return;
       }
       try {

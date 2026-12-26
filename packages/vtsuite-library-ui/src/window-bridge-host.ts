@@ -78,7 +78,7 @@ export class WindowBridgeHost {
       return invalid('不支持此跨窗口操作。');
     const action = args.action as WindowAction;
     const target = owner(state, panelForAction[action]);
-    if (!target || target === windowId) return invalid('目标插件的窗口已变化，请稍后再试。');
+    if (!target || target === windowId) return invalid('目标工作区的窗口已变化，请稍后再试。');
     if (this.tickets.size >= 32 || this.tickets.has(id)) return invalid('窗口请求重复或过多，请核对结果。');
     if (!args.payload || typeof args.payload !== 'object' || Array.isArray(args.payload) ||
         Buffer.byteLength(JSON.stringify(args.payload)) > maxBytes) return invalid('请选择较少的项目，分批转入。');

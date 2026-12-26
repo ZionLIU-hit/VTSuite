@@ -443,7 +443,7 @@ export class WindowManager {
     // previous private client ID can replace it, even during the release grace period.
     const changed = lease.clientId !== clientId;
     if (changed && lease.clientId && lease.clientId !== previousClientId)
-      return { status: 'WINDOW_OCCUPIED', message: '此插件已由其他窗口打开。' };
+      return { status: 'WINDOW_OCCUPIED', message: '此面板已在其他窗口打开。' };
     lease.clientId = clientId;
     lease.cancelTicket?.();
     lease.cancelTicket = undefined;
