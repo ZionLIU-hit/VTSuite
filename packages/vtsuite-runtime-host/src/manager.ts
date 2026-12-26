@@ -1,13 +1,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createConnection, Socket } from 'node:net';
+import { tmpdir } from 'node:os';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RuntimeFailure } from './failure.js';
+import { RuntimeObserver, type RuntimeObservationOptions, type RuntimeRpcSample } from './observation.js';
 import { VtPolicy } from './vt-policy.js';
 export { RuntimeFailure } from './failure.js';
-interface Pending { done: Promise<void>; resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void; historyChunks?: Buffer[] }
+export type { RuntimeObservationOptions, RuntimeRpcSample } from './observation.js';
+interface Pending { done: Promise<void>; resolve(value: Record<string, unknown>): void; reject(error: Error): void; dispose(): void; historyChunks?: Buffer[]; sample?: RuntimeRpcSample }
 interface RuntimeResponse {
   id: string;
   result: Record<string, unknown>;
@@ -15,7 +18,7 @@ interface RuntimeResponse {
   historyChunk?: string;
   last?: boolean;
 }
-export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; timeoutMs?: number }
+export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; timeoutMs?: number; observation?: RuntimeObservationOptions }
 function unrefChild(child: ChildProcessWithoutNullStreams) {
   child.unref();
   for (const stream of child.stdio) if (stream instanceof Socket) stream.unref();
@@ -44,9 +47,11 @@ export class RuntimeManager {
   private error?: string;
   private profileId = '';
   private operatorSecret = '';
+  private readonly observer?: RuntimeObserver;
   readonly policy: VtPolicy;
   constructor(readonly options: RuntimeOptions) {
     this.policy = new VtPolicy(path.join(options.stateDirectory, 'vt-policy.json'));
+    if (options.observation) this.observer = new RuntimeObserver(options.observation, options.stateDirectory);
   }
   status() {
     const consumers = [...this.consumers].map(([id, leases]) => ({ id, capabilities: [...new Set([...leases].flat())] }));
@@ -126,7 +131,11 @@ export class RuntimeManager {
         this.profileId = (JSON.parse(await readFile(identity, 'utf8')) as { profileId: string }).profileId;
       }
       signal.throwIfAborted();
-      const socketName = 'vtsuite-' + this.profileId + '-' + randomUUID();
+      // QLocalServer places relative names in the system temp directory.
+      // Keep Unix names short enough for the sockaddr_un path limit.
+      const socketName = process.platform === 'win32'
+        ? 'vtsuite-' + this.profileId + '-' + randomUUID()
+        : 'vtsuite-' + randomBytes(16).toString('base64url');
       const token = randomBytes(32).toString('hex');
       this.operatorSecret = randomBytes(32).toString('hex');
       const child = spawn(this.options.executable, [], { windowsHide: true, detached: process.platform === 'win32', stdio: ['pipe', 'pipe', 'pipe'], cwd: path.dirname(this.options.executable), env: { ...process.env, PATH: process.platform === 'win32' ? `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}` : process.env.PATH, QT_PLUGIN_PATH: path.join(path.dirname(this.options.executable), 'plugins'), QT_QPA_PLATFORM_PLUGIN_PATH: undefined } });
@@ -159,7 +168,7 @@ export class RuntimeManager {
       await ready;
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
-        const socket = createConnection(process.platform === 'win32' ? '\\\\.\\pipe\\' + socketName : socketName);
+        const socket = createConnection(process.platform === 'win32' ? '\\\\.\\pipe\\' + socketName : path.join(tmpdir(), socketName));
         this.socket = socket; let buffer = Buffer.alloc(0);
         const timeout = setTimeout(() => socket.destroy(new RuntimeFailure('RUNTIME_START_TIMEOUT', 'Runtime IPC 连接超时。')), this.options.timeoutMs ?? 15000);
         const abort = () => socket.destroy(new RuntimeFailure('REQUEST_CANCELLED', 'Runtime 启动已取消。'));
@@ -190,6 +199,7 @@ export class RuntimeManager {
             try {
               let response = JSON.parse(frame.toString()) as RuntimeResponse;
               const p = this.pending.get(response.id); if (!p) continue;
+              if (p.sample) p.sample.responseBytes += frame.length + 1;
               if (typeof response.historyChunk === 'string') {
                 (p.historyChunks ??= []).push(Buffer.from(response.historyChunk, 'base64'));
                 if (!response.last) continue;
@@ -204,6 +214,7 @@ export class RuntimeManager {
           if (buffer.length > 1024 * 1024) socket.destroy(new RuntimeFailure('IPC_FRAME_TOO_LARGE', 'Runtime 响应超出限制。'));
         });
       });
+      if (this.observer) this.observer.generation++;
       const hello = await this.call('runtime.hello', { token, profileId: this.profileId }, signal);
       if (hello.pid !== child.pid || hello.profileId !== this.profileId || hello.protocolVersion !== 1) throw new RuntimeFailure('IPC_IDENTITY_MISMATCH', 'Runtime 进程或 Profile 身份不匹配。');
       authenticated = true;
@@ -237,17 +248,24 @@ export class RuntimeManager {
     if (!this.socket || this.socket.destroyed) return Promise.reject(new RuntimeFailure('RUNTIME_UNAVAILABLE', this.error ?? '遥控服务不可用。'));
     const socket = this.socket, id = randomUUID();
     const request = JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...args, protocolVersion: 1, deadlineUtcMs: Date.now() + timeoutMs } }) + '\n';
-    if (Buffer.byteLength(request) > 1024 * 1024) return Promise.reject(new RuntimeFailure('IPC_FRAME_TOO_LARGE', '请求超出限制，请使用按范围读取。'));
-    return new Promise((resolve, reject) => {
+    const bytes = Buffer.byteLength(request);
+    if (bytes > 1024 * 1024) return Promise.reject(new RuntimeFailure('IPC_FRAME_TOO_LARGE', '请求超出限制，请使用按范围读取。'));
+    const observation = this.observer?.begin(request, bytes, this.pending.size + 1, this.profileId, this.child?.pid);
+    const reply = new Promise<Record<string, unknown>>((resolve, reject) => {
       const cancel = (code: string) => { if (!this.pending.delete(id)) return; socket.write(JSON.stringify({ jsonrpc: '2.0', method: '$/cancelRequest', params: { id } }) + '\n'); pending.dispose(); reject(new RuntimeFailure(code, code === 'REQUEST_TIMEOUT' ? 'Runtime 请求超时；不得自动重发指令。' : '请求已取消。')); };
       const abort = () => cancel('REQUEST_CANCELLED');
       const timer = setTimeout(() => cancel('REQUEST_TIMEOUT'), timeoutMs);
       let settled!: () => void;
       const done = new Promise<void>(resolveDone => { settled = resolveDone; });
       const pending: Pending = { done, resolve, reject, dispose: () => { settled(); clearTimeout(timer); signal?.removeEventListener('abort', abort); } };
+      if (observation) pending.sample = observation.sample;
       this.pending.set(id, pending); signal?.addEventListener('abort', abort, { once: true });
       socket.write(request, error => { if (error) { this.pending.delete(id); pending.dispose(); reject(error); } });
     });
+    // Attach diagnostics independently of request settlement. A failing sink
+    // (including an async one) cannot change the caller's result or retry it.
+    if (observation) void reply.then(result => observation.finish(result), error => observation.finish(undefined, error)).catch(() => {});
+    return reply;
   }
   private failPending(error: Error) { for (const p of this.pending.values()) { p.dispose(); p.reject(error); } this.pending.clear(); }
   /** Only the trusted operator Remote calls this after a review dialog action.
