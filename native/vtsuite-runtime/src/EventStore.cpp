@@ -40,14 +40,15 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
   QList<QPair<QString, QString>> uncertain;
   if (!q.exec("SELECT requestId,modelId FROM send_requests WHERE state='LOCAL_SENDING'")) throw RuntimeError("EVENT_STORE_ERROR", q.lastError().text());
   while (q.next()) uncertain.append({q.value(0).toString(), q.value(1).toString()}); q.finish();
-  if (!uncertain.isEmpty()) {
-    // Keep the interrupted intent and its alert together. Never replay it.
-    require(db_.transaction(), "EVENT_STORE_ERROR", db_.lastError().text());
-    try {
-      require(q.exec("UPDATE send_requests SET state='STATE_UNCERTAIN' WHERE state='LOCAL_SENDING'"), "EVENT_STORE_ERROR", q.lastError().text());
-      for (const auto& item : uncertain) append({{"modelId", item.second}, {"source", "runtime"}, {"type", "tc.send.uncertain"}, {"status", "STATE_UNCERTAIN"}, {"severity", "warning"}, {"requestId", item.first}, {"summary", "上次运行在物理发送窗口中断，状态待确认，不会自动重发。"}});
-      require(db_.commit(), "EVENT_STORE_ERROR", db_.lastError().text());
-    } catch (...) { db_.rollback(); throw; }
+  for (const auto& [requestId, modelId] : uncertain) {
+    q.prepare("SELECT body FROM send_requests WHERE requestId=? AND state='LOCAL_SENDING'");
+    q.addBindValue(requestId);
+    execute(q);
+    if (!q.next()) continue;
+    auto record = QJsonDocument::fromJson(q.value(0).toByteArray()).object();
+    q.finish();
+    markSendUncertain(modelId, requestId, record,
+      QStringLiteral("上次运行在物理发送窗口中断，状态待确认，不会自动重发。"), QStringLiteral("runtime"));
   }
   QFile previous(QDir(directory_).filePath("run-state.json"));
   QJsonValue cleanShutdown;
@@ -75,7 +76,53 @@ QJsonObject EventStore::append(QJsonObject e) {
   q.prepare("INSERT INTO events(eventId,modelId,timestampUtc,type,status,body) VALUES(?,?,?,?,?,?)");
   for (const auto& key : {"eventId", "modelId", "timestampUtc", "type", "status"}) q.addBindValue(e.value(key).toString());
   q.addBindValue(QString::fromUtf8(QJsonDocument(e).toJson(QJsonDocument::Compact))); execute(q);
+  require(q.numRowsAffected() == 1, "EVENT_STORE_ERROR", "事件未能写入。");
   e["seq"] = q.lastInsertId().toDouble(); return e;
+}
+void EventStore::finishSend(const QString& modelId, const QString& requestId, const QString& state,
+                            const QJsonObject& record, const std::function<void()>& appendEvent) {
+  // The pre-write journal is already durable. Only the result and its matching
+  // audit event belong in this transaction. Never replace a terminal receipt.
+  require(db_.transaction(), "STATE_STORE_ERROR", "无法持久化发送结果。");
+  try {
+    QSqlQuery q(db_);
+    q.prepare("UPDATE send_requests SET state=?,body=? WHERE requestId=? AND modelId=? AND state='LOCAL_SENDING'");
+    q.addBindValue(state);
+    q.addBindValue(QString::fromUtf8(QJsonDocument(record).toJson(QJsonDocument::Compact)));
+    q.addBindValue(requestId);
+    q.addBindValue(modelId);
+    require(q.exec() && q.numRowsAffected() == 1, "STATE_STORE_ERROR", "发送状态未能写入。");
+    appendEvent();
+    require(db_.commit(), "STATE_STORE_ERROR", "发送结果提交失败。");
+  } catch (...) {
+    db_.rollback();
+    throw;
+  }
+}
+void EventStore::markSendUncertain(const QString& modelId, const QString& requestId, QJsonObject& record,
+                                   const QString& message, const QString& source, const QJsonObject& recordingContext) {
+  record["state"] = "STATE_UNCERTAIN";
+  record["errorCode"] = "STATE_UNCERTAIN";
+  record["error"] = message;
+  record["deviceResult"] = "UNKNOWN";
+  // Never publish the private approval binding or the original dispatch input.
+  QJsonObject details{{"requestId", requestId}};
+  for (const auto* key : {"commandName", "commandId", "target", "targetType", "payloadHash", "semantics",
+                          "hex", "commandHex", "review_layout", "parameters", "vtcControl", "vtcNode", "bNumber",
+                          "datagramCount", "datagramSizes", "bytesWritten", "sentAtNs", "sentMonotonicNs",
+                          "error", "errorCode", "causeCode", "deviceResult"})
+    if (record.contains(key)) details[key] = record.value(key);
+  if (!recordingContext.isEmpty()) details["recordingContext"] = recordingContext;
+  QJsonObject alert{{"modelId", modelId}, {"source", source}, {"type", "tc.send.uncertain"},
+                    {"status", "STATE_UNCERTAIN"}, {"severity", "warning"}, {"requestId", requestId},
+                    {"summary", message}};
+  const auto correlation = record.value("correlation").toObject();
+  for (const auto* key : {"runId", "stepId"}) {
+    const auto id = record.contains(key) ? record.value(key) : correlation.value(key);
+    if (id.isString()) { alert[key] = id; details[key] = id; }
+  }
+  alert["details"] = details;
+  finishSend(modelId, requestId, QStringLiteral("STATE_UNCERTAIN"), record, [&] { append(alert); });
 }
 QJsonObject EventStore::clearDisplay(const QString& modelId, bool sendOnly) {
   require(!modelId.isEmpty(), "MODEL_REQUIRED", "清空显示必须指定型号。");

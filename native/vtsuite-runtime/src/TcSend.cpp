@@ -274,7 +274,7 @@ static void waitAfterFragment() {
 // Joining is only for display and hashing. Each approved frame is written
 // separately. A partial batch stops on its first failure and is never replayed.
 static qint64 writeFrames(const TcService::DatagramWriter& writer, const QByteArrayList& frames,
-                          const QJsonObject& config, const QJsonObject& control, QString* error) {
+                          const QJsonObject& config, const QJsonObject& control, QString* error, qint64& boundaryNs) {
   // The controller's split sender also holds the last frame for a one-part
   // transfer. Ordinary TC, bus commands and complete datagrams have no gap.
   const bool paced = frames.size() > 1 || control.value("split_994").toBool();
@@ -283,6 +283,9 @@ static qint64 writeFrames(const TcService::DatagramWriter& writer, const QByteAr
   const auto port = quint16(config.value("port").toInt());
   for (qsizetype i = 0; i < frames.size(); ++i) {
     const auto& bytes = frames.at(i);
+    // Only the final fragment can complete a physical command. Stamp before
+    // the writer to retain same-millisecond loopback responses.
+    if (i + 1 == frames.size()) boundaryNs = steadyNowNs();
     const auto written = writer(bytes, host, port, error);
     total += qMax<qint64>(written, 0);
     if (written != bytes.size()) {
@@ -540,12 +543,67 @@ TcService::PreparedDatagram TcService::prepareDatagram(const QJsonObject& p, con
 }
 static QJsonObject reviewLayout(const QJsonObject& config, int size, const QJsonArray& sizes,
                                 const QJsonArray& fields);
+// Both callers have durably claimed the request before entering this function.
+// Once the writer is entered, no exception can prove that no bytes were sent.
+static QString dispatchJournaled(EventStore& events, const ResourceScope& scope, const QString& requestId,
+                                 QJsonObject& record, const TcService::DatagramWriter& writer,
+                                 const QByteArrayList& frames, qsizetype totalBytes,
+                                 const std::function<void(bool)>& publish, const QJsonObject& recordingContext = {}) {
+  record["sentAtNs"] = QString::number(QDateTime::currentMSecsSinceEpoch() * qint64(1000000));
+  record["sentMonotonicNs"] = QString::number(steadyNowNs());
+  try {
+    QString error;
+    qint64 boundaryNs = 0;
+    const auto written = writeFrames(writer, frames, record.value("target").toObject(),
+                                     record.value("vtcControl").toObject(), &error, boundaryNs);
+    record["responseBoundaryNs"] = QString::number(boundaryNs);
+    const bool sent = written == totalBytes;
+    const auto state = sent ? QStringLiteral("LOCAL_UDP_WRITTEN") : QStringLiteral("LOCAL_SEND_FAILED");
+    record["state"] = state;
+    record["bytesWritten"] = double(qMax<qint64>(written, 0));
+    if (!sent) record["error"] = error;
+    events.finishSend(scope.modelId, requestId, state, record, [&] { publish(sent); });
+    return state;
+  } catch (const RuntimeError& e) {
+    record["causeCode"] = e.code;
+  } catch (...) {
+    record["causeCode"] = "DISPATCH_EXCEPTION";
+  }
+  const auto message = QStringLiteral("发令结果无法确认，请人工核对设备状态和发令记录。不会自动重发。");
+  try {
+    events.markSendUncertain(scope.modelId, requestId, record, message,
+                             scope.actor.value("kind").toString("api"), recordingContext);
+  } catch (...) {
+    // A second storage failure leaves LOCAL_SENDING for startup recovery. The
+    // operator still needs the original uncertain result, not a retryable SQL error.
+    record["journalPending"] = true;
+  }
+  return QStringLiteral("STATE_UNCERTAIN");
+}
 QJsonObject TcService::send(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const auto requestId = p.value("requestId").toString(); require(!requestId.isEmpty() && requestId.size() <= 128, "REQUEST_ID_REQUIRED", "发送必须提供稳定且不超过 128 字符的 requestId。");
   auto load = [&]() -> QJsonObject { QSqlQuery q(events_.database()); q.prepare("SELECT modelId,state,body FROM send_requests WHERE requestId=?"); q.addBindValue(requestId); require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); if (!q.next()) return {}; require(q.value(0).toString() == m.id, "MODEL_SCOPE_DENIED", "发送请求不属于当前型号。"); auto record = QJsonDocument::fromJson(q.value(2).toByteArray()).object(); record["state"] = q.value(1).toString(); return record; };
-  auto save = [&](QJsonObject record) { QSqlQuery q(events_.database()); q.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,?,?) ON CONFLICT(requestId) DO UPDATE SET state=excluded.state,body=excluded.body WHERE send_requests.modelId=excluded.modelId"); q.addBindValue(requestId); q.addBindValue(m.id); q.addBindValue(record.value("state").toString()); q.addBindValue(compact(record)); require(q.exec(), "STATE_STORE_ERROR", q.lastError().text()); };
+  auto save = [&](const QJsonObject& record) {
+    QSqlQuery q(events_.database());
+    q.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,?,?) "
+              "ON CONFLICT(requestId) DO UPDATE SET state=excluded.state,body=excluded.body "
+              "WHERE send_requests.modelId=excluded.modelId AND send_requests.state IN ('PENDING_AUTH','LOCAL_SENDING')");
+    q.addBindValue(requestId);
+    q.addBindValue(m.id);
+    q.addBindValue(record.value("state").toString());
+    q.addBindValue(compact(record));
+    require(q.exec() && q.numRowsAffected() == 1, "STATE_STORE_ERROR", "无法持久化发令请求，未发送。");
+  };
   auto visible = [](QJsonObject record) { record.remove("localReview"); record.remove("payloadBase64"); record.remove("intent"); record.remove("input"); record.remove("sourcePath"); return record; };
   auto record = load();
+  // TC runs serially. A later call can only observe LOCAL_SENDING if the
+  // previous dispatch could not persist either its result or its alert.
+  if (record.value("state") == "LOCAL_SENDING") {
+    record["state"] = "STATE_UNCERTAIN";
+    record["errorCode"] = "STATE_UNCERTAIN";
+    record["deviceResult"] = "UNKNOWN";
+    record["journalPending"] = true;
+  }
   auto sendEvent = [&](const QString& type, const QString& status, const QString& summary, QJsonObject details) {
     auto auditScope = scope; const auto saved = record.value("correlation").toObject(); if (!saved.isEmpty()) auditScope.correlation = saved;
     // Event details are the immutable send-time snapshot, never a reread of a BIN.
@@ -605,7 +663,6 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     return {{"status", "AUTH_REJECTED"}, {"request", visible(record)}};
   }
   require(QDateTime::currentMSecsSinceEpoch() < record.value("binding").toObject().value("expiresUtcMs").toDouble(), "APPROVAL_EXPIRED", "发送请求已过期，请重新预览和创建请求。");
-  bool attempted = false;
   try {
     const auto target = record.value("targetType").toString(); const auto config = endpoint(getState(m.id, "interfaces"), target, record.value("target").toObject().value("interfaceId").toString());
     require(config == record.value("target").toObject(), "INTERFACE_CHANGED", "接口配置已变化，旧授权失效。");
@@ -638,18 +695,19 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
     for (const auto& frame : frames) require(frame.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "报文超过 UDP 数据报协议上限。");
     RequestGuard::checkpoint(); sendEvent("tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
     record["state"] = "LOCAL_SENDING"; save(record);
-    RequestGuard::checkpoint(); attempted = true; QString transportError;
-    record["sentAtNs"] = QString::number(QDateTime::currentMSecsSinceEpoch() * qint64(1000000));
-    record["sentMonotonicNs"] = QString::number(steadyNowNs());
-    const auto written = writeFrames(datagramWriter_, frames, config, record.value("vtcControl").toObject(), &transportError);
-    record["state"] = written == bytes.size() ? "LOCAL_UDP_WRITTEN" : "LOCAL_SEND_FAILED"; record["bytesWritten"] = double(qMax<qint64>(written, 0)); record["deviceResult"] = "UNKNOWN";
-    if (written != bytes.size()) record["error"] = transportError;
-    require(events_.database().transaction(), "STATE_STORE_ERROR", "无法持久化发送结果。");
-    try { save(record); sendEvent(written == bytes.size() ? "tc.send.udpWritten" : "tc.send.failed", record.value("state").toString(), written == bytes.size() ? "本机 UDP 已写入；设备执行结果未知。" : "本机 UDP 写入失败。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}, {"hex", record.value("hex")}, {"bytesWritten", record.value("bytesWritten")}, {"deviceResult", "UNKNOWN"}}); require(events_.database().commit(), "STATE_STORE_ERROR", "发送结果提交失败。"); }
-    catch (...) { events_.database().rollback(); throw; }
-    return {{"status", record.value("state")}, {"request", visible(record)}};
+    RequestGuard::checkpoint();
+    const auto state = dispatchJournaled(events_, scope, requestId, record, datagramWriter_, frames, bytes.size(),
+      [&](bool sent) {
+        sendEvent(sent ? "tc.send.udpWritten" : "tc.send.failed", record.value("state").toString(),
+                  sent ? "本机 UDP 已写入；设备执行结果未知。" : "本机 UDP 写入失败。",
+                  {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")},
+                   {"bytesWritten", record.value("bytesWritten")}});
+      });
+    if (state == "STATE_UNCERTAIN")
+      return {{"status", state}, {"code", state}, {"message", record.value("error")}, {"request", visible(record)}};
+    return {{"status", state}, {"request", visible(record)}};
   } catch (const RuntimeError& e) {
-    if (!attempted && e.code == "REQUEST_CANCELLED") record["state"] = "CANCELLED"; else if (attempted && (record.value("state") == "LOCAL_SENDING" || record.value("state") == "LOCAL_UDP_WRITTEN")) record["state"] = "STATE_UNCERTAIN"; else record["state"] = "LOCAL_SEND_FAILED";
+    record["state"] = e.code == "REQUEST_CANCELLED" ? "CANCELLED" : "LOCAL_SEND_FAILED";
     record["errorCode"] = e.code; record["error"] = e.message; save(record); sendEvent("tc.send.failed", e.code, e.message, {{"requestId", requestId}}); throw;
   }
 }
@@ -918,32 +976,20 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   journal.prepare("INSERT INTO send_requests(requestId,modelId,state,body) VALUES(?,?,'LOCAL_SENDING',?)");
   journal.addBindValue(requestId); journal.addBindValue(scope.modelId); journal.addBindValue(compact(details));
   RequestGuard::checkpoint();
-  require(journal.exec(), "DISPATCH_JOURNAL_ERROR", "发送记录已存在或无法持久化。请检查设备状态后人工复核，避免重复发送。");
-  QString error;
-  const auto sentAtNs = QDateTime::currentMSecsSinceEpoch() * qint64(1000000);
-  const auto sentMonotonicNs = steadyNowNs();
-  const auto written = writeFrames(datagramWriter_, frames, config, details.value("vtcControl").toObject(), &error);
-  const bool sent = written == bytes.size();
-  const auto state = sent ? QStringLiteral("LOCAL_UDP_WRITTEN") : QStringLiteral("LOCAL_SEND_FAILED");
-  details["bytesWritten"] = double(qMax<qint64>(written, 0));
-  details["sentAtNs"] = QString::number(sentAtNs);
-  details["sentMonotonicNs"] = QString::number(sentMonotonicNs);
-  if (!sent) details["error"] = error;
-  require(events_.database().transaction(), "STATE_STORE_ERROR", "无法持久化测试发令结果。");
-  try {
-    journal.prepare("UPDATE send_requests SET state=?,body=? WHERE requestId=?");
-    journal.addBindValue(state); journal.addBindValue(compact(details)); journal.addBindValue(requestId);
-    require(journal.exec(), "STATE_STORE_ERROR", journal.lastError().text());
-    auto eventDetails = details;
-    if (!recordingContext.isEmpty()) eventDetails["recordingContext"] = recordingContext;
-    event(scope, sent ? "tc.send.udpWritten" : "tc.send.failed", state,
-      sent ? QStringLiteral("测试步骤已写入本机 UDP，等待遥测判读。") : QStringLiteral("测试步骤 UDP 写入失败。"), eventDetails);
-    require(events_.database().commit(), "STATE_STORE_ERROR", "测试发令结果提交失败。");
-  } catch (...) {
-    events_.database().rollback();
-    throw;
-  }
-  require(sent, "LOCAL_SEND_FAILED", error.isEmpty() ? QStringLiteral("UDP 写入失败。") : error);
+  require(journal.exec() && journal.numRowsAffected() == 1, "DISPATCH_JOURNAL_ERROR", "发送记录已存在或无法持久化。请检查设备状态后人工复核，避免重复发送。");
+  const auto state = dispatchJournaled(events_, scope, requestId, details, datagramWriter_, frames, bytes.size(),
+    [&](bool sent) {
+      auto eventDetails = details;
+      if (!recordingContext.isEmpty()) eventDetails["recordingContext"] = recordingContext;
+      event(scope, sent ? "tc.send.udpWritten" : "tc.send.failed", details.value("state").toString(),
+        sent ? QStringLiteral("测试步骤已写入本机 UDP，等待遥测判读。") : QStringLiteral("测试步骤 UDP 写入失败。"), eventDetails);
+    }, recordingContext);
+  if (state == "STATE_UNCERTAIN")
+    throw RuntimeError(state, details.value("error").toString(),
+      {{"requestId", requestId}, {"runId", runId}, {"stepId", stepId}, {"deviceResult", "UNKNOWN"},
+       {"causeCode", details.value("causeCode")}, {"journalPending", details.value("journalPending").toBool()}});
+  const auto error = details.value("error").toString();
+  require(state == "LOCAL_UDP_WRITTEN", "LOCAL_SEND_FAILED", error.isEmpty() ? QStringLiteral("UDP 写入失败。") : error);
   // Layouts belong to the event snapshot, not every runner status poll.
   details.remove("review_layout");
   return details;

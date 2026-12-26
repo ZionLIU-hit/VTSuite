@@ -897,6 +897,146 @@ private slots:
     tc.call("tc.send.confirm", input); QCOMPARE(writes, 1);
     const auto list = events.query("model", {}); bool found = false; for (const auto& event : list.value("events").toArray()) if (event.toObject().value("type") == "tc.send.failed") found = true; QVERIFY(found);
   }
+  void postWriteFailureIsUncertainAndNeverReplayed_data() {
+    QTest::addColumn<bool>("frozen");
+    QTest::addColumn<QString>("fault");
+    for (const bool frozen : {false, true}) {
+      const QByteArray prefix = frozen ? "step-" : "manual-";
+      for (const auto* fault : {"receipt", "event", "commit", "all-events", "writer", "before-write"}) {
+        QTest::newRow((prefix + fault).constData()) << frozen << QString::fromLatin1(fault);
+      }
+    }
+  }
+  void postWriteFailureIsUncertainAndNeverReplayed() {
+    QFETCH(bool, frozen);
+    QFETCH(QString, fault);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto file = temp.filePath("example.bin");
+    { QFile out(file); QVERIFY(out.open(QIODevice::WriteOnly)); QCOMPARE(out.write("abc"), 3); }
+    QVERIFY(QDir(temp.path()).mkpath(".vtsuite"));
+    const QJsonObject config{{"schemaVersion", 1}, {"revision", "v1"}, {"standard", legacyEndpoint()}};
+    { QFile out(temp.filePath(".vtsuite/communications.json"));
+      QVERIFY(out.open(QIODevice::WriteOnly)); QVERIFY(out.write(QJsonDocument(config).toJson()) > 0); }
+    const QJsonObject source{{"id","src"},{"modelId","m"},{"resourceKind","command_library"},
+                             {"type","file"},{"absolutePath",file}};
+    const QJsonObject scope{{"modelId","m"},{"rootPath",temp.path()},{"sources",QJsonArray{source}},
+                            {"interfaceConfigurations",config},{"actor",QJsonObject{{"kind","ui"}}}};
+    QJsonObject input{{"scope",scope},{"modelId","m"},{"resourceId",ResourceScope::id("src","")},
+                      {"metadata",QJsonObject{{"targetType","standard"},{"payloadSemantics","command_payload"}}}};
+    const QString secret(64, 'a');
+    int writes = 0;
+    const auto writer = [&](const QByteArray& bytes, const QString&, quint16, QString*) -> qint64 {
+      ++writes;
+      if (fault == "writer") throw std::runtime_error("injected after dispatch");
+      return bytes.size();
+    };
+    QJsonObject command;
+    QString requestId;
+    const auto duplicate = [&](TcService& tc) {
+      if (frozen) {
+        QVERIFY_EXCEPTION_THROWN(tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step"), RuntimeError);
+      } else {
+        const auto retry = tc.call("tc.send.confirm", input);
+        QCOMPARE(retry.value("status"), "EXISTING_REQUEST");
+        QCOMPARE(retry.value("request").toObject().value("state"), "STATE_UNCERTAIN");
+      }
+      QCOMPARE(writes, 1);
+    };
+    const auto checkEvent = [&](EventStore& events) {
+      const auto alerts = events.query("m", {{"type","tc.send.uncertain"}}).value("events").toArray();
+      QCOMPARE(alerts.size(), 1);
+      const auto alert = alerts.first().toObject();
+      QCOMPARE(alert.value("requestId").toString(), requestId);
+      QCOMPARE(alert.value("status"), "STATE_UNCERTAIN");
+      QCOMPARE(alert.value("severity"), "warning");
+      const auto details = alert.value("details").toObject();
+      QCOMPARE(details.value("deviceResult"), "UNKNOWN");
+      QVERIFY(!details.value("payloadHash").toString().isEmpty());
+      if (frozen) {
+        QCOMPARE(details.value("runId"), "run");
+        QCOMPARE(details.value("stepId"), "step");
+      }
+    };
+    {
+      EventStore events(temp.path());
+      TcService tc(temp.path(), events, secret, writer);
+      tc.call("tc.bin.metadata.update", input);
+      if (frozen) {
+        command = tc.previewForTesting(input);
+        command["physical_step_id"] = "one";
+      } else {
+        input["requestId"] = "manual-one";
+        const auto prepared = tc.call("tc.send.prepare", input).value("request").toObject();
+        const auto binding = prepared.value("bindingMessage").toString();
+        input["bindingMessage"] = binding;
+        input["decision"] = "approve";
+        input["operatorProof"] = QString::fromLatin1(QMessageAuthenticationCode::hash(
+          binding.toUtf8(), secret.toUtf8(), QCryptographicHash::Sha256).toHex());
+      }
+      QCOMPARE(writes, 0);
+      QSqlQuery q(events.database());
+      if (fault == "before-write") {
+        // SQLite can report a successful statement without inserting a row.
+        QVERIFY(q.exec("CREATE TEMP TRIGGER ignore_intent BEFORE INSERT ON send_requests "
+                       "WHEN NEW.state='LOCAL_SENDING' BEGIN SELECT RAISE(IGNORE); END"));
+        if (frozen) {
+          QVERIFY_EXCEPTION_THROWN(tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step"), RuntimeError);
+        } else {
+          QVERIFY_EXCEPTION_THROWN(tc.call("tc.send.confirm", input), RuntimeError);
+        }
+        QCOMPARE(writes, 0);
+        return;
+      } else if (fault == "receipt") {
+        QVERIFY(q.exec("CREATE TEMP TRIGGER reject_receipt BEFORE UPDATE ON send_requests "
+                       "WHEN NEW.state='LOCAL_UDP_WRITTEN' BEGIN SELECT RAISE(ABORT,'receipt'); END"));
+      } else if (fault == "commit") {
+        // Both SQL writes succeed. The deferred constraint fails only at COMMIT.
+        QVERIFY(q.exec("PRAGMA foreign_keys=ON"));
+        QVERIFY(q.exec("CREATE TEMP TABLE known_receipts(id INTEGER PRIMARY KEY)"));
+        QVERIFY(q.exec("CREATE TEMP TABLE check_receipt(id INTEGER REFERENCES known_receipts(id) "
+                       "DEFERRABLE INITIALLY DEFERRED)"));
+        QVERIFY(q.exec("CREATE TEMP TRIGGER reject_commit AFTER INSERT ON events "
+                       "WHEN NEW.type='tc.send.udpWritten' BEGIN INSERT INTO check_receipt VALUES(1); END"));
+      } else if (fault != "writer") {
+        const auto condition = fault == "event" ? "NEW.type='tc.send.udpWritten'" : "NEW.type!='tc.send.authorization'";
+        QVERIFY(q.exec(QStringLiteral("CREATE TEMP TRIGGER reject_event BEFORE INSERT ON events "
+                                    "WHEN %1 BEGIN SELECT RAISE(ABORT,'event'); END").arg(condition)));
+      }
+      try {
+        if (frozen) {
+          tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step");
+          QFAIL("runner must not advance after an uncertain write");
+        }
+        const auto response = tc.call("tc.send.confirm", input);
+        QCOMPARE(response.value("status"), "STATE_UNCERTAIN");
+        const auto receipt = response.value("request").toObject();
+        QCOMPARE(receipt.value("state"), "STATE_UNCERTAIN");
+        QCOMPARE(receipt.value("deviceResult"), "UNKNOWN");
+        QVERIFY(!receipt.contains("payloadBase64"));
+        requestId = receipt.value("requestId").toString();
+      } catch (const RuntimeError& error) {
+        QCOMPARE(error.code, QStringLiteral("STATE_UNCERTAIN"));
+        QVERIFY(frozen);
+        requestId = error.detail.value("requestId").toString();
+      } catch (...) { QFAIL("unclassified dispatch exception"); }
+      QVERIFY(!requestId.isEmpty());
+      QCOMPARE(writes, 1);
+      QVERIFY(q.exec("SELECT state FROM send_requests"));
+      QVERIFY(q.next());
+      QCOMPARE(q.value(0).toString(), fault == "all-events" ? QStringLiteral("LOCAL_SENDING") : QStringLiteral("STATE_UNCERTAIN"));
+      q.finish();
+      if (fault != "all-events") checkEvent(events);
+      duplicate(tc);
+      QVERIFY(q.exec("SELECT COUNT(*) FROM events WHERE type IN ('tc.send.failed','tc.send.udpWritten')"));
+      QVERIFY(q.next());
+      QCOMPARE(q.value(0).toInt(), 0);
+    }
+    EventStore reopened(temp.path());
+    TcService tc(temp.path(), reopened, secret, writer);
+    checkEvent(reopened);
+    duplicate(tc);
+  }
   void incompleteDurableWriteBecomesUncertainAfterReopen() {
     QTemporaryDir temp; QVERIFY(temp.isValid());
     { EventStore events(temp.path()); QSqlQuery q(events.database()); QVERIFY(q.exec("INSERT INTO send_requests VALUES('uncertain-1','model','LOCAL_SENDING','{\"requestId\":\"uncertain-1\"}')")); }

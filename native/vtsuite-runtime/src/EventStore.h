@@ -3,12 +3,17 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSqlDatabase>
+#include <functional>
 namespace vtsuite {
 class EventStore final {
 public:
   explicit EventStore(const QString& directory);
   ~EventStore();
   QJsonObject append(QJsonObject event);
+  void finishSend(const QString& modelId, const QString& requestId, const QString& state,
+                  const QJsonObject& record, const std::function<void()>& appendEvent);
+  void markSendUncertain(const QString& modelId, const QString& requestId, QJsonObject& record,
+                         const QString& message, const QString& source, const QJsonObject& recordingContext = {});
   QJsonObject query(const QString& modelId, const QJsonObject& filter) const;
   QJsonObject clearDisplay(const QString& modelId, bool sendOnly = false);
   QJsonObject describe(const QString& modelId, const QString& eventId) const;
