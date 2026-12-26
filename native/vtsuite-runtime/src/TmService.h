@@ -6,13 +6,15 @@
 #include <functional>
 namespace vtsuite {
 class TmWorker;
+class TestingWindow;
 // The TM worker owns UDP sockets, decoding, current values, and recording.
 // Its event loop remains alive while the TC RPC worker serves other requests.
 class TmService final {
 public:
   explicit TmService(QString stateDirectory, std::function<void(QJsonObject)> eventSink = {});
   ~TmService();
-  QJsonObject call(const QString& method, const QJsonObject& parameters);
+  QJsonObject call(const QString& method, const QJsonObject& parameters,
+                   const std::shared_ptr<TestingWindow>& window = {});
   static QJsonObject recordingContext(const QString& databasePath, const QJsonObject& rawStatus);
 private:
   QString stateDirectory_;

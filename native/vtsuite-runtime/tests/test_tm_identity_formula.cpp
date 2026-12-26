@@ -6,6 +6,7 @@
 #include "protocol/ProtocolJsonCodec.h"
 #include "protocol/XmlProtocolCodec.h"
 #include "testverdict/VerdictEngine.h"
+#include "testverdict/TestingWindow.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -929,6 +930,46 @@ private slots:
                           << "candidateDependencyVisits=" << engine.dependencyVisitCount()
                           << "candidateEvaluations=" << engine.evaluationCount()
                           << "candidateElapsedMs=" << candidateMs;
+    }
+
+    void replayStabilityWithControlledClock()
+    {
+        using Window = vtsuite::TestingWindow;
+        Window::Clock::time_point t{};
+        Window window([&] { return t; });
+        TelemetryDefinition a;
+        a.id = QStringLiteral("A");
+        TelemetryStore store;
+        QString error;
+        QVERIFY2(store.initialize({a}, &error), qPrintable(error));
+        window.bind(store, 1, 1, 0, {QJsonObject{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"},
+                                               {"op", "equal"}, {"value", 1}}}, {}, false, {});
+        quint64 seq = 0;
+        constexpr qint64 utc = 1000000000;
+        auto feed = [&](int value) {
+            TelemetryUpdate u;
+            u.telemetryIndex = 0; u.rawValue = value; u.quality = DataQuality::Valid;
+            TelemetryBatch batch;
+            batch.timestampNs = utc;
+            batch.updates = {u};
+            window.beforeBatch(store, 1, 1, seq, utc);
+            store.applyBatch(batch);
+            window.afterBatch(store, {0}, ++seq, utc);
+        };
+        feed(1);
+        t += std::chrono::milliseconds(2999);
+        QCOMPARE(window.read(store,utc).value("continuousNs").toString(), QString("2999000000"));
+        feed(0);
+        feed(1);
+        t += std::chrono::milliseconds(1);
+        const auto result = window.read(store, utc);
+        QVERIFY(result.contains("interruption"));
+        QCOMPARE(result.value("continuousNs").toString(), QString("1000000"));
+        t += std::chrono::milliseconds(2999);
+        QCOMPARE(window.read(store,utc).value("continuousNs").toString(), QString("3000000000"));
+        QVERIFY(!window.read(store,utc).contains("interruption"));
+        window.afterBatch(store, {0}, seq + 2, utc);
+        QVERIFY(!window.intact(1, 1, seq));
     }
 
     void monotonicReceiveBoundaryWithinOneUtcMillisecond()

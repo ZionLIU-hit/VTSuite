@@ -9,6 +9,7 @@
 #include "RequestGuard.h"
 #include "core/TelemetryStore.h"
 #include "testverdict/VerdictEngine.h"
+#include "testverdict/TestingWindow.h"
 #include "core/TelemetryRawFormatter.h"
 #include "core/TelemetryProtocolAccess.h"
 #include "formula/FormulaEngine.h"
@@ -49,6 +50,7 @@
 #include <limits>
 #include <map>
 #include <deque>
+#include <vector>
 
 namespace vtsuite {
 namespace {
@@ -247,6 +249,7 @@ struct Model {
   std::map<QString,Document> documents;QString active;TelemetryStore store;FormulaEngine formulas;
   std::unique_ptr<UdpTelemetrySource> source;QString lastError;QByteArray lastRaw;QString lastChannel,lastSender; qint64 lastReceive=0;
   std::map<QString,std::unique_ptr<UdpTelemetrySource>> receivers;
+  quint64 receiverEpoch = 0; // Independent of protocol/decode generation.
   std::deque<RealtimeSampleBatch> realtimeSamples;qsizetype realtimeSampleBytes=0;QString sampleEpoch=QUuid::createUuid().toString(QUuid::WithoutBraces);quint64 sampleSequence=0;
   QHash<QString,QJsonObject> captureRequests;
   QJsonObject activeImportDraft;QString importDraftId,importResourceId,importVersion;
@@ -256,6 +259,7 @@ struct Model {
   std::shared_ptr<HistoryCurrentProtocol> historyProtocol;
   QJsonObject receiver;
   std::unique_ptr<MonitoringService> monitoring;
+  std::vector<std::weak_ptr<TestingWindow>> testingWindows;
   void stopRecording() {
     closeRecording(recording, observations, recordingPath, automaticRecording);
     rawToken = {};
@@ -893,7 +897,7 @@ class TmWorker final : public QObject {
 public:
   explicit TmWorker(QString state, MonitoringEventSink sink):stateDirectory(std::move(state)),eventSink(std::move(sink)){}
   MonitoringEventSink eventSink;
-  QJsonObject call(const QString&,const QJsonObject&);
+  QJsonObject call(const QString&,const QJsonObject&,const std::shared_ptr<TestingWindow>& window = {});
   QJsonObject acceptImport(ImportedDraft imported,const QJsonObject& p){
     ResourceScope scope(p);auto& m=model(scope);
     if(!imported.protocolSetRoot.isEmpty()){
@@ -973,8 +977,22 @@ void TmWorker::recordRaw(Model& m,const QByteArray& bytes,const QString& sender,
   m.rawToken=m.recording->appendWithToken(bytes,sender,channel,ns,epoch);
   if(receiver)receiver->setPendingRawRecord(m.rawToken);
   if(m.observations&&m.rawToken.isValid())m.observations->packetStarted(m.rawToken,m.generation,sender,channel,ns,epoch);
-}void TmWorker::apply(Model& m,TelemetryBatch batch){
+}
+void TmWorker::apply(Model& m,TelemetryBatch batch){
+  const auto observedNs = m.testingWindows.empty() ? 0 : nowNs();
+  if (!m.testingWindows.empty()) {
+    std::erase_if(m.testingWindows, [&](const auto& weak) {
+      const auto window = weak.lock();
+      if (!window) return true;
+      window->beforeBatch(m.store, m.generation, m.receiverEpoch, m.liveSequence, observedNs);
+      return false;
+    });
+  }
   batch.batchSequence=++m.liveSequence;QSet<int> changed;for(const auto& u:batch.updates)changed.insert(u.telemetryIndex);m.store.applyBatch(batch);QStringList errors;const auto calculated=m.formulas.evaluateChanged(&m.store,changed,&errors);for(int i:calculated)changed.insert(i);if(!errors.isEmpty())m.lastError=errors.join('\n');
+  // Formula outputs and decoded fields form one atomic observation.
+  for (const auto& weak : m.testingWindows)
+    if (const auto window = weak.lock())
+      window->afterBatch(m.store, changed, m.liveSequence, observedNs);
   if(!m.active.isEmpty()&&!changed.isEmpty()){
     constexpr qsizetype MaxRealtimeBatches = 4096, MaxRealtimeBytes = 16 * 1024 * 1024;
     constexpr qsizetype overhead = sizeof(RealtimeSampleBatch);
@@ -1014,7 +1032,7 @@ void TmWorker::recordRaw(Model& m,const QByteArray& bytes,const QString& sender,
   if(!m.active.isEmpty()){
     try{savedVersion=fileVersion(m.documents.at(m.active).path);}catch(const RuntimeError&){savedVersion.clear();}
   }
-  return {{"status","OK"},{"activeVersion",activeVersion},{"savedVersion",savedVersion},{"pendingApply",activeVersion!=savedVersion},{"state",main||dynamics?"RECEIVING":m.active.isEmpty()?"IDLE":"READY"},{"activeResourceId",m.active},{"protocolVersion",m.active.isEmpty()?QString():m.documents.at(m.active).version},{"definitionCount",m.store.size()},{"running",main||dynamics},{"mainRunning",main},{"dynamicsRunning",dynamics},{"port",port},{"dynamicsPort",dynamicsPort},{"receivedDatagrams",double(received)},{"decodedPackets",double(decoded)},{"rejectedPackets",double(rejected)},{"receivers",receivers},{"valueUpdates",QString::number(m.store.totalValueUpdates())},{"lastError",m.lastError},{"configuration",m.receiver},{"recording",QJsonObject{{"active",(m.recording&&m.recording->status().value("state")=="RECORDING")},{"path",m.recordingPath},{"raw",m.recording?m.recording->status():QJsonObject{}},{"typed",m.observations?m.observations->status():QJsonObject{}}}}};
+  return {{"status","OK"},{"receiverEpoch",QString::number(m.receiverEpoch)},{"activeVersion",activeVersion},{"savedVersion",savedVersion},{"pendingApply",activeVersion!=savedVersion},{"state",main||dynamics?"RECEIVING":m.active.isEmpty()?"IDLE":"READY"},{"activeResourceId",m.active},{"protocolVersion",m.active.isEmpty()?QString():m.documents.at(m.active).version},{"definitionCount",m.store.size()},{"running",main||dynamics},{"mainRunning",main},{"dynamicsRunning",dynamics},{"port",port},{"dynamicsPort",dynamicsPort},{"receivedDatagrams",double(received)},{"decodedPackets",double(decoded)},{"rejectedPackets",double(rejected)},{"receivers",receivers},{"valueUpdates",QString::number(m.store.totalValueUpdates())},{"lastError",m.lastError},{"configuration",m.receiver},{"recording",QJsonObject{{"active",(m.recording&&m.recording->status().value("state")=="RECORDING")},{"path",m.recordingPath},{"raw",m.recording?m.recording->status():QJsonObject{}},{"typed",m.observations?m.observations->status():QJsonObject{}}}}};
 }
 QJsonObject TmWorker::importPage(Model& m,const QJsonObject& p){
   require(!m.activeImportDraft.isEmpty()&&p.value("draftId").toString()==m.importDraftId,"IMPORT_DRAFT_REPLACED","导入草稿已被新导入替换，请重新读取当前来源。");
@@ -1227,7 +1245,8 @@ QJsonObject TmWorker::acceptImportReview(const ImportSnapshot& snapshot,std::sha
     {"total",d.definitions.size()},{"activeVersion",activeVersion},{"savedVersion",d.version},{"pendingApply",pending&&activeVersion!=d.version},{"registerOutput",m.importResourceId.isEmpty()}};
 
 }
-QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
+QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming,
+                           const std::shared_ptr<TestingWindow>& window){
   auto p=importArguments(incoming);ResourceScope scope(p);
   auto& m=model(scope);
   if(method.startsWith("tm.monitor.") || method.startsWith("tm.testing.monitor.")){
@@ -1241,8 +1260,8 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
   if (method.startsWith("tm.testing.")) {
     const auto* active = m.active.isEmpty() ? nullptr : &m.documents.at(m.active);
     const auto version = active ? active->version : QString();
-    const VerdictEngine::TestingPacketId resolvePacket = [active](const QString& source, const QString& packet) {
-      return active ? runtimeProtocolId(active->metadata, source, packet, "packetIds") : packet;
+    const VerdictEngine::TestingPacketId resolvePacket = [metadata = active ? active->metadata : QJsonObject{}](const QString& source, const QString& packet) {
+      return runtimeProtocolId(metadata, source, packet, "packetIds");
     };
     const auto now = QDateTime::currentMSecsSinceEpoch() * 1000000LL;
     const bool listening = std::any_of(m.receivers.begin(), m.receivers.end(), [](const auto& entry) {
@@ -1250,6 +1269,7 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     });
     QJsonObject checkpoint{{"status", "OK"}, {"modelId", scope.modelId}, {"resourceId", m.active},
       {"protocolVersion", version}, {"generation", QString::number(m.generation)}, {"listening", listening},
+      {"receiverEpoch", QString::number(m.receiverEpoch)},
       {"sequence", QString::number(m.store.totalValueUpdates())}, {"receiveNs", QString::number(m.lastReceive)},
       {"nowNs", QString::number(now)}};
     if (method == "tm.testing.checkpoint") return checkpoint;
@@ -1286,14 +1306,29 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
     }
     if (method == "tm.testing.evaluate") {
       auto context = p.value("context").toObject();
-      context["now_ns"] = QString::number(now);
+      if (context.contains("waterline_generation"))
+        require(listening && context.value("waterline_generation") == checkpoint.value("generation"),
+                "TELEMETRY_CHANGED", "发令后监听已停止或接收代次改变，不能使用新代次的样本判读。");
+      if (context.contains("waterline_receiver_epoch"))
+        require(listening && context.value("waterline_receiver_epoch") == checkpoint.value("receiverEpoch"),
+                "TELEMETRY_CHANGED", "发令后遥测接收通道已停止或重启，无法沿用发令前的接收代次。");
       if (p.value("criteria").isArray()) {
-        QJsonArray results;
-        for (const auto& criterion : p.value("criteria").toArray())
-          results.append(VerdictEngine::evaluateTestingCriterion(
-              m.store, criterion.toObject(), context, resolvePacket));
-        return {{"status", "OK"}, {"results", results}};
+        const auto criteria = p.value("criteria").toArray();
+        const bool any = p.value("any").toBool();
+        if (!window) return TestingWindow::evaluate(m.store, criteria, context, any, resolvePacket, now);
+        if (!window->subscribed()) {
+          std::erase_if(m.testingWindows, [](const auto& weak) { return weak.expired(); });
+          constexpr size_t MaxTestingWindows = 1024;
+          require(m.testingWindows.size() < MaxTestingWindows, "VERDICT_STREAM_GAP",
+                  "连续判读窗口数量超限，无法保证判据连续性。");
+          window->bind(m.store, m.generation, m.receiverEpoch, m.liveSequence, criteria, context, any, resolvePacket);
+          m.testingWindows.emplace_back(window);
+        }
+        require(window->intact(m.generation, m.receiverEpoch, m.liveSequence), "VERDICT_STREAM_GAP",
+                "连续判读期间遥测代次改变或批次不连续，无法确认连续满足。");
+        return window->read(m.store, now);
       }
+      context["now_ns"] = QString::number(now);
       auto evaluated = VerdictEngine::evaluateTestingCriterion(
           m.store, p.value("criterion").toObject(), context, resolvePacket);
       evaluated["status"] = "OK";
@@ -1933,9 +1968,21 @@ QJsonObject TmWorker::call(const QString& method,const QJsonObject& incoming){
       m.observations=std::move(recording->typed);
       m.automaticRecording=true;
     }
-    m.receivers[id]=std::move(receiver);m.receiver=c;return status(m);
+    m.receivers[id] = std::move(receiver);
+    ++m.receiverEpoch;
+    m.receiver = c;
+    return status(m);
   }
-  if(method=="tm.source.stop"){const auto id=p.value("configurationId").toString();for(auto& [key,receiver]:m.receivers)if(id.isEmpty()||key==id)receiver->stop();if(m.automaticRecording&&!receiving(m))return call("tm.recording.stop",p);return status(m);}
+  if (method == "tm.source.stop") {
+    const auto id = p.value("configurationId").toString();
+    for (auto& [key, receiver] : m.receivers) {
+      if ((!id.isEmpty() && key != id) || !receiver->isRunning()) continue;
+      receiver->stop();
+      ++m.receiverEpoch;
+    }
+    if (m.automaticRecording && !receiving(m)) return call("tm.recording.stop", p);
+    return status(m);
+  }
   if(method=="tm.source.raw")return {{"status","OK"},{"hex",QString::fromLatin1(m.lastRaw.toHex().toUpper())},{"channel",m.lastChannel},{"source",m.lastSender},{"receiveTimeNs",QString::number(m.lastReceive)},{"byteCount",m.lastRaw.size()}};
   if(method=="tm.source.captureNext"){require(bool(m.source),"PROTOCOL_REQUIRED","请先打开协议。");const auto dest=p.value("saveTo").toObject();const auto target=scope.destination(dest.value("sourceId").toString(),dest.value("relativePath").toString());require(p.value("overwrite").toBool()||!QFileInfo::exists(target),"FILE_EXISTS","下一帧导出目标已存在。");UdpTelemetrySource* receiver=nullptr;const auto id=p.value("configurationId").toString();for(auto& [key,candidate]:m.receivers)if((id.isEmpty()||key==id)&&candidate->isRunning()){receiver=candidate.get();break;}require(receiver,"RECEIVER_NOT_RUNNING","请先启动要捕获报文的接收器。");QString error;require(receiver->captureNextDecodedFrame(target,&error),"CAPTURE_FAILED",error);return {{"status","OK"},{"path",target}};}
   if(method=="tm.source.captureNextRejected"){
@@ -2010,7 +2057,8 @@ QJsonObject TmService::recordingContext(const QString& databasePath, const QJson
 }
 TmService::TmService(QString state,std::function<void(QJsonObject)> sink):stateDirectory_(state),worker_(new TmWorker(std::move(state),std::move(sink))){worker_->moveToThread(&thread_);thread_.start();}
 TmService::~TmService(){QMetaObject::invokeMethod(worker_,[this]{delete worker_;worker_=nullptr;},Qt::BlockingQueuedConnection);thread_.quit();thread_.wait();}
-QJsonObject TmService::call(const QString& method,const QJsonObject& parameters){
+QJsonObject TmService::call(const QString& method,const QJsonObject& parameters,
+                            const std::shared_ptr<TestingWindow>& window){
   QJsonObject result;std::exception_ptr error;const auto cancellation=RequestGuard::cancellation();const auto deadline=RequestGuard::deadline();
   auto onModel=[&](auto operation){QMetaObject::invokeMethod(worker_,[&]{try{RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();operation();RequestGuard::checkpoint();}catch(...){error=std::current_exception();}},Qt::BlockingQueuedConnection);if(error)std::rethrow_exception(error);};
   if (method == "tm.recording.recover") return recoverRecordings(ResourceScope(parameters));
@@ -2023,6 +2071,6 @@ QJsonObject TmService::call(const QString& method,const QJsonObject& parameters)
     RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();auto p=importArguments(parameters);ImportSnapshot snapshot;onModel([&]{snapshot=worker_->importSnapshot(p);});auto prepared=prepareImportReview(snapshot,p);RequestGuard::checkpoint();onModel([&]{result=worker_->acceptImportReview(snapshot,prepared,p,method=="tm.protocol.importConfirm");});return result;
   }
   std::unique_ptr<ImportedDraft> imported;if(method=="tm.protocol.import"){RequestGuard guard(cancellation,deadline);RequestGuard::checkpoint();imported=std::make_unique<ImportedDraft>(readImportDraft(parameters,stateDirectory_));RequestGuard::checkpoint();}
-  onModel([&]{result=imported?worker_->acceptImport(std::move(*imported),parameters):worker_->call(method,parameters);});return result;
+  onModel([&]{result=imported?worker_->acceptImport(std::move(*imported),parameters):worker_->call(method,parameters,window);});return result;
 }
 }

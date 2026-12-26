@@ -1417,6 +1417,184 @@ private slots:
     QCOMPARE(fixture.events.query("test-model", {{"category","alert"}}).value("events").toArray().size(), limitMs > 0 ? 1 : 0);
   }
 
+  void continuousCriteriaObserveInterveningBatches_data() {
+    QTest::addColumn<QString>("phase");
+    QTest::newRow("expectation") << QStringLiteral("EXPECTATION");
+    QTest::newRow("dispatch") << QStringLiteral("DISPATCH");
+    QTest::newRow("post-monitor") << QStringLiteral("POST_MONITOR");
+  }
+  void continuousCriteriaObserveInterveningBatches() {
+    QFETCH(QString, phase);
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const int stableMs = phase == "EXPECTATION" ? 3000 : 240;
+    auto group = equalsOneGroup();
+    group["stable_for_ms"] = stableMs;
+    group["max_age_ms"] = 60000;
+    QJsonObject step{{"step_id", "check"}, {"step_kind", "TEXT"}};
+    auto args = fixture.pubArgs();
+    if (phase == "EXPECTATION") {
+      step["step_kind"] = "VERDICT";
+      step["expectation"] = group;
+    } else if (phase == "DISPATCH") {
+      step["dispatch"] = QJsonObject{{"mode", "CONDITION"}, {"criteria_group", group}};
+    } else {
+      args["endStrategy"] = QJsonObject{{"mode", "UNTIL_CONDITION"},
+        {"criteriaGroup", equalsOneGroup()}, {"stableForMs", stableMs}};
+    }
+    fixture.setOfflineStep(step);
+    QCOMPARE(fixture.sample("01"), 1);
+    const auto id = fixture.call("test.judge.start", args).value("run").toObject().value("runId").toString();
+    const auto stabilizing = [&] {
+      const auto run = fixture.state(id);
+      if (phase == "POST_MONITOR") return run.value("postMonitorPhase") == "STABILIZING";
+      const auto rows = run.value("currentStep").toObject().value("diagnostics").toArray();
+      return !rows.isEmpty() && rows.last().toObject().value("reason") == "WAITING_STABILITY";
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(stabilizing(), 3000);
+
+    // Hold the runner thread across its original deadline. The TM worker
+    // processes a one-frame violation and recovery between two runner ticks.
+    QTest::qSleep(stableMs / 2);
+    QCOMPARE(fixture.sample("00"), 1);
+    QElapsedTimer recovery;
+    recovery.start();
+    QCOMPARE(fixture.sample("01"), 1);
+    QTest::qSleep(stableMs / 2 + 10);
+    fixture.runner.serviceDue();
+    QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("RUNNING"));
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 5000);
+    QVERIFY(recovery.elapsed() >= stableMs);
+    if (phase == "EXPECTATION") {
+      const auto evidence = fixture.state(id).value("steps").toArray().first().toObject().value("judgement").toObject();
+      QVERIFY(evidence.value("firstViolationNs").toString().toLongLong() > 0);
+      const auto extrema = evidence.value("extrema").toArray().first().toObject();
+      QCOMPARE(extrema.value("min").toInt(-1), 0);
+      QCOMPARE(extrema.value("last").toInt(-1), 1);
+    }
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
+  void continuousCriteriaDetectStaleGapBeforeRefresh() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto group = equalsOneGroup();
+    group["stable_for_ms"] = 240;
+    group["max_age_ms"] = 150;
+    fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", group}});
+    QCOMPARE(fixture.sample("01"), 1);
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    const auto row = [&] { return fixture.state(id).value("currentStep").toObject(); };
+    QTRY_COMPARE_WITH_TIMEOUT(row().value("verdict").toString(), QStringLiteral("TRUE"), 3000);
+    // The old value expired before the fresh one replaced it. Both are true.
+    QTest::qSleep(260);
+    QCOMPARE(fixture.sample("01"), 1);
+    fixture.runner.serviceDue();
+    QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("RUNNING"));
+    QTRY_COMPARE_WITH_TIMEOUT(row().value("verdict").toString(), QStringLiteral("INDETERMINATE"), 3000);
+    QCOMPARE(row().value("diagnostics").toArray().first().toObject().value("reason").toString(), QStringLiteral("STALE"));
+    QCOMPARE(row().value("stableElapsedMs").toInt(-1), 0);
+    fixture.call("test.judge.stop", {{"runId", id}});
+  }
+
+  void continuousCriteriaRejectProtocolGap() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto group = equalsOneGroup();
+    group["stable_for_ms"] = 240;
+    fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", group}});
+    QCOMPARE(fixture.sample("01"), 1);
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("currentStep").toObject().value("verdict").toString(),
+                              QStringLiteral("TRUE"), 3000);
+    const auto args = fixture.arguments({{"resourceId", ResourceScope::id("tm-src", "")}});
+    fixture.tm.call("tm.protocol.close", args);
+    fixture.tm.call("tm.protocol.open", args);
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(id).value("failureCode").toString(), QStringLiteral("VERDICT_STREAM_GAP"));
+  }
+
+  void receiverRestartInvalidatesWaterlineAndContinuity() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto group = equalsOneGroup();
+    group["stable_for_ms"] = 500;
+    fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", group}});
+    QCOMPARE(fixture.sample("01"), 1);
+    // Bind only an ephemeral loopback port. No datagrams or commands are sent.
+    QUdpSocket probe;
+    QVERIFY(probe.bind(QHostAddress::LocalHost, 0));
+    fixture.scope["receiverConfigurations"] = QJsonObject{{"rx", QJsonObject{
+      {"id", "rx"}, {"listenAddress", "127.0.0.1"}, {"port", int(probe.localPort())}, {"enabled", true}}}};
+    probe.close();
+    const auto args = fixture.arguments({{"resourceId", ResourceScope::id("tm-src", "")}, {"configurationId", "rx"}});
+    const auto checkpoint = [&] { return fixture.tm.call("tm.testing.checkpoint", args); };
+    fixture.tm.call("tm.source.start", args);
+    const auto initial = checkpoint();
+    QVERIFY(initial.value("listening").toBool());
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("currentStep").toObject().value("verdict").toString(),
+                              QStringLiteral("TRUE"), 3000);
+    fixture.tm.call("tm.source.stop", args);
+    const auto stopped = checkpoint();
+    QVERIFY(!stopped.value("listening").toBool());
+    fixture.tm.call("tm.source.stop", args);
+    QCOMPARE(checkpoint().value("receiverEpoch"), stopped.value("receiverEpoch"));
+    fixture.tm.call("tm.source.start", args);
+    const auto restarted = checkpoint();
+    QVERIFY(restarted.value("listening").toBool());
+    QCOMPARE(restarted.value("generation"), initial.value("generation"));
+    QVERIFY(initial.value("receiverEpoch") != stopped.value("receiverEpoch"));
+    QVERIFY(restarted.value("receiverEpoch") != stopped.value("receiverEpoch"));
+    QVERIFY(restarted.value("receiverEpoch") != initial.value("receiverEpoch"));
+    const QJsonObject context{{"waterline_generation", initial.value("generation")},
+                              {"waterline_receiver_epoch", initial.value("receiverEpoch")}};
+    QString code;
+    try {
+      fixture.tm.call("tm.testing.evaluate", fixture.arguments({{"criteria", group.value("atoms")}, {"context", context}}));
+    } catch (const RuntimeError& error) { code = error.code; }
+    QCOMPARE(code, QStringLiteral("TELEMETRY_CHANGED"));
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("FAIL"), 3000);
+    QCOMPARE(fixture.state(id).value("failureCode").toString(), QStringLiteral("VERDICT_STREAM_GAP"));
+    QCOMPARE(fixture.sentCount, 0);
+    fixture.tm.call("tm.source.stop", args);
+  }
+
+  void continuousCriteriaPreserveGroupAndPointSemantics() {
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    auto group = equalsOneGroup();
+    auto zero = group.value("atoms").toArray().first().toObject();
+    zero["value"] = 0;
+    group["logic"] = "OR";
+    group["atoms"] = QJsonArray{zero, group.value("atoms").toArray().first()};
+    group["stable_for_ms"] = 200;
+    fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", group}});
+    QCOMPARE(fixture.sample("01"), 1);
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("currentStep").toObject().value("verdict").toString(),
+                              QStringLiteral("TRUE"), 3000);
+    QTest::qSleep(120);
+    QCOMPARE(fixture.sample("00"), 1);
+    QTest::qSleep(90);
+    fixture.runner.serviceDue();
+    QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("PASS"));
+
+    fixture.setOfflineStep({{"step_id", "point"}, {"step_kind", "VERDICT"}, {"expectation", equalsOneGroup()}});
+    QCOMPARE(fixture.sample("00"), 1);
+    const auto point = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(point).value("currentStep").toObject().value("verdict").toString(),
+                              QStringLiteral("FALSE"), 3000);
+    QCOMPARE(fixture.sample("01"), 1);
+    QCOMPARE(fixture.sample("00"), 1);
+    QTest::qSleep(40);
+    fixture.runner.serviceDue();
+    QCOMPARE(fixture.state(point).value("status").toString(), QStringLiteral("RUNNING"));
+    QCOMPARE(fixture.sample("01"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(point).value("status").toString(), QStringLiteral("PASS"), 3000);
+  }
+
   void expectationAndDispatchExtendedTiming() {
     QVERIFY(TestingRunner::validExpectationTiming({{"start_delay_ms", 100}, {"stable_for_ms", 100},
       {"after_condition_delay_ms", 50}, {"timeout_ms", 300}, {"max_age_ms", 5000}}));

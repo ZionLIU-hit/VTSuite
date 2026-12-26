@@ -7,6 +7,7 @@
 #include "TcService.h"
 #include "TmService.h"
 #include "monitoring/MonitoringProfile.h"
+#include "testverdict/TestingWindow.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -353,6 +354,11 @@ struct TestingRunner::Impl {
     qint64 expectationReadyNs = 0;
     std::optional<qint64> expectationEndNs;
     QHash<QString, qint64> branchMatchedAtNs;
+    struct Continuity {
+      std::shared_ptr<TestingWindow> window = std::make_shared<TestingWindow>();
+      qint64 lastPollNs = 0;
+    };
+    QHash<QString, Continuity> continuity;
     std::optional<qint64> t0Ns, f0Ns;
     QJsonObject confirmation, branch, criterionContext, dispatchContext, expectation, observedBaseline;
     JudgementEvidence judgement;
@@ -378,6 +384,7 @@ struct TestingRunner::Impl {
     void freeze() { if (pausedAtNs < 0) pausedAtNs = clock.nsecsElapsed(); }
     void unfreeze() {
       if (pausedAtNs < 0) return;
+      for (auto& track : continuity) track.lastPollNs = timeNs();
       pausedTotalNs += clock.nsecsElapsed() - pausedAtNs;
       pausedAtNs = -1;
     }
@@ -441,10 +448,11 @@ struct TestingRunner::Impl {
     require(it != runs.end() && it->second->scope.modelId == scope.modelId, "TEST_RUN_NOT_FOUND", "未找到当前型号的运行任务。");
     return *it->second;
   }
-  QJsonObject tmCall(const Run& run, const QString& method, QJsonObject params = {}) {
+  QJsonObject tmCall(const Run& run, const QString& method, QJsonObject params = {},
+                     const std::shared_ptr<TestingWindow>& window = {}) {
     params["modelId"] = run.scope.modelId;
     params["scope"] = run.nativeScope;
-    return tm.call(method, params);
+    return tm.call(method, params, window);
   }
   QJsonObject withoutDatagramBytes(QJsonObject row) const {
     auto receipts = row.value("sentCommands").toArray();
@@ -566,6 +574,7 @@ struct TestingRunner::Impl {
   }
   void finish(Run& run, const QString& state, const QString& code = {}, const QString& message = {}) {
     if (!run.active()) return;
+    run.continuity.clear();
     run.timer.stop();
     run.freeze();
     run.state = state;
@@ -630,6 +639,7 @@ struct TestingRunner::Impl {
       {"deadlineElapsedMs", deadline / NsPerMs}, {"remainingMs", ceilMs(deadline - now)}}}}});
   }
   void setPhase(Run& run, const QString& phase) {
+    run.continuity.clear();
     run.phaseStartedNs = run.timeNs();
     run.wakeAtNs.reset();
     run.matchedAtNs = -1;
@@ -1101,7 +1111,7 @@ struct TestingRunner::Impl {
       "TELEMETRY_CHANGED", "当前已登记的遥测协议文件在运行期间发生变化。");
   }
   void verifyTelemetryFingerprint(const Run& run, const QJsonObject& current, bool checkFiles) const {
-    for (const auto& key : {"protocolVersion", "resourceId", "generation"})
+    for (const auto& key : {"protocolVersion", "resourceId", "generation", "receiverEpoch"})
       require(current.value(key) == run.tmFingerprint.value(key), "TELEMETRY_CHANGED", "遥测协议或监听代次已改变，测试已保护停止。");
     verifyReviewedTelemetryProtocol(run, current, checkFiles);
   }
@@ -1287,6 +1297,7 @@ struct TestingRunner::Impl {
     return ConditionState::Waiting;
   }
   void enterPostMonitor(Run& run) {
+    run.continuity.clear();
     run.activePhase = "POST_MONITOR";
     run.postMonitorStartedNs = run.timeNs();
     run.phaseStartedNs = run.postMonitorStartedNs;
@@ -1325,9 +1336,11 @@ struct TestingRunner::Impl {
       if (!run.postMonitorEndNs) {
         const auto group = run.endStrategy.value("criteriaGroup").toObject();
         QJsonArray diagnostics;
-        const bool matches = evaluate(run, group, run.postMonitorContext, diagnostics) == "TRUE";
+        const auto stableFor = run.endStrategy.value("stableForMs").toInteger();
+        const bool matches = evaluate(run, group, run.postMonitorContext, diagnostics,
+                                      stableFor, run.matchedAtNs) == "TRUE";
         const auto now = run.timeNs();
-        const auto state = checkCondition(run, matches, now, run.endStrategy.value("stableForMs").toInteger(),
+        const auto state = checkCondition(run, matches, now, stableFor,
           run.endStrategy.value("timeoutMs").toInteger());
         if (state == ConditionState::TimedOut) {
           const auto eventId = publishVerdict(run, {{"test_monitor_scope", "STEP"}, {"kind", "STEP_FAILED"},
@@ -1341,6 +1354,7 @@ struct TestingRunner::Impl {
           {"evidence", QJsonObject{{"criteria", diagnostics}, {"afterConditionDelayMs", run.endStrategy.value("afterConditionDelayMs")}}}}, false);
         // Latch once. The remaining delay ignores condition changes and the
         // trigger deadline, but tickRun still polls safety and process guards.
+        run.continuity.clear();
         run.postMonitorEndNs = now + delayNs(run.endStrategy.value("afterConditionDelayMs").toInteger());
       }
       if (run.timeNs() >= *run.postMonitorEndNs)
@@ -1446,22 +1460,12 @@ struct TestingRunner::Impl {
     return {{"baseline", baseline}, {"waterline_sequence", result.value("sequence")},
       {"waterline_receive_ns", result.value("receiveNs")}};
   }
-  QString evaluate(Run& run, const QJsonObject& group, const QJsonObject& base, QJsonArray& diagnostics) {
-    const auto criteria = atoms(group);
-    if (criteria.isEmpty()) return "TRUE";
-    auto context = base;
-    context["max_age_ms"] = group.value("max_age_ms").toInt(3000);
-    const bool any = group.value("logic").toString().compare("OR", Qt::CaseInsensitive) == 0;
-    bool hasTrue = false, hasFalse = false, hasUnknown = false;
+  static void appendDiagnostics(const QJsonArray& criteria, const QJsonArray& results, QJsonArray& diagnostics) {
     int i = 0;
-    const auto results = tmCall(run, "tm.testing.evaluate", {{"criteria", criteria}, {"context", context}}).value("results").toArray();
     require(results.size() == criteria.size(), "VERDICT_EVALUATION_FAILED", "判据内核未返回完整结果。");
     for (const auto& value : results) {
       const auto evaluated = value.toObject();
       const auto state = evaluated.value("state").toString();
-      hasTrue = hasTrue || state == "TRUE";
-      hasFalse = hasFalse || state == "FALSE";
-      hasUnknown = hasUnknown || (state != "TRUE" && state != "FALSE");
       for (const auto& row : evaluated.value("diagnostics").toArray()) {
         auto decorated = row.toObject(); decorated["criterionIndex"] = i; decorated["criterionState"] = state;
         decorated["criterion"] = criteria.at(i);
@@ -1469,8 +1473,43 @@ struct TestingRunner::Impl {
       }
       ++i;
     }
-    if (any) return hasTrue ? "TRUE" : hasUnknown ? "INDETERMINATE" : "FALSE";
-    return hasFalse ? "FALSE" : hasUnknown ? "INDETERMINATE" : "TRUE";
+  }
+  QString evaluate(Run& run, const QJsonObject& group, const QJsonObject& base, QJsonArray& diagnostics,
+                   qint64 stableFor, qint64& matchedAt, const QString& branch = {}) {
+    const auto criteria = atoms(group);
+    if (criteria.isEmpty()) return "TRUE";
+    auto context = base;
+    context["max_age_ms"] = group.value("max_age_ms").toInt(3000);
+    const bool any = group.value("logic").toString().compare("OR", Qt::CaseInsensitive) == 0;
+    auto* track = stableFor > 0 ? &run.continuity[branch] : nullptr;
+    const auto reply = tmCall(run, "tm.testing.evaluate", {{"criteria", criteria}, {"context", context}, {"any", any}},
+                              track ? track->window : nullptr);
+    appendDiagnostics(criteria, reply.value("results").toArray(), diagnostics);
+    const auto state = reply.value("state").toString();
+    if (track) {
+      const auto interruption = reply.value("interruption").toObject();
+      if (!interruption.isEmpty()) {
+        matchedAt = -1;
+        if (run.activePhase == "EXPECTATION") {
+          QJsonArray evidence;
+          appendDiagnostics(criteria, interruption.value("results").toArray(), evidence);
+          run.judgement.observe(interruption.value("state").toString(), evidence, interruption.value("timeNs").toString());
+        }
+      }
+      // Translate the TM worker's monotonic duration into the runner's
+      // pause-adjusted clock. Never credit time before the previous poll.
+      const auto now = run.timeNs();
+      if (state == "TRUE" && matchedAt < 0) {
+        matchedAt = qMax(track->lastPollNs, now - integer(reply.value("continuousNs")));
+        if (run.activePhase == "EXPECTATION") {
+          auto& timing = run.judgement.timing;
+          timing["stableStartNs"] = reply.value("continuousStartNs");
+          if (!timing.contains("firstMatchedNs")) timing["firstMatchedNs"] = reply.value("continuousStartNs");
+        }
+      }
+      track->lastPollNs = now;
+    }
+    return state;
   }
   bool timedOut(const Run& run, const QJsonObject& options, int defaultMs = 15000) const {
     return run.timeNs() - run.phaseStartedNs >= options.value("timeout_ms").toInt(defaultMs) * NsPerMs;
@@ -1520,9 +1559,9 @@ struct TestingRunner::Impl {
     require(dispatch.value("mode") != "CONDITION" || !atoms(group).isEmpty(), "PUBLICATION_INVALID", "已发布条件触发步骤缺少判据。");
     if (run.dispatchReadyNs < 0) {
       QJsonArray diagnostics;
-      const auto evalState = evaluate(run, group, run.dispatchContext, diagnostics);
-      const qint64 windowStartNs = qMax(run.phaseStartedNs, *until);
       const qint64 stableFor = group.value("stable_for_ms").toInteger();
+      const auto evalState = evaluate(run, group, run.dispatchContext, diagnostics, stableFor, run.dispatchMatchedAtNs);
+      const qint64 windowStartNs = qMax(run.phaseStartedNs, *until);
       const qint64 limitMs = dispatch.value("timeout_ms").toInteger();
       const qint64 evalNow = run.timeNs();
       if (evalState != "TRUE") {
@@ -1549,6 +1588,7 @@ struct TestingRunner::Impl {
         return false;
       }
       run.dispatchReadyNs = evalNow;
+      run.continuity.clear();
       if (!atoms(group).isEmpty()) {
         replaceCurrent(run, {
           {"triggerDiagnostics", diagnostics},
@@ -1577,22 +1617,23 @@ struct TestingRunner::Impl {
     QJsonArray diagnostics;
     QJsonObject selected;
     bool unknown = false;
-    const qint64 now = run.timeNs();
     for (const auto& branch : branches) {
       const auto item = branch.toObject();
       const auto branchKey = item.value("branch_id").toString();
       const auto criteria = item.value("criteria_group").toObject();
       require(!atoms(criteria).isEmpty(), "PUBLICATION_INVALID", "已发布发令分支缺少触发判据。");
-      const auto state = evaluate(run, criteria, run.dispatchContext, diagnostics);
+      const qint64 stableFor = criteria.value("stable_for_ms").toInteger();
+      auto matchedAt = run.branchMatchedAtNs.value(branchKey, -1);
+      const auto state = evaluate(run, criteria, run.dispatchContext, diagnostics, stableFor, matchedAt, branchKey);
       unknown = unknown || state == "INDETERMINATE";
       if (state != "TRUE") {
         run.branchMatchedAtNs.remove(branchKey);
         continue;
       }
-      const qint64 stableFor = criteria.value("stable_for_ms").toInteger();
       if (stableFor > 0) {
-        if (!run.branchMatchedAtNs.contains(branchKey)) run.branchMatchedAtNs.insert(branchKey, now);
-        const qint64 stableAt = run.branchMatchedAtNs.value(branchKey) + delayNs(stableFor);
+        const qint64 now = run.timeNs();
+        run.branchMatchedAtNs.insert(branchKey, matchedAt);
+        const qint64 stableAt = matchedAt + delayNs(stableFor);
         if (now < stableAt) {
           unknown = true;
           run.wakeAtNs = run.wakeAtNs ? qMin(*run.wakeAtNs, stableAt) : stableAt;
@@ -1697,6 +1738,8 @@ struct TestingRunner::Impl {
       // Preserve the later sequence captured while taking the baseline.
       const auto prior = integer(run.criterionContext.value("waterline_sequence"));
       run.criterionContext["waterline_sequence"] = QString::number(qMax(prior, integer(checkpoint.value("sequence"))));
+      run.criterionContext["waterline_generation"] = checkpoint.value("generation");
+      run.criterionContext["waterline_receiver_epoch"] = checkpoint.value("receiverEpoch");
       run.criterionContext["waterline_receive_ns"] = receipt.value("sentAtNs");
       run.criterionContext["waterline_monotonic_ns"] = receipt.value("responseBoundaryNs");
     }
@@ -1838,7 +1881,7 @@ struct TestingRunner::Impl {
     waitForObserved(run);
   }
   void evaluateStep(Run& run) {
-    const auto time = run.timeNs();
+    auto time = run.timeNs();
     if (atoms(run.expectation).isEmpty()) {
       if (run.expectationEndNs && time < *run.expectationEndNs) {
         run.wakeAtNs = run.expectationEndNs;
@@ -1858,8 +1901,9 @@ struct TestingRunner::Impl {
     }
     if (!run.expectationEndNs) {
       QJsonArray diagnostics;
-      const auto result = evaluate(run, run.expectation, run.criterionContext, diagnostics);
       const auto stableFor = run.expectation.value("stable_for_ms").toInteger();
+      const auto result = evaluate(run, run.expectation, run.criterionContext, diagnostics, stableFor, run.matchedAtNs);
+      if (stableFor > 0) time = run.timeNs();
       const auto state = checkCondition(run, result == "TRUE", time, stableFor, run.expectation.value("timeout_ms").toInteger());
       const auto stableElapsed = run.matchedAtNs < 0 ? 0 : (time - run.matchedAtNs) / NsPerMs;
       if (result == "TRUE" && stableFor > stableElapsed) diagnostics.append(QJsonObject{
@@ -1873,6 +1917,7 @@ struct TestingRunner::Impl {
         return;
       }
       if (state == ConditionState::Waiting) return;
+      run.continuity.clear();
       run.expectationEndNs = time + delayNs(run.expectation.value("after_condition_delay_ms").toInteger());
     }
     if (time >= *run.expectationEndNs) {
