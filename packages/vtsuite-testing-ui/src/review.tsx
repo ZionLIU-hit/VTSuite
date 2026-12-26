@@ -15,6 +15,7 @@ import {
   type Preflight, type Publication, type Specification, type Step, type VersionNote,
 } from './model.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
+import { ClockIcon } from './editor-card.js';
 import { hasVerdict, ACTION_LABELS, REQ_LABELS, summarizeCriteriaGroup, summarizeMonitoringRules } from './companion-monitoring.js';
 
 export type Diff = { changes: Json[]; previousRevision?: number };
@@ -155,7 +156,7 @@ function IssueList({ items, onLocate, busy }: { items: Issue[]; onLocate?: Revie
 }
 
 function Criteria({ value, title, timing, fallback }: {
-  value?: Expectation | null; title?: string; timing?: string; fallback?: string;
+  value?: Expectation | null; title?: string; timing?: React.ReactNode; fallback?: string;
 }) {
   const lines = describeExpectation(value);
   const atoms = atomsOf(value);
@@ -164,7 +165,7 @@ function Criteria({ value, title, timing, fallback }: {
   return <>
     {(title || multiple) && <h4>{title}
       {multiple && <span className="vt-review-logic">{value?.logic === 'OR' ? '任一满足' : '全部满足'} · {atoms.length} 条</span>}
-      {timing && <small>{timing}</small>}
+      {timing && (typeof timing === 'string' ? <small>{timing}</small> : timing)}
     </h4>}
     {lines.length ? <div className="vt-review-criteria">
       {atoms.map((atom, i) => {
@@ -178,16 +179,24 @@ function Criteria({ value, title, timing, fallback }: {
   </>;
 }
 
+function TimingBadge({ compact, full, subtle }: { compact: string; full: string; subtle?: boolean }) {
+  return <span className={'vt-review-timing' + (subtle ? ' is-default' : '')} title={full}>
+    <ClockIcon /><span>{compact}</span>
+  </span>;
+}
+
 function ResultCriteria({ value }: { value?: Expectation }) {
   if (!atomsOf(value).length) return null;
-  const timing = [
+  const parts = [
     value?.timeout_ms ? '判读时限 ' + formatDuration(value.timeout_ms) : '不限时',
     !!value?.stable_for_ms && '连续满足 ' + formatDuration(value.stable_for_ms),
     !!value?.start_delay_ms && '开始延迟 ' + formatDuration(value.start_delay_ms),
     !!value?.after_condition_delay_ms && '满足后延时 ' + formatDuration(value.after_condition_delay_ms),
     !!value?.max_age_ms && '有效期 ' + formatDuration(value.max_age_ms),
-  ].filter(Boolean).join(' · ');
-  return <section><Criteria title="结果判读" value={value} timing={timing}/></section>;
+  ].filter(Boolean) as string[];
+  const hasCustom = !!(value?.timeout_ms || value?.stable_for_ms || value?.start_delay_ms || value?.after_condition_delay_ms || value?.max_age_ms);
+  const compact = hasCustom ? parts.join(' · ') : '不限时';
+  return <section><Criteria title="结果判读" value={value} timing={<TimingBadge compact={compact} full={parts.join(' · ')} subtle={!hasCustom}/>}/></section>;
 }
 
 function Parameters({ payload, commands, loader }: { payload: Payload; commands: FrozenCommand[]; loader?: ReviewLoader }) {
@@ -282,7 +291,16 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
     <div className="vt-review-rows">
       {(conditional || timed) && <section>
         <Criteria title="步骤触发" value={conditional ? dispatch?.criteria_group : undefined}
-          timing={conditional ? '等待上限 ' + (dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时') : undefined}
+          timing={conditional ? (() => {
+            const limitText = '等待上限 ' + (dispatch?.timeout_ms ? formatDuration(dispatch.timeout_ms) : '不限时');
+            const extras = [
+              !!dispatch?.criteria_group?.stable_for_ms && '连续满足 ' + formatDuration(dispatch.criteria_group.stable_for_ms),
+              !!dispatch?.criteria_group?.max_age_ms && '有效期 ' + formatDuration(dispatch.criteria_group.max_age_ms),
+            ].filter(Boolean) as string[];
+            const full = [limitText, ...extras].join(' · ');
+            const hasCustom = !!(dispatch?.timeout_ms || extras.length);
+            return <TimingBadge compact={full} full={full} subtle={!hasCustom}/>;
+          })() : undefined}
           fallback={conditional ? '未设置触发条件' : undefined}/>
         {timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
       </section>}

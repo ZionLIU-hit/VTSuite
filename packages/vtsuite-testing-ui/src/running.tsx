@@ -5,6 +5,7 @@ import { abnormalHistory, eventHistory, readingVariable, stepHistory, stepTimes 
 import { planReader, RunPlan } from './run-plan.js';
 import { RunColumns, ReadingTable } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
+import { eventStatus } from '../../vtsuite-events/src/presentation.js';
 import type { ReportPolicy } from '../../vtsuite-library-ui/src/report-types.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -960,22 +961,40 @@ function StepConfirmation({ run, busy, error, close, allow }: { run: Run; busy: 
     <label className="vt-test-check vt-test-confirm"><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)}/>我已核对本步骤的指令和发送目标</label>
   </Dialog>;
 }
+const lifecycleEventKinds = new Set(['SESSION_STARTED', 'SESSION_STOPPED', 'SESSION_PAUSED', 'SESSION_RESUMED', 'SESSION_COMPLETED']);
 export function ProcessEvents({ events, openHistory }: { events: Json[]; openHistory?(event:Json):void }) {
   if (!events.length) return null;
   return <section className="vt-test-run-section"><h3>过程监视事件</h3>
-    <div className="vt-test-table-scroll"><table className="vt-test-table"><thead><tr><th>时间</th><th>范围</th><th>规则</th><th>事件</th></tr></thead>
-      <tbody>{events.map((event, index) => {
-        const ts = event.occurred_at_utc ?? event.recorded_at_utc ?? event.timestampUtc;
-        return <tr key={index}><td>{localTime(typeof ts === 'string' ? ts : undefined)}</td>
-          <td title={event.test_monitor_scope === 'PHASE'
-            ? [event.phase_start_step_id, event.phase_end_step_id].map(readable).filter(Boolean).join(' → ') : undefined}>
-            {event.test_monitor_scope === 'PHASE' ? '阶段' : event.test_monitor_scope === 'GLOBAL' ? '全局' : '未标注'}
-          </td>
-          <td>{readable(event.ruleName ?? event.rule_name ?? event.ruleId ?? event.rule_id) || '监视规则'}</td>
-          <td>{readable(event.message ?? event.reason ?? event.status ?? event.kind) || '监视事件'}
-            {openHistory && <button type="button" className="vt-lookup-history" onClick={()=>openHistory(event)}>查历史</button>}</td></tr>;
-      })}</tbody>
-    </table></div>
+    <ul className="vt-pe-list">{events.map((event, index) => {
+      const ts = event.occurred_at_utc ?? event.recorded_at_utc ?? event.timestampUtc;
+      const time = localTime(typeof ts === 'string' ? ts : undefined);
+      const kind = typeof event.kind === 'string' ? event.kind : '';
+      const kindLabel = kind ? eventStatus(kind, event) : '';
+      const ruleName = readable(event.ruleName ?? event.rule_name ?? event.ruleId ?? event.rule_id);
+      const isLifecycle = lifecycleEventKinds.has(kind) && !ruleName;
+      const message = readable(event.message ?? event.reason) || kindLabel || readable(event.status) || '监视事件';
+      const scopeLabel = event.test_monitor_scope === 'PHASE' ? '阶段' : event.test_monitor_scope === 'GLOBAL' ? '全局' : '';
+      const scopeTitle = event.test_monitor_scope === 'PHASE'
+        ? [event.phase_start_step_id, event.phase_end_step_id].map(readable).filter(Boolean).join(' → ') : undefined;
+      if (isLifecycle) {
+        return <li key={index} className="vt-pe-item is-lifecycle">
+          <span className="vt-pe-lifecycle-label">{kindLabel || message}</span>
+          <time className="vt-pe-time vt-num">{time}</time>
+          {openHistory && <button type="button" className="vt-link-btn vt-lookup-history" onClick={()=>openHistory(event)}>查历史</button>}
+        </li>;
+      }
+      return <li key={index} className="vt-pe-item">
+        <div className="vt-pe-head">
+          <strong className="vt-pe-rule" title={ruleName || undefined}>{ruleName || '监视规则'}</strong>
+          {scopeLabel && <span className="vt-pe-scope" title={scopeTitle || undefined}>{scopeLabel}</span>}
+          <time className="vt-pe-time vt-num">{time}</time>
+        </div>
+        <div className="vt-pe-body">
+          <span className="vt-pe-msg">{message}</span>
+          {openHistory && <button type="button" className="vt-link-btn vt-lookup-history" onClick={()=>openHistory(event)}>查历史</button>}
+        </div>
+      </li>;
+    })}</ul>
   </section>;
 }
 function AbnormalList({ items, acknowledge, openHistory, more }: { items: Abnormal[]; acknowledge(ids: string[]): void; openHistory?(item: Abnormal): void; more?(): void }) {

@@ -29,21 +29,11 @@ export function EventDetail({row,index,select,query,queryEvent}:{
   const currentCycle = row.cycles[index];
   const events = currentCycle?.events ?? row.events;
   const list = events.slice(-limit).reverse();
-  const badgeClass = row.alarm ? 'vt-badge vt-badge--fail'
-    : row.active ? 'vt-badge vt-badge--run'
-    : row.state === '通过' || row.state === '已完成' ? 'vt-badge vt-badge--pass'
-    : 'vt-badge vt-badge--pending';
-  const condition = [row.rule.intervalText, row.rule.timingText === '默认' ? '' : row.rule.timingText].filter(Boolean).join(' · ');
-  return <div className="vt-pr-events vt-scope vt-panel">
-    <div className="vt-panel-head">
-      <div className="vt-panel-title-wrap">
-        <strong className="vt-panel-title">{row.rule.name}</strong>
-        {row.state && <span className={badgeClass}>{row.state}</span>}
-      </div>
-      {query && currentCycle?.start != null && <button type="button" className="vt-link-btn vt-lookup-history"
-        title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>}
-    </div>
-    {condition && <div className="vt-panel-cond">{condition}</div>}
+  return <div className="vt-pr-events vt-scope">
+    {query && currentCycle?.start != null && <div className="vt-pr-detail-bar">
+      <button type="button" className="vt-link-btn vt-lookup-history"
+        title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>
+    </div>}
     {row.variables.length > 4 && <details className="vt-pr-vars"><summary>关联遥测（{row.variables.length}）</summary>
       <div className="vt-pr-var-grid">{row.variables.map((v, i) =>
         <span key={variableKey(v) + ':' + i} title={[v.name, v.telemetryId].filter(Boolean).join(' · ')}>
@@ -237,25 +227,32 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
               const selected = inspect === r.id;
               const chart = plots.includes(row);
               const activeCycle = row.cycles[indexOf(row)];
-              return <React.Fragment key={r.id}><tr data-alarm={row.alarm} data-latest-alarm={row.cycles.at(-1)?.alarm} data-active={row.active}>
-                <td><button aria-expanded={selected} title={[r.sourceName,r.groupName,r.name].filter(Boolean).join(' / ')}
-                  onClick={()=>setInspect(selected?'':r.id)}>{selected?'▾':'▸'} {r.name}</button>
+              const stateTone = row.alarm || row.state === '失败' ? 'bad'
+                : row.active ? 'active'
+                : row.state === '通过' || row.state === '已完成' ? 'good'
+                : 'pending';
+              return <React.Fragment key={r.id}><tr className="vt-pr-row" data-expanded={selected || undefined}
+                data-alarm={row.alarm} data-latest-alarm={row.cycles.at(-1)?.alarm} data-active={row.active}
+                onClick={()=>setInspect(selected?'':r.id)}>
+                <td><button type="button" aria-expanded={selected} title={[r.sourceName,r.groupName,r.name].filter(Boolean).join(' / ')}
+                  onClick={e=>{e.stopPropagation();setInspect(selected?'':r.id);}}>
+                  <span className="vt-pr-chevron" aria-hidden="true">{selected?'▾':'▸'}</span> {r.name}</button>
                   <small>{r.localGroup && r.localGroup+' · '}{REQ_LABELS[r.requirement] || '过程判读'}{row.cycle>1 && ' · '+row.cycle+' 个区间'}</small></td>
                 <td>{r.intervalText}<small>{row.start!=null && timeText(row.start)+' – '+(row.active?'现在':timeText(row.end))}</small></td>
                 <td>{row.variables.length > 4 || r.summary.length > 90 ? <>
                   <div className="vt-pr-summary" title={r.summary}>{r.summary}</div>
                   <small>{row.variables.length > 4 ? `共 ${row.variables.length} 项遥测 · ` : ''}{actual(row, byRule.get(r.id))}</small>
                 </> : <>{r.summary}<small>{actual(row,byRule.get(r.id))}</small></>}</td>
-                <td><strong>{row.state}</strong>{!!row.occurrences && <small>{row.cycle>1?'累计':'触发'} {row.occurrences} 次</small>}
+                <td><span className="vt-pr-state-badge" data-tone={stateTone}>{row.state}</span>{!!row.occurrences && <small>{row.cycle>1?'累计':'触发'} {row.occurrences} 次</small>}
                   {row.alarm && !row.occurrences && row.state!=='失败' && <small>曾触发异常</small>}</td>
-                <td className="vt-pr-row-actions"><button className="vt-pr-show" disabled={!row.variables.length || !row.cycles.length} aria-pressed={chart}
+                <td className="vt-pr-row-actions" onClick={e=>e.stopPropagation()}><button className="vt-pr-show" disabled={!row.variables.length || !row.cycles.length} aria-pressed={chart}
                   onClick={()=>{setManual(prev=>({...prev,[r.id]:!chart}));if (!chart){setFocus(r.id);setSmall(false);}}}>{chart?'隐藏':'显示'}</button>
                   {onHistory && <button type="button" className="vt-lookup-history"
                     disabled={activeCycle?.start == null}
                     title={activeCycle?.start == null ? '规则尚未进入生效窗口' : '按当前窗口与规则变量直接查询历史'}
                     onClick={() => activeCycle && onHistory(cycleHistory(run, row, activeCycle))}>查历史</button>}</td>
               </tr>
-              {selected && <tr><td colSpan={5}><EventDetail key={indexOf(row)} row={row} index={indexOf(row)}
+              {selected && <tr className="vt-pr-detail-row"><td colSpan={5}><EventDetail key={indexOf(row)} row={row} index={indexOf(row)}
                 select={n=>selectCycle(row,n)}
                 query={onHistory && (alarm=>onHistory(cycleHistory(run,row,row.cycles[indexOf(row)],alarm)))}
                 queryEvent={onHistory && (event=>onHistory(eventHistory(run,event,row.events,[row])))}/></td></tr>}

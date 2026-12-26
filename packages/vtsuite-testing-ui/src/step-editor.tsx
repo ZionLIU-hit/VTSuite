@@ -6,7 +6,7 @@ import { acceptsContent, type PendingRoute } from '../../vtsuite-telecommand-ui/
 import { availableBindings, endpointLabel, envelopeLabel, resolveBinding } from '../../vtsuite-telecommand-ui/src/route-pairs.js';
 import { emptySpecial, specialPatch } from './special-commands.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { EditorCard, ExpectationTimingBar, GroupOptions, MaxAgeField, Timing } from './editor-card.js';
+import { EditorCard, ExpectationTimingBar, GroupOptions, InlineTimingBar, MaxAgeField, Timing, TimingPill } from './editor-card.js';
 import { formatSeconds } from './duration.js';
 import { useResourceFocus, telemetryDragType, readTelemetryDrop, telemetryCatalog } from './resource-focus.js';
 import { telemetryLabel } from './telemetry-label.js';
@@ -152,24 +152,40 @@ function RuleCard({ group, title, value, update, open, ...props }: RuleProps & {
   group: string; title: string; value: Expectation; update(value: Expectation): void; open?: boolean;
 }) {
   const id = useId();
+  const timingId = useId();
   const trigger = group === 'branch-trigger';
+  const [timingOpen, setTimingOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   return <EditorCard title={title} className={trigger ? 'vt-test-trigger' : 'vt-test-verdict'} group={group}
-    resourceKey={id} open={open} note={value.atoms?.length ? value.atoms.length + ' 条判据' : '未配置'}
-    tools={<GroupOptions value={value} update={update} timing={!trigger}/>}>
-    <ExpectationTimingBar value={value} update={update} branchTrigger={trigger}/>
+    resourceKey={id} open={open} forceOpen={timingOpen} note={value.atoms?.length ? value.atoms.length + ' 条判据' : '未配置'}
+    tools={<GroupOptions value={value} update={update} timing={!trigger}
+      timingOpen={timingOpen} onToggleTiming={() => setTimingOpen(v => !v)}
+      toggleRef={toggleRef} timingControlsId={timingId}/>}>
+    {!trigger && <ExpectationTimingBar id={timingId} value={value} update={update}
+      open={timingOpen} onClose={() => setTimingOpen(false)} toggleRef={toggleRef}/>}
     <ExpectationEditor {...props} groupKey={id} expectation={value} update={update} criteriaOnly={trigger}/>
   </EditorCard>;
 }
 
 function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: Dispatch; update(value: Dispatch): void }) {
   const id = useId();
+  const timingId = useId();
+  const [timingOpen, setTimingOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const patch = (change: Partial<Dispatch>) => update({ ...dispatch, ...change });
   const group = dispatch.criteria_group ?? blankExpectation();
   const changeGroup = (criteria_group: Expectation) => patch({ criteria_group });
   const condition = dispatch.mode === 'CONDITION';
   const waitLimit = dispatch.timeout_ms ?? 0;
+  const timingSummary = [
+    dispatch.delay_ms ? '起始 ' + formatSeconds(dispatch.delay_ms) + 's' : '',
+    group.stable_for_ms ? '连续 ' + formatSeconds(group.stable_for_ms) + 's' : '',
+    '延时 ' + formatSeconds(dispatch.after_condition_delay_ms ?? 0) + 's',
+    waitLimit === 0 ? '不限时' : '上限 ' + formatSeconds(waitLimit) + 's',
+    group.max_age_ms ? '有效期 ' + formatSeconds(group.max_age_ms) + 's' : '',
+  ].filter(Boolean).join(' · ');
   return <EditorCard title="步骤触发" group="trigger" className="vt-test-trigger" resourceKey={id}
-    open={condition} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
+    open={condition} forceOpen={condition && timingOpen} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
       <SelectField label="触发方式" value={dispatch.mode ?? 'IMMEDIATE'} options={triggerModes}
         onChange={mode => patch({ mode, anchor: mode === 'DELAY' || mode === 'CONDITION' ? (dispatch.anchor && mode === 'CONDITION' ? dispatch.anchor : 'PREVIOUS_STEP') : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : (mode === 'CONDITION' ? dispatch.delay_ms ?? 0 : 0),
           ...(mode === 'CONDITION' ? { timeout_ms: waitLimit } : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
@@ -182,19 +198,12 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
       {condition && <>
         <SelectField label="时间锚点" value={dispatch.anchor ?? 'PREVIOUS_STEP'} options={ [['PREVIOUS_STEP', '上一步完成'], ['TEST_STARTED', '试验开始'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
         <GroupOptions value={group} update={changeGroup} timing={false}/>
-        <span className="vt-timing-summary-pill">
-          {[
-            dispatch.delay_ms ? '起始 ' + formatSeconds(dispatch.delay_ms) + 's' : '',
-            group.stable_for_ms ? '连续 ' + formatSeconds(group.stable_for_ms) + 's' : '',
-            '延时 ' + formatSeconds(dispatch.after_condition_delay_ms ?? 0) + 's',
-            waitLimit === 0 ? '不限时' : '上限 ' + formatSeconds(waitLimit) + 's',
-          ].filter(Boolean).join(' · ')}
-        </span>
+        <TimingPill label={timingSummary} open={timingOpen}
+          onToggle={() => setTimingOpen(v => !v)} buttonRef={toggleRef} controlsId={timingId}/>
       </>}
     </>}>
     {condition && <>
-      <div className="vt-timing-bar" role="group" aria-label="时间约束">
-        <span className="vt-timing-bar-label">时间约束</span>
+      <InlineTimingBar id={timingId} open={timingOpen} onClose={() => setTimingOpen(false)} toggleRef={toggleRef}>
         <SecondsField label="开始延迟" minimumMs={0} value={dispatch.delay_ms ?? 0}
           onChange={delay_ms => patch({ delay_ms })}/>
         <SecondsField label="连续满足" minimumMs={0} value={group.stable_for_ms ?? 0}
@@ -207,7 +216,7 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
           <small>0 表示不限时</small>
         </div>
         <MaxAgeField value={group.max_age_ms} onChange={max_age_ms => changeGroup({ ...group, max_age_ms })}/>
-      </div>
+      </InlineTimingBar>
       <ExpectationEditor {...props} groupKey={id} expectation={group} update={changeGroup} criteriaOnly/>
     </>}
   </EditorCard>;

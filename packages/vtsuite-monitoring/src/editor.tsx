@@ -18,7 +18,7 @@ export function Modal({title,headerAction,children,footer,onClose,wide=false,var
 export function Choice({label,value,items,onChange,disabled=false,disabledItems=[]}:{label:string;value:string;items:string[][];onChange(v:string):void;disabled?:boolean;disabledItems?:string[]}){return <label>{label}<select aria-label={label} value={value} disabled={disabled} onChange={e=>onChange(e.target.value)}>{items.map(([key,text])=><option key={key} value={key} disabled={disabledItems.includes(key)}>{text}</option>)}</select></label>;}
 function Seconds({label,value,onChange,optional=false}:{label:string;value?:number;onChange(v:number|undefined):void;optional?:boolean}){
  const [enabled,setEnabled]=useState(value!==undefined&&value>0),remembered=useRef(value??1000);
- return <label className="vtsm-seconds"><span>{label}</span>{optional&&<input type="checkbox" aria-label={'启用'+label} checked={enabled} onChange={e=>{if(!e.target.checked&&value!==undefined)remembered.current=value;setEnabled(e.target.checked);onChange(e.target.checked?remembered.current:undefined);}}/>}<input type="number" aria-label={label} min={label==='时长'||label==='数据有效期'?0.001:0} step={0.001} required disabled={optional&&!enabled} value={Number.isFinite(value??0)?(value??0)/1000:''} onChange={e=>{const n=e.target.value===''?NaN:Number(e.target.value)*1000;remembered.current=n;onChange(n);}}/><span>s</span></label>;
+ return <label className="vtsm-seconds">{optional&&<input type="checkbox" aria-label={'启用'+label} checked={enabled} onChange={e=>{if(!e.target.checked&&value!==undefined)remembered.current=value;setEnabled(e.target.checked);onChange(e.target.checked?remembered.current:undefined);}}/>}<span>{label}</span><input type="number" aria-label={label} min={label==='时长'||label==='数据有效期'?0.001:0} step={0.001} required disabled={optional&&!enabled} value={Number.isFinite(value??0)?(value??0)/1000:''} onChange={e=>{const n=e.target.value===''?NaN:Number(e.target.value)*1000;remembered.current=n;onChange(n);}}/><span>s</span></label>;
 }
 export function CriteriaTable({title,value,onChange,onEdit,record=false,definitions=[]}:{title:string;value:Json;onChange(v:Json):void;onEdit(index:number):void;record?:boolean;definitions?:Json[]}){
  const [selected,setSelected]=useState(-1);useEffect(()=>{if(selected>=value.criteria.length)setSelected(-1);},[value.criteria.length,selected]);
@@ -155,6 +155,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   const editRows=(fn:(rows:Json[])=>void)=>updateRule(r=>fn(r.judgement_interval[which].criteria));
   return <div className="vtsm-boundary-table" role="region" aria-label={label+'列表'}>
    {!field.criteria.length ? <div className="vtsm-boundary-empty">尚未配置条件，点击「+ 新增条件」添加</div> : <table>
+    <thead><tr><th className="vtsm-boundary-name">遥测变量</th><th className="vtsm-boundary-summary">判据</th><th className="vtsm-boundary-actions">操作</th></tr></thead>
     <tbody>{field.criteria.map((value:Json,index:number)=>{
      const {name,detail,summary}=criterionView(value,picker.definitions());
      const title=label+' '+(index+1);

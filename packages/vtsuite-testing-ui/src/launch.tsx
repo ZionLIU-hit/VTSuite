@@ -221,38 +221,36 @@ function LaunchSetup({
   </>}>
     {error && (needsReception(error)
       ? <TelemetryStartAlert dismiss={() => setError('')}/>
-      : <p className="vt-test-inline-alert" role="alert">{error}</p>)}
-    {!!publication.linked_bin_updates?.length && <p className="vt-test-inline-alert">已按当前登记 BIN 更新 {publication.linked_bin_updates.length} 条指令，请核对本次内容。</p>}
+      : <p className="vt-test-inline-alert vt-launch-alert" role="alert">{error}</p>)}
+    {!!publication.linked_bin_updates?.length && <p className="vt-test-inline-alert vt-launch-alert">已按当前登记 BIN 更新 {publication.linked_bin_updates.length} 条指令，请核对本次内容。</p>}
     <div className="vt-launch-heading">
-      <strong>{publication.specification.name || '测试细则'}</strong><span>第 {publication.publication_revision} 版</span>
-      {mode !== 'judge' && <span>已选 {selected.size} / {steps.length} 步</span>}
+      <strong>{publication.specification.name || '测试细则'}</strong>
+      <span className="vt-launch-version">第 {publication.publication_revision} 版</span>
+      {mode !== 'judge' && <span className="vt-launch-count">已选 {selected.size} / {steps.length} 步</span>}
       {mode !== 'judge' && steps.length > 1 && <div className="vt-launch-selection">
         <button type="button" disabled={busy || selected.size === steps.length} onClick={() => setSelected(new Set(steps.map(step => step.step_id)))}>全选</button>
         <button type="button" disabled={busy || !selected.size} onClick={() => setSelected(new Set())}>清空</button>
       </div>}
     </div>
-    <fieldset disabled={busy}>
-      <details className="vt-launch-end">
-        <summary>结束步 <span>{describeEnd(endStrategy)}</span></summary>
-        <EndStrategyField value={endStrategy} pure={monitorOnly} condition={initialEnd} onChange={setEndStrategy}/>
-        {endStrategy.mode !== 'IMMEDIATE' && <small>出图需提前开启遥测历史记录。</small>}
-      </details>
-      {mode === 'judge' ? <div className="vt-test-form-grid">
-        {monitorOnly ? <strong>仅过程判读</strong> : judgeSubset ? <div><strong>仅复测失败步骤</strong>
-          {steps.filter(step => selected.has(step.step_id)).map(step =>
-            <div key={step.step_id}>{step.sequence}. {step.step_name || stepKinds[step.step_kind]}
-              {step.step_group?.name && <small> · {step.step_group.name}</small>}</div>)}
-          {!selected.size && <p role="alert">此版本未找到对应的失败步骤。</p>}
-        </div> : <SelectField label="起始步骤" value={startStepId} options={steps.map(step => [step.step_id, step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind])
-          + (step.step_group?.name ? ' · '+step.step_group.name : '')])}
-          onChange={setStartStepId}/>}
-        <label className="vt-test-check"><input type="checkbox" checked={mirror} onChange={event => useMirror(event.target.checked)}/>接收 UDP 指令镜像</label>
-        {mirror && <>
-          <TextField label="监听地址" value={address} onChange={setAddress} placeholder="组播地址或本机绑定地址"/>
-          <NumberField label="端口" value={port} minimum={1} optional onChange={setPort}/>
-          <TextField label="组播接收网卡地址（可选）" value={interfaceAddress} onChange={setInterface}/>
-        </>}
-      </div> : <>
+    <fieldset className="vt-launch-fieldset" disabled={busy}>
+      {mode === 'judge' ? <div className="vt-launch-steps-card vt-launch-judge-card">
+        <div className="vt-test-form-grid">
+          {monitorOnly ? <strong>仅过程判读</strong> : judgeSubset ? <div><strong>仅复测失败步骤</strong>
+            {steps.filter(step => selected.has(step.step_id)).map(step =>
+              <div key={step.step_id}>{step.sequence}. {step.step_name || stepKinds[step.step_kind]}
+                {step.step_group?.name && <small> · {step.step_group.name}</small>}</div>)}
+            {!selected.size && <p role="alert">此版本未找到对应的失败步骤。</p>}
+          </div> : <SelectField label="起始步骤" value={startStepId} options={steps.map(step => [step.step_id, step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind])
+            + (step.step_group?.name ? ' · '+step.step_group.name : '')])}
+            onChange={setStartStepId}/>}
+          <label className="vt-test-check"><input type="checkbox" checked={mirror} onChange={event => useMirror(event.target.checked)}/>接收 UDP 指令镜像</label>
+          {mirror && <>
+            <TextField label="监听地址" value={address} onChange={setAddress} placeholder="组播地址或本机绑定地址"/>
+            <NumberField label="端口" value={port} minimum={1} optional onChange={setPort}/>
+            <TextField label="组播接收网卡地址（可选）" value={interfaceAddress} onChange={setInterface}/>
+          </>}
+        </div>
+      </div> : <div className="vt-launch-steps-card">
         {issue && <div className="vt-test-inline-alert vt-launch-issue" role="alert">
           <span>{issue.message}</span>
           {issue.index != null && <button type="button" onClick={() => marked.current?.focus()}>定位</button>}
@@ -270,25 +268,36 @@ function LaunchSetup({
           {step.establishes_anchor === 'T0' && <span className="vt-test-flag">T0</span>}
           {step.require_manual_confirm && <span className="vt-test-flag">人工确认</span>}
         </label></React.Fragment>)}</div>
-      </>}
-      <div className="vt-test-form-grid" style={{ marginBottom: 8 }}>
-        {!monitorOnly && <label className="vt-test-check vt-test-full">
-          <input type="checkbox" checked={sendCommands} onChange={event => { setError(''); setSendCommands(event.target.checked); }}/>
-          由本机发送指令{!sendCommands && <small style={{ marginLeft: 6, opacity: 0.75 }}>（零发令只判读，跳过纯发令步骤）</small>}
-        </label>}
+      </div>}
+      <div className="vt-launch-options">
+        {!monitorOnly && mode !== 'judge' && <div className="vt-launch-option-row">
+          <label className="vt-test-check">
+            <input type="checkbox" checked={sendCommands} onChange={event => { setError(''); setSendCommands(event.target.checked); }}/>
+            由本机发送指令{!sendCommands && <small className="vt-launch-option-hint">零发令只判读，跳过纯发令步骤</small>}
+          </label>
+        </div>}
+        <details className="vt-launch-end">
+          <summary>结束步 <span>{describeEnd(endStrategy)}</span></summary>
+          <div className="vt-launch-detail-body">
+            <EndStrategyField value={endStrategy} pure={monitorOnly} condition={initialEnd} onChange={setEndStrategy}/>
+            {endStrategy.mode !== 'IMMEDIATE' && <small>出图需提前开启遥测历史记录。</small>}
+          </div>
+        </details>
+        <details className="vt-launch-timing" open={item?.t0PresetSeconds != null || item?.f0OffsetSeconds != null}>
+          <summary>时间预置{t0PresetSeconds != null && <span>T0 {t0PresetSeconds} s</span>}{f0OffsetSeconds != null && <span>F0 {f0OffsetSeconds} s</span>}</summary>
+          <div className="vt-launch-detail-body">
+            <div className="vt-test-form-grid">
+              <PresetSecondsField label="T0 预置偏移" value={t0PresetSeconds} onChange={value => { setError(''); setT0(value); }}/>
+              <PresetSecondsField label="F0 预置偏移" value={f0OffsetSeconds} onChange={setF0}/>
+            </div>
+          </div>
+        </details>
       </div>
-      <details className="vt-launch-timing" open={item?.t0PresetSeconds != null || item?.f0OffsetSeconds != null}>
-        <summary>时间预置{t0PresetSeconds != null && <span>T0 {t0PresetSeconds} s</span>}{f0OffsetSeconds != null && <span>F0 {f0OffsetSeconds} s</span>}</summary>
-        <div className="vt-test-form-grid">
-          <PresetSecondsField label="T0 预置偏移" value={t0PresetSeconds} onChange={value => { setError(''); setT0(value); }}/>
-          <PresetSecondsField label="F0 预置偏移" value={f0OffsetSeconds} onChange={setF0}/>
-        </div>
-      </details>
     </fieldset>
     {!!publication.linked_bin_updates?.length && !!grant?.commands.length &&
-      <details><summary>核对本次发令内容（{grant.commands.length} 条）</summary><CommandBytes commands={grant.commands}/></details>}
-    {authorization.error && <div className="vt-test-inline-alert" role="alert">
-      {authorization.error}<button type="button" onClick={authorization.retry}>重试</button>
+      <details className="vt-launch-commands-fold"><summary>核对本次发令内容（{grant.commands.length} 条）</summary><CommandBytes commands={grant.commands}/></details>}
+    {authorization.error && <div className="vt-test-inline-alert vt-launch-alert vt-launch-auth-error" role="alert">
+      <span>{authorization.error}</span><button type="button" onClick={authorization.retry}>重试</button>
     </div>}
   </Dialog>;
 }

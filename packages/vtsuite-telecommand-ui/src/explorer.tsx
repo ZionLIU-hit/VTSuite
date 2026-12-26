@@ -58,7 +58,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const protocolPage = state.page === 'edit' || state.page === 'generate';
   const catalog = state.page === 'catalog';
   const [folderCollapsed, setFolderCollapsed] = useState<Record<string, boolean>>({});
-  const folderKey = (key: string) => `${state.modelId}:${state.presetFolder === undefined ? "bin" : "preset"}-folder:${key}`;
+  const folderKey = (key: string) => `${state.modelId}:bin-folder:${key}`;
   const isCollapsed = (key: string) => folderCollapsed[folderKey(key)] ?? controller.scrollPositions.get(folderKey(key)) === 1;
   const index = state.catalogIndex;
   const filter = state.catalogFilter;
@@ -70,8 +70,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const templateLibrary = !!definitions?.some(c => c.metadata?.vtsuite_template_id);
   const grouped = templateLibrary || !!presets.length;
   useEffect(() => setExpanded(''), [state.modelId, state.protocol?.resourceId, state.commandQuery]);
-  const presetView = !!presets.length && state.presetFolder !== undefined;
-  const selectedFolder = presetView ? state.presetFolder : filter?.folder;
+  const presetView = false;
+  const selectedFolder = filter?.folder;
   const structures = React.useMemo(() => {
     if (!grouped || !definitions) return [];
     const matches = createSearchMatcher(state.commandQuery);
@@ -91,14 +91,6 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
   const visibleInstances = expanded ? (structures.find(group => group.key === expanded)?.choices ?? [])
     : sections.flatMap(([folder, groups]) => folder && !state.commandQuery && state.collapsedCategories.includes('template:' + folder)
       ? [] : groups.filter(group => !group.preset).flatMap(group => group.choices));
-  const presetFolders = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of presets) {
-      const path = row.category || '未分类';
-      counts.set(path, (counts.get(path) ?? 0) + 1);
-    }
-    return catalogTree([...counts].map(([path, count]) => ({ path, count })), [...counts.keys()].map(path => path.split('/')[0]));
-  }, [presets]);
   const sources = library.getSnapshot().sources;
   const folders = React.useMemo(() => {
     const roots = sources.filter(row => row.modelId === state.modelId &&
@@ -332,8 +324,8 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
       </div>}
     </section>;
   };
-  const activeFolders = presetView ? presetFolders : folders;
-  const selectFolder = (path: string) => controller.patch(presetView ? { presetFolder: path } : { catalogFilter: { folder: path, openedOnly: true } });
+  const activeFolders = folders;
+  const selectFolder = (path: string) => controller.patch({ catalogFilter: { folder: path, openedOnly: true } });
   const reveal = useRef<string>();
   const locateFolder = (path: string) => {
     // Open only ancestors. Rows retain their original case and full path.
@@ -358,7 +350,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     button?.focus({ preventScroll: true });
     reveal.current = undefined;
   });
-  const folderMenu = presetView ? undefined : (event: React.MouseEvent, node: CatalogBranch) =>
+  const folderMenu = (event: React.MouseEvent, node: CatalogBranch) =>
     openMenu(event, 'bin-directory', { folder: node.path, count: node.count,
       x: Math.max(0, Math.min(event.clientX, window.innerWidth - 236)),
       y: Math.max(0, Math.min(event.clientY, window.innerHeight - 174)) });
@@ -489,31 +481,22 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
     <div className="vtc-explorer-mode" hidden={!catalog}>
       <div className="vtc-tree-heading vtc-workset-heading">
         <strong>指令工作集</strong>
-        {!presetView && <button type="button" className="vtc-clear-open" title="加载文件或加载目录" aria-haspopup="menu"
+        <button type="button" className="vtc-clear-open" title="加载文件或加载目录" aria-haspopup="menu"
           onClick={event => {
             const rect = event.currentTarget.getBoundingClientRect();
             controller.patch({ modal: { kind: 'resource-menu', context: 'bin-empty', x: rect.left, y: rect.bottom } });
-          }}>加载 ▾</button>}
-        {!presetView && <button className="vtc-clear-open" title="清空工作集（保留文件和登记）" aria-label="清空工作集" disabled={!!state.busy || !index?.opened}
-          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空</button>}
+          }}>加载 ▾</button>
+        <button className="vtc-clear-open" title="清空工作集（保留文件和登记）" aria-label="清空工作集" disabled={!!state.busy || !index?.opened}
+          onClick={() => controller.patch({ modal: { kind: 'clear-bins' } })}>清空</button>
       </div>
-      {!!presets.length && <div className="vtc-library-switch">
-        <button aria-pressed={!presetView} onClick={() => controller.patch({ presetFolder: undefined })}>BIN{index ? ' · ' + index.opened : ''}</button>
-        <button aria-pressed={presetView} onClick={() => controller.patch({ presetFolder: '' })}>预设指令 · {presets.length}</button>
-      </div>}
-      <FolderBrowser key={state.modelId + ':' + presetView} folders={activeFolders} onLocate={locateFolder} onMenu={folderMenu}>
-      {presetView ? <div className="vtc-catalog-filters" ref={binList}>
-        <button aria-pressed={!state.presetFolder} onClick={() => controller.patch({ presetFolder: '' })}>
-          全部预设<small>{presets.length}</small></button>
-        <div className="vtc-filter-divider"/>
-        {catalogFolders}
-      </div> : <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
+      <FolderBrowser key={state.modelId + ':bin'} folders={activeFolders} onLocate={locateFolder} onMenu={folderMenu}>
+      <div className="vtc-catalog-filters" ref={binList} onContextMenu={event => openMenu(event, 'bin-empty')}
         onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:bin', event.currentTarget.scrollTop)}>
         <button title="仅显示已加载的指令，重启保留。移除不影响原文件" aria-pressed={!filter?.folder}
           onClick={() => controller.patch({ catalogFilter: undefined })}>全部已加载<small>{index?.opened}</small></button>
         {!!folders.size && <div className="vtc-filter-divider"/>}
         {catalogFolders}
-      </div>}
+      </div>
       </FolderBrowser>
     </div>
     {menu && <div data-resource-context-menu role="menu" aria-label={menu.context} className="vtc-resource-context-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={event => event.preventDefault()}>{resourceMenuItems(menu.context).filter(item => item.id !== 'bin-edit' || menu.edit).map(item => <React.Fragment key={item.id}>{item.separatorBefore && <hr role="separator"/>}<button role="menuitem" onClick={() => void invokeMenu(menu, item.id)}>{item.label}</button></React.Fragment>)}</div>}

@@ -138,6 +138,17 @@ test('switching value source clears stale raw fields and ProcessEvents renders o
   assert.match(html, /过压急停/);
   assert.match(html, /触发告警/);
   assert.doesNotMatch(html, /<td>—<\/td>/);
+
+  const lifecycleHtml = renderToStaticMarkup(React.createElement(ProcessEvents, {
+    events: [
+      { occurred_at_utc: '2026-12-09T01:02:03.456Z', kind: 'SESSION_STARTED', test_monitor_scope: 'PHASE' },
+      { occurred_at_utc: '2026-12-09T01:05:06.789Z', kind: 'SESSION_STOPPED', test_monitor_scope: 'PHASE' },
+    ],
+  }));
+  assert.match(lifecycleHtml, /is-lifecycle/);
+  assert.match(lifecycleHtml, /监视开始/);
+  assert.match(lifecycleHtml, /监视停止/);
+  assert.doesNotMatch(lifecycleHtml, /SESSION_STARTED|SESSION_STOPPED|监视规则|>阶段</);
 });
 
 test('run comparison and failed step selection support software regression workflows', () => {
@@ -215,6 +226,8 @@ test('structured authoring separates global and phase rules, trigger and verdict
   assert.doesNotMatch(html, /表格速编|结构化精编|BIN 制品|等待触发超时/);
   for (const label of ['执行步骤', '过程判读', '高级设置', 'BIN 指令文件'])
     assert.ok(html.includes(label), label);
-  for (const label of ['触发条件等待上限（s）', '结果判读时限（s）'])
-    assert.equal(html.split(label).length, 2, label);
+  // Timing constraints stay collapsed behind clickable clock pills until opened.
+  assert.equal(html.match(/class="vt-timing-summary-pill"/g)?.length, 2);
+  assert.match(html, /aria-expanded="false"[^>]*title="点击展开时间约束设置"/);
+  assert.doesNotMatch(html, /class="vt-timing-bar"/);
 });

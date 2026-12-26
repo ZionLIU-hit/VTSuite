@@ -696,7 +696,7 @@
 .vtsm-fields input:not([type=checkbox]) { width: 132px; }
 .vtsm-fields label input:not([type=checkbox]) { width: 100px; }
 /* Shared alignment for rule, start and end criteria. */
-.vtsm-dialog.criterion { width: min(760px, calc(100vw - 32px)); max-width: calc(100vw - 32px); box-sizing: border-box; --label: 4.8em; }
+.vtsm-dialog.criterion { width: min(660px, calc(100vw - 32px)); max-width: calc(100vw - 32px); box-sizing: border-box; --label: 5.2em; }
 .vtsm-dialog.criterion > .vtsm-dialog-body { padding: 18px; gap: 14px; }
 .vtsm-dialog.criterion .vtsm-dialog-body > * { flex: none; }
 .vtsm-dialog.criterion :is(input:not([type=checkbox]),select) { min-width: 0; width: 100%; height: 36px; box-sizing: border-box; font-size: var(--vtsuite-font-form,16px); }
@@ -704,11 +704,17 @@
 .vtsm-criterion-pair .vtsm-criterion-controls > label {
   display: grid; grid-template-columns: var(--label) minmax(0,1fr); gap: 10px; align-items: center;
 }
-.vtsm-criterion-pair { display: grid; grid-template-columns: minmax(0, 39%) minmax(0, 1fr); align-items: center; gap: 24px; }
+.vtsm-criterion-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 12px 20px; }
 .vtsm-criterion-controls { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.vtsm-criterion-pair .vtsm-criterion-controls:has(> span:first-child) {
+  display: grid; grid-template-columns: var(--label) minmax(0, 1fr); gap: 10px; align-items: center;
+}
+.vtsm-criterion-pair .vtsm-criterion-controls:has(> span:first-child):has(> button) {
+  grid-template-columns: var(--label) minmax(0, 1fr) auto;
+}
 .vtsm-criterion-controls:empty { display:none; }
 .vtsm-criterion-controls > button { min-height: 34px; }
-.vtsm-criterion-controls > span:first-child { flex: none; width: var(--label); margin-right: 2px; }
+.vtsm-criterion-controls > span:first-child { flex: none; white-space: nowrap; }
 .vtsm-criterion-controls > :is(label,input,.vtsm-combo,.vtsm-limits,.vtsm-selected-box) { flex: 1; min-width: 0; }
 .vtsm-criterion-pair .vtsm-criterion-controls > button { max-width: 42%; overflow: hidden; text-overflow: ellipsis; margin-left: auto; }
 .vtsm-limits { display: grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap: 6px; min-width: 0; max-width: 100%; }

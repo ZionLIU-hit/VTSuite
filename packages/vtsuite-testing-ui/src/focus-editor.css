@@ -291,11 +291,26 @@
 .vt-timing-summary-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 9px;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 10px;
   border-radius: 999px;
-  background: var(--control);
+  border: 1px solid var(--vt-test-line);
+  background: var(--control, var(--vt-test-panel));
   color: var(--vt-test-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background-color .15s;
+}
+button.vt-timing-summary-pill:hover,
+button.vt-timing-summary-pill[aria-expanded="true"] {
+  border-color: var(--vt-test-accent);
+  color: var(--vt-test-accent);
+  background: color-mix(in srgb, var(--vt-test-accent) 9%, var(--vt-test-bg));
+}
+.vt-clock-icon {
+  flex: none;
+  opacity: .85;
 }

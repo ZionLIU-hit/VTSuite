@@ -44,6 +44,21 @@
   color: var(--vt-test-text); font-size: 1em;
 }
 .vt-review-rows h4 small { font-weight: 400; font-size: .91em; color: var(--vt-test-muted); }
+.vt-review-timing {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 0 7px; border-radius: 999px; line-height: 1.55;
+  font-size: .84em; font-weight: 400; font-variant-numeric: tabular-nums;
+  color: var(--vt-test-accent);
+  background: color-mix(in srgb, var(--vt-test-accent) 9%, var(--vt-test-bg));
+  border: 1px solid color-mix(in srgb, var(--vt-test-accent) 25%, var(--vt-test-line));
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.vt-review-timing.is-default {
+  color: var(--vt-test-muted);
+  background: var(--vt-test-panel);
+  border-color: var(--vt-test-line);
+}
+.vt-review-timing .vt-clock-icon { width: 12px; height: 12px; }
 .vt-review-rows .vt-review-logic { font-weight: 400; }
 .vt-review-criteria { display: grid; gap: 3px 16px; grid-template-columns: minmax(0, 1fr); }
 .vt-review-criterion { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

@@ -454,3 +454,47 @@ dialog.vt-telemetry-start-alert button {
   color: var(--vt-test-accent);
   font-size: .92em;
 }
+
+/* Process events timeline inside the narrow abnormal/events drawer */
+.vt-pe-list {
+  list-style: none; margin: 6px 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.vt-pe-item {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 7px 10px; border: 1px solid var(--vt-test-line);
+  border-radius: 6px; background: var(--vt-test-bg);
+  font-size: 12.5px; line-height: 1.45;
+}
+.vt-pe-item.is-lifecycle {
+  flex-direction: row; align-items: center; gap: 8px;
+  padding: 5px 10px; border-style: dashed;
+  background: transparent; color: var(--vt-test-muted);
+}
+.vt-pe-lifecycle-label { font-weight: 500; white-space: nowrap; }
+.vt-pe-item.is-lifecycle .vt-pe-time { margin-left: auto; }
+.vt-pe-head {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.vt-pe-rule {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 600; color: var(--vt-test-text);
+}
+.vt-pe-scope {
+  flex: none; padding: 0 6px; border-radius: 999px; font-size: 11px; line-height: 1.6;
+  color: var(--vt-test-muted); background: var(--vt-test-panel);
+  border: 1px solid var(--vt-test-line); white-space: nowrap;
+}
+.vt-pe-time {
+  flex: none; margin-left: auto; font-size: 11.5px; color: var(--vt-test-muted);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.vt-pe-body {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+}
+.vt-pe-msg { min-width: 0; overflow-wrap: anywhere; color: var(--vt-test-text); }
+.vt-pe-item .vt-lookup-history {
+  flex: none; min-height: 22px; height: 22px; padding: 0 4px;
+  font-size: 11.5px; color: var(--vt-test-accent); background: transparent; border: 0;
+}
+.vt-pe-item .vt-lookup-history:hover { text-decoration: underline; }

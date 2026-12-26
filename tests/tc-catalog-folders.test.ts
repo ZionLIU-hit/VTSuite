@@ -79,6 +79,7 @@ test('explorer keeps loaded folders, scene templates and import actions in their
   assert.doesNotMatch(table, /全部分类|筛选成品分类|<th>分类/);
   const base = render();
   assert.match(base, /指令工作集/);
+  assert.doesNotMatch(base, /预设指令 ·/);
   assert.doesNotMatch(base, /vs-protocols/);
   for (const page of ['edit', 'generate']) {
     const grouped = render(undefined, '', page);
