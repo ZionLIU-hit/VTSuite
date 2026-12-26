@@ -1609,15 +1609,17 @@ private slots:
     Fixture fixture;
     QVERIFY(fixture.setup());
     auto group = equalsOneGroup();
-    group["stable_for_ms"] = 240;
-    group["max_age_ms"] = 150;
+    // Allow the worker to start even on a busy CI host. The exact 150 ms
+    // expiry boundary is covered with a controlled clock in the TM suite.
+    group["stable_for_ms"] = 1200;
+    group["max_age_ms"] = 1000;
     fixture.setOfflineStep({{"step_id", "check"}, {"step_kind", "VERDICT"}, {"expectation", group}});
     QCOMPARE(fixture.sample("01"), 1);
     const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
     const auto row = [&] { return fixture.state(id).value("currentStep").toObject(); };
     QTRY_COMPARE_WITH_TIMEOUT(row().value("verdict").toString(), QStringLiteral("TRUE"), 3000);
     // The old value expired before the fresh one replaced it. Both are true.
-    QTest::qSleep(260);
+    QTest::qSleep(1250);
     QCOMPARE(fixture.sample("01"), 1);
     fixture.runner.serviceDue();
     QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("RUNNING"));

@@ -943,9 +943,9 @@ private slots:
         QString error;
         QVERIFY2(store.initialize({a}, &error), qPrintable(error));
         window.bind(store, 1, 1, 0, {QJsonObject{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"},
-                                               {"op", "equal"}, {"value", 1}}}, {}, false, {});
+                                               {"op", "equal"}, {"value", 1}}}, {{"max_age_ms", 150}}, false, {});
         quint64 seq = 0;
-        constexpr qint64 utc = 1000000000;
+        qint64 utc = 1000000000;
         auto feed = [&](int value) {
             TelemetryUpdate u;
             u.telemetryIndex = 0; u.rawValue = value; u.quality = DataQuality::Valid;
@@ -968,6 +968,18 @@ private slots:
         t += std::chrono::milliseconds(2999);
         QCOMPARE(window.read(store,utc).value("continuousNs").toString(), QString("3000000000"));
         QVERIFY(!window.read(store,utc).contains("interruption"));
+        // Age equal to the limit is valid. At 151 ms the old sample is
+        // stale, even if the next frame is also true and replaces it.
+        utc += 150000000;
+        t += std::chrono::milliseconds(150);
+        QCOMPARE(window.read(store, utc).value("state").toString(), QString("TRUE"));
+        utc += 1000000;
+        t += std::chrono::milliseconds(1);
+        feed(1);
+        const auto refreshed = window.read(store, utc);
+        QCOMPARE(refreshed.value("state").toString(), QString("TRUE"));
+        QCOMPARE(refreshed.value("continuousNs").toString(), QString("0"));
+        QCOMPARE(refreshed.value("interruption").toObject().value("state").toString(), QString("INDETERMINATE"));
         window.afterBatch(store, {0}, seq + 2, utc);
         QVERIFY(!window.intact(1, 1, seq));
     }
