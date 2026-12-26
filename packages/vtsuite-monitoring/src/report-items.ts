@@ -218,7 +218,7 @@ export function monitorReportItems(events: Json[], archive?: {rules: Json[]; sta
 }
 
 /** Read the archive sequentially, retaining only cycle boundaries and first violations. */
-export async function readMonitorReport(c: MonitorController, modelId: string, profileId: string, sessionId: string): Promise<ReportRun> {
+export async function readMonitorReport(c: Pick<MonitorController, 'request'> & {getSnapshot(): {modelId:string}}, modelId: string, profileId: string, sessionId: string): Promise<ReportRun> {
   const args = {profileId, sessionId};
   const {session} = await c.request('sessions', args, modelId);
   if (!session || session.session_id !== sessionId || session.profile_id !== profileId)

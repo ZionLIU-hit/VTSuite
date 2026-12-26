@@ -55,6 +55,7 @@ public:
     sequence_ = sequence;
     criteria_ = criteria;
     context_ = context;
+    primed_ = context.value("awaiting_baseline").toBool();
     any_ = any;
     packetId_ = std::move(packetId);
     for (const auto& criterion : criteria_) {
@@ -75,9 +76,28 @@ public:
   void afterBatch(const TelemetryStore& store, const QSet<int>& changed, quint64 sequence, qint64 nowNs) {
     if (gap_ || !sequence || sequence != sequence_ + 1) { gap_ = true; return; }
     sequence_ = sequence;
-    if (indices_.intersects(changed)) observeBatch(store, nowNs);
+    if (!indices_.intersects(changed)) return;
+    if (context_.value("awaiting_baseline").toBool()) {
+      // Latch the first valid sample on the TM thread. Two rapid samples
+      // between scheduler ticks must not turn the second into the baseline.
+      try {
+        const auto fresh = VerdictEngine::captureTestingBaseline(store, criteria_, 0, packetId_);
+        auto baseline = context_.value("baseline").toObject();
+        const auto rows = fresh.value("baseline").toObject();
+        for (auto it = rows.begin(); it != rows.end(); ++it)
+          if (!baseline.contains(it.key())) baseline.insert(it.key(), it.value());
+        context_["baseline"] = baseline;
+        bool missing = false;
+        for (const auto& item : fresh.value("diagnostics").toArray())
+          missing |= !baseline.contains(item.toObject().value("telemetry_id").toString());
+        context_["awaiting_baseline"] = missing;
+      } catch (const std::exception&) { gap_ = true; return; }
+    }
+    if (!primed_) observeBatch(store, nowNs);
   }
   QJsonObject read(const TelemetryStore& store, qint64 nowNs) {
+    // A start delay must not count as part of the stability interval.
+    primed_ = false;
     auto result = observe(store, nowNs);
     if (matched_.has_value()) {
       result["continuousNs"] = QString::number(std::chrono::duration_cast<std::chrono::nanoseconds>(clock_() - *matched_).count());
@@ -123,7 +143,7 @@ private:
     return result;
   }
 
-  bool subscribed_ = false, any_ = false, gap_ = false;
+  bool subscribed_ = false, any_ = false, gap_ = false, primed_ = false;
   quint64 generation_ = 0, receiverEpoch_ = 0, sequence_ = 0;
   QJsonArray criteria_;
   QJsonObject context_, interruption_;

@@ -167,6 +167,27 @@ function RuleCard({ group, title, value, update, open, ...props }: RuleProps & {
   </EditorCard>;
 }
 
+export function DispatchTimingBar({dispatch, update, ...props}: {
+  dispatch: Dispatch; update(value: Dispatch): void;
+} & Omit<React.ComponentProps<typeof InlineTimingBar>, 'children'>) {
+  const patch = (change: Partial<Dispatch>) => update({ ...dispatch, ...change });
+  const group = dispatch.criteria_group ?? blankExpectation();
+  const changeGroup = (criteria_group: Expectation) => patch({ criteria_group });
+  return <InlineTimingBar {...props}>
+    <SecondsField label="开始延迟" minimumMs={0} value={dispatch.delay_ms ?? 0}
+      onChange={delay_ms => patch({ delay_ms })}/>
+    <SecondsField label="连续满足" minimumMs={0} value={group.stable_for_ms ?? 0}
+      onChange={stable_for_ms => changeGroup({ ...group, stable_for_ms })}/>
+    <SecondsField label="满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms ?? 0}
+      onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
+    <div className="vt-timing-item" title="0 表示不限时">
+      <SecondsField label="等待上限" minimumMs={0} value={dispatch.timeout_ms ?? 0}
+        onChange={timeout_ms => patch({ timeout_ms })}/>
+    </div>
+    <MaxAgeField value={group.max_age_ms} onChange={max_age_ms => changeGroup({ ...group, max_age_ms })}/>
+  </InlineTimingBar>;
+}
+
 function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: Dispatch; update(value: Dispatch): void }) {
   const id = useId();
   const timingId = useId();
@@ -203,19 +224,8 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
       </>}
     </>}>
     {condition && <>
-      <InlineTimingBar id={timingId} open={timingOpen} onClose={() => setTimingOpen(false)} toggleRef={toggleRef}>
-        <SecondsField label="开始延迟" minimumMs={0} value={dispatch.delay_ms ?? 0}
-          onChange={delay_ms => patch({ delay_ms })}/>
-        <SecondsField label="连续满足" minimumMs={0} value={group.stable_for_ms ?? 0}
-          onChange={stable_for_ms => changeGroup({ ...group, stable_for_ms })}/>
-        <SecondsField label="满足后延时" minimumMs={0} value={dispatch.after_condition_delay_ms ?? 0}
-          onChange={after_condition_delay_ms => patch({ after_condition_delay_ms })}/>
-        <div className="vt-timing-item" title="0 表示不限时">
-          <SecondsField label="等待上限" minimumMs={0} value={waitLimit}
-            onChange={timeout_ms => patch({ timeout_ms })}/>
-        </div>
-        <MaxAgeField value={group.max_age_ms} onChange={max_age_ms => changeGroup({ ...group, max_age_ms })}/>
-      </InlineTimingBar>
+      <DispatchTimingBar dispatch={dispatch} update={update} id={timingId} open={timingOpen}
+        onClose={() => setTimingOpen(false)} toggleRef={toggleRef}/>
       <ExpectationEditor {...props} groupKey={id} expectation={group} update={changeGroup} criteriaOnly/>
     </>}
   </EditorCard>;

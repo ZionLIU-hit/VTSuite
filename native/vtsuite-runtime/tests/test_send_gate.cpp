@@ -1,4 +1,5 @@
 #include "TcService.h"
+#include "testing/DispatchStop.h"
 #include "TcUdpWriter.h"
 #include <chrono>
 #include "RuntimeError.h"
@@ -897,6 +898,20 @@ private slots:
     tc.call("tc.send.confirm", input); QCOMPARE(writes, 1);
     const auto list = events.query("model", {}); bool found = false; for (const auto& event : list.value("events").toArray()) if (event.toObject().value("type") == "tc.send.failed") found = true; QVERIFY(found);
   }
+  void independentProfilesCannotShareControl() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    EventStore first(temp.filePath("a")), second(temp.filePath("b"));
+    TcService a(temp.filePath("a"), first, QString(64,'a')), b(temp.filePath("b"), second, QString(64,'b'));
+    a.setControlDirectory(temp.filePath("local"));
+    b.setControlDirectory(temp.filePath("local"));
+    auto active = a.claimControl();
+    QCOMPARE(a.claimControl().get(), active.get());
+    QVERIFY_EXCEPTION_THROWN(b.claimControl(), RuntimeError);
+    active.reset();
+    QVERIFY(b.claimControl());
+  }
+
   void postWriteFailureIsUncertainAndNeverReplayed_data() {
     QTest::addColumn<bool>("frozen");
     QTest::addColumn<QString>("fault");
@@ -981,7 +996,10 @@ private slots:
         QVERIFY(q.exec("CREATE TEMP TRIGGER ignore_intent BEFORE INSERT ON send_requests "
                        "WHEN NEW.state='LOCAL_SENDING' BEGIN SELECT RAISE(IGNORE); END"));
         if (frozen) {
-          QVERIFY_EXCEPTION_THROWN(tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step"), RuntimeError);
+          DispatchStop gate;
+          gate.bind("m", "run");
+          QVERIFY_EXCEPTION_THROWN(tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step", {}, &gate), RuntimeError);
+          QVERIFY(!gate.request("m", "run"));
         } else {
           QVERIFY_EXCEPTION_THROWN(tc.call("tc.send.confirm", input), RuntimeError);
         }
@@ -1003,9 +1021,11 @@ private slots:
         QVERIFY(q.exec(QStringLiteral("CREATE TEMP TRIGGER reject_event BEFORE INSERT ON events "
                                     "WHEN %1 BEGIN SELECT RAISE(ABORT,'event'); END").arg(condition)));
       }
+      DispatchStop gate;
+      gate.bind("m", "run");
       try {
         if (frozen) {
-          tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step");
+          tc.sendFrozenForTesting(ResourceScope(input), command, "run", "step", {}, &gate);
           QFAIL("runner must not advance after an uncertain write");
         }
         const auto response = tc.call("tc.send.confirm", input);
@@ -1018,6 +1038,7 @@ private slots:
       } catch (const RuntimeError& error) {
         QCOMPARE(error.code, QStringLiteral("STATE_UNCERTAIN"));
         QVERIFY(frozen);
+        QVERIFY(!gate.request("m", "run"));
         requestId = error.detail.value("requestId").toString();
       } catch (...) { QFAIL("unclassified dispatch exception"); }
       QVERIFY(!requestId.isEmpty());

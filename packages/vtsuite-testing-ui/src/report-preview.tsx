@@ -7,10 +7,12 @@ import type { TelemetryBrowseRequest, VTSuiteWorkbench } from '../../vtsuite-lib
 import { usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 
 type Locations = {sources: {id: string; displayName: string; path: string}[]; defaultRoot: string};
+const useDraftEffect = typeof window === 'undefined' ? useEffect : React.useLayoutEffect;
 type PreviewProps = {
   runs: ReportRun[];
   renderPlot: RenderReportPlot;
   onExport: ExportReport;
+  rememberDraft?(draft: import('./report-controller.js').ReportDraft): void;
   onClose(): void;
   locations?: Locations;
   variables?: ReportVariable[];
@@ -246,7 +248,7 @@ function ReferencePicker({item, browse, update}: {
   </div>;
 }
 
-export function ReportPreview({runs: initial, renderPlot, onExport, onClose, locations, variables = [], telemetry, restore, onOpen}: PreviewProps) {
+export function ReportPreview({runs: initial, rememberDraft, renderPlot, onExport, onClose, locations, variables = [], telemetry, restore, onOpen}: PreviewProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const [runs, setRuns] = useState(() => initial.map(run => ({...run,
@@ -257,6 +259,9 @@ export function ReportPreview({runs: initial, renderPlot, onExport, onClose, loc
   const [title, setTitle] = useState(runs.length > 1 ? '合并测试报告' : displayName(runs[0]?.name ?? '', '测试报告'));
   const [filename, setFilename] = useState('');
   const [notes, setNotes] = useState('');
+  useDraftEffect(() => {
+    rememberDraft?.({title, notes, filename, runs});
+  }, [rememberDraft, title, notes, filename, runs]);
   const [append, setAppend] = useState(false);
   const [confirmAppend, setConfirmAppend] = useState(false);
   const [target, setTarget] = useState('');

@@ -133,26 +133,37 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
   };
 
   const links: NonNullable<VTSuiteWorkbench['links']> = {
-    get testing() { return local('testingCommands') && !w.testing ? undefined : routedTesting; },
-    get monitoring() { return local('monitoringAdd') ? w.monitoring : { add: (rows: Json[]) => invoke('monitoringAdd', { rows }) }; },
-    get history() { return local('historyAppend') ? w.history : {
+    get testing() { return w.disabled?.has('vtsuite-testing-ui') || (local('testingCommands') && !w.testing) ? undefined : routedTesting; },
+    monitoringReport(modelId, profileId, sessionId, automatic) {
+      if (stopped || !modelId || modelId !== model() || !library.isPanelOwner('vtsuite-monitoring'))
+        return Promise.reject(new Error('监视窗口或型号已变化，未打开报告。'));
+      return local('monitoringReport') ? required(w.monitoringReport)(modelId, profileId, sessionId, automatic)
+        : send('monitoringReport', {profileId, sessionId, automatic});
+    },
+    get monitoring() { return w.disabled?.has('vtsuite-monitoring') ? undefined : local('monitoringAdd') ? w.monitoring : { add: (rows: Json[]) => invoke('monitoringAdd', { rows }) }; },
+    get history() { return w.disabled?.has('vtsuite-history') ? undefined : local('historyAppend') ? w.history : {
       append: (rows: Json[]) => invoke('historyAppend', { rows }),
       fromEvent: (event: Json) => invoke('historyEvent', { event }),
     }; },
-    get telemetrySelection() { return local('telemetryBrowse') ? w.telemetrySelection : remoteSelection; },
+    get telemetrySelection() { return w.disabled?.has('vtsuite-telemetry-ui') ? undefined : local('telemetryBrowse') ? w.telemetrySelection : remoteSelection; },
     telemetryResource: (action, resourceId, name) => local('telemetryResource')
       ? w.telemetryResource?.(action, resourceId, name) : invoke('telemetryResource', { action, resourceId, name }),
     telecommandResource: (action, resourceId, name) => local('telecommandResource')
       ? w.telecommandResource?.(action, resourceId, name) : invoke('telecommandResource', { action, resourceId, name }),
   };
 
+  if (w.disabled?.has('vtsuite-monitoring') || w.disabled?.has('vtsuite-testing-ui')) links.monitoringReport = undefined;
+  if (w.disabled?.has('vtsuite-telecommand-ui')) links.telecommandResource = undefined;
+  if (w.disabled?.has('vtsuite-telemetry-ui')) links.telemetryResource = undefined;
+
   const apply = (msg: WindowMessage) => {
     const { action, modelId, payload: p } = msg;
     if (stopped || modelId !== model() || !local(action)) throw new Error('型号或目标窗口已变化，未转入。');
-    if (action !== 'testingDestination' && action !== 'telemetrySearch') focus();
+    if (action !== 'testingDestination' && action !== 'telemetrySearch' && !(action === 'monitoringReport' && p.automatic)) focus();
     switch (action) {
       case 'historyAppend': return required(w.history).append(p.rows);
       case 'historyEvent': return required(w.history).fromEvent(p.event);
+      case 'monitoringReport': return required(w.monitoringReport)(modelId, p.profileId, p.sessionId, p.automatic);
       case 'monitoringAdd': remember(p.rows); return required(w.monitoring).add(p.rows);
       case 'testingTelemetry':
         remember(p.rows);

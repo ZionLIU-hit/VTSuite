@@ -7,7 +7,9 @@
 namespace vtsuite {
 class EventStore final {
 public:
-  explicit EventStore(const QString& directory);
+  enum class Access { Writer, Snapshot };
+  explicit EventStore(const QString& directory, Access access = Access::Writer);
+  bool rememberExport(const QJsonObject& result);
   ~EventStore();
   QJsonObject append(QJsonObject event);
   void finishSend(const QString& modelId, const QString& requestId, const QString& state,
@@ -27,5 +29,6 @@ private:
   QSqlDatabase db_;
   QString connection_;
   QString directory_;
+  Access access_;
 };
 }

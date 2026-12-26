@@ -16,9 +16,11 @@ export interface TelemetryBrowseRequest {
 }
 
 export interface VTSuiteWorkbench {
-  links?: Pick<VTSuiteWorkbench, 'testing' | 'monitoring' | 'history' | 'telemetrySelection' | 'telemetryResource' | 'telecommandResource'>;
+  disabled?: ReadonlySet<string>;
+  links?: Pick<VTSuiteWorkbench, 'testing' | 'monitoring' | 'monitoringReport' | 'history' | 'telemetrySelection' | 'telemetryResource' | 'telecommandResource'>;
   report?: import('./report-types.js').ReportBridge;
   renderReportPlot?: import('./report-types.js').RenderReportPlot;
+  monitoringReport?(modelId: string, profileId: string, sessionId: string, automatic: boolean): Promise<void>;
   monitoring?: {
     add(definitions: Record<string, any>[]): void;
     observe?(modelId: string, runtime: Record<string, any>): void;

@@ -3,6 +3,7 @@
 export const panelForAction = {
   historyAppend: 'vtsuite-history',
   historyEvent: 'vtsuite-history',
+  monitoringReport: 'vtsuite-testing',
   monitoringAdd: 'vtsuite-monitoring',
   testingTelemetry: 'vtsuite-testing',
   testingDestination: 'vtsuite-testing',

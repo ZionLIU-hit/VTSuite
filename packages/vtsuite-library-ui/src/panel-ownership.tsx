@@ -20,6 +20,17 @@ export class PanelOwnership {
   private opening = new Set<string>();
   private claimed = false;
   private stopped = false;
+  private wasClaimed = false;
+  recovery?: () => string;
+  checkLease(elapsed: number) {
+    if (this.stopped || !this.config || !this.wasClaimed) return;
+    if (elapsed >= 25_000) this.stop();
+    else if (elapsed >= 9_000) this.suspend();
+  }
+  get suspended() { return this.wasClaimed && !this.claimed && !this.stopped; }
+  acceptsRevision(result: UiResult) {
+    return !this.stopped && Number(result.windowRevision ?? 0) >= this.revision;
+  }
   backend = '';
   get closed() { return this.stopped; }
   get attached() { return this.records.length > 0; }
@@ -51,8 +62,8 @@ export class PanelOwnership {
     return this.records.find(r => panelGroup(r.pluginId) === panelGroup(panel));
   }
   owner(panel: string): boolean {
-    if (!isDetachablePlugin(panel)) return !this.config;
     if (this.stopped || this.opening.has(panelGroup(panel))) return false;
+    if (!isDetachablePlugin(panel)) return !this.config;
     const entry = this.find(panel);
     if (!this.config) return !entry && this.revision >= 0;
     return this.claimed && !!entry?.ready && entry.windowId === this.config.windowId &&
@@ -72,12 +83,12 @@ export class PanelOwnership {
     this.backend = result.backendInstanceId;
     this.revision = revision;
     this.records = result.windows as Detached[];
-    if (heartbeat) this.claimed = true;
+    if (heartbeat) this.claimed = this.wasClaimed = true;
     const key = JSON.stringify([this.claimed, this.records.map(r => [r.windowId, r.ready, r.focusRevision, r.guardReason])]);
     if (this.snapshot !== key) { this.snapshot = key; this.update(); }
   }
   suspend() {
-    if (this.claimed) { this.claimed = false; this.update(); }
+    if (this.claimed) { this.claimed = false; this.snapshot = ''; this.update(); }
   }
   stop() { this.stopped = true; this.claimed = false; this.update(); }
   context() {
@@ -92,10 +103,12 @@ export function ownedPanel<P extends object>(library: LibraryController, id: str
     const config = library.windows.config;
     if (!library.isPanelOwner(id)) {
       const record = library.detachedWindow(id);
+      const recovery = library.windows.closed && panelGroup(id) === 'vtsuite-testing' && library.windows.recovery?.();
       return <div className="vt-panel-away" role="status">
         {library.windows.closed ? snap.error || '窗口已交还主窗口' : config ? snap.error || '正在连接主窗口…'
           : record?.ready ? <button onClick={() => void library.openPluginWindow(id, record.label)}>定位到独立窗口</button>
           : '正在切换窗口…'}
+        {recovery && <label>窗口已失效，可以复制报告草稿。<textarea readOnly rows={10} value={recovery}/></label>}
       </div>;
     }
     if (!config) return <Component {...props}/>;

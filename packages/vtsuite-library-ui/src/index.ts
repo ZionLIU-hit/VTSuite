@@ -41,15 +41,15 @@ export class LibraryUiHost extends TypertRemoteService {
   readonly windowManager = new WindowManager();
   constructor(ctx: Context) {
     super(ctx, 'vtsuiteLibraryUi', { namespace: 'vtsuiteLibrary' });
-    const { catalog } = ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
-    this.offlineSettings = new ModelCommunicationSettingsService(catalog, () => undefined);
+    this.offlineSettings = (ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>).communications;
     (ctx.typert as TypertRegistry).register({ package: libraryRemote.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: libraryRemote.descriptors });
     ctx.effect(() => () => this.windowManager.dispose());
   }
   @Remote
   async request(operation: string, args: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
-    const features = this.ctx.get('vtsuiteWorkbenchFeatures') as { disabled: string[] } | undefined;
-    if (operation === 'workbench.features') return { status: 'OK', disabled: features?.disabled ?? [] };
+    const features = this.ctx.get('vtsuiteWorkbenchFeatures') as { disabled: string[]; reasons?: Record<string, string> } | undefined;
+    if (operation === 'workbench.features') return { status: 'OK', disabled: features?.disabled ?? [],
+      ...(features?.disabled.length ? { reasons: features.reasons } : {}) };
     if (features?.disabled.includes(name)) return { status: 'CAPABILITY_DISABLED', message: '型号工作台已关闭。' };
     const { catalog, native, project, search, resolver } = this.ctx.get('vtsuiteLibrary') as ReturnType<typeof createServices>;
     const tc = (() => { try { return this.ctx.get('vtsuiteTelecommand') as TelecommandService | undefined; } catch { return undefined; } })();
@@ -232,7 +232,9 @@ export class LibraryUiHost extends TypertRemoteService {
           return classification ? { ...source, telemetryKind: classification.kind, telemetryName: classification.name,
             documentType: classification.documentType, documentValid: classification.valid, documentError: classification.reason } : source;
         }));
-        return { status: 'OK', models: enhanced, sources: identified, catalogPath: catalog.filename, catalogRevision, ...this.windowManager.getSharedState() };
+        if (catalogRevision !== await catalog.revision(signal)) throw new Error('型号库已更新，请重试。');
+        const runtimeIdentity = this.ctx.get('vtsuiteRuntime')?.identity?.();
+        return { status: 'OK', runtimeIdentity, models: enhanced, sources: identified, catalogPath: catalog.filename, catalogSelection: catalog.selection, catalogRevision, ...this.windowManager.getSharedState() };
       }
       if (operation === 'source_unregister_unavailable')
         return await unregisterUnavailable(catalog, args, signal, () => this.windowManager.getSharedState().activeModelId);

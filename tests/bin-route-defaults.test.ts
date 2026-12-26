@@ -71,18 +71,22 @@ test('stale revisions and competing writers cannot overwrite preferences', async
 
 test('unknown groups, duplicates, incompatible layouts and missing interfaces are rejected', async t => {
   const f = await (await fixture(t))();
-  for (const rules of [null, [rule, rule], [{ ...rule, node: 'other' }], [{ ...dynamic, node: 'VXWORK' }],
+  for (const rules of [null, [rule, rule], [{ ...rule, node: 'other' }], [{ ...dynamic, node: 'VXWORK', payloadSemantics: 'full_datagram' }],
     [{ ...ordinary, payloadSemantics: 'unknown' }], [{ ...rule, interfaceId: '../bad' }]])
     await assert.rejects(f.save(rules), { status: 'INVALID_ARGUMENT' });
   for (const invalid of [{ ...full, interfaceId: control.interfaceId }, { ...ordinary, interfaceId: control.interfaceId },
-    { ...ordinary, interfaceId: complete.interfaceId }])
+    { ...ordinary, interfaceId: complete.interfaceId }, { ...dynamic, interfaceId: control.interfaceId }])
     await assert.rejects(f.save([invalid]), { status: 'INVALID_ENVELOPE' });
-  for (const invalid of [{ ...rule, interfaceId: randomUUID() }, { ...dynamic, interfaceId: control.interfaceId }])
+  for (const invalid of [{ ...rule, interfaceId: randomUUID() }, { ...dynamic, interfaceId: randomUUID() }])
     await assert.rejects(f.save([invalid]), { status: 'INVALID_INTERFACE' });
+  assert.deepEqual((await f.get()).rules, []);
   const controlDefaults = { function_id: 0, interface_id: 0, unit_id: 0, split_994: false };
   await writeFile(f.file, JSON.stringify({ ...f.settings, routes: [{ ...control, controlDefaults }] }));
   const plain = { ...ordinary, interfaceId: control.interfaceId };
-  assert.deepEqual((await f.save([plain])).rules, [plain]);
+  // Legacy targetType describes the BIN source. The selected envelope,
+  // node and command fields determine compatibility with the destination.
+  const legacy = { ...dynamic, node: 'VXWORK', interfaceId: control.interfaceId };
+  assert.deepEqual((await f.save([plain, legacy])).rules, [plain, legacy]);
 });
 
 test('disabled and removed preferences persist until explicitly replaced', async t => {
@@ -122,9 +126,10 @@ test('malformed files, directory targets and links cannot be used as preference 
 test('commands with their own control fields form a separate group without needing a node or interface fallback', async t => {
   const f = await (await fixture(t))();
   const own = { ...ordinary, hasControl:true, interfaceId:control.interfaceId };
-  for (const invalid of [{...rule, hasControl:true}, {...full,hasControl:true}, {...dynamic,hasControl:true}, {...own,hasControl:1}])
+  for (const invalid of [{...rule, hasControl:true}, {...full,hasControl:true}, {...dynamic,hasControl:true,node:'VXWORK'}, {...own,hasControl:1}])
     await assert.rejects(f.save([invalid]), { status: 'INVALID_ARGUMENT' });
-  const saved = await f.save([ordinary, own]);
-  assert.deepEqual(saved.rules, [ordinary, own]);
-  assert.deepEqual((await f.get()).rules, [ordinary, own]);
+  const legacy = { ...own, targetType: 'dynamics' };
+  const saved = await f.save([ordinary, own, legacy]);
+  assert.deepEqual(saved.rules, [ordinary, own, legacy]);
+  assert.deepEqual((await f.get()).rules, [ordinary, own, legacy]);
 });

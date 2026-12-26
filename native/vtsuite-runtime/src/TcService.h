@@ -7,6 +7,7 @@
 #include "core/ProtocolService.h"
 #include "memory/MemorySymbols.h"
 #include <map>
+#include <QLockFile>
 #include <memory>
 #include <functional>
 namespace vtsuite {
@@ -26,6 +27,7 @@ struct TcModel {
   QString id;
   QString directory;
   QString catalogPath;
+  bool reconcileMetadata = true;
   vtc::CommandCatalog catalog;
   vtc::MemorySymbolService memory;
   std::shared_ptr<vtc::CommandValueStore> commandValues;
@@ -43,6 +45,9 @@ class TcService final {
 public:
   using DatagramWriter = std::function<qint64(const QByteArray&, const QString&, quint16, QString*)>;
   TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer = {});
+  // Runtime supplies one common local control domain across DSH profiles.
+  void setControlDirectory(const QString& directory) { controlDirectory_ = directory; }
+  std::shared_ptr<QLockFile> claimControl();
   QJsonObject call(const QString& method, const QJsonObject& parameters);
   // In-process test integration. Frozen dispatch is not registered as an RPC.
   QJsonObject previewForTesting(const QJsonObject& parameters);
@@ -87,10 +92,13 @@ private:
   QJsonObject generatedIdentity(const ResourceScope& scope, const QJsonObject& requested, const QString& commandId,
                                 const QString& name, const QString& category, const QString& outputPath) const;
   QJsonArray generate(TcModel& model, const QList<vtc::GeneratedMemoryCommand>& commands, const ProtocolDocument& doc, const ResourceScope& scope, const QString& sourceType, const QString& targetType = {}, const QJsonObject& saveTo = {});
+  void reconcileMetadata(TcModel& model);
   QJsonObject getState(const QString& modelId, const QString& key) const;
   void putState(const QString& modelId, const QString& key, const QJsonObject& value);
   void event(const ResourceScope& scope, const QString& type, const QString& status, const QString& summary, QJsonObject details = {});
   QString stateDirectory_;
+  QString controlDirectory_;
+  std::weak_ptr<QLockFile> control_;
   EventStore& events_;
   QString operatorSecret_;
   DatagramWriter datagramWriter_;

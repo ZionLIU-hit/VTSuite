@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QLockFile>
+#include <QStandardPaths>
 #include <QTimer>
 #include <iostream>
 #ifdef Q_OS_WIN
@@ -36,6 +37,9 @@ int main(int argc, char** argv) {
       auto tc = sharedTc.lock();
       if (!tc) {
         tc = std::make_shared<vtsuite::TcService>(stateDirectory, events, operatorSecret);
+        const auto local = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        vtsuite::require(!local.isEmpty(), "CONTROL_UNAVAILABLE", "无法确定本机控制权目录。");
+        tc->setControlDirectory(QDir(local).filePath("VTSuite/runtime"));
         sharedTc = tc;
       }
       return tc;
@@ -61,7 +65,7 @@ int main(int argc, char** argv) {
         return [tm = getTm()](const QString& method, const QJsonObject& params) { return tm->call(method, params); };
       });
     }
-    if (tcEnabled && tmEnabled) {
+    if (tcEnabled && tmEnabled && b.value("testEnabled").toBool(true)) {
       server.registerCapabilityProvider("test", "1.0", [getTc, getTm, operatorSecret, stop = server.dispatchStop()](vtsuite::EventStore& events) -> vtsuite::RpcHandler {
         auto tests = std::make_shared<vtsuite::TestService>(getTc(events), getTm(), events, operatorSecret, stop);
         return [tests](const QString& method, const QJsonObject& params) { return tests->call(method, params); };

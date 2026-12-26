@@ -36,6 +36,8 @@ private:
   QObject* tmReadExecutor_;
   QThread historyRpcWorker_;
   QObject* historyExecutor_;
+  QThread exportWorker_;
+  QObject* exportExecutor_;
   QThread testRecordWorker_;
   QObject* testRecordExecutor_;
   QMutex tmHandlerMutex_;

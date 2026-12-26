@@ -21,12 +21,23 @@ export async function apply(ctx: Context, config: WorkbenchOptions = {}) {
   const packages = ctx.get('pluginPackages') as { resolution?: { profileDir?: string } };
   const profile = packages.resolution?.profileDir;
   if (!profile) throw new Error('VTSuite 工作台需要 DSH Profile。');
-  const options = resolveOptions(profile, config);
+  const { runtimeDiagnostics, ...settings } = config;
+  const options = resolveOptions(profile, settings);
   const { disabled } = options;
   if (disabled.has(library.name)) return;
-  ctx.provide('vtsuiteWorkbenchFeatures', { disabled: [...disabled] });
+  const reasons = Object.fromEntries([...disabled].map(id => {
+    if (disabled.has(runtime.name) && id !== libraryUi.name) return [id, '原生运行服务已禁用。'];
+    if (id === testing.name || id === 'vtsuite-testing-ui') {
+      if (!options.runtime.tcEnabled || !options.runtime.tmEnabled) return [id, '测试执行需要同时启用遥测和遥控。'];
+    }
+    if ([monitoring.name, history.name, telemetryUi.name].includes(id) && !options.runtime.tmEnabled)
+      return [id, '遥测服务已禁用。'];
+    if (id === telecommandUi.name && !options.runtime.tcEnabled) return [id, '遥控服务已禁用。'];
+    return [id, '当前工作台配置已禁用此功能。'];
+  }));
+  ctx.provide('vtsuiteWorkbenchFeatures', { disabled: [...disabled], reasons });
   await ctx.plugin(library, options.library);
-  if (!disabled.has(runtime.name)) await ctx.plugin(runtime, options.runtime);
+  if (!disabled.has(runtime.name)) await ctx.plugin(runtime, { ...options.runtime, testEnabled: !disabled.has('vtsuite-testing'), runtimeDiagnostics: runtimeDiagnostics === true });
   for (const service of [events, telecommand, telemetry, monitoring, history, testing, telecommandUi, telemetryUi]) {
     if (!disabled.has(service.name)) await ctx.plugin(service);
   }

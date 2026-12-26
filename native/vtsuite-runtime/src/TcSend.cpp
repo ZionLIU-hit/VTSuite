@@ -1,5 +1,6 @@
 #include "TcService.h"
 #include "testing/DispatchStop.h"
+#include <QScopeGuard>
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include <QByteArrayList>
@@ -694,6 +695,7 @@ QJsonObject TcService::send(const QString& method, const QJsonObject& p, const R
       "REQUEST_CORRUPT", "已审核报文与指令内容或封装配置不符，请重新预览。");
     QHostAddress destination(config.value("host").toString()); const int udpLimit = destination.protocol() == QAbstractSocket::IPv6Protocol ? 65527 : 65507;
     for (const auto& frame : frames) require(frame.size() <= udpLimit, "DATAGRAM_TOO_LARGE", "报文超过 UDP 数据报协议上限。");
+    const auto controlLease = claimControl();
     RequestGuard::checkpoint(); sendEvent("tc.send.authorization", "AUTH_CONFIRMED", "人工授权已确认。", {{"requestId", requestId}, {"payloadHash", record.value("payloadHash")}, {"target", config}});
     record["state"] = "LOCAL_SENDING"; save(record);
     RequestGuard::checkpoint();
@@ -979,6 +981,8 @@ QJsonObject TcService::sendFrozenForTesting(const ResourceScope& scope, const QJ
   journal.addBindValue(requestId); journal.addBindValue(scope.modelId); journal.addBindValue(compact(details));
   RequestGuard::checkpoint();
   require(!stop || stop->beginTransfer(), "OPERATOR_STOPPED", "已在提交发送前停止。");
+  // Keep the stop request latched for the runner, including journal and writer errors.
+  const auto finishTransfer = qScopeGuard([stop] { if (stop) stop->endTransfer(); });
   require(journal.exec() && journal.numRowsAffected() == 1, "DISPATCH_JOURNAL_ERROR", "发送记录已存在或无法持久化。请检查设备状态后人工复核，避免重复发送。");
   const auto state = dispatchJournaled(events_, scope, requestId, details, datagramWriter_, frames, bytes.size(),
     [&](bool sent) {

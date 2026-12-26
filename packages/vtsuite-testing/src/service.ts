@@ -4,10 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { binState, capturedView, describeLiveChanges, removeNote, saveNote, withNotes } from './publication-view.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
 import { exportDelivery, type FrozenPublication } from './delivery.js';
-import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
+import { businessPayloadBytes, LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { ModelCommunicationSettingsService, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { type ModelCommunicationSettingsService, communicationSettingsFor, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { TestingAgentContext } from './agent-context.js';
 import { ReportService } from './report-service.js';
 import { buildSpecificationFromSimpleDraft, type SimpleDraftInput } from './draft-upsert.js';
@@ -48,7 +48,7 @@ export class TestingService {
     this.agentContext = new TestingAgentContext(async (sessionId, signal) =>
       (await library.project.modelForSession(sessionId, signal))?.id);
     this.access = new LibraryScopeResolver(library);
-    this.communications = new ModelCommunicationSettingsService(library.catalog, () => undefined);
+    this.communications = library.communications ?? communicationSettingsFor(library.catalog);
   }
 
   private ready() {
@@ -80,7 +80,7 @@ export class TestingService {
     let callArgs = nativeArgs;
     let transferFile: string | undefined;
     if ((method === 'test.spec.saveDraft' || method === 'test.import.recheck') && scope.rootPath && args.specification !== undefined) {
-      if (Buffer.byteLength(JSON.stringify(nativeArgs), 'utf8') > 700_000) {
+      if (businessPayloadBytes(nativeArgs) > 700_000) {
         const transferId = randomUUID();
         const transferDir = path.join(scope.rootPath, '.vtsuite', 'testing', 'transfers');
         await mkdir(transferDir, { recursive: true });

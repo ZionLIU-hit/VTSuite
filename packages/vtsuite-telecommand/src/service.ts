@@ -9,13 +9,13 @@ import { VtPolicy } from './vt-policy.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { ResourceResolver, sourceRoot } from '../../vtsuite-library/src/search/resources.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
-import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
+import { businessPayloadBytes, LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { EventsService } from '../../vtsuite-events/src/index.js';
 import { AgentWorkflows, type ProtocolProposal } from './agent-workflows.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { COMMAND_CATEGORY, isProtocolDirectory } from '../../vtsuite-library/src/resource-kinds.js';
-import { ModelCommunicationSettingsService, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { type ModelCommunicationSettingsService, communicationSettingsFor, type ModelCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { preparesSend } from './send-method.js';
 const api = new Set([
   'composition.preview', 'composition.save', 'composition.list',
@@ -73,6 +73,7 @@ export class TelecommandService {
   readonly agentWorkflows = new AgentWorkflows(this);
   readonly access: LibraryScopeResolver;
   readonly communications: ModelCommunicationSettingsService;
+  private readonly detachCommunications: () => void;
   private readonly communicationScope = new AsyncLocalStorage<NativeModelScope>();
   private release?: () => Promise<void>;
   private startup?: Promise<void>;
@@ -81,7 +82,8 @@ export class TelecommandService {
   constructor(readonly runtime: RuntimeManager, readonly library: ReturnType<typeof createServices>, readonly events: EventsService) {
     this.policy = runtime.policy;
     this.access = new LibraryScopeResolver(library);
-    this.communications = new ModelCommunicationSettingsService(library.catalog, modelId => ({
+    this.communications = library.communications ?? communicationSettingsFor(library.catalog);
+    this.detachCommunications = this.communications.attachRuntime(modelId => ({
       invoke: (method, args, signal) => this.rawCommunicationCall(modelId, method, args, signal, false),
       confirm: (method, args, signal) => this.rawCommunicationCall(modelId, method, args, signal, true),
     }));
@@ -110,7 +112,7 @@ export class TelecommandService {
     this.startup = this.runtime.acquire('vtsuite-telecommand-host', ['tc']).then(async release => { if (this.disposed) await release(); else this.release = release; }).catch(error => { this.startupError = { code: error.code ?? 'RUNTIME_UNAVAILABLE', message: error.message ?? String(error) }; });
     return this.startup;
   }
-  async dispose() { this.disposed = true; this.pickedProtocolImports.clear(); await this.startup; await this.release?.(); this.release = undefined; }
+  async dispose() { this.disposed = true; this.detachCommunications(); this.pickedProtocolImports.clear(); await this.startup; await this.release?.(); this.release = undefined; }
   async status() {
     await this.startup;
     const state = this.runtime.status();
@@ -285,7 +287,7 @@ export class TelecommandService {
       : generation ? (args.operationId ?? (args.saveTo
         ? createHash('sha256').update(JSON.stringify([method, args], (_key, value) =>
           value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value)).digest('hex')
-        : randomUUID())) : undefined;
+        : randomUUID())) : method === 'tc.operation.result' ? args.operationId : undefined;
     const input = this.access.nativeArguments(scope, operationId ? { ...args, operationId } : args);
     const binRoutes = await readBinRoutes(method, scope, signal);
     // The native summary omits content identities, including edited BINs. Use
@@ -301,7 +303,11 @@ export class TelecommandService {
       for (;;) {
         const page = await this.runtime.call('tc.operation.result', this.access.nativeArguments(scope, { operationId, offset }), signal);
         const key = String(page.listKey);
+        if (!Array.isArray(page[key]) || (page.operationId && page.operationId !== operationId))
+          throw new RuntimeFailure('INVALID_RECEIPT', '产物回执不完整或操作 ID 不符。');
         rows.push(...(page[key] as unknown[]));
+        if (page.nextOffset == null && page.total != null && page.total !== rows.length)
+          throw new RuntimeFailure('INVALID_RECEIPT', '产物回执总数与分页条目数不符。');
         if (page.nextOffset == null) return { ...page, offset: 0, [key]: rows };
         const next = Number(page.nextOffset);
         if (!Number.isInteger(next) || next <= offset) throw new RuntimeFailure('INVALID_CURSOR', '产物回执分页未前进。');
@@ -314,7 +320,7 @@ export class TelecommandService {
     try {
       const stage = ['tc.command.previewBatch', 'tc.command.preview', 'tc.command.generate',
         'tc.memory.write.preview', 'tc.memory.write.generate', 'tc.memory.dump.preview', 'tc.memory.dump.generate'].includes(method);
-      if (stage && Buffer.byteLength(JSON.stringify(input)) > 600000) {
+      if (stage && businessPayloadBytes(input) > 600000) {
         if (!scope.rootPath) throw new RuntimeFailure('ROOT_REQUIRED', '大型遥控请求需要当前型号主目录。');
         const directory = path.join(await realpath(scope.rootPath), '.vtsuite', 'tc-payloads');
         await mkdir(directory, { recursive: true });
@@ -330,9 +336,12 @@ export class TelecommandService {
       }
       // Recheck at dispatch, after asynchronous scope and interface resolution.
       if (createsSend) checkOwner?.();
-      try { result = await this.runtime.call(method, input, signal, timeout); }
+      try {
+        result = method === 'tc.operation.result' && operationId
+          ? await readReceipt() : await this.runtime.call(method, input, signal, timeout);
+      }
       catch (error) {
-        if (!operationId || signal.aborted) throw error;
+        if (!operationId || method === 'tc.operation.result' || signal.aborted) throw error;
         // Recover the receipt without invoking a second write.
         try { result = await readReceipt(); } catch { throw error; }
       }
@@ -388,8 +397,12 @@ export class TelecommandService {
     const files = result.files as Record<string, unknown>[] | undefined;
     const generated = artifacts ?? files;
     if (result.status === 'OK' && Array.isArray(generated) && generated.length) {
+      const resumable = !!result.operationId && Number.isSafeInteger(result.registeredCount);
+      let registeredCount = resumable ? result.registeredCount : 0;
       try {
         const files = generated.filter(file => typeof file.path === 'string');
+        if (resumable && (files.length !== generated.length || registeredCount < 0 || registeredCount > files.length))
+          throw new RuntimeFailure('INVALID_RECEIPT', '回执登记数量或文件路径异常。');
         // Operation receipts are immutable. The catalog keeps the old path when
         // the user archives a flat BIN or copies a generated cache entry.
         if (method === 'tc.artifact.list' || result.operationId) {
@@ -415,7 +428,7 @@ export class TelecommandService {
             file.resourceId = resourceId(source.id, '');
           }
           // Inspection must not register files or repopulate a cleared workset.
-          if (method === 'tc.artifact.list') return result;
+          if (method === 'tc.artifact.list' || (resumable && registeredCount === files.length)) return result;
         }
         const registered = await this.library.catalog.registerMany(files.map(file => ({
           modelId: scope.modelId, path: file.path, displayName: file.name ?? file.source_command_id ?? '遥控 BIN',
@@ -434,18 +447,25 @@ export class TelecommandService {
             payloadSemantics: file.binary_payload_semantics ?? file.payloadSemantics ?? 'command_payload' };
         });
         const fresh = await this.access.forModel(scope.modelId, signal); fresh.actor = scope.actor;
-        for (let offset = 0; offset < rows.length; offset += 100) {
+        for (let offset = registeredCount; offset < rows.length; offset += 100) {
           const ids = new Set(registered.slice(offset, offset + 100).map(source => source.id));
           for (const file of files.slice(offset, offset + 100))
             if (typeof file.generatedSourceId === 'string') ids.add(file.generatedSourceId);
           const chunkScope = { ...fresh, sources: fresh.sources.filter(source => ids.has(source.id)) };
-          await this.runtime.call('tc.bin.workset.openBatch', this.access.nativeArguments(chunkScope, { rows: rows.slice(offset, offset + 100) }), signal);
+          const chunk = rows.slice(offset, offset + 100);
+          const opened = await this.runtime.call('tc.bin.workset.openBatch', this.access.nativeArguments(chunkScope, {
+            rows: chunk, ...(resumable && { registrationId: result.operationId, registrationOffset: offset }),
+          }), signal);
+          if (opened.status !== 'OK' || (resumable && opened.count !== chunk.length))
+            throw new RuntimeFailure('INCOMPLETE_BATCH', '工作集登记未完整提交。');
+          registeredCount += chunk.length;
+          if (resumable) result.registeredCount = registeredCount;
         }
       } catch (error) {
         if (!result.operationId) throw error;
         throw new RuntimeFailure('ARTIFACT_REGISTRATION_PENDING',
-          `BIN 已写入，型号库或工作集登记尚未完成。操作 ID ${result.operationId}。通过产物回执恢复登记。`,
-          { operationId: result.operationId, cause: error instanceof Error ? error.message : String(error) });
+          `BIN 已写入，型号库或工作集登记尚未完成。操作 ID ${result.operationId}。请使用 tc.operation.result 和此操作 ID 恢复登记，勿重新生成。`,
+          { operationId: result.operationId, registeredCount, cause: error instanceof Error ? error.message : String(error) });
       }
     }
     if (result.status === 'OK' && /^(tc\.protocol\.(update|create|saveAs|export|command\.|category\.)|tc\.composition\.save|tc\.command\.generate|tc\.memory\..*\.generate|tc\.bin\.(import|metadata\.update|workset\.(openFile|openDirectory|remove|clear)))/.test(method)) this.revisions.set(scope.modelId, (this.revisions.get(scope.modelId) ?? 0) + 1);

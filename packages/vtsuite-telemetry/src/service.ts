@@ -1,3 +1,4 @@
+import { replaceConfiguration, withConfigurationLock } from '../../vtsuite-library/src/catalog/configuration-commit.js';
 import {emptyOrganization,organize,movePacket} from './packet-organization.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,7 @@ import { isProtocolDirectory, RECORDING_SUBDIRECTORY, recordingSubdirectory } fr
 import { experimentDataSource, recordingDirectory } from '../../vtsuite-library/src/catalog/recording-directory.js';
 import { TelemetryDocumentKinds } from '../../vtsuite-library/src/telemetry-document-kind.js';
 import { inspectSourcePath } from '../../vtsuite-library/src/catalog/catalog.js';
-import { LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
+import { businessPayloadBytes, LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { VtPolicy } from '../../vtsuite-runtime-host/src/vt-policy.js';
 
@@ -42,6 +43,9 @@ export class TelemetryService {
   private epoch = randomUUID();
   private revisions = new Map<string, number>();
   private state = new Map<string, { root: string; value: ModelState }>();
+  // The discard baseline may come from a protocol view. Only the actual
+  // telemetry.json snapshot is a valid compare-and-swap baseline.
+  private diskPages = new Map<string, TelemetryPage[]>();
   private savedPages = new Map<string, TelemetryPage[]>();
   private readonly telemetryDocumentKinds = new TelemetryDocumentKinds();
   private readonly pickedProtocolSources = new Map<string, PickedProtocolSource>();
@@ -78,6 +82,13 @@ export class TelemetryService {
   private async modelState(scope: NativeModelScope): Promise<ModelState> {
     requireValue(scope.rootPath, 'ROOT_REQUIRED', '请先设置当前型号主文件夹。');
     const cached = this.state.get(scope.modelId); if (cached && cached.root === scope.rootPath) return cached.value;
+    const value = await this.readStored(scope);
+    this.diskPages.set(scope.modelId, clone(value.pages));
+    this.savedPages.set(scope.modelId, clone(value.pages));
+    this.state.set(scope.modelId, { root: scope.rootPath!, value });
+    return value;
+  }
+  private async readStored(scope: NativeModelScope): Promise<ModelState> {
     let value = freshState();
     try {
       const stored = JSON.parse(await readFile(path.join(scope.rootPath!, '.vtsuite', 'telemetry.json'), 'utf8'));
@@ -94,17 +105,59 @@ export class TelemetryService {
           shareAddress: receiver.shareAddress !== false, protocolSourceIds: receiver.protocolSourceIds ?? [], enabled: receiver.enabled !== false }];
       }));
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-    this.savedPages.set(scope.modelId, clone(value.pages));
-    this.state.set(scope.modelId, { root: scope.rootPath!, value }); return value;
+    return value;
   }
-  private async persist(scope: NativeModelScope, value: ModelState) {
-    const directory = path.join(scope.rootPath!, '.vtsuite'); await mkdir(directory, { recursive: true });
-    const file = path.join(directory, 'telemetry.json'), temporary = file + '.' + randomUUID() + '.tmp';
-    const prior = this.savedPages.get(scope.modelId) ?? [];
-    const pages = value.pages.filter(p => p.saved).flatMap(p => p.dirty ? prior.filter(old => old.id === p.id) : [p]);
-    await writeFile(temporary, JSON.stringify({ ...value, pages }, null, 2) + '\n');
-    await rename(temporary, file);
-    this.savedPages.set(scope.modelId, clone(pages));
+  private async persist(scope: NativeModelScope, value: ModelState, previous: ModelState, remappedSaved?: TelemetryPage[]) {
+    const { modelId } = scope;
+    const file = path.join(scope.rootPath!, '.vtsuite', 'telemetry.json');
+    const prior = this.savedPages.get(modelId) ?? [];
+    const baseline = this.diskPages.get(modelId) ?? [];
+    const saved = remappedSaved ?? prior;
+    const desired = value.pages.filter(p => p.saved).flatMap(p => p.dirty ? saved.filter(old => old.id === p.id) : [p]);
+    const before = new Map(prior.map(p => [p.id, p]));
+    const after = new Map(desired.map(p => [p.id, p]));
+    await withConfigurationLock(file, async check => {
+      const latest = await this.readStored(scope);
+      const unchangedRoot = () => this.state.get(modelId)?.root === scope.rootPath;
+      requireValue(unchangedRoot(), 'VERSION_CONFLICT', '型号主目录已切换，请重新打开配置。');
+      if (value.receiverRevision !== previous.receiverRevision) {
+        if (latest.receiverRevision !== previous.receiverRevision || stableJson(latest.receivers) !== stableJson(previous.receivers)) {
+          previous.receiverRevision = latest.receiverRevision;
+          previous.receivers = latest.receivers;
+          throw new RuntimeFailure('VERSION_CONFLICT', '接收配置已在其他窗口变化，请重新读取。');
+        }
+        latest.receivers = value.receivers;
+        latest.receiverRevision = value.receiverRevision;
+      }
+      for (const key of new Set([...Object.keys(previous.preferences), ...Object.keys(value.preferences)])) {
+        if (stableJson(previous.preferences[key]) === stableJson(value.preferences[key])) continue;
+        requireValue(stableJson(latest.preferences[key]) === stableJson(previous.preferences[key]),
+          'VERSION_CONFLICT', '遥测偏好已由其他窗口修改，未覆盖。');
+        if (key in value.preferences) latest.preferences[key] = value.preferences[key];
+        else delete latest.preferences[key];
+      }
+      const disk = new Map(baseline.map(p => [p.id, p]));
+      const pages = new Map(latest.pages.map(p => [p.id, p]));
+      for (const id of new Set([...before.keys(), ...after.keys()])) {
+        const page = after.get(id);
+        if (stableJson(before.get(id)) === stableJson(page)) continue;
+        requireValue(stableJson(disk.get(id)) === stableJson(pages.get(id)), 'VERSION_CONFLICT',
+          '此页面已由其他窗口修改，当前草稿已保留。');
+        if (page) { pages.set(id, page); disk.set(id, page); }
+        else { pages.delete(id); disk.delete(id); }
+      }
+      latest.pages = [...pages.values()];
+      latest.revision = value.revision;
+      await replaceConfiguration(file, latest, () => {
+        check();
+        requireValue(unchangedRoot(), 'VERSION_CONFLICT', '型号主目录已切换，未写入。');
+      });
+      value.receivers = latest.receivers;
+      value.receiverRevision = latest.receiverRevision;
+      value.preferences = latest.preferences;
+      this.diskPages.set(modelId, clone([...disk.values()]));
+      this.savedPages.set(modelId, clone(desired));
+    });
   }
   private async serial<T>(modelId: string, action: () => Promise<T>): Promise<T> {
     const previous = this.locks.get(modelId) ?? Promise.resolve();
@@ -246,7 +299,7 @@ export class TelemetryService {
       }
       const revision = randomUUID();
       const next = { ...clone(current), receivers: nextReceivers, revision, receiverRevision: revision };
-      await this.persist(scope, next);
+      await this.persist(scope, next, current);
       this.state.set(scope.modelId, { root: scope.rootPath!, value: next });
       this.changed(scope.modelId);
       return { status: 'OK', revision, configurations, removedIds: removeIds };
@@ -420,9 +473,17 @@ export class TelemetryService {
         const index = next.pages.findIndex(p => p.id === args.pageId), page = next.pages[index];
         requireValue(page, 'PAGE_NOT_FOUND', '页面不存在。'); requireValue(page.revision === args.expectedRevision, 'VERSION_CONFLICT', '页面已由其他消费者修改，请重新读取。');
         if (method === 'tm.page.discard') {
-          const saved = this.savedPages.get(scope.modelId)?.find(p => p.id === page.id);
-          if (saved) { next.pages[index] = { ...clone(saved), dirty: false, revision: randomUUID() }; result.page = next.pages[index]; }
-          else { next.pages.splice(index, 1); result.removed = true; }
+          const baseline = this.diskPages.get(scope.modelId) ?? [];
+          const prior = this.savedPages.get(scope.modelId) ?? [];
+          const original = baseline.find(p => p.id === page.id);
+          const latest = (await this.readStored(scope)).pages.find(p => p.id === page.id);
+          const saved = stableJson(original) === stableJson(latest) ? prior.find(p => p.id === page.id) : latest;
+          this.diskPages.set(scope.modelId, [...baseline.filter(p => p.id !== page.id), ...(latest ? [latest] : [])]);
+          if (saved) {
+            next.pages[index] = { ...clone(saved), dirty: false, revision: randomUUID() };
+            result.page = next.pages[index];
+          } else { next.pages.splice(index, 1); result.removed = true; }
+          this.savedPages.set(scope.modelId, [...prior.filter(p => p.id !== page.id), ...(saved ? [clone(next.pages[index])] : [])]);
           persist = false;
         } else if (method === 'tm.page.remove') { next.pages.splice(index, 1); result.removed = true; }
         else if (method === 'tm.page.update') {
@@ -436,7 +497,7 @@ export class TelemetryService {
       } else throw new RuntimeFailure('METHOD_NOT_FOUND', '未知遥测业务操作。');
       next.revision = randomUUID();
       if (method === 'tm.source.configure' || method === 'tm.source.remove') next.receiverRevision = next.revision;
-      if (persist) await this.persist(scope, next);
+      if (persist) await this.persist(scope, next, previous);
       this.state.set(scope.modelId, { root: scope.rootPath!, value: next }); this.changed(scope.modelId);
       return { ...result, revision: next.revision };
     });
@@ -652,7 +713,7 @@ export class TelemetryService {
     let result: Json;
     const timeoutMs = ['tm.protocol.import', 'tm.protocol.importValidate', 'tm.protocol.importConfirm', 'tm.protocol.importRemap'].includes(method) ? 120000 : 30000;
     try {
-      if (stagedMethods.includes(method) && Buffer.byteLength(JSON.stringify(input)) > 600000) {
+      if (stagedMethods.includes(method) && businessPayloadBytes(input) > 600000) {
         requireValue(scope.rootPath, 'ROOT_REQUIRED', '大型协议编辑需要当前型号主目录。');
         const root = await realpath(scope.rootPath!);
         const directory = path.join(root, '.vtsuite', 'tm-drafts');
@@ -827,7 +888,7 @@ export class TelemetryService {
       if(args.action!=='move'){
 
         organizations[key]=organize(organizations[key]??emptyOrganization(),args);
-        next.revision=randomUUID();await this.persist(scope,next);this.state.set(scope.modelId,{root:scope.rootPath!,value:next});this.changed(scope.modelId);
+        next.revision=randomUUID();await this.persist(scope,next,previous);this.state.set(scope.modelId,{root:scope.rootPath!,value:next});this.changed(scope.modelId);
         return {status:'OK',organization:organizations[key]};
       }
       const status=await this.request('tm.runtime.status',{},scope,signal),monitors=await this.request('tm.monitor.list',{},scope,signal);
@@ -838,15 +899,29 @@ export class TelemetryService {
       const checked=await this.request('tm.protocol.validate',{protocol:moved.protocol},scope,signal);
       requireValue(checked.valid,'PROTOCOL_INVALID',(checked.issues??[]).map((i:Json)=>i.message).join('；'));
       const remapPage=(page:TelemetryPage)=>page.protocolResourceId&&page.protocolResourceId!==rid?page:{...page,references:moved.remap(page.references),revision:randomUUID()};
-      next.pages=next.pages.map(remapPage);this.savedPages.set(scope.modelId,savedBefore.map(remapPage));
+      next.pages=next.pages.map(remapPage);
       next.preferences.plotTemplates=moved.remap(next.preferences.plotTemplates??[]);
       if(organizations[key])delete organizations[key].assignments[args.packetId];
+      next.revision=randomUUID();
+      await this.persist(scope,next,previous,savedBefore.map(remapPage));
       try {
-        await this.persist(scope,next);
         const result=await this.request('tm.protocol.update',{resourceId:rid,version:args.version,protocol:moved.protocol},scope,signal);
         requireValue(result.status==='OK','PACKET_MOVE_FAILED',result.message??'分包移动失败。');
         this.state.set(scope.modelId,{root:scope.rootPath!,value:next});this.changed(scope.modelId);return {...result,telemetryIds:moved.telemetryIds};
-      }catch(error){this.savedPages.set(scope.modelId,savedBefore);await this.persist(scope,previous);throw error;}
+      } catch (error) {
+        // Restore only the edited partitions. Receiver and other preference
+        // changes merged from concurrent Hosts must survive a failed move.
+        const rollback = clone(next);
+        rollback.pages = previous.pages;
+        rollback.revision = randomUUID();
+        for (const key of ['packetOrganizations', 'plotTemplates']) {
+          if (key in previous.preferences) rollback.preferences[key] = previous.preferences[key];
+          else delete rollback.preferences[key];
+        }
+        await this.persist(scope, rollback, next, savedBefore);
+        this.state.set(scope.modelId, { root: scope.rootPath!, value: rollback });
+        throw error;
+      }
     });
   }
   private async liveSnapshot(args: Json, scope: NativeModelScope, signal: AbortSignal): Promise<Json> {

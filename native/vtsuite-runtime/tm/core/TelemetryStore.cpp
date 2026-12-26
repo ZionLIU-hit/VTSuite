@@ -217,13 +217,15 @@ void TelemetryStore::setCalculatedValue(int index, double engineeringValue,
     runtime.engineeringValue = engineeringValue;
     runtime.quality = quality;
     runtime.sourceTimestampNs = timestampNs;
-    runtime.receiveTimestampNs = timestampNs;
+    // Formula conversions inherit the current frame's receive clock. Replay
+    // passes no observation and supplies the stored timestamp independently.
+    runtime.receiveTimestampNs = observation && lastFrameReceiveTimeNs_ > 0 ? lastFrameReceiveTimeNs_ : timestampNs;
     if (quality == DataQuality::Valid) {
         runtime.hasValidSample = true;
         runtime.applicability = TelemetryApplicability::Applicable;
     }
-    if (quality == DataQuality::Valid && timestampNs > 0)
-        runtime.lastValidSampleTimestampNs = timestampNs;
+    if (quality == DataQuality::Valid && runtime.receiveTimestampNs > 0)
+        runtime.lastValidSampleTimestampNs = runtime.receiveTimestampNs;
     ++runtime.updateSequence;
     ++totalValueUpdates_;
     const auto previousStamp = sampleHistory_.at(index).latest;

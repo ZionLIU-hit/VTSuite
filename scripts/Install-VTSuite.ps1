@@ -51,20 +51,16 @@ if ($CatalogPath) {
     [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
   }
 } else {
-  $sharedCatalog = Find-VTSuiteSharedCatalogPath -DshDataRoot $dshDataRoot -CurrentProfileDir $profileDir
+  $sharedCatalog = Find-VTSuiteSharedCatalogPath -DshDataRoot $dshDataRoot
   $patchPath = Join-Path $profileDir 'cordis.patch.yml'
   $currentCatalog = Resolve-VTSuiteCatalogPathFromPatch -Patch $patchPath
-  $currentExists = $currentCatalog -and (Test-Path -LiteralPath $currentCatalog -PathType Leaf)
-  $sharedExists = $sharedCatalog -and (Test-Path -LiteralPath $sharedCatalog -PathType Leaf)
-  if ((-not $currentCatalog) -or ((-not $currentExists) -and ($sharedExists -or ($currentCatalog -ne $sharedCatalog)))) {
-    $plan = Get-VTSuiteCatalogPatch -Patch $patchPath -CatalogPath $sharedCatalog
-    if ($plan.Original -cne $plan.Updated) {
-      $statePath = Join-Path $profileDir 'vtsuite-managed-catalog.json'
-      $state = Get-VTSuiteManagedCatalogState -Plan $plan -StatePath $statePath
-      Set-VTSuiteCatalogPatch -Plan $plan
-      [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
-      Write-Host "Shared catalog aligned: $sharedCatalog"
-    }
+  if ($currentCatalog -and $currentCatalog -ne $sharedCatalog) {
+    Write-Warning "Keeping explicit catalog $currentCatalog. Default candidate is $sharedCatalog."
+  }
+  # Leave defaults implicit. Persisting today's fallback as an override
+  # makes a reinstalled profile diverge when a higher-priority disk returns.
+  if (-not $currentCatalog) {
+    Write-Host "Default catalog candidate: $sharedCatalog. Existing profile settings remain unchanged."
   }
 }
 Write-Host "Installed VTSuite in Profile '$Profile'."

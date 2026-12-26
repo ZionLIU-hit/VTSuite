@@ -1,4 +1,6 @@
 #include "RuntimeError.h"
+#include "ProtocolCommit.h"
+#include <future>
 #include "TcService.h"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -43,6 +45,163 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void fileListingPreservesConflictsAndSpecificOwners() {
+    QTemporaryDir temp;
+    const auto file = temp.filePath("file.bin");
+    QVERIFY(writeBin(file));
+    const auto first = source("first", file, "file");
+    auto alias = source("alias", file, "file");
+    const auto list = [&] {
+      const QJsonObject scope{{"modelId","demo"},{"sources",QJsonArray{first,alias,source("folder",temp.path())}}};
+      return ResourceScope(QJsonObject{{"modelId","demo"},{"scope",scope}}).enumerate({"bin"}, {}, 0, {}, "command_library");
+    };
+    QCOMPARE(list().size(), 1);
+    QCOMPARE(list().first().toObject().value("sourceId").toString(), QString("first"));
+    alias["resourceKind"] = "tm_protocol";
+    QVERIFY(list().isEmpty());
+  }
+  void protocolCommitSerializesEditors() {
+    QTemporaryDir temp;
+    const auto file = temp.filePath("test.json");
+    const auto version = commitProtocol(file, "{}");
+    auto save = [&](const QByteArray& bytes) {
+      try { return commitProtocol(file, bytes, version); }
+      catch (const RuntimeError& e) { return e.code; }
+    };
+    auto tc = std::async(std::launch::async, save, QByteArray("{\"tc\":1}"));
+    auto tm = std::async(std::launch::async, save, QByteArray("{\"tm\":1}"));
+    const auto a = tc.get(), b = tm.get(), current = fileVersion(file);
+    QVERIFY((a == current && b == "VERSION_CONFLICT") || (a == "VERSION_CONFLICT" && b == current));
+    try { commitProtocol(file, "{}"); QFAIL("overwrote a save-as destination"); }
+    catch (const RuntimeError& e) { QCOMPARE(e.code, "RESOURCE_EXISTS"); }
+    {
+      RequestGuard guard(std::make_shared<std::atomic_bool>(true), 0);
+      QCOMPARE(save("{}"), "REQUEST_CANCELLED");
+    }
+    QCOMPARE(fileVersion(file), current);
+  }
+
+  void managedMetadataRecoversFromBothWriteFailures() {
+    QTemporaryDir temp;
+    const auto state = temp.filePath("state"), dir = state + "/models/demo";
+    QVERIFY(QDir().mkpath(dir + "/generated"));
+    vtc::CommandCatalog catalog;
+    vtc::CommandDefinition command;
+    command.commandId = "synthetic";
+    command.name = "fixture";
+    catalog.upsert(command);
+    vtc::ArtifactService service(&catalog, dir + "/generated-catalog.json", dir + "/generated");
+    QJsonObject created;
+    QString error;
+    QVERIFY2(service.createBinary("test", "command", "synthetic", "example", "fixture", &created, &error), qPrintable(error));
+    const auto registry = catalog.binaryContext().registryPath();
+    const auto original = fileVersion(registry);
+    const auto file = created.value("path").toString();
+    QVERIFY(QFileInfo(file).isFile());
+    const QJsonArray sources{source("artifact", file, "file")};
+    const auto id = ResourceScope::id("artifact", "");
+    const auto noSend = [](const QByteArray&, const QString&, quint16, QString*) -> qint64 {
+      qFatal("Unexpected datagram during metadata repair");
+    };
+    const auto read = [&](TcService& tc) {
+      return query(tc, sources, "metadata.get", {{"resourceId", id}});
+    };
+    const auto write = [&](TcService& tc) {
+      return query(tc, sources, "metadata.update", {{"resourceId", id},
+        {"metadata", QJsonObject{{"targetType", "dynamics"}, {"payloadSemantics", "full_datagram"}}}});
+    };
+    {
+      EventStore events(state);
+      TcService tc(state, events, "offline", noSend);
+      const auto before = read(tc);
+      QVERIFY(before.value("managedArtifact").toBool());
+      // A directory occupying the registry filename fails on Windows and
+      // Linux alike, including elevated CI accounts.
+      QVERIFY(QFile::rename(registry, registry + ".saved"));
+      QVERIFY(QDir().mkdir(registry));
+      try { write(tc); QFAIL("reported success despite a blocked registry"); }
+      catch (const RuntimeError& e) { QCOMPARE(e.code, "ARTIFACT_METADATA_SAVE_FAILED"); }
+      QVERIFY(QDir().rmdir(registry));
+      QVERIFY(QFile::rename(registry + ".saved", registry));
+      QCOMPARE(fileVersion(registry), original);
+      QCOMPARE(read(tc).value("metadata"), before.value("metadata"));
+      QSqlQuery q(events.database());
+      QVERIFY(q.exec("CREATE TEMP TRIGGER fail_index BEFORE INSERT ON tc_state WHEN NEW.key LIKE 'bin-meta:%' "
+                     "BEGIN SELECT RAISE(ABORT, 'index unavailable'); END"));
+      try { write(tc); QFAIL("reported success despite a blocked index"); }
+      catch (const RuntimeError& e) { QCOMPARE(e.code, "ARTIFACT_METADATA_PENDING"); }
+      QVERIFY(fileVersion(registry) != original);
+      QVERIFY(q.exec("DROP TRIGGER fail_index"));
+    }
+    EventStore events(state);
+    TcService tc(state, events, "offline", noSend);
+    const auto metadata = read(tc).value("metadata").toObject();
+    QCOMPARE(metadata.value("targetType").toString(), "dynamics");
+    QCOMPARE(metadata.value("payloadSemantics").toString(), "full_datagram");
+    QSqlQuery q(events.database());
+    QVERIFY(q.exec("SELECT body FROM tc_state WHERE modelId='demo' AND key='bin-metadata-intent'"));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toString(), "{}");
+    QVERIFY(q.exec("SELECT COUNT(*) FROM tc_state WHERE modelId='demo' AND key LIKE 'bin-meta:%'"));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toInt(), 1);
+  }
+
+  void registrationResumesAfterFailure() {
+    QTemporaryDir temp;
+    const auto dir = temp.filePath("bins"), state = temp.filePath("state");
+    const QJsonArray sources{source("src", dir)};
+    const QString operationId(64, QChar('a'));
+    const auto noSend = [](const QByteArray&, const QString&, quint16, QString*) -> qint64 {
+      qFatal("Unexpected datagram during offline recovery");
+    };
+    QJsonArray rows;
+    for (auto name : {"a.bin", "b.bin"}) {
+      const auto file = dir + "/" + name;
+      QVERIFY(writeBin(file));
+      rows.append(QJsonObject{{"path", file}, {"sha256", fileVersion(file)}});
+    }
+    auto batch = [&](TcService& tc, int offset) {
+      const auto id = ResourceScope::id("src", offset ? "b.bin" : "a.bin");
+      const QJsonObject row{{"resourceId", id}, {"payloadSemantics", "command_payload"}};
+      return query(tc, sources, "workset.openBatch", {{"rows", QJsonArray{row}},
+        {"registrationId", operationId}, {"registrationOffset", offset}});
+    };
+    auto progress = [&](TcService& tc) {
+      return tc.call("tc.operation.result", {{"operationId", operationId}, {"modelId", "demo"},
+        {"scope", QJsonObject{{"modelId", "demo"}, {"sources", sources}}}}).value("registeredCount").toInt();
+    };
+    {
+      EventStore events(state);
+      TcService tc(state, events, "offline", noSend);
+      QSqlQuery insert(events.database());
+      QVERIFY(insert.prepare("INSERT INTO tc_state(modelId,key,body) VALUES('demo',?,?)"));
+      insert.addBindValue("artifact-operation:" + operationId);
+      insert.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"state", "COMPLETE"},
+        {"rows", rows}, {"listKey", "files"}}).toJson()));
+      QVERIFY(insert.exec());
+      QCOMPARE(batch(tc, 0).value("status").toString(), "OK");
+      QFile changed(dir + "/b.bin");
+      QVERIFY(changed.open(QIODevice::Append));
+      QCOMPARE(changed.write("!"), qint64(1));
+      changed.close();
+      try { batch(tc, 1); QFAIL("registered a changed BIN"); }
+      catch (const RuntimeError& e) { QCOMPARE(e.code, "RESOURCE_CHANGED"); }
+      QCOMPARE(progress(tc), 1);
+    }
+    EventStore events(state);
+    TcService tc(state, events, "offline", noSend);
+    QCOMPARE(progress(tc), 1);
+    QVERIFY(writeBin(dir + "/b.bin"));
+    QCOMPARE(batch(tc, 1).value("status").toString(), "OK");
+    QCOMPARE(batch(tc, 1).value("status").toString(), "OK");
+    QCOMPARE(progress(tc), 2);
+    QSqlQuery check(events.database());
+    QVERIFY(check.exec("SELECT body FROM tc_state WHERE modelId='demo' AND key='bin-workset'"));
+    QVERIFY(check.next());
+    QCOMPARE(QJsonDocument::fromJson(check.value(0).toByteArray()).object().value("items").toArray().size(), 2);
+  }
+
   void currentFirmwareReplacesAcrossSourcesAndSurvivesRestart() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

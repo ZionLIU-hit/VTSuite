@@ -14,6 +14,7 @@
 #include "testing/TestRecords.h"
 #include "testing/TestSpecifications.h"
 #include "testing/TestingRunner.h"
+#include "testing/TelemetryHealth.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -61,6 +62,8 @@ struct Fixture {
   std::function<void(int)> onWrite;
   QByteArray lastWrite;
   QJsonArray archives;
+  QString failArchiveId;
+  QJsonObject failedEvidence;
   QEventLoop archiveLoop;
   QJsonObject scope, publication;
   EventStore events{directory.path()};
@@ -77,7 +80,15 @@ struct Fixture {
       require(scope.modelId == "test-model" && params.value("specificationId") == "test-spec" && params.value("publicationRevision") == 1,
         "PUBLICATION_NOT_FOUND", "Unknown test publication");
       return publication;
-    }, [this](const ResourceScope&, const QJsonObject& run, const QJsonObject&) { archives.append(run); if (archiveLoop.isRunning()) archiveLoop.quit(); return QJsonObject{}; }};
+    }, [this](const ResourceScope&, const QJsonObject& run, const QJsonObject&) {
+      if (!failArchiveId.isEmpty() && run.value("runId") == failArchiveId) {
+        failedEvidence = run;
+        throw RuntimeError("TEST_RECORD_WRITE_FAILED", "synthetic disk failure");
+      }
+      archives.append(run);
+      if (archiveLoop.isRunning()) archiveLoop.quit();
+      return QJsonObject{};
+    }};
 
   bool setup(bool manual = true, bool split = false) {
     if (!directory.isValid()) return false;
@@ -801,6 +812,44 @@ private slots:
     QCOMPARE(fixture.failure("test.execute.start", start), QStringLiteral("TELEMETRY_NOT_LISTENING"));
     QCOMPARE(fixture.failure("test.judge.start", fixture.pubArgs()), QStringLiteral("PROTOCOL_REQUIRED"));
     QCOMPARE(fixture.sentCount, 0);
+  }
+  void channelsExpireIndependently() {
+    TelemetryHealth health;
+    constexpr qint64 ms = 1000000;
+    health.start("a", "A");
+    health.start("b", "B");
+    QJsonObject open;
+    const auto alarms = [&](int now) {
+      return TelemetryHealth::interruptions(health.snapshot({{1, "counter"}}).value("channels").toArray(),
+                                           0, now * ms, 100, open);
+    };
+    health.raw("a", 10 * ms);
+    health.sample("a", 1, 10 * ms, true);
+    health.raw("b", 120 * ms);
+    health.sample("b", 2, 120 * ms, true);
+    QCOMPARE(alarms(125).size(), 1);
+    QCOMPARE(open.value("a").toString(), QStringLiteral("NO_PACKETS"));
+    QVERIFY(!open.contains("b"));
+    health.raw("a", 130 * ms);
+    health.sample("a", 1, 130 * ms, false);
+    QCOMPARE(alarms(135).size(), 1);
+    QCOMPARE(open.value("a").toString(), QStringLiteral("RAW_ONLY"));
+    QVERIFY(alarms(145).isEmpty());
+    QCOMPARE(health.snapshot().value("lastValidNs").toString(), QString::number(120 * ms));
+    health.sample("a", 3, 150 * ms, true);
+    QCOMPARE(alarms(155).first().toObject().value("reason").toString(), QStringLiteral("STALE_VARIABLES"));
+    QCOMPARE(alarms(225).size(), 1);
+    QCOMPARE(open.size(), 2);
+    health.raw("a", 230 * ms);
+    health.sample("a", 1, 230 * ms, true);
+    QVERIFY(alarms(235).isEmpty());
+    QCOMPARE(open.size(), 1);
+    QVERIFY(open.contains("b"));
+    health.start("b", "B");
+    health.raw("b", 240 * ms);
+    health.sample("b", 2, 240 * ms, true);
+    QVERIFY(alarms(245).isEmpty());
+    QVERIFY(open.isEmpty());
   }
   void commandOnlyJudgeCanWarnAboutMissingTelemetry() {
     Fixture fixture;
@@ -1929,6 +1978,63 @@ private slots:
     }
     QCOMPARE(fixture.sentCount, 0);
   }
+  void unpersistedEvidenceSurvivesCachePressure() {
+    Fixture fixture;
+    QVERIFY(fixture.setup(false));
+    const auto start = [&] {
+      return fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    };
+    const auto id = start();
+    fixture.failArchiveId = id;
+    fixture.call("test.judge.stop", {{"runId", id}});
+    const auto frozen = fixture.failedEvidence;
+    QVERIFY(!frozen.isEmpty());
+    QCOMPARE(fixture.state(id).value("archiveStatus").toString(), QStringLiteral("UNPERSISTED"));
+    QVERIFY(fixture.state(id).value("archiveMessage").toString().contains("未持久化"));
+    for (int i = 0; i < 66; ++i) {
+      const auto next = start();
+      fixture.call("test.judge.stop", {{"runId", next}});
+    }
+    QCOMPARE(fixture.state(id).value("archiveStatus").toString(), QStringLiteral("UNPERSISTED"));
+    fixture.failArchiveId.clear();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("archiveStatus").toString(), QStringLiteral("ARCHIVED"), 8000);
+    QCOMPARE(fixture.archives.size(), 67);
+    QCOMPARE(fixture.archives.last().toObject(), frozen);
+  }
+
+  void missingTriggerBaselineUsesFirstFreshSample_data() {
+    QTest::addColumn<bool>("stale");
+    QTest::addColumn<bool>("burst");
+    QTest::newRow("no-initial") << false << false;
+    QTest::newRow("expired-group") << true << false;
+    QTest::newRow("two-samples-between-polls") << false << true;
+  }
+  void missingTriggerBaselineUsesFirstFreshSample() {
+    QFETCH(bool, stale);
+    QFETCH(bool, burst);
+    Fixture fixture;
+    QVERIFY(fixture.setup());
+    const QJsonObject atom{{"kind", "STRUCTURED"}, {"telemetry_ref", "A"}, {"op", "counter_increment"},
+      {"value_source", "RAW"}, {"increment", 1}};
+    const QJsonObject group{{"atoms", QJsonArray{atom}}, {"max_age_ms", 2000}};
+    fixture.setOfflineStep({{"step_id", "count"}, {"step_kind", "TEXT"},
+      {"dispatch", QJsonObject{{"mode", "CONDITION"}, {"timeout_ms", 0}, {"criteria_group", group}}}});
+    if (stale) {
+      fixture.tm.call("tm.decode", fixture.arguments({{"resourceId", ResourceScope::id("tm-src", "")},
+        {"apply", true}, {"hex", "09"}, {"timestampNs", QString::number((QDateTime::currentMSecsSinceEpoch()-5000)*1000000LL)}}));
+    }
+    const auto id = fixture.call("test.judge.start", fixture.pubArgs()).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("currentStep").toObject().value("phase").toString(), QStringLiteral("DISPATCH"), 3000);
+    QCOMPARE(fixture.sample("0A"), 1);
+    if (!burst) {
+      QTest::qWait(100);
+      QCOMPARE(fixture.state(id).value("status").toString(), QStringLiteral("RUNNING"));
+    }
+    QCOMPARE(fixture.sample("0B"), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(id).value("status").toString(), QStringLiteral("PASS"), 3000);
+    QCOMPARE(fixture.sentCount, 0);
+  }
+
   void counterTriggerRequiresANewSample() {
     Fixture fixture;
     QVERIFY(fixture.setup());

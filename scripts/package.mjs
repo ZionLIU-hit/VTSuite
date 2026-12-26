@@ -2,9 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, copyFile, cp, readdir, readFile, writeFile, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { zipSync } from 'fflate';
+import { panelFiles, verifyRuntimeRelease } from './verify-runtime-release.mjs';
 const root = process.cwd(), output = path.resolve('artifacts');
 await mkdir(output, { recursive: true });
-execFileSync(process.execPath, ['scripts/build.mjs', '--native'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['scripts/build.mjs', '--native', '--panel'], { stdio: 'inherit' });
 if (!process.env.npm_execpath) throw new Error('Run through pnpm pack:bundle.');
 const pm = process.env.npm_execpath;
 const runPm = (cwd, args) => execFileSync(pm.endsWith('.exe') ? pm : process.execPath, pm.endsWith('.exe') ? args : [pm, ...args], { cwd, stdio: 'inherit', windowsHide: true });
@@ -25,10 +26,16 @@ const runtimeFiles = [
 ];
 for (const file of runtimeFiles) {
   const entry = await stat(path.join(runtime, file));
-  if (!entry.isFile()) throw new Error('Missing Runtime dependency: ' + file);
+  if (!entry.isFile() || !entry.size) throw new Error('Missing Runtime dependency: ' + file);
 }
 const nativeVersion = execFileSync(path.join(runtime, 'vtsuite-runtime.exe'), ['--version'], { encoding: 'utf8', env: { ...process.env, PATH: `${process.env.SystemRoot}\\System32;${process.env.SystemRoot}`, QT_PLUGIN_PATH: path.join(runtime, 'plugins') }, windowsHide: true }).trim();
 if (!nativeVersion.endsWith(version)) throw new Error(`Runtime/Bundle version mismatch: ${nativeVersion} / ${version}`);
+await verifyRuntimeRelease({
+  runtime, build: path.resolve('.local/native-release'),
+  renderer: path.resolve('native/vtsuite-runtime/testing/document_renderer.py'),
+  revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+  version: nativeVersion, manifest,
+});
 await mkdir('.local', { recursive: true });
 const temp = await mkdtemp(path.resolve('.local/package-stage-'));
 try {
@@ -50,7 +57,7 @@ try {
     await mkdir(destination, { recursive: true }); await writeFile(path.join(destination, 'package.json'), JSON.stringify(child, null, 2));
     for (const file of child.files) await cp(path.join(source, file), path.join(destination, file), { recursive: true });
     const required = [child.main, child.exports['./client'], 'dist/reader-worker.cjs'];
-    if (process.env.VTSUITE_WEBVIEW2_SDK) required.push('dist/panel/VTSuite.Panel.exe');
+    required.push(...panelFiles);
     for (const file of required) {
       const entry = await stat(path.join(destination, file));
       if (!entry.isFile() || !entry.size) throw new Error('Missing workbench file: ' + file);

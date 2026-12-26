@@ -4,7 +4,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { bindPickedTelemetry, makeStep, telemetryAtom, telemetryIdentity, type Step } from '../packages/vtsuite-testing-ui/src/model.js';
 import { VariableList } from '../packages/vtsuite-history/src/variable-list.js';
-import { StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
+import { ExpectationTimingBar } from '../packages/vtsuite-testing-ui/src/editor-card.js';
+import { DispatchTimingBar, StepEditor } from '../packages/vtsuite-testing-ui/src/step-editor.js';
 
 const atom = { ...telemetryAtom({ telemetryId: 'TM_001' }), value: 1 };
 const render = (step: Step) => renderToStaticMarkup(React.createElement(StepEditor, {
@@ -12,10 +13,22 @@ const render = (step: Step) => renderToStaticMarkup(React.createElement(StepEdit
   definitions: [{ telemetryId: 'TM_001', sourceId: 'one' }, { telemetryId: 'TM_001', sourceId: 'two' }],
 }));
 
+// The editor initially mounts only the timing pill. Exercise each real
+// expanded bar separately, including seconds conversion and unlimited limits.
+const expanded = {open:true, onClose() {}, update() {}};
+const triggerBar = (timeout_ms: number) => renderToStaticMarkup(React.createElement(DispatchTimingBar, {
+  ...expanded, dispatch: {mode:'CONDITION', timeout_ms, after_condition_delay_ms:250, criteria_group:{atoms:[atom]}},
+}));
+const verdictBar = (timeout_ms?: number, stable_for_ms = 0) => renderToStaticMarkup(React.createElement(ExpectationTimingBar, {
+  ...expanded, value:{timeout_ms, stable_for_ms, atoms:[atom]},
+}));
+
 test('trigger, command and telemetry editors group related fields with their actions', () => {
   const html = render({ ...makeStep('COMMAND'), dispatch: { mode: 'CONDITION', criteria_group: { atoms: [atom] } } });
   assert.match(html, /vt-test-step-identity.*步骤名称.*步型/s);
-  assert.match(html, /触发方式.*时间锚点.*延时 0s · 不限时.*时间约束.*开始延迟.*连续满足.*条件满足后延时.*触发条件等待上限（s）.*?value="0".*?0 表示不限时.*数据有效期/s);
+  assert.match(html, /触发方式.*时间锚点.*vt-timing-summary-pill" aria-expanded="false" aria-controls="[^"]+".*延时 0s · 不限时/s);
+  assert.doesNotMatch(html, /class="vt-timing-bar"/);
+  assert.match(triggerBar(0), /时间约束.*开始延迟.*连续满足.*满足后延时.*0 表示不限时.*等待上限（s）.*value="0".*数据有效期/s);
   assert.match(html, /data-criterion-group="trigger".*data-criterion-index="0".*data-edit-criterion.*TM_001.*工程值.*=.*1.*移除第 1 条判据/s);
   assert.match(html, /vt-test-action.*指令来源.*发送接口.*封装.*vt-test-payload.*协议指令/s);
   assert.doesNotMatch(html, /标准通道|动力学通道|目标通道/);
@@ -31,18 +44,22 @@ test('zero trigger wait is unlimited while saved limits and pure delays retain t
   const trigger = (timeout_ms: number) => render({ ...makeStep('COMMAND'), dispatch: {
     mode: 'CONDITION', after_condition_delay_ms: 250, timeout_ms, criteria_group: { atoms: [atom] },
   } });
-  assert.match(trigger(0), /延时 0\.25s · 不限时.*触发条件等待上限（s）.*?value="0".*?0 表示不限时/s);
-  assert.match(trigger(15000), /延时 0\.25s · 上限 15s.*触发条件等待上限（s）.*?value="15".*?0 表示不限时/s);
+  assert.match(trigger(0), /延时 0\.25s · 不限时/s);
+  assert.match(triggerBar(0), /满足后延时（s）.*?value="0\.25".*?等待上限（s）.*?value="0"/s);
+  assert.match(trigger(15000), /延时 0\.25s · 上限 15s/s);
+  assert.match(triggerBar(15000), /0 表示不限时.*等待上限（s）.*value="15"/s);
   const delay = render({ ...makeStep('COMMAND'), dispatch: { mode: 'DELAY', delay_ms: 15000 } });
   assert.match(delay, /延时 15s/);
   assert.doesNotMatch(delay.split('data-criterion-group="expectation"')[0], /等待上限|不限时/);
 });
 
 test('new, omitted and explicit zero verdict limits allow a continuous satisfaction period', () => {
-  assert.match(render(makeStep('VERDICT')), /不限时 · 连续 0s.*时间约束.*开始延迟.*结果判读时限（s）.*?value="0".*?0 表示不限时.*连续满足时长.*满足后延时.*数据有效期/s);
+  assert.match(render(makeStep('VERDICT')), /vt-timing-summary-pill" aria-expanded="false".*不限时 · 连续 0s/s);
+  assert.match(verdictBar(), /时间约束.*开始延迟.*0 表示不限时.*判读时限（s）.*value="0".*连续满足.*满足后延时.*数据有效期/s);
   for (const timeout_ms of [undefined, 0]) {
     const html = render({ ...makeStep('COMMAND'), expectation: { timeout_ms, stable_for_ms: 1200, atoms: [atom] } });
-    assert.match(html, /不限时 · 连续 1\.2s.*结果判读时限（s）.*?value="0".*?0 表示不限时/s);
+    assert.match(html, /不限时 · 连续 1\.2s/s);
+    assert.match(verdictBar(timeout_ms,1200), /判读时限（s）.*?value="0".*连续满足（s）.*?value="1\.2"/s);
   }
 });
 
@@ -56,7 +73,7 @@ test('branch summaries preserve range, tolerance, counter, formula and accessibl
     ] },
   }] } });
   assert.match(html, /分支名称.*删除分支.*分支触发判据.*∈.*\[1, 2\]/s);
-  assert.match(html, /分支结果判读.*组合方式.*不限时 · 连续 0s.*结果判读时限.*连续满足时长.*≈.*1 ± 2%.*Δ =.*3/s);
+  assert.match(html, /分支结果判读.*组合方式.*vt-timing-summary-pill" aria-expanded="false".*不限时 · 连续 0s.*≈.*1 ± 2%.*Δ =.*3/s);
   assert.match(html, /公式.*1 &lt; 2.*报告设置/s);
   assert.match(html, /data-branch-index="0".*data-criterion-group="branch-trigger".*data-edit-criterion.*data-criterion-group="branch-expectation".*data-criterion-index="2"/s);
   assert.equal(html.match(/aria-label="移除第 \d+ 条判据"/g)?.length, 4);

@@ -1,4 +1,5 @@
 #include "EventStore.h"
+#include <QScopeGuard>
 #include "RuntimeError.h"
 #include "RequestGuard.h"
 #include <QDateTime>
@@ -20,12 +21,19 @@ static bool invalidWindowsFileName(const QString& name) {
   for (const auto character : name) if (character.unicode() < 0x20 || invalid.contains(character)) return true;
   return false;
 }
-EventStore::EventStore(const QString& directory) : directory_(directory) {
+EventStore::EventStore(const QString& directory, Access access) : directory_(directory), access_(access) {
   require(QDir().mkpath(directory), "STATE_DIRECTORY_ERROR", "无法创建 Runtime 状态目录。");
   connection_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
   db_ = QSqlDatabase::addDatabase("QSQLITE", connection_);
   db_.setDatabaseName(QDir(directory).filePath("events.sqlite"));
-  require(db_.open(), "EVENT_STORE_ERROR", db_.lastError().text());
+  if (access_ == Access::Snapshot) db_.setConnectOptions("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=1000");
+  if (!db_.open()) {
+    const auto error = db_.lastError().text();
+    db_ = {}; QSqlDatabase::removeDatabase(connection_);
+    throw RuntimeError("EVENT_STORE_ERROR", error);
+  }
+  // Opening a reader must never run crash recovery, checkpoint WAL or mark the runtime clean.
+  if (access_ == Access::Snapshot) return;
   QSqlQuery q(db_);
   require(q.exec("CREATE TABLE IF NOT EXISTS event_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
   require(q.exec("CREATE TABLE IF NOT EXISTS send_display_boundary(modelId TEXT PRIMARY KEY, seq INTEGER NOT NULL)"), "EVENT_STORE_ERROR", q.lastError().text());
@@ -63,6 +71,11 @@ EventStore::EventStore(const QString& directory) : directory_(directory) {
   QSaveFile marker(QDir(directory_).filePath("run-state.json")); require(marker.open(QIODevice::WriteOnly), "STATE_DIRECTORY_ERROR", marker.errorString()); const auto mark = QJsonDocument(QJsonObject{{"cleanShutdown", false}, {"startedUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}}).toJson(QJsonDocument::Compact); require(marker.write(mark) == mark.size() && marker.commit(), "STATE_DIRECTORY_ERROR", "无法保存 Runtime 运行状态。");
 }
 EventStore::~EventStore() {
+  if (access_ == Access::Snapshot) {
+    db_.close();
+    db_ = {}; QSqlDatabase::removeDatabase(connection_);
+    return;
+  }
   if (db_.isOpen()) { QSqlQuery q(db_); if (!q.exec("PRAGMA wal_checkpoint(FULL)")) qCritical() << "Event Store checkpoint failed:" << q.lastError().text(); db_.close(); }
   db_ = {}; QSqlDatabase::removeDatabase(connection_);
   QSaveFile marker(QDir(directory_).filePath("run-state.json")); const auto data = QJsonDocument(QJsonObject{{"cleanShutdown", true}, {"stoppedUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}}).toJson(QJsonDocument::Compact); if (!marker.open(QIODevice::WriteOnly) || marker.write(data) != data.size() || !marker.commit()) qCritical() << "Runtime clean shutdown marker could not be saved.";
@@ -294,20 +307,30 @@ QJsonObject EventStore::exportEvents(const QString& modelId, const QJsonObject& 
   const auto file = QDir(directory).filePath(fileName);
   require(!QFileInfo::exists(file), "EXPORT_FILE_EXISTS", "目标文件已存在，不会覆盖。");
   QSaveFile output(file); output.setDirectWriteFallback(false); require(output.open(QIODevice::WriteOnly), "EXPORT_FAILED", output.errorString());
+  // Hold a consistent SQLite read snapshot for all pages including deferred details.
+  require(db_.transaction(), "EVENT_STORE_ERROR", db_.lastError().text());
+  auto rollback = qScopeGuard([&] { db_.rollback(); });
   auto request = filter; request["includeCleared"] = true; request["limit"] = 500; request["after"] = 0; request["latest"] = false; int count = 0;
   for (;;) {
     RequestGuard::checkpoint(); const auto page = query(modelId, request);
     for (const auto& item : page.value("events").toArray()) { const auto listed = item.toObject(); const auto full = listed.value("detailsDeferred").toBool() ? describe(modelId, listed.value("eventId").toString()) : listed; const auto line = QJsonDocument(full).toJson(QJsonDocument::Compact) + '\n'; require(output.write(line) == line.size(), "EXPORT_FAILED", output.errorString()); ++count; }
     request["after"] = page.value("cursor"); if (!page.value("hasMore").toBool()) break;
   }
-  require(db_.transaction(), "EVENT_STORE_ERROR", db_.lastError().text());
-  try {
-    QSqlQuery remember(db_); remember.prepare("INSERT INTO event_export_destinations(modelId,sourceId,relativePath) VALUES(?,?,?) ON CONFLICT(modelId) DO UPDATE SET sourceId=excluded.sourceId,relativePath=excluded.relativePath"); remember.addBindValue(modelId); remember.addBindValue(sourceId); remember.addBindValue(savedRelative); execute(remember);
-    RequestGuard::checkpoint(); require(output.commit(), "EXPORT_FAILED", output.errorString());
-    const bool preferenceSaved = db_.commit();
-    QJsonObject result{{"status", "OK"}, {"modelId", modelId}, {"sourceId", sourceId}, {"relativePath", savedRelative}, {"path", file}, {"format", "jsonl"}, {"count", count}, {"destinationRemembered", preferenceSaved}};
-    if (!preferenceSaved) result["message"] = "文件已导出，但无法保存此型号的默认目录；下次请重新选择。";
-    return result;
-  } catch (...) { db_.rollback(); throw; }
+  require(db_.commit(), "EVENT_STORE_ERROR", db_.lastError().text());
+  rollback.dismiss();
+  RequestGuard::checkpoint();
+  require(output.commit(), "EXPORT_FAILED", output.errorString());
+  QJsonObject result{{"status", "OK"}, {"modelId", modelId}, {"sourceId", sourceId}, {"relativePath", savedRelative},
+                     {"path", file}, {"format", "jsonl"}, {"count", count}};
+  if (access_ == Access::Writer) result["destinationRemembered"] = rememberExport(result);
+  return result;
+}
+
+bool EventStore::rememberExport(const QJsonObject& result) {
+  QSqlQuery remember(db_);
+  remember.prepare("INSERT INTO event_export_destinations(modelId,sourceId,relativePath) VALUES(?,?,?) "
+                   "ON CONFLICT(modelId) DO UPDATE SET sourceId=excluded.sourceId,relativePath=excluded.relativePath");
+  for (const auto* key : {"modelId", "sourceId", "relativePath"}) remember.addBindValue(result.value(key).toString());
+  return remember.exec();
 }
 }

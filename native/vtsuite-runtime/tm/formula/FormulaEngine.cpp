@@ -11,6 +11,7 @@
 #include <cmath>
 #include <functional>
 #include <queue>
+#include <limits>
 
 namespace {
 using RegisteredCallback = std::function<bool(const QVector<double>&, double*, QString*)>;
@@ -839,6 +840,7 @@ QVector<int> FormulaEngine::evaluateChanged(TelemetryStore* store, const QSet<in
     QVector<int> updated;
     if (!store) return updated;
     QVector<bool> evaluated(impl_->formulas.size(), false);
+    QSet<int> currentFrame = changedIndices;
     using Pending = QPair<int, int>;
     std::priority_queue<Pending, std::vector<Pending>, std::greater<Pending>> pending;
     const auto enqueueDependents = [&](int variableIndex) {
@@ -907,23 +909,45 @@ QVector<int> FormulaEngine::evaluateChanged(TelemetryStore* store, const QSet<in
                 ok = std::isfinite(result);
             }
         } else ok = compiled.ast && evaluateNode(compiled.ast, variable, &result, &error);
-        qint64 timestamp = 0; bool stale = false;
-        for (int dependency : compiled.dependencies) { const auto& runtime = store->runtimeValue(dependency); if (timestamp != 0 && std::abs(timestamp - runtime.sourceTimestampNs) > qint64(compiled.formula.maxAgeMs) * 1000000LL) stale = true; timestamp = qMax(timestamp, runtime.sourceTimestampNs); }
-        if (!ok && compiled.formula.missingPolicy == MissingDependencyPolicy::KeepLast) {
+        // Ground receive time is shared with verdict calculations. Source
+        // timestamps remain available for display but never span two clocks.
+        qint64 timestamp = 0, oldest = std::numeric_limits<qint64>::max(), newest = 0;
+        TelemetryObservationContext observation;
+        bool first = true, compatible = true, sameBatch = true, usable = true;
+        for (int dependency : compiled.dependencies) {
+            const auto& runtime = store->runtimeValue(dependency);
+            timestamp = qMax(timestamp, runtime.sourceTimestampNs);
+            oldest = qMin(oldest, runtime.receiveTimestampNs);
+            newest = qMax(newest, runtime.receiveTimestampNs);
+            sameBatch &= currentFrame.contains(dependency);
+            usable &= runtime.quality == DataQuality::Valid && runtime.hasValidSample
+                && runtime.applicability == TelemetryApplicability::Applicable;
+            const auto& source = runtime.observation;
+            if (first) { observation = source; first = false; }
+            else if (observation.isKnown() || source.isKnown()) compatible &= observation.compatibleWith(source);
+            else compatible &= observation.sourceId == source.sourceId && observation.streamEpoch == source.streamEpoch
+                && observation.clockDomain == source.clockDomain && observation.timeSegment == source.timeSegment;
+        }
+        // Legacy frames without an epoch can still use same-frame conversions.
+        // Do not combine such values with a previous frame's cached samples.
+        const bool multiple = compiled.dependencies.size() > 1;
+        if (multiple && (!observation.isKnown() || oldest <= 0)) compatible &= sameBatch;
+        const bool stale = multiple && oldest > 0 && newest - oldest > qint64(compiled.formula.maxAgeMs) * 1000000LL;
+        if (!compatible || !usable) {
+            // Neither KeepLast nor UseDefault can legitimize a cross-epoch result.
+            ok = false;
+            observation = {};
+            error = compatible ? QStringLiteral("INVALID_SAMPLE") : QStringLiteral("OBSERVATION_CONTEXT_MISMATCH");
+        }
+        if (!ok && compatible && usable && compiled.formula.missingPolicy == MissingDependencyPolicy::KeepLast) {
             if (errors) errors->append(QStringLiteral("%1: %2").arg(definition.id, error));
             continue;
         }
-        if (!ok && compiled.formula.missingPolicy == MissingDependencyPolicy::UseDefault) {
+        if (!ok && compatible && usable && compiled.formula.missingPolicy == MissingDependencyPolicy::UseDefault) {
             result = compiled.formula.parameters.value(QStringLiteral("default"), 0.0).toDouble();
             ok = true;
         }
-        TelemetryObservationContext observation;
-        bool firstContext = true;
-        for (int dependency : compiled.dependencies) {
-            const auto& context = store->runtimeValue(dependency).observation;
-            if (firstContext) { observation = context; firstContext = false; }
-            else if (!observation.compatibleWith(context)) { observation = {}; break; }
-        }
+        currentFrame.insert(compiled.index);
         store->setCalculatedValue(compiled.index, result, ok ? (stale ? DataQuality::Stale : DataQuality::Valid) : DataQuality::Invalid, timestamp, definition.isDerived, &observation);
         if (!ok && errors) errors->append(QStringLiteral("%1: %2").arg(definition.id, error));
         updated.append(compiled.index);

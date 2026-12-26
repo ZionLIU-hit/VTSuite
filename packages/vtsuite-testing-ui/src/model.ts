@@ -139,6 +139,8 @@ export type RunStep = Json & {
 };
 export type Abnormal = Json & { abnormalId: string; stepId?: string; code?: string; message?: string; timestampUtc?: string; acknowledgements?: Json[] };
 export type Run = Json & {
+  archiveStatus?: 'ARCHIVED' | 'PENDING' | 'UNPERSISTED';
+  archiveMessage?: string;
   runId: string; mode: 'EXECUTE' | 'JUDGE'; status: string; name?: string; specificationId?: string; publicationRevision?: number;
   sendCommands?: boolean; activePhase?: string; monitorFailed?: boolean;
   postMonitorPhase?: 'START_DELAY' | 'WAITING_CONDITION' | 'STABILIZING' | 'AFTER_CONDITION_DELAY';

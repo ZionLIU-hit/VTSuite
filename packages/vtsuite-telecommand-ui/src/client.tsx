@@ -30,7 +30,6 @@ import sceneStyles from './scene-page.css';
 import compositionStyles from './composition-panel.css';
 import splitStyles from './zlq-split-page.css';
 import explorerStyles from './explorer-page.css';
-import headerStyles from './zlq-header.css';
 import generationStyles from './generation.css';
 import { PresetCatalog } from './preset-catalog.js';
 import { presetCommands } from './protocol-structures.js';
@@ -43,7 +42,6 @@ import { CommandView, TcMark, useTc } from './components.js';
 import { Explorer } from './explorer.js';
 import { Modals } from './modals.js';
 import styles from './styles.css';
-import hexByteStyles from './hex-bytes.css';
 import professionalStyles from './professional.css';
 import resourceStyles from './resources.css';
 const PANEL = 'vtsuite-telecommand' as MainPanelId;
@@ -120,7 +118,7 @@ export function mountTelecommand(root: Context) {
     return () => { unregister(); off(); offLibrary(); clearInterval(timer); };
   });
   const pickDirectory = () => { const desktop = (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: { pick(): Promise<string | null> } }).__DSH_DIRECTORY_PICKER__; return desktop ? desktop.pick() : ctx.uiWorkspace.pickDirectory(); };
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + hexByteStyles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + presetStyles + sceneStyles + headerStyles + compositionStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (library.windows.guard(PANEL)) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && library.isPanelOwner(PANEL) && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); if (!controller.getSnapshot().modal) void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telecommand-ui'; style.textContent = styles + professionalStyles + resourceStyles + splitStyles + explorerStyles + generationStyles + sendStyles + presetStyles + sceneStyles + compositionStyles; document.head.append(style); const before = (event: BeforeUnloadEvent) => { if (library.windows.guard(PANEL)) { event.preventDefault(); event.returnValue = ''; } }; const keys = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && library.isPanelOwner(PANEL) && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && controller.getSnapshot().protocol) { event.preventDefault(); if (!controller.getSnapshot().modal) void controller.saveProtocol(); } }; const pageHide = () => { void controller.flushPendingValues(); }; window.addEventListener('pagehide', pageHide); window.addEventListener('blur', pageHide); window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys); return () => { style.remove(); window.removeEventListener('pagehide', pageHide); window.removeEventListener('blur', pageHide); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); void controller.dispose(); }; });
   function Agent(props: PropsRuntime<'vtsuite.tc-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tc-agent'> & PropsRenderFactories) {
     const state = useTc(controller), shared = useSyncExternalStore(library.subscribe, library.getSnapshot), model = shared.models.find(m => m.id === state.modelId);

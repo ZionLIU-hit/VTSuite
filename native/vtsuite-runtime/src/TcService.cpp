@@ -9,7 +9,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QJsonDocument>
-#include <QSaveFile>
+#include "ProtocolCommit.h"
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSet>
@@ -47,8 +47,15 @@ static QByteArray libraryBytes(const QList<vtc::CommandDefinition>& commands, co
   }
   return bytes;
 }
-static void atomicProtocolWrite(const QString& target, const QByteArray& bytes) {
-  QSaveFile out(target); require(out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size(), "PROTOCOL_SAVE_FAILED", out.errorString()); RequestGuard::checkpoint(); require(out.commit(), "PROTOCOL_SAVE_FAILED", out.errorString());
+std::shared_ptr<QLockFile> TcService::claimControl() {
+  if (auto held = control_.lock()) return held;
+  const auto directory = controlDirectory_.isEmpty() ? stateDirectory_ : controlDirectory_;
+  require(QDir().mkpath(directory), "CONTROL_UNAVAILABLE", "无法创建本机控制权目录，未发令。");
+  auto lease = std::make_shared<QLockFile>(QDir(directory).filePath("vtsuite-control.lock"));
+  lease->setStaleLockTime(0);
+  require(lease->tryLock(0), "CONTROL_BUSY", "本机其他运行实例正持有控制权，或无法取得控制锁，未发令。");
+  control_ = lease;
+  return lease;
 }
 TcService::TcService(QString stateDirectory, EventStore& events, QString operatorSecret, DatagramWriter writer)
   : stateDirectory_(std::move(stateDirectory)), events_(events), operatorSecret_(std::move(operatorSecret)), datagramWriter_(std::move(writer)) {
@@ -94,6 +101,7 @@ TcModel& TcService::model(const ResourceScope& scope) {
       ? result->catalog.load(result->catalogPath, &error) : result->catalog.loadBinaryRegistry(&error);
     require(loaded, "ARTIFACT_CATALOG_INVALID", error);
   } else result->catalog.setModelCommandsDirectory(commands);
+  if (result->reconcileMetadata) reconcileMetadata(*result);
   return *result;
 }
 ProtocolDocument& TcService::document(TcModel& model, const ResourceScope& scope, const QString& resourceId, bool reload) {
@@ -187,6 +195,8 @@ QJsonObject TcService::call(const QString& method, const QJsonObject& incoming) 
     const int offset=qMax(0,p.value("offset").toInt()),limit=qBound(1,p.value("limit").toInt(200),1000);
     auto response=receipt.value("summary").toObject();
     const auto listKey=receipt.value("listKey").toString();
+    const auto progress=getState(m.id,"artifact-registration:"+operationId);
+    response["registeredCount"]=progress.value("count").toInt();
     response["operationId"]=operationId;response["listKey"]=listKey;response["total"]=all.size();response["offset"]=offset;response[listKey]=QJsonArray{};
     RpcPageBudget budget(response);QJsonArray rows;
     for(int index=offset;index<all.size()&&rows.size()<limit;++index)
@@ -252,7 +262,12 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
   if (method == "tc.protocol.list") {
     const auto all = scope.enumerate({"xml", "json"}, p.value("sourceId").toString(), qint64(p.value("deadlineUtcMs").toDouble()), {}, "tc_protocol"); QJsonArray items; const int offset = p.value("offset").toInt(), limit = p.value("limit").toInt(100); require(offset >= 0 && limit > 0 && limit <= 500, "INVALID_ARGUMENT", "协议列表分页参数无效。");
     for (int i = offset; i < all.size() && items.size() < limit; ++i) { auto row = all[i].toObject(); if (m.documents.contains(row.value("resourceId").toString())) row["state"] = "PARSED"; items.append(row); }
-    return {{"status", "OK"}, {"protocols", items}, {"total", all.size()}, {"payloadsRead", 0}, {"nextOffset", offset + limit < all.size() ? QJsonValue(offset + limit) : QJsonValue(QJsonValue::Null)}, {"directorySources", scope.sources}};
+    QJsonObject result{{"status", "OK"}, {"protocols", items}, {"total", all.size()}, {"payloadsRead", 0},
+      {"nextOffset", offset + items.size() < all.size() ? QJsonValue(offset + items.size()) : QJsonValue(QJsonValue::Null)}};
+    // Reference-aware hosts already own the table. Echoing it would overflow
+    // the response frame even for an empty page of protocols.
+    if (!p.value("scope").toObject().contains("sourceRef")) result["directorySources"] = scope.sources;
+    return result;
   }
   if (method == "tc.protocol.close") { m.documents.erase(rid); return {{"status", "OK"}}; }
   if (method == "tc.protocol.create") {
@@ -262,8 +277,8 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code;
     require(parser.parse(definition, &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error);
     const auto format = QFileInfo(target).suffix().toLower(); require(format == "json", "INVALID_FORMAT", "新建协议库使用 JSON 文件。");
-    atomicProtocolWrite(target, libraryBytes(commands, format, {}, libraryCategories(p.value("categories"), commands), m.catalog));
-    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", fileVersion(target)}};
+    const auto writtenVersion = commitProtocol(target, libraryBytes(commands, format, {}, libraryCategories(p.value("categories"), commands), m.catalog));
+    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", writtenVersion}};
   }
   if (method == "tc.protocol.validate" && (p.contains("commands") || p.contains("definition"))) {
     vtc::ProtocolService parser(&m.catalog); QList<vtc::CommandDefinition> commands; QString error, code; require(parser.parse(definitionInput(p), &commands, nullptr, &error), "PROTOCOL_INVALID", error); require(parser.validate(commands, true, &code, &error), code, error); return {{"status", "OK"}, {"commandCount", commands.size()}};
@@ -323,9 +338,9 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     const auto bytes = libraryBytes(changed, format, doc.libraryMetadata, categories, m.catalog);
     require(fileVersion(scope.resolve(rid)) == doc.version, "VERSION_CONFLICT", "源协议已发生外部修改。");
     if (exists) require(fileVersion(scope.resolve(ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString()))) == targetVersion, "VERSION_CONFLICT", "另存目标已变化。");
-    atomicProtocolWrite(target, bytes);
+    const auto writtenVersion = commitProtocol(target, bytes, targetVersion);
     if (p.contains("uploadId")) m.protocolUploads.erase(p.value("uploadId").toString());
-    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", fileVersion(target)}, {"file", fileMetadata(target)}};
+    return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"version", writtenVersion}, {"file", fileMetadata(target)}};
   }
   if (method == "tc.protocol.command.create" || method == "tc.protocol.command.remove" || method == "tc.protocol.command.clone") {
     auto commands = doc.commands;
@@ -363,9 +378,9 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     const auto categories = libraryCategories(p.contains("categories") ? p.value("categories") : QJsonArray::fromStringList(doc.categories), changed);
     const auto content = libraryBytes(changed, QFileInfo(doc.path).suffix().toLower(), doc.libraryMetadata, categories, m.catalog);
     require(fileVersion(scope.resolve(rid)) == doc.version, "VERSION_CONFLICT", "协议已发生外部修改。");
-    atomicProtocolWrite(doc.path, content);
+    const auto writtenVersion = commitProtocol(doc.path, content, doc.version);
     if (p.contains("uploadId")) m.protocolUploads.erase(p.value("uploadId").toString());
-    doc.commands = changed; doc.categories = categories; doc.version = fileVersion(doc.path); doc.sourceFormat = QFileInfo(doc.path).suffix().compare("xml", Qt::CaseInsensitive) == 0 ? "CanonicalXML" : "JSON"; activate(m, doc);
+    doc.commands = changed; doc.categories = categories; doc.version = writtenVersion; doc.sourceFormat = QFileInfo(doc.path).suffix().compare("xml", Qt::CaseInsensitive) == 0 ? "CanonicalXML" : "JSON"; activate(m, doc);
     event(scope, "tc.protocol.saved", "OK", "协议修改已保存。", {{"resourceRef", rid}, {"version", doc.version}});
   }
   if (method == "tc.protocol.export") {
@@ -399,8 +414,10 @@ QJsonObject TcService::protocol(const QString& method, const QJsonObject& reques
     vtc::ProtocolService parser(&m.catalog); QString error, code; require(parser.validate(changed, true, &code, &error), code, error);
     if (p.contains("expectedVersion")) require(p.value("expectedVersion").toString() == doc.version, "VERSION_CONFLICT", "导出源协议已改变。");
     const auto format = p.value("format").toString("json");
-    if (format == "docx") require(parser.exportCatalog(changed, format, target, nullptr, &error), "PROTOCOL_EXPORT_FAILED", error);
-    else atomicProtocolWrite(target, libraryBytes(changed, format, doc.libraryMetadata, libraryCategories(p.contains("categories") && !p.contains("commandIds") ? p.value("categories") : QJsonArray::fromStringList(categories), changed), m.catalog));
+    if (format == "docx") commitProtocolExport(target, {}, "RESOURCE_EXISTS", [&](const QString& staged) {
+      require(parser.exportCatalog(changed, format, staged, nullptr, &error), "PROTOCOL_EXPORT_FAILED", error);
+    });
+    else commitProtocol(target, libraryBytes(changed, format, doc.libraryMetadata, libraryCategories(p.contains("categories") && !p.contains("commandIds") ? p.value("categories") : QJsonArray::fromStringList(categories), changed), m.catalog));
     if (p.contains("uploadId")) m.protocolUploads.erase(p.value("uploadId").toString());
     return {{"status", "OK"}, {"resourceId", ResourceScope::id(p.value("sourceId").toString(), p.value("relativePath").toString())}, {"file", fileMetadata(target)}};
   }

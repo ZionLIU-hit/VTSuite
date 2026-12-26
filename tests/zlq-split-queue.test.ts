@@ -29,7 +29,7 @@ test('selected split range persists exact preview bytes, preserves queue order a
   (globalThis as any).window = { innerWidth: 1300 };
   t.after(() => { (globalThis as any).window = previous; });
   const calls: string[] = [];
-  let targetType = 'standard';
+  let targetType = 'standard', invalidId = '';
   const controller = new TelecommandController({ subscribe: () => () => {}, getSnapshot: () => ({ selectedId: 'm' }) } as any,
     async (op, args) => {
       if (op === 'split_store') return storeSplitRange(scope, args, signal);
@@ -40,7 +40,7 @@ test('selected split range persists exact preview bytes, preserves queue order a
       const payloadHash = createHash('sha256').update(await readFile(path.join(folder, decodeResourceId(id)[1]))).digest('hex');
       assert.equal(args.expectedVersion, payloadHash);
       return { status: 'OK', resourceId: id, file: { name: path.basename(decodeResourceId(id)[1]), size: 256 },
-        payloadHash, metadata: { payloadSemantics: 'command_payload', targetType } };
+        payloadHash, metadata: { payloadSemantics: id === invalidId ? 'full_datagram' : 'command_payload', targetType } };
     });
   t.after(() => controller.dispose());
   const plan = sample(3);
@@ -60,14 +60,25 @@ test('selected split range persists exact preview bytes, preserves queue order a
   assert.equal(controller.getSnapshot().pending.length, 4);
   assert.deepEqual(calls.slice(0, 2), calls.slice(2));
   assert.equal((await readdir(path.dirname(files[0]))).length, 2);
+  // A legacy source label cannot silently select a transport. A mismatched
+  // frame in the final slot must still reject the whole batch.
   targetType = 'dynamics';
+  await run();
+  const pending = structuredClone(controller.getSnapshot().pending);
+  assert.equal(pending.length, 6);
+  assert.ok(pending.slice(-2).every(item => item.target === 'dynamics' && !item.interfaceId && !item.interfaceRevision));
+  invalidId = calls[1];
   await assert.rejects(run(), /未加入待发区/);
-  assert.equal(controller.getSnapshot().pending.length, 4);
+  assert.deepEqual(controller.getSnapshot().pending, pending);
+  invalidId = '';
+  targetType = 'unknown';
+  await assert.rejects(run(), /未加入待发区/);
+  assert.deepEqual(controller.getSnapshot().pending, pending);
   targetType = 'standard';
   await writeFile(files[1], 'changed');
   await assert.rejects(run(), /未覆盖/);
   assert.equal(await readFile(files[1], 'utf8'), 'changed');
-  assert.equal(controller.getSnapshot().pending.length, 4);
+  assert.deepEqual(controller.getSnapshot().pending, pending);
 });
 
 test('folder export matches VTC file names and bytes without queueing or overwriting a previous run', async t => {

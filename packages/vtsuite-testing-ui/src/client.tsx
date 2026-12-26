@@ -1,3 +1,4 @@
+import { readRunSnapshot, needsStopReview } from './run-control.js';
 import { ReviewDefinitions } from './telemetry-label.js';
 import { validateInlineRules } from './process-rule-editor.js';
 import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
@@ -6,9 +7,6 @@ import { useSearchHighlight } from '../../vtsuite-library-ui/src/search-highligh
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import type { RouteRule } from '../../vtsuite-telecommand-ui/src/route-defaults.js';
-import headerStyles from '../../vtsuite-telecommand-ui/src/zlq-header.css';
-import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
-import specialStyles from '../../vtsuite-telecommand-ui/src/parameter-injection.css';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
@@ -20,8 +18,6 @@ import { NativeAgentPane } from '../../vtsuite-library-ui/src/agent.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { createVerdictAlertTracker, runIndicator } from './verdict-alert.js';
-import { isStandaloneWindow } from '../../vtsuite-library-ui/src/standalone-window.js';
-import monitoringStyles from '../../vtsuite-monitoring/src/styles.css';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
@@ -44,6 +40,7 @@ import { RunExplorer } from './run-explorer.js';
 import { saveRunMeta, type RunPurpose } from './run-meta.js';
 import { MonitorController } from '../../vtsuite-monitoring/src/controller.js';
 import { IndependentMonitor } from './independent-monitor.js';
+import { readMonitorReport } from '../../vtsuite-monitoring/src/report-items.js';
 import { ReportController } from './report-controller.js';
 import { ProcessArchive } from './process-history.js';
 import type { RenderReportPlot } from '../../vtsuite-library-ui/src/report-types.js';
@@ -59,7 +56,6 @@ import stepMenuStyles from './step-context-menu.css';
 import resourceStyles from './resource-focus.css';
 import drawerStyles from './command-drawer.css';
 import comboStyles from './command-combo.css';
-import pickerStyles from '../../vtsuite-telecommand-ui/src/picker-catalog.css';
 import { authoringSelection, processRuleBrowser } from './authoring-selection.js';
 import launchStyles from './launch.css';
 import runningStyles from './running.css';
@@ -135,8 +131,16 @@ export function mountTesting(ctx: Context) {
     if (Array.isArray(errors) && errors.length) throw new Error(errors.join('\n'));
     if (validation.status === 'ERROR') throw new Error('过程判读规则未通过校验，请核对遥测和判据。');
   };
-  const c = new TestingController(async (id, method, args) => getResult(await remote.request(id, method, rpcArgs(args))),
-    async (id, method, args) => getResult(await remote[method](id, rpcArgs(args))),
+  const requireOwner = (id: string) => {
+    if (!library.isPanelOwner(PANEL) || library.getSnapshot().selectedId !== id) throw new Error('测试窗口已暂停或型号已变化。');
+  };
+  const c = new TestingController(async (id, method, args) => {
+    requireOwner(id);
+    return getResult(await remote.request(id, method, rpcArgs(args)));
+  }, async (id, method, args) => {
+    requireOwner(id);
+    return getResult(await remote[method](id, rpcArgs(args)));
+  },
     (id, snapshot) => validateInlineRules(snapshot, profile => validateProfile(id, profile)));
   const select = () => library.windows.config ? library.showOwnedPanel(PANEL) : ctx.layout.selectPanel(PANEL);
   const selectMonitor = () => library.windows.config ? library.showOwnedPanel(MONITOR_PANEL) : ctx.layout.selectPanel(MONITOR_PANEL);
@@ -168,11 +172,12 @@ export function mountTesting(ctx: Context) {
   };
   let lastRuntimeUpdate = 0;
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + headerStyles + '\n' + hexByteStyles + '\n' + specialStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + pickerStyles + (isStandaloneWindow() ? '\n' + monitoringStyles : '');
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
       const { dirty, busy, liveRuns, stops } = c.getSnapshot();
+      if ([...stops.getSnapshot().values()].some(needsStopReview)) return '停止结果未知，请在运行监视中核对发令记录并确认。';
       if (stops.getSnapshot().size) return '停止请求尚未完成，请等待运行结束。';
       if (dirty) return '请先保存或放弃测试细则草稿。';
       if (busy || launchOpen || monitorModalState?.kind === 'launch') return '请先完成当前测试操作。';
@@ -183,6 +188,7 @@ export function mountTesting(ctx: Context) {
     let lastDirectoryRevision = library.getSnapshot().directoryRevision;
     const sync = () => {
       if (!library.isPanelOwner(PANEL)) {
+        if (library.windows.config || library.windows.closed) { reports.suspend(); return; }
         reports.select('');
         if (!library.windows.config && c.getSnapshot().modelId) {
           setMonitorModal(undefined);
@@ -222,11 +228,14 @@ export function mountTesting(ctx: Context) {
       const { modelId, liveRuns, stops } = c.getSnapshot();
       if (!(library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL)) || checkingRun || !modelId || Date.now() - lastRuntimeUpdate < 2500
           || (!stops.getSnapshot().size && !liveRuns.some(run => isLive(run.status)))) return;
+      const observed = stops.getSnapshot();
       checkingRun = true;
       try {
         const result = await c.call(modelId)<{ runs?: Run[]; run?: Run }>('test.run.snapshot');
-        if (c.getSnapshot().liveRuns === liveRuns && (library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL))) {
-          const nextRuns = c.getSnapshot().stops.reconcile(result.runs ?? (result.run ? [result.run] : []));
+        if (c.getSnapshot().modelId === modelId && c.getSnapshot().stops === stops && stops.getSnapshot() === observed
+            && c.getSnapshot().liveRuns === liveRuns && (library.isPanelOwner(MONITOR_PANEL) || library.isPanelOwner(PANEL))) {
+          const { runs, complete } = readRunSnapshot(result);
+          const nextRuns = stops.reconcile(runs, complete);
           c.patch({ liveRuns: nextRuns }, modelId);
           notifyFailures(modelId, nextRuns);
         }
@@ -235,7 +244,35 @@ export function mountTesting(ctx: Context) {
     }, 2500);
     const previous = workbench.testing;
     const previousReports = workbench.report;
+    library.windows.recovery = reports.recoveryText;
     workbench.report = reports;
+    const previousMonitorReport = workbench.monitoringReport;
+    // Read the archive here. Only the model/profile/session intent crosses windows.
+    const monitorReport: NonNullable<VTSuiteWorkbench['monitoringReport']> = async (modelId, profileId, sessionId, automatic) => {
+      const origin = library.windowContext();
+      const check = () => {
+        const now = library.windowContext();
+        if (origin.backendInstanceId !== now.backendInstanceId || origin.modelRevision !== now.modelRevision ||
+            !library.isPanelOwner(PANEL) || library.getSnapshot().selectedId !== modelId)
+          throw new Error('报告窗口或型号已变化。');
+        if (!automatic && reports.get().runs) throw new Error('请先完成当前报告编辑。');
+      };
+      check();
+      if (automatic && reports.policy() !== 'auto') return;
+      const monitoring = ctx.get('remote.vtsuiteMonitoring') as {request(operation:string, args:Json):Promise<unknown>} | undefined;
+      if (!monitoring) throw new Error('判读服务尚未就绪。');
+      const run = await readMonitorReport({
+        getSnapshot: () => ({ modelId: library.getSnapshot().selectedId }),
+        request: async (op, args) => {
+          check();
+          return getResult(await monitoring.request(op, rpcArgs({...args, modelId})));
+        },
+      }, modelId, profileId, sessionId);
+      await library.checkWindowOwner(PANEL, modelId);
+      check();
+      reports.open([run], automatic);
+    };
+    if (!workbench.disabled?.has('vtsuite-monitoring')) workbench.monitoringReport = monitorReport;
     const actions = {
       addTelemetry: (definitions: Json[]) => { if (!c.addTelemetry(definitions)) return false; select(); return true; },
       addCommand: (payload: Json) => { if (c.addCommand(payload)) select(); },
@@ -251,7 +288,9 @@ export function mountTesting(ctx: Context) {
     window.addEventListener('beforeunload', warnUnsaved);
     return () => {
       offPanel(); off(); unregister(); clearInterval(watchRun); style.remove(); window.removeEventListener('beforeunload', warnUnsaved);
+      if (library.windows.recovery === reports.recoveryText) library.windows.recovery = undefined;
       reports.dispose();
+      if (workbench.monitoringReport === monitorReport) workbench.monitoringReport = previousMonitorReport;
       if (workbench.report === reports) workbench.report = previousReports;
       if (workbench.testing === actions) workbench.testing = previous;
     };
@@ -691,7 +730,7 @@ export function mountTesting(ctx: Context) {
               <button type="button" aria-pressed={view === 'steps'} onClick={() => setView('steps')}>细则运行
                 {waiting ? <strong>待确认</strong> : runningCount > 0 && <small>{runningCount}</small>}</button>
               <button type="button" aria-pressed={view === 'process'} onClick={() => setView('process')}>过程判读</button>
-              <button type="button" aria-pressed={watchRules} onClick={() => setView('library')}>独立判读</button>
+              {links.monitoring && <button type="button" aria-pressed={watchRules} onClick={() => setView('library')}>独立判读</button>}
             </div>}
             <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
         <FloatingMessages>
@@ -731,7 +770,7 @@ export function mountTesting(ctx: Context) {
           }}/>}
         {modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>}
       </main>
-      {report.runs && <ReportPreview key={report.serial} runs={report.runs} locations={report.locations}
+      {report.runs && <ReportPreview key={report.serial} rememberDraft={reports.rememberDraft} runs={report.runs} locations={report.locations}
         telemetry={links.telemetrySelection} restore={() => {
           if (library.isPanelOwner(MONITOR_PANEL) && reports.get().serial === report.serial &&
               c.getSnapshot().modelId === modelId) selectMonitor();

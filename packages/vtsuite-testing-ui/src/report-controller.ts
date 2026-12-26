@@ -5,6 +5,7 @@ import { prepareReport, reportFolder } from './report-preview.js';
 import { exportReport } from './report-upload.js';
 
 type Locations = {sources: {id: string; displayName: string; path: string}[]; defaultRoot: string};
+export type ReportDraft = {title:string; notes:string; filename:string; runs:ReportRun[]};
 type View = {policy: ReportPolicy; runs?: ReportRun[]; locations?: Locations; serial: number};
 type Host = {
   call(id: string): Call; show(): void; notify(modelId: string, message: string, error?: boolean): void;
@@ -30,6 +31,14 @@ export class ReportController implements ReportBridge {
   private jobs = Promise.resolve();
   private seen = new Set<string>();
   private polling = false;
+  private suspended = false;
+  private draft?: ReportDraft;
+  rememberDraft = (draft: ReportDraft) => { if (this.view.runs && !this.suspended) this.draft = draft; };
+  recoveryText = () => this.draft ? JSON.stringify(this.draft, null, 2) : '';
+  suspend() {
+    this.suspended = true;
+    clearInterval(this.timer);
+  }
   private timer?: ReturnType<typeof setInterval>;
   constructor(private host: Host) {}
   get = () => this.view;
@@ -37,10 +46,16 @@ export class ReportController implements ReportBridge {
   private publish(view: View) { this.view = view; this.listeners.forEach(fn => fn()); }
   private watch() {
     clearInterval(this.timer);
-    if (this.modelId && this.policy() === 'auto') this.timer = setInterval(() => void this.poll(), 2000);
+    if (!this.suspended && this.modelId && this.policy() === 'auto') this.timer = setInterval(() => void this.poll(), 2000);
   }
   select(id: string) {
-    if (id === this.modelId) return;
+    const resuming = this.suspended;
+    this.suspended = false;
+    if (id === this.modelId) {
+      if (resuming) { this.watch(); void this.poll(); }
+      return;
+    }
+    this.draft = undefined;
     this.modelId = id;
     this.since = Date.now();
     let policy: ReportPolicy = 'preview';
@@ -53,7 +68,7 @@ export class ReportController implements ReportBridge {
   }
   policy = () => this.view.policy;
   setPolicy = (policy: ReportPolicy) => {
-    if (policy === this.policy()) return;
+    if (this.suspended || policy === this.policy()) return;
     this.since = Date.now();
     this.publish({...this.view,policy});
     try { localStorage.setItem(setting(this.modelId),policy); } catch { /* Keep the session choice. */ }
@@ -61,7 +76,7 @@ export class ReportController implements ReportBridge {
   };
   private async poll() {
     const id = this.modelId;
-    if (!id || this.polling || this.policy() !== 'auto') return;
+    if (this.suspended || !id || this.polling || this.policy() !== 'auto') return;
     this.polling = true;
     try {
       const { runs = [] } = await this.host.call(id)<{runs:Run[]}>('test.run.snapshot');
@@ -70,10 +85,12 @@ export class ReportController implements ReportBridge {
     finally { this.polling = false; }
   }
   observe = (runs: Run[]) => {
-    if (this.policy() !== 'auto') return;
+    if (this.suspended || this.policy() !== 'auto') return;
     const id = this.modelId;
     for (const run of runs) {
       if (isLive(run.status) || !run.finishedAtUtc || !(Date.parse(String(run.finishedAtUtc)) >= this.since)) continue;
+      // A failed early read would consume the one-shot report key before recovery.
+      if (run.archiveStatus && run.archiveStatus !== 'ARCHIVED') continue;
       this.enqueue('testing',run.runId,() => readReportRun(this.host.call(id),id,run.runId));
     }
   };
@@ -82,17 +99,25 @@ export class ReportController implements ReportBridge {
     const key = JSON.stringify([id,kind,runId]);
     if (this.seen.has(key)) return;
     this.seen.add(key);
+    let writing = false;
     this.jobs = this.jobs.then(async () => {
       this.check(id);
       const run = await read();
       this.check(id);
       const input = await prepareReport({runs:[run],filename:automaticFilename(run)},this.renderPlot);
+      this.check(id);
+      writing = true;
       const receipt = await this.save(input);
       const missing = input.runs.flatMap(r => r.items).filter(item => item.selected && item.warning).length;
       this.host.notify(id,['报告已保存至 ' + reportFolder(receipt.path), missing ? missing + ' 项绘图提示，详见报告' : '', ...receipt.warnings ?? []].filter(Boolean).join(' · '));
-    }).catch(e => this.host.notify(id,'自动报告未生成，可从档案重试。' + message(e),true));
+    }).catch(e => {
+      // A future snapshot may retry a paused read, never an uncertain write.
+      if (this.suspended && !writing) { this.seen.delete(key); return; }
+      this.host.notify(id,'自动报告未生成，可从档案重试。' + message(e),true);
+    });
   }
   private check(id:string) {
+    if (this.suspended) throw new Error('报告窗口已暂停，请等待重新连接。');
     if (!id || id !== this.modelId) throw new Error('当前型号已切换，请重新打开报告。');
   }
   renderPlot: RenderReportPlot = (run,item) => { this.check(run.modelId); return this.host.renderPlot(run,item); };
@@ -110,6 +135,7 @@ export class ReportController implements ReportBridge {
       if (this.policy() === 'auto') for (const run of runs) this.enqueue(run.kind,run.runId,async()=>run);
       return;
     }
+    this.draft = undefined;
     const serial = this.view.serial + 1;
     this.publish({policy:this.policy(),runs,serial});
     this.host.show();
@@ -126,6 +152,10 @@ export class ReportController implements ReportBridge {
     }
     this.open(runs);
   };
-  close = () => this.publish({policy:this.policy(),serial:this.view.serial + 1});
+  close = () => {
+    if (this.suspended) return;
+    this.draft = undefined;
+    this.publish({policy:this.policy(),serial:this.view.serial + 1});
+  };
   dispose() { this.select(''); clearInterval(this.timer); }
 }

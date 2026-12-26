@@ -1,6 +1,7 @@
 #include "RpcServer.h"
 #include "RuntimeError.h"
 #include "RequestGuard.h"
+#include "SourceRegistry.h"
 #include "ResourceScope.h"
 #include "testing/TestRecords.h"
 #include <QCoreApplication>
@@ -33,7 +34,7 @@ static QList<QByteArray> historyReplyFrames(const QJsonObject& response) {
   return frames;
 }
 static QJsonObject runtimeInformation(const QJsonObject& bootstrap, const QString& method, const QJsonObject& capabilities, bool busy, bool stopping) {
-  if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap.value("profileId")}};
+  if (method == "runtime.hello" || method == "runtime.version") return {{"status", "OK"}, {"version", VTSUITE_RUNTIME_VERSION}, {"protocolVersion", 1}, {"pid", double(QCoreApplication::applicationPid())}, {"profileId", bootstrap.value("profileId")}, {"sourceRegistry", 1}, {"available", capabilities}};
   return {{"status", "OK"}, {"state", stopping ? "STOPPING" : busy ? "BUSY" : "READY"}, {"capabilities", capabilities}, {"pid", double(QCoreApplication::applicationPid())}};
 }
 RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), executor_(new QObject), tmExecutor_(new QObject),tmReadExecutor_(new QObject),historyExecutor_(new QObject), testRecordExecutor_(new QObject) {
@@ -43,17 +44,24 @@ RpcServer::RpcServer(QJsonObject bootstrap) : bootstrap_(std::move(bootstrap)), 
   historyExecutor_->moveToThread(&historyRpcWorker_);
   connect(&historyRpcWorker_, &QThread::finished, historyExecutor_, &QObject::deleteLater);
   historyRpcWorker_.start();
+  exportExecutor_ = new QObject;
+  exportExecutor_->moveToThread(&exportWorker_);
+  connect(&exportWorker_, &QThread::finished, exportExecutor_, &QObject::deleteLater);
+  exportWorker_.start();
   testRecordExecutor_->moveToThread(&testRecordWorker_);
   connect(&testRecordWorker_, &QThread::finished, testRecordExecutor_, &QObject::deleteLater);
   testRecordWorker_.start();
   std::exception_ptr error;
   QMetaObject::invokeMethod(executor_, [&] { try { events_ = std::make_unique<EventStore>(bootstrap_.value("stateDirectory").toString()); } catch (...) { error = std::current_exception(); } }, Qt::BlockingQueuedConnection);
-  if (error) { worker_.quit(); worker_.wait();tmRpcWorker_.quit();tmRpcWorker_.wait();tmReadRpcWorker_.quit();tmReadRpcWorker_.wait();historyRpcWorker_.quit();historyRpcWorker_.wait();testRecordWorker_.quit();testRecordWorker_.wait(); std::rethrow_exception(error); }
+  if (error) { exportWorker_.quit(); exportWorker_.wait(); worker_.quit(); worker_.wait();tmRpcWorker_.quit();tmRpcWorker_.wait();tmReadRpcWorker_.quit();tmReadRpcWorker_.wait();historyRpcWorker_.quit();historyRpcWorker_.wait();testRecordWorker_.quit();testRecordWorker_.wait(); std::rethrow_exception(error); }
 }
 RpcServer::~RpcServer() {
   stop_->shutdown();
   for (const auto& token : activeTokens_) token->store(true);
   server_.close(); for (auto* socket : server_.findChildren<QLocalSocket*>()) socket->abort();
+  // Keep the writer alive until the last exported destination has been recorded.
+  exportWorker_.quit();
+  exportWorker_.wait();
   QMetaObject::invokeMethod(testRecordExecutor_, []{}, Qt::BlockingQueuedConnection);
   testRecordWorker_.quit();
   testRecordWorker_.wait();
@@ -93,7 +101,7 @@ void RpcServer::listen() {
 }
 void RpcServer::attachConnection(QLocalSocket* socket) {
       socket->setReadBufferSize(FrameLimit + 1);
-      struct State { QByteArray buffer; bool authenticated = false; QHash<QString, std::shared_ptr<std::atomic_bool>> pending; };
+      struct State { SourceRegistry sources; QByteArray buffer; bool authenticated = false; QHash<QString, std::shared_ptr<std::atomic_bool>> pending; };
       auto state = std::make_shared<State>();
       connect(socket, &QLocalSocket::disconnected, socket, [this, socket, state] {
         for (const auto& token : state->pending) token->store(true);
@@ -115,13 +123,21 @@ void RpcServer::attachConnection(QLocalSocket* socket) {
             watched->write(bytes + '\n');
           };
           auto reject = [id, reply](const RuntimeError& e) { reply({{"jsonrpc", "2.0"}, {"id", id}, {"error", QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}}}}}}); };
-          const auto method = request.value("method").toString(); const auto params = request.value("params").toObject();
+          const auto method = request.value("method").toString(); auto params = request.value("params").toObject();
           if (method == "$/cancelRequest" && state->authenticated) { const auto cancelId = QString::fromUtf8(QJsonDocument(QJsonArray{params.value("id")}).toJson(QJsonDocument::Compact)); if (state->pending.contains(cancelId)) {state->pending[cancelId]->store(true);for(auto it=tmOperations_.begin();it!=tmOperations_.end();++it)if(it.value().value("requestId")==params.value("id")){it.value()["state"]="CANCELLING";it.value()["cancellable"]=false;}}continue; }
           if (parse.error != QJsonParseError::NoError || !doc.isObject() || request.value("jsonrpc") != "2.0" || (!id.isString() && !id.isDouble()) || method.isEmpty()) { reject(RuntimeError("INVALID_REQUEST", "无效 JSON-RPC 请求。")); continue; }
           try {
             require(params.value("protocolVersion").toInt() == 1, "IPC_VERSION_MISMATCH", "IPC 协议版本不匹配。");
             if (!state->authenticated) { require(method == "runtime.hello" && params.value("token").toString() == bootstrap_.value("token").toString() && params.value("profileId") == bootstrap_.value("profileId"), "IPC_UNAUTHORIZED", "IPC 身份或 Profile 校验失败。"); state->authenticated = true; }
             require(!state->pending.contains(key), "DUPLICATE_RPC_ID", "当前请求 ID 正在执行。");
+            if (method == "runtime.scope.register") {
+              require(!stopping_, "RUNTIME_STOPPING", "Runtime 正在停止。");
+              RequestGuard guard(std::make_shared<std::atomic_bool>(false), qint64(params.value("deadlineUtcMs").toDouble()));
+              RequestGuard::checkpoint();
+              reply({{"jsonrpc", "2.0"}, {"id", id}, {"result", state->sources.add(params)}});
+              continue;
+            }
+            state->sources.expand(params);
           } catch (const RuntimeError& e) { reject(e); continue; }
           if(method=="tm.operation.status"){
             try{const auto model=params.value("modelId").toString();require(!model.isEmpty()&&model==params.value("scope").toObject().value("modelId").toString(),"MODEL_SCOPE_DENIED","长任务状态未关联当前型号。");RequestGuard guard(std::make_shared<std::atomic_bool>(false),qint64(params.value("deadlineUtcMs").toDouble()));RequestGuard::checkpoint();reply({{"jsonrpc","2.0"},{"id",id},{"result",QJsonObject{{"status","OK"},{"modelId",model},{"operation",tmOperations_.value(model,QJsonObject{{"state","IDLE"},{"cancellable",false}})}}}});}catch(const RuntimeError& e){reject(e);}continue;
@@ -173,13 +189,24 @@ void RpcServer::attachConnection(QLocalSocket* socket) {
           const bool history=method.startsWith("tm.history.");
           const bool lightRead=method=="tm.telemetry.values"||method=="tm.source.status"||method=="tm.runtime.status"||method=="tm.recording.status"||method=="tm.source.raw";
           const bool trackTmOperation=telemetry&&!lightRead&&!history;
-          auto* lane=testRecord?testRecordExecutor_:history?historyExecutor_:lightRead?tmReadExecutor_:telemetry?tmExecutor_:executor_;
+          auto* lane=method=="event.export"?exportExecutor_:testRecord?testRecordExecutor_:history?historyExecutor_:lightRead?tmReadExecutor_:telemetry?tmExecutor_:executor_;
           QMetaObject::invokeMethod(lane, [this, state, id, key, method, params, reply, watched, cancelled,telemetry,history,testRecord,trackTmOperation] {
             QJsonObject response{{"jsonrpc", "2.0"}, {"id", id}};
             busy_.fetch_add(1);
             if(trackTmOperation){const auto model=params.value("modelId").toString();QMetaObject::invokeMethod(this,[this,model,id,method]{if(!model.isEmpty())tmOperations_[model]=QJsonObject{{"requestId",id},{"method",method},{"state","RUNNING"},{"startedAtUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},{"cancellable",true}};},Qt::QueuedConnection);}
             try { RequestGuard guard(cancelled, qint64(params.value("deadlineUtcMs").toDouble())); RequestGuard::checkpoint();
-              if (testRecord) response["result"] = TestRecords{}.call(method, params, ResourceScope(params));
+              if (method == "event.export") {
+                const auto model = params.value("modelId").toString();
+                const auto scope = params.value("scope").toObject();
+                require(!model.isEmpty() && model == scope.value("modelId").toString(), "MODEL_SCOPE_DENIED", "事件不属于当前授权型号。");
+                EventStore snapshot(bootstrap_.value("stateDirectory").toString(), EventStore::Access::Snapshot);
+                auto result = snapshot.exportEvents(model, params, scope);
+                bool saved = false;
+                QMetaObject::invokeMethod(executor_, [&]{ saved = events_->rememberExport(result); }, Qt::BlockingQueuedConnection);
+                result["destinationRemembered"] = saved;
+                if (!saved) result["message"] = "文件已导出，默认目录未保存。";
+                response["result"] = result;
+              } else if (testRecord) response["result"] = TestRecords{}.call(method, params, ResourceScope(params));
               else if(telemetry){RpcHandler handler;{QMutexLocker lock(&tmHandlerMutex_);handler=tmHandler_;}require(bool(handler),"CAPABILITY_UNAVAILABLE","当前 Runtime 未加载 TM 能力。");response["result"]=handler(method,params);}else response["result"] = invoke(method, params);RequestGuard::checkpoint(); }
             catch (const RuntimeError& e) { response["error"] = QJsonObject{{"code", -32000}, {"message", e.message}, {"data", QJsonObject{{"code", e.code}, {"detail", e.detail}}}}; }
             catch (const std::exception& e) { response["error"] = QJsonObject{{"code", -32603}, {"message", QString::fromUtf8(e.what())}, {"data", QJsonObject{{"code", "INTERNAL_ERROR"}}}}; }
@@ -210,7 +237,6 @@ QJsonObject RpcServer::invoke(const QString& method, const QJsonObject& p) {
     if (method == "event.clear") return events_->clearDisplay(model, p.value("sendOnly").toBool());
     if (method == "event.query" || method == "event.subscribe") return events_->query(model, p);
     if (method == "event.export.options") return events_->exportOptions(model, scope);
-    if (method == "event.export") return events_->exportEvents(model, p, scope);
     if (method == "event.describe") return {{"status", "OK"}, {"event", events_->describe(model, p.value("eventId").toString())}};
   }
   const auto capability = method.section('.', 0, 0); if (handlers_.contains(capability)) return handlers_[capability](method, p);

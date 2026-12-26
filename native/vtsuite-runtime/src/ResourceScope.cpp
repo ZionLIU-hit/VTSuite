@@ -349,6 +349,28 @@ QJsonArray ResourceScope::registeredFiles(const QJsonArray& ids, const QStringLi
 }
 QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString& selectedSource, qint64 deadline, const QString& relativeDirectory, const QString& kind) const {
   QJsonArray result; QSet<QString> seen; int visited = 0;
+  // The exact file is more specific than any parent directory. Index it
+  // once per listing, including other kinds so conflicting aliases stay
+  // excluded. Never share this index with a later read or dispatch.
+  QHash<QString, QJsonObject> files;
+  bool indexed = false;
+  auto indexFiles = [&] {
+    if (indexed) return;
+    indexed = true;
+    for (const auto& row : sources) {
+      const auto entry = row.toObject();
+      if (entry.value("type") != "file") continue;
+      RequestGuard::checkpoint();
+      require(!deadline || QDateTime::currentMSecsSinceEpoch() < deadline, "REQUEST_TIMEOUT", "资源元数据查询超时。");
+      QString root;
+      try { root = checkedSourceRoot(entry); } catch (const RuntimeError&) { continue; }
+      if (root.isEmpty()) continue;
+      auto& owner = files[root.toCaseFolded()];
+      if (owner.isEmpty()) owner = entry;
+      else if (owner.value("resourceKind").toString("unspecified") != entry.value("resourceKind").toString("unspecified"))
+        owner["resourceKind"] = "conflict";
+    }
+  };
   for (const auto& value : sources) {
     const auto s = value.toObject(); const auto sid = s.value("id").toString(); if (!selectedSource.isEmpty() && sid != selectedSource) continue;
     if (!kind.isEmpty() && s.value("resourceKind").toString("unspecified") != kind) continue;
@@ -364,7 +386,10 @@ QJsonArray ResourceScope::enumerate(const QStringList& extensions, const QString
       QJsonObject info;
       if (snapshot) info = {{"name",listed.fileName()}, {"path",actual}, {"size",double(listed.size())},
           {"modifiedAt",listed.lastModified().toUTC().toString(Qt::ISODateWithMs)}, {"exists",true}, {"integrityState","NOT_VERIFIED"}};
-      const auto metadata = registeredMetadata(actual, kind, std::move(info));
+      if (s.value("type") == "file") indexFiles();
+      const auto owner = files.value(key);
+      const auto metadata = owner.isEmpty() ? registeredMetadata(actual, kind, std::move(info))
+        : listedMetadata(actual, kind, std::move(info), owner, actual);
       if (metadata.isEmpty()) return;
       seen.insert(key); result.append(metadata);
     };

@@ -1,4 +1,4 @@
-import { RunStops } from './run-control.js';
+import { RunStops, needsStopReview } from './run-control.js';
 import { specificationEnd, validateEnd } from './end-strategy.js';
 import { bulkLabels, type LibraryAction } from './spec-selection.js';
 import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
@@ -158,10 +158,11 @@ export class TestingController {
   private checkStop(modelId: string, method: string, args: Json) {
     const pending = this.models.get(modelId)?.stops.getSnapshot();
     if (!pending?.size) return;
-    if (method === 'startExecution' || method === 'test.judge.start' ||
-        (['confirmStep', 'test.execute.pause', 'test.execute.resume', 'test.run.finishMonitoring'].includes(method)
+    if (method === 'startExecution' || method === 'test.execute.start' || method === 'test.judge.start' ||
+        (['confirmStep', 'test.execute.pause', 'test.execute.resume', 'test.judge.pause', 'test.judge.resume', 'test.run.finishMonitoring'].includes(method)
           && pending.has(String(args.runId))))
-      throw Error('停止请求尚未完成，请等待运行结束。');
+      throw Error([...pending.values()].some(needsStopReview)
+        ? '停止结果未知，请在运行监视中核对发令记录并确认。' : '停止请求尚未完成，请等待运行结束。');
   }
   readonly ui: Specialized = async (id, method, args) => {
     this.checkStop(id, method, args);

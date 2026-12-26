@@ -19,31 +19,42 @@ export async function apply(ctx: Context) {
   // DSH starts transport after loading client plugins. Never await a Host RPC
   // inside the loader. Reconnects must not replace already-open drafts.
   ctx.effect(() => {
-    const controller = new AbortController();
-    let starting = false;
+    let controller: AbortController | undefined;
+    let mounted: string | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const start = async () => {
-      if (starting || controller.signal.aborted || generation.getSnapshot() === undefined) return;
-      starting = true;
+    const start = async (signal: AbortSignal) => {
+      if (signal.aborted) return;
       try {
-        const reply = await library.request('workbench.features', {}, controller.signal);
-        if (controller.signal.aborted) return;
+        const reply = await library.request('workbench.features', {}, signal);
+        if (signal.aborted) return;
         if (!reply.ok || reply.value?.status !== 'OK' || !Array.isArray(reply.value.disabled)) {
           throw new Error(reply.error?.message ?? '无法取得工作台组件配置。');
         }
-        unsubscribe();
-        // A failed child is reported by Cordis. Never retry a partial UI mount.
-        ctx.plugin(workspace, { disabled: reply.value.disabled });
+        const features = JSON.stringify([...new Set(reply.value.disabled)].sort());
+        if (mounted === undefined) {
+          mounted = features;
+          ctx.plugin(workspace, { disabled: reply.value.disabled });
+        } else {
+          const current = ctx.get('vtsuiteWorkbench')?.library;
+          if (mounted !== features) current?.freeze('工作台组件配置已变更，请重新打开 VTSuite。');
+          else await current?.connectionChanged(true);
+        }
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         console.error('[VTSuite] 工作台配置读取失败，稍后重试。', error);
-        starting = false;
-        clearTimeout(retry);
-        retry = setTimeout(start, 3000);
+        retry = setTimeout(() => void start(signal), 3000);
       }
     };
-    const unsubscribe = generation.subscribe(start);
-    void start();
-    return () => { controller.abort(); clearTimeout(retry); unsubscribe(); };
+    const changed = () => {
+      controller?.abort();
+      clearTimeout(retry);
+      if (mounted !== undefined) ctx.get('vtsuiteWorkbench')?.library.connectionChanged(false);
+      if (generation.getSnapshot() === undefined) return;
+      controller = new AbortController();
+      void start(controller.signal);
+    };
+    const unsubscribe = generation.subscribe(changed);
+    changed();
+    return () => { controller?.abort(); clearTimeout(retry); unsubscribe(); };
   });
 }

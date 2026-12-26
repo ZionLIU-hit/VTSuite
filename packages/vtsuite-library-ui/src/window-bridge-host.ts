@@ -39,6 +39,7 @@ export class WindowBridgeHost {
       if (ticket.expiresAt <= now) this.tickets.delete(key);
       else if (state.modelRevision !== ticket.revision ||
           state.activeModelId !== ticket.message.modelId || owner(state, panelForAction[ticket.message.action]) !== ticket.toWindow ||
+          (ticket.message.action === 'monitoringReport' && owner(state, 'vtsuite-monitoring') !== ticket.fromWindow) ||
           !current(ticket.fromWindow, ticket.fromClient) || (ticket.toClient && !current(ticket.toWindow, ticket.toClient))) {
         if (ticket.reply?.error) continue;
         ticket.reply = { id: key, error: '目标窗口或型号已变化，请核对操作结果。' };
@@ -82,6 +83,12 @@ export class WindowBridgeHost {
     if (this.tickets.size >= 32 || this.tickets.has(id)) return invalid('窗口请求重复或过多，请核对结果。');
     if (!args.payload || typeof args.payload !== 'object' || Array.isArray(args.payload) ||
         Buffer.byteLength(JSON.stringify(args.payload)) > maxBytes) return invalid('请选择较少的项目，分批转入。');
+    if (action === 'monitoringReport') {
+      const {profileId, sessionId, automatic} = args.payload as Record<string, unknown>;
+      if (owner(state, 'vtsuite-monitoring') !== windowId || typeof automatic !== 'boolean' ||
+          ![profileId, sessionId].every(id => typeof id === 'string' && id.trim() && id.length <= 256))
+        return invalid('监视窗口已移交或会话无效。');
+    }
     const message = { id, modelId, action, payload: args.payload as Record<string, any> };
     this.tickets.set(id, { message, fromWindow: windowId, fromClient: clientId, toWindow: target,
       revision: state.modelRevision, expiresAt: now + deliveryTimeout });

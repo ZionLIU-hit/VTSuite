@@ -306,7 +306,7 @@ interface LivePlotProps {
   onSettingsChange?: (panelId: string, update: React.SetStateAction<PlotSettings>) => void;
   onMoveSeries?: (sourcePanelId:string,reference:Reference,targetPanelId:string)=>void;
   templates?: PlotTemplate[];
-  onSaveTemplates?: (templates: PlotTemplate[]) => Promise<void>;
+  onSaveTemplates?: (templates: PlotTemplate[]) => Promise<boolean | void>;
   onClose?: () => void;
 }
 interface HoverPoint { x: number; y: number; dataX: number; dataY: number }
@@ -704,7 +704,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       const existing = templates.find(item => item.name.trim().toLocaleLowerCase() === cleanName.toLocaleLowerCase());
       const template = createPlotTemplate(cleanName, settings, existing?.id);
       const next = existing ? templates.map(item => item.id === existing.id ? template : item) : [...templates, template];
-      await onSaveTemplates(next);
+      if (await onSaveTemplates(next) === false) return;
       setTemplateName(''); setSelectedTemplate(template.id); setNotice(`模板“${cleanName}”已保存到当前型号。`); setError('');
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
   };
@@ -712,7 +712,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     if (!selectedTemplate || !onSaveTemplates) return;
     const template = templates.find(item => item.id === selectedTemplate);
     if (!template) return;
-    try { await onSaveTemplates(templates.filter(item => item.id !== selectedTemplate)); setSelectedTemplate(''); setNotice(`已删除模板“${template.name}”。`); }
+    try { if (await onSaveTemplates(templates.filter(item => item.id !== selectedTemplate)) === false) return; setSelectedTemplate(''); setNotice(`已删除模板“${template.name}”。`); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
   };
   const updateXyReferences=(nextReferences:Reference[])=>{

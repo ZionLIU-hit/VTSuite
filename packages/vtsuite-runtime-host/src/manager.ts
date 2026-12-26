@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RuntimeFailure } from './failure.js';
 import { RuntimeObserver, type RuntimeObservationOptions, type RuntimeRpcSample } from './observation.js';
+import { SourceRegistry } from './source-registry.js';
 import { VtPolicy } from './vt-policy.js';
 export { RuntimeFailure } from './failure.js';
 export type { RuntimeObservationOptions, RuntimeRpcSample } from './observation.js';
@@ -18,7 +19,7 @@ interface RuntimeResponse {
   historyChunk?: string;
   last?: boolean;
 }
-export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; timeoutMs?: number; observation?: RuntimeObservationOptions }
+export interface RuntimeOptions { executable: string; stateDirectory: string; profileId?: string; tcEnabled?: boolean; tmEnabled?: boolean; testEnabled?: boolean; timeoutMs?: number; observation?: RuntimeObservationOptions }
 function unrefChild(child: ChildProcessWithoutNullStreams) {
   child.unref();
   for (const stream of child.stdio) if (stream instanceof Socket) stream.unref();
@@ -36,6 +37,7 @@ function waitForExit(child: ChildProcessWithoutNullStreams, timeout: number): Pr
 export class RuntimeManager {
   private child?: ChildProcessWithoutNullStreams;
   private socket?: Socket;
+  private sources?: SourceRegistry;
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private startupAbort?: AbortController;
@@ -46,6 +48,11 @@ export class RuntimeManager {
   private state: 'STOPPED' | 'STARTING' | 'READY' | 'STOPPING' | 'FAILED' = 'STOPPED';
   private error?: string;
   private profileId = '';
+  private instanceId = '';
+  identity() {
+    return { profileId: this.options.profileId ?? this.profileId, state: this.state,
+      instanceId: this.state === 'READY' ? this.instanceId : '', pid: this.child?.pid };
+  }
   private operatorSecret = '';
   private readonly observer?: RuntimeObserver;
   readonly policy: VtPolicy;
@@ -61,7 +68,7 @@ export class RuntimeManager {
     if (!id || capabilities.some(c => c !== 'tc' && c !== 'tm' && c !== 'test')) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '请求了当前未实现的能力。');
     if (capabilities.includes('tc') && this.options.tcEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TC Core 已明确禁用。');
     if (capabilities.includes('tm') && this.options.tmEnabled === false) throw new RuntimeFailure('CAPABILITY_DISABLED', 'TM Core 已明确禁用。');
-    if (capabilities.includes('test') && (this.options.tcEnabled === false || this.options.tmEnabled === false)) {
+    if (capabilities.includes('test') && (this.options.tcEnabled === false || this.options.tmEnabled === false || this.options.testEnabled === false)) {
       throw new RuntimeFailure('CAPABILITY_DISABLED', '测试细则需要同进程 TC 和 TM 能力。');
     }
     this.checkOpen();
@@ -163,12 +170,13 @@ export class RuntimeManager {
         });
         child.stdout.once('end', () => { if (!stdout.includes('"state":"READY"')) finish(new RuntimeFailure('RUNTIME_START_FAILED', stderr || 'Runtime 没有就绪。')); });
         signal?.addEventListener('abort', abort, { once: true });
-        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false }) + '\n');
+        child.stdin.end(JSON.stringify({ socketName, token, operatorSecret: this.operatorSecret, stateDirectory: this.options.stateDirectory, profileId: this.profileId, parentPid: process.pid, tcEnabled: this.options.tcEnabled !== false, tmEnabled: this.options.tmEnabled !== false, testEnabled: this.options.testEnabled !== false }) + '\n');
       });
       await ready;
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const socket = createConnection(process.platform === 'win32' ? '\\\\.\\pipe\\' + socketName : path.join(tmpdir(), socketName));
+        this.sources = undefined;
         this.socket = socket; let buffer = Buffer.alloc(0);
         const timeout = setTimeout(() => socket.destroy(new RuntimeFailure('RUNTIME_START_TIMEOUT', 'Runtime IPC 连接超时。')), this.options.timeoutMs ?? 15000);
         const abort = () => socket.destroy(new RuntimeFailure('REQUEST_CANCELLED', 'Runtime 启动已取消。'));
@@ -218,6 +226,14 @@ export class RuntimeManager {
       const hello = await this.call('runtime.hello', { token, profileId: this.profileId }, signal);
       if (hello.pid !== child.pid || hello.profileId !== this.profileId || hello.protocolVersion !== 1) throw new RuntimeFailure('IPC_IDENTITY_MISMATCH', 'Runtime 进程或 Profile 身份不匹配。');
       authenticated = true;
+      if (hello.sourceRegistry === 1) this.sources = new SourceRegistry();
+      this.instanceId = randomUUID();
+      if (hello.available) {
+        const available = hello.available as Record<string, unknown>;
+        const tc = this.options.tcEnabled !== false, tm = this.options.tmEnabled !== false;
+        if (Boolean(available.tc) !== tc || Boolean(available.tm) !== tm || Boolean(available.test) !== (tc && tm && this.options.testEnabled !== false))
+          throw new RuntimeFailure('CAPABILITY_MISMATCH', '原生能力与工作台配置不一致，请核对当前安装版本。');
+      }
       const capabilities = [...new Set(this.status().consumers.flatMap(c => c.capabilities))];
       if (capabilities.length) await this.call('runtime.requireCapabilities', { capabilities }, signal);
       signal.throwIfAborted();
@@ -241,6 +257,19 @@ export class RuntimeManager {
     }
   }
   call(method: string, args: Record<string, unknown> = {}, signal?: AbortSignal, timeoutMs = this.options.timeoutMs ?? 15000): Promise<Record<string, unknown>> {
+    const registry = this.sources, socket = this.socket;
+    if (!registry || !Array.isArray((args.scope as Record<string, unknown> | undefined)?.sources))
+      return this.send(method, args, signal, timeoutMs);
+    signal?.throwIfAborted();
+    const deadline = Date.now() + timeoutMs;
+    const send = (op: string, payload: Record<string, unknown>) => {
+      if (socket !== this.socket || registry !== this.sources)
+        return Promise.reject(new RuntimeFailure('SCOPE_EXPIRED', 'Runtime 连接已更换，请重新核对。'));
+      return this.send(op, payload, signal, deadline - Date.now());
+    };
+    return registry.compact(args, chunk => send('runtime.scope.register', chunk)).then(wire => send(method, wire));
+  }
+  private send(method: string, args: Record<string, unknown>, signal: AbortSignal | undefined, timeoutMs: number): Promise<Record<string, unknown>> {
     signal?.throwIfAborted();
     if ((this.disposed || this.state === 'STOPPING') && method !== 'runtime.shutdown')
       return Promise.reject(new RuntimeFailure('RUNTIME_STOPPING', 'Runtime 正在安全停止。'));

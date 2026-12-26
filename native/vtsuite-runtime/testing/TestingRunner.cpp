@@ -1,4 +1,6 @@
 #include "TestingRunner.h"
+#include "TestRecords.h"
+#include "TelemetryHealth.h"
 #include "DispatchStop.h"
 #include "StepPlan.h"
 #include "EventStore.h"
@@ -80,9 +82,14 @@ QJsonArray atoms(const QJsonObject& group) {
   if (criteria.isEmpty() && (group.contains("expression") || group.contains("telemetry_ref"))) criteria.append(group);
   return criteria;
 }
-QJsonArray append(QJsonArray first, const QJsonArray& second) {
-  for (const auto& value : second) first.append(value);
-  return first;
+QJsonArray baselineCriteria(const QJsonObject& group) {
+  auto criteria = atoms(group);
+  for (auto it = criteria.begin(); it != criteria.end(); ++it) {
+    auto criterion = it->toObject();
+    if (!criterion.contains("max_age_ms")) criterion["max_age_ms"] = group.value("max_age_ms").toInt(3000);
+    *it = criterion;
+  }
+  return criteria;
 }
 QString queuePath(const ResourceScope& scope, bool create) {
   const QFileInfo registered(scope.rootPath);
@@ -360,13 +367,17 @@ struct TestingRunner::Impl {
       qint64 lastPollNs = 0;
     };
     QHash<QString, Continuity> continuity;
+    QHash<QString, QJsonObject> branchContexts;
     std::optional<qint64> t0Ns, f0Ns;
     QJsonObject confirmation, branch, criterionContext, dispatchContext, expectation, observedBaseline;
     JudgementEvidence judgement;
     QJsonArray commandSequence;
     int commandIndex = 0;
     bool confirmed = false, anyFailed = false, monitorFailed = false, requiresTelemetry = false, skipCommandWait = false;
-    bool archived = false, telemetryWarningOpen = false, warnOnTelemetryInterruption = false;
+    bool archived = false, warnOnTelemetryInterruption = false;
+    QJsonObject telemetryInterruptions;
+    QJsonObject unpersistedEvidence;
+    QString pendingDigest, archiveMessage;
     QString activePhase;
     QJsonObject endStrategy, postMonitorContext;
     qint64 postMonitorStartedNs = 0, postMonitorReadyNs = 0;
@@ -377,6 +388,7 @@ struct TestingRunner::Impl {
     ObservedCommand lastMatch;
     QString mirrorKey;
     std::unique_ptr<QLockFile> executionLock, publicationLock;
+    std::shared_ptr<QLockFile> controlLease;
 
     Run(ResourceScope scope, QJsonObject arguments) : scope(std::move(scope)), nativeScope(std::move(arguments)) {}
     // Phase deadlines are relative to this run's monotonic, pause-adjusted
@@ -454,7 +466,19 @@ struct TestingRunner::Impl {
                      const std::shared_ptr<TestingWindow>& window = {}) {
     params["modelId"] = run.scope.modelId;
     params["scope"] = run.nativeScope;
+    if (method == "tm.testing.checkpoint" && run.warnOnTelemetryInterruption) {
+      const auto& phase = run.activePhase;
+      if (phase == "DISPATCH")
+        params["healthCriteria"] = atoms(run.current().value("dispatch").toObject().value("criteria_group").toObject());
+      else if (phase == "EXPECTATION") params["healthCriteria"] = atoms(run.expectation);
+      else if (phase == "POST_MONITOR") params["healthCriteria"] = atoms(run.endStrategy.value("criteriaGroup").toObject());
+    }
     return tm.call(method, params, window);
+  }
+  QString archiveStatus(const Run& run) const {
+    if (!archive) return "DISABLED";
+    if (run.archived) return "ARCHIVED";
+    return run.pendingDigest.isEmpty() ? "UNPERSISTED" : "PENDING";
   }
   QJsonObject withoutDatagramBytes(QJsonObject row) const {
     auto receipts = row.value("sentCommands").toArray();
@@ -487,6 +511,11 @@ struct TestingRunner::Impl {
       {"stepId", stepId(run.current())}, {"currentStepIndex", run.index}, {"currentStep", withoutDatagramBytes(current)},
       {"startedAtUtc", run.startedAtUtc}, {"finishedAtUtc", run.finishedAtUtc}, {"elapsedMs", elapsed},
       {"failureCode", run.failureCode}, {"message", run.message}, {"confirmation", run.confirmation}};
+    if (run.warnOnTelemetryInterruption) snapshot["telemetryInterruptions"] = run.telemetryInterruptions;
+    if (!forArchive && !run.active() && archive) {
+      snapshot["archiveStatus"] = archiveStatus(run);
+      if (!run.archiveMessage.isEmpty()) snapshot["archiveMessage"] = run.archiveMessage;
+    }
     if (!run.endStrategy.isEmpty()) snapshot["endStrategy"] = run.endStrategy;
     if (run.activePhase == "POST_MONITOR") {
       const qint64 elapsedMs = qMax<qint64>(0, elapsed - run.postMonitorStartedNs / NsPerMs);
@@ -574,6 +603,34 @@ struct TestingRunner::Impl {
       {"evidence", QJsonObject{{"criteria", diagnostics}, {"reason", reason},
         {"startNs", result.value("startNs")}, {"endNs", endNs}}}}, verdict == "FAIL");
   }
+  void commitEvidence(Run& run, bool retry = false) {
+    try {
+      if (!run.pendingDigest.isEmpty()) {
+        run.archived = TestRecords::retryArchive(run.scope, run.id, run.pendingDigest);
+      } else {
+        const auto result = archive(run.scope, run.unpersistedEvidence, run.publication);
+        if (result.value("archivePending").toBool()) run.pendingDigest = result.value("evidenceSha256").toString();
+        else run.archived = true;
+      }
+      if (run.archived || !run.pendingDigest.isEmpty()) run.unpersistedEvidence = {};
+      run.archiveMessage = run.archived ? QString{} : QStringLiteral("证据已暂存，等待完成归档。");
+    } catch (const std::exception& e) {
+      run.archiveMessage = (run.pendingDigest.isEmpty() ? QStringLiteral("证据未持久化，请勿退出，检查磁盘后将自动重试。")
+                                                       : QStringLiteral("待归档证据校验失败，请核对档案目录。"))
+        + QString::fromUtf8(e.what());
+    }
+    if (!run.archived) {
+      // Unpersisted runs are pinned. The timer dies with its run, and a
+      // durable pending file is also recoverable by the next record reader.
+      QTimer::singleShot(5000, &run.timer, [this, &run] { commitEvidence(run, true); });
+    }
+    if (!retry || run.archived) {
+      try {
+        if (!run.archived) publishEvent(run, "test.run.archivePending", "ALARM", run.archiveMessage);
+        else if (retry) publishEvent(run, "test.run.archived", "OK", "运行证据已补充归档。");
+      } catch (const std::exception& e) { qWarning() << "Test archive alert failed:" << e.what(); }
+    }
+  }
   void finish(Run& run, const QString& state, const QString& code = {}, const QString& message = {}) {
     if (!run.active()) return;
     run.continuity.clear();
@@ -584,10 +641,14 @@ struct TestingRunner::Impl {
     run.failureCode = code;
     run.message = message;
     run.finishedAtUtc = utcNow();
-    closeJudgement(run, "INCOMPLETE", code, QString::number(utcNowNs()));
+    // An unavailable event database must not prevent archival or leave the
+    // execution lock held. The judgement row is set before event publication.
+    try { closeJudgement(run, "INCOMPLETE", code, QString::number(utcNowNs())); }
+    catch (const std::exception& e) { qWarning() << "Test judgement event failed:" << e.what(); }
     run.confirmation = {};
     closeMirror(run);
     run.executionLock.reset();
+    run.controlLease.reset();
     bool monitorAborted = false;
     for (const auto& key : run.activeMonitors.keys()) {
       try { monitorAborted = consumeMonitor(run, key, "finish") || monitorAborted; }
@@ -613,11 +674,14 @@ struct TestingRunner::Impl {
     if (archive && !run.archived) {
       auto document = json(run, true, true);
       document["abnormalities"] = document.take("abnormals");
-      try { archive(run.scope, document, run.publication); run.archived = true; }
-      catch (const std::exception& e) { run.message += QStringLiteral(" 归档失败：") + QString::fromUtf8(e.what()); }
+      run.unpersistedEvidence = std::move(document);
+      commitEvidence(run);
     }
     run.publicationLock.reset();
-    publishEvent(run, "test.run.finished", run.state, run.message.isEmpty() ? QStringLiteral("测试运行已结束。") : run.message);
+    try {
+      publishEvent(run, "test.run.finished", run.state, run.message.isEmpty() ? QStringLiteral("测试运行已结束。") : run.message,
+                   {{"archiveStatus", archiveStatus(run)}, {"archiveMessage", run.archiveMessage}});
+    } catch (const std::exception& e) { qWarning() << "Test completion event failed:" << e.what(); }
   }
   void failStep(Run& run, const QString& code, const QString& message, const QString& verdictEventId = {}) {
     auto row = run.currentRow();
@@ -1002,6 +1066,7 @@ struct TestingRunner::Impl {
     if (run->execute()) {
       const auto path = QFileInfo(queuePath(scope, true)).absolutePath();
       run->executionLock = std::make_unique<QLockFile>(QDir(path).filePath("execute.lock"));
+      run->controlLease = tc.claimControl();
       run->executionLock->setStaleLockTime(0);
       require(run->executionLock->tryLock(0), "EXECUTE_BUSY", "该型号已有另一运行实例在主动执行。");
     } else openMirror(*run, params.value("mirror").toObject());
@@ -1010,7 +1075,7 @@ struct TestingRunner::Impl {
     while (runs.size() >= MaximumRecentRuns + MaximumJudgeSessions) {
       auto oldest = runs.end();
       for (auto it = runs.begin(); it != runs.end(); ++it) {
-        if (!it->second->active() && (oldest == runs.end() || it->second->finishedAtUtc < oldest->second->finishedAtUtc)) oldest = it;
+        if (!it->second->active() && it->second->unpersistedEvidence.isEmpty() && (oldest == runs.end() || it->second->finishedAtUtc < oldest->second->finishedAtUtc)) oldest = it;
       }
       if (oldest == runs.end()) break;
       runs.erase(oldest);
@@ -1159,14 +1224,11 @@ struct TestingRunner::Impl {
   void checkTelemetryInterruption(Run& run, const QJsonObject& checkpoint) {
     if (!run.warnOnTelemetryInterruption) return;
     const auto config = run.publication.value("specification").toObject().value("telemetry_interruption_warning").toObject();
-    const auto received = integer(checkpoint.value("receiveNs"));
-    const auto ageMs = received > 0 && received >= run.startedAtNs
-      ? (utcNowNs() - received) / 1000000 : run.clock.elapsed();
-    const bool interrupted = ageMs >= config.value("timeout_ms").toInt(3000);
-    if (interrupted && !run.telemetryWarningOpen) {
-      abnormal(run, "TELEMETRY_INTERRUPTION", QStringLiteral("连续 %1 ms 未接收到遥测。 ").arg(ageMs).trimmed());
-    }
-    run.telemetryWarningOpen = interrupted;
+    const auto channels = checkpoint.value("telemetryHealth").toObject().value("channels").toArray();
+    const auto alarms = TelemetryHealth::interruptions(channels, run.startedAtNs, utcNowNs(),
+      config.value("timeout_ms").toInt(3000), run.telemetryInterruptions);
+    for (const auto& alarm : alarms)
+      abnormal(run, "TELEMETRY_INTERRUPTION", alarm.toObject().value("message").toString(), QJsonArray{alarm});
   }
   void startMonitor(Run& run, const QString& key, const QJsonObject& profile, const QJsonArray& ids,
                     const QJsonArray& excludes, const QString& action, const QJsonObject& guard = {}) {
@@ -1310,9 +1372,7 @@ struct TestingRunner::Impl {
     const auto mode = run.endStrategy.value("mode").toString("IMMEDIATE");
     if (mode == "UNTIL_CONDITION") {
       const auto group = run.endStrategy.value("criteriaGroup").toObject();
-      run.postMonitorContext = capture(run, atoms(group));
-      run.postMonitorContext.remove("waterline_receive_ns");
-      run.postMonitorContext.remove("waterline_sequence");
+      run.postMonitorContext = captureTrigger(run, group);
       run.postMonitorReadyNs = run.postMonitorStartedNs + delayNs(run.endStrategy.value("startDelayMs").toInteger());
       run.wakeAtNs = run.postMonitorReadyNs;
     } else if (mode == "FIXED_DURATION") {
@@ -1397,15 +1457,16 @@ struct TestingRunner::Impl {
     run.branch = {};
     run.criterionContext = {};
     run.observedBaseline = {};
-    auto triggerCriteria = atoms(run.current().value("dispatch").toObject().value("criteria_group").toObject());
-    if (run.execute()) {
-      for (const auto& entry : run.frozen.value(stepId(run.current())).value("compiled_branches").toArray())
-        triggerCriteria = append(triggerCriteria, atoms(entry.toObject().value("criteria_group").toObject()));
-    }
-    run.dispatchContext = capture(run, triggerCriteria);
-    run.dispatchContext.remove("waterline_receive_ns");
-    run.dispatchContext.remove("waterline_sequence");
     setPhase(run, "DISPATCH");
+    run.dispatchContext = captureTrigger(run, run.current().value("dispatch").toObject().value("criteria_group").toObject());
+    run.branchContexts.clear();
+    if (run.execute()) {
+      for (const auto& entry : run.frozen.value(stepId(run.current())).value("compiled_branches").toArray()) {
+        const auto branch = entry.toObject();
+        const auto key = branch.value("branch_id").toString();
+        run.branchContexts[key] = captureTrigger(run, branch.value("criteria_group").toObject(), key);
+      }
+    }
     replaceCurrent(run, {{"status", "WAITING"}, {"startedAtUtc", utcNow()},
                          {"startedElapsedMs", run.phaseStartedNs / NsPerMs}});
     const auto dispatch = run.current().value("dispatch").toObject();
@@ -1449,6 +1510,19 @@ struct TestingRunner::Impl {
     run.index = next;
     enterStep(run, observedCompletionNs);
   }
+  QJsonObject captureTrigger(Run& run, const QJsonObject& group, const QString& branch = {}) {
+    const auto criteria = baselineCriteria(group);
+    if (criteria.isEmpty()) return {};
+    auto window = std::make_shared<TestingWindow>();
+    const bool any = group.value("logic").toString().compare("OR", Qt::CaseInsensitive) == 0;
+    const auto captured = tmCall(run, "tm.testing.captureBaseline", {{"criteria", criteria}, {"any", any}}, window);
+    const bool pending = !captured.value("valid").toBool();
+    if (pending) run.continuity[branch].window = std::move(window);
+    const auto baseline = captured.value("baseline").toObject();
+    if (!pending && baseline.isEmpty()) return {};
+    return {{"baseline", baseline}, {"awaiting_baseline", pending}, {"trigger_generation", captured.value("generation")},
+            {"trigger_receiver_epoch", captured.value("receiverEpoch")}};
+  }
   QJsonObject capture(Run& run, const QJsonArray& criteria, qint64 beforeReceiveNs = 0,
                       bool* valid = nullptr, QJsonArray* diagnostics = nullptr) {
     if (valid) *valid = true;
@@ -1485,7 +1559,7 @@ struct TestingRunner::Impl {
     auto context = base;
     context["max_age_ms"] = group.value("max_age_ms").toInt(3000);
     const bool any = group.value("logic").toString().compare("OR", Qt::CaseInsensitive) == 0;
-    auto* track = stableFor > 0 ? &run.continuity[branch] : nullptr;
+    auto* track = stableFor > 0 || base.value("awaiting_baseline").toBool() ? &run.continuity[branch] : nullptr;
     const auto reply = tmCall(run, "tm.testing.evaluate", {{"criteria", criteria}, {"context", context}, {"any", any}},
                               track ? track->window : nullptr);
     appendDiagnostics(criteria, reply.value("results").toArray(), diagnostics);
@@ -1592,7 +1666,7 @@ struct TestingRunner::Impl {
         return false;
       }
       run.dispatchReadyNs = evalNow;
-      run.continuity.clear();
+      run.continuity.remove(QString{});
       if (!atoms(group).isEmpty()) {
         replaceCurrent(run, {
           {"triggerDiagnostics", diagnostics},
@@ -1628,7 +1702,7 @@ struct TestingRunner::Impl {
       require(!atoms(criteria).isEmpty(), "PUBLICATION_INVALID", "已发布发令分支缺少触发判据。");
       const qint64 stableFor = criteria.value("stable_for_ms").toInteger();
       auto matchedAt = run.branchMatchedAtNs.value(branchKey, -1);
-      const auto state = evaluate(run, criteria, run.dispatchContext, diagnostics, stableFor, matchedAt, branchKey);
+      const auto state = evaluate(run, criteria, run.branchContexts.value(branchKey), diagnostics, stableFor, matchedAt, branchKey);
       unknown = unknown || state == "INDETERMINATE";
       if (state != "TRUE") {
         run.branchMatchedAtNs.remove(branchKey);
@@ -1721,7 +1795,7 @@ struct TestingRunner::Impl {
     if (run.commandIndex == 0) {
       bool baselineValid = true;
       QJsonArray baselineDiagnostics;
-      run.criterionContext = capture(run, atoms(run.expectation), 0, &baselineValid, &baselineDiagnostics);
+      run.criterionContext = capture(run, baselineCriteria(run.expectation), 0, &baselineValid, &baselineDiagnostics);
       if (!baselineValid) {
         replaceCurrent(run, {{"diagnostics", baselineDiagnostics}});
         failStep(run, "BASELINE_MISSING", "发令前所需基线遥测未就绪，已阻止发送物理指令。");
@@ -1738,7 +1812,7 @@ struct TestingRunner::Impl {
     auto sent = run.currentRow().value("sentCommands").toArray();
     sent.append(receipt);
     replaceCurrent(run, {{"sentCommands", sent}});
-    if (dispatchStop && dispatchStop->endTransfer()) {
+    if (dispatchStop && dispatchStop->requested()) {
       finish(run, "STOPPED", "OPERATOR_STOPPED", "当前指令已写入，已停止后续执行。");
       return;
     }
@@ -1797,7 +1871,7 @@ struct TestingRunner::Impl {
       const auto command = run.commandSequence.at(run.commandIndex).toObject();
       if (!matches(observed, command)) continue;
       if (run.commandIndex == 0) {
-        run.observedBaseline = capture(run, atoms(run.expectation), observed.atNs);
+        run.observedBaseline = capture(run, baselineCriteria(run.expectation), observed.atNs);
         run.observedBaseline.remove("waterline_sequence");
       }
       run.lastMatch = observed;
@@ -1843,7 +1917,7 @@ struct TestingRunner::Impl {
       return;
     }
     if (!command) {
-      auto context = capture(run, atoms(run.expectation));
+      auto context = capture(run, baselineCriteria(run.expectation));
       context.remove("waterline_receive_ns");
       context.remove("waterline_sequence");
       startExpectation(run, context);
@@ -1866,7 +1940,7 @@ struct TestingRunner::Impl {
         enterStep(run);
         return;
       }
-      auto context = capture(run, atoms(run.expectation));
+      auto context = capture(run, baselineCriteria(run.expectation));
       context["waterline_receive_ns"] = QString::number(utcNowNs());
       context.remove("waterline_sequence");
       startExpectation(run, context);
@@ -2039,7 +2113,10 @@ struct TestingRunner::Impl {
       result.replace(i, abnormal);
     }
     require(ids.isEmpty(), "ABNORMAL_NOT_FOUND", "所选异常不属于此运行任务。");
-    if (!run.active() && run.archived && acknowledgeArchive) acknowledgeArchive(scope, params);
+    if (!run.active() && acknowledgeArchive) {
+      require(run.archived, "TEST_RECORD_BUSY", "运行证据归档后才可解除异常。");
+      acknowledgeArchive(scope, params);
+    }
     publishEvent(run, "test.run.abnormalAcknowledged", "OK", "操作员已记录测试异常解除原因。",
       {{"abnormalIds", requested}, {"acknowledgement", entry}});
     run.abnormalities = result;

@@ -25,8 +25,12 @@ export function retainedPanel<P extends object>(ctx: Pick<Context, 'slots'>, lib
   function PanelTree() {
     const current = useSyncExternalStore(subscribe, snapshot);
     const shared = useSyncExternalStore(library.subscribe, library.getSnapshot);
-    if (!current || !library.isPanelOwner(id) || current.model !== shared.selectedId) return null;
-    return createPortal(<Visible.Provider value={current.visible}>
+    const owner = library.isPanelOwner(id);
+    // The slot unmounts on suspension. Keep the editor in its detached portal,
+    // invisible and unfocusable, until this window renews or loses its lease.
+    const paused = library.windows.suspended && library.windows.find(id)?.windowId === library.windows.config?.windowId;
+    if (!current || (!owner && !paused) || current.model !== shared.selectedId) return null;
+    return createPortal(<Visible.Provider value={owner && current.visible}>
       <Component key={current.model} {...current.props}/>
     </Visible.Provider>, container);
   }

@@ -1,7 +1,8 @@
 import { legacyPairs, pairLabels } from './split-settings.js';
 import { bindingId, expandSplit, splitFile, type SplitFile } from './split-runtime.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { replaceConfiguration, withConfigurationLock } from './configuration-commit.js';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import { controlHex, controlHexKeys, controlImportLimit, controlProfileKey, validControlDefaults } from './control-envelope.js';
@@ -275,10 +276,25 @@ async function readBinRouteDefaults(file: string): Promise<BinRouteDefaults> {
   return fail('CONFIGURATION_INVALID', '接口偏好文件格式无效，已保留原文件。');
 }
 
+type AdapterProvider = (modelId: string) => CommunicationNativeAdapter | undefined;
+
+function immutable<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) immutable(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 /** Per-model communication configuration stored with the model root. */
 export class ModelCommunicationSettingsService {
   private readonly writes = new Map<string, Promise<unknown>>();
-  constructor(private readonly catalog: CatalogService, private readonly runtimeForModel: (modelId: string) => CommunicationNativeAdapter | undefined) {}
+  constructor(private readonly catalog: CatalogService, private runtimeForModel: AdapterProvider = () => undefined) {}
+
+  attachRuntime(provider: AdapterProvider) {
+    this.runtimeForModel = provider;
+    return () => { if (this.runtimeForModel === provider) this.runtimeForModel = () => undefined; };
+  }
 
   private async storage(modelId: string, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -316,24 +332,15 @@ export class ModelCommunicationSettingsService {
   }
 
   private async save(file: string, value: ModelCommunicationSettings | SplitFile, expectedRevision?: string, expectedHash?: string) {
-    const exists = await pathExists(file);
-    if (expectedRevision === undefined ? exists : !exists) fail('VERSION_CONFLICT', '型号通信配置已在另一处创建或移除；未覆盖。');
-    if (exists) {
-      const latest = parseSaved(await readFile(file));
-      if (latest.revision !== expectedRevision || (expectedHash && latest.fileSha256 !== expectedHash)) fail('VERSION_CONFLICT', '型号通信配置已变化；请重新读取后再保存。');
-    }
-    await this.writeJson(file, value, exists);
-  }
-
-  private async writeJson(file: string, value: ModelCommunicationSettings | SplitFile | BinRouteDefaults, exists: boolean) {
-    const temporary = file + '.' + randomUUID() + '.tmp';
-    try {
-      const handle = await open(temporary, 'wx');
-      try { await handle.writeFile(JSON.stringify(value, null, 2) + '\n', 'utf8'); await handle.sync(); }
-      finally { await handle.close(); }
-      if (exists) await rename(temporary, file);
-      else { await copyFile(temporary, file, 1); await rm(temporary, { force: true }); }
-    } finally { await rm(temporary, { force: true }); }
+    await withConfigurationLock(file, async check => {
+      const exists = await pathExists(file);
+      if (expectedRevision === undefined ? exists : !exists) fail('VERSION_CONFLICT', '型号通信配置已在另一处创建或移除；未覆盖。');
+      if (exists) {
+        const latest = parseSaved(await readFile(file));
+        if (latest.revision !== expectedRevision || (expectedHash && latest.fileSha256 !== expectedHash)) fail('VERSION_CONFLICT', '型号通信配置已变化；请重新读取后再保存。');
+      }
+      await replaceConfiguration(file, value, check);
+    });
   }
 
   async getRouteDefaults(modelId: string, signal: AbortSignal) {
@@ -347,7 +354,7 @@ export class ModelCommunicationSettingsService {
   async saveRouteDefaults(modelId: string, expectedRevision: unknown, interfaceRevision: unknown, raw: unknown, signal: AbortSignal) {
     const location = await this.storage(modelId, signal);
     // Serialize with interface edits, without migrating or writing the interface file.
-    return this.exclusive(location.file, async () => {
+    return withConfigurationLock(location.file, async check => {
       const { directory, file } = await this.storage(modelId, signal);
       if (file !== location.file || !await pathExists(file)) return fail('VERSION_CONFLICT', '型号目录或接口配置已变化，请刷新。');
       const settings = assertSettings(JSON.parse(await readFile(file, 'utf8')));
@@ -374,7 +381,7 @@ export class ModelCommunicationSettingsService {
       }
       signal.throwIfAborted();
       const revision = randomUUID();
-      await this.writeJson(preferences, { schemaVersion: 1, revision, rules }, !!current.revision);
+      await replaceConfiguration(preferences, { schemaVersion: 1, revision, rules }, check);
       return { status: 'OK', revision, rules };
     });
   }
@@ -410,7 +417,11 @@ export class ModelCommunicationSettingsService {
       ? { schemaVersion:1, revision:randomUUID(), ...migrated } : emptyFile(randomUUID());
     return this.exclusive(location.file, async () => {
       if (await pathExists(location.file)) return { status: 'OK', settings: parseSaved(await readFile(location.file)), persisted: true, runtimeAvailable: true };
-      await mkdir(location.directory, { recursive: true }); await this.save(location.file, settings);
+      try { await this.save(location.file, settings); }
+      catch (error) {
+        if (!(error instanceof LibraryError) || error.status !== 'VERSION_CONFLICT') throw error;
+        return { status: 'OK', settings: parseSaved(await readFile(location.file)), persisted: true, runtimeAvailable: true };
+      }
       return { status:'OK', settings:parseSaved(await readFile(location.file)), persisted:true,
         ...(migrated && {migratedFromRuntime:true}), runtimeAvailable:true };
     });
@@ -423,7 +434,7 @@ export class ModelCommunicationSettingsService {
     if (!model?.rootPath) return undefined;
     const { file } = await this.storage(modelId, signal);
     if (!await pathExists(file)) return undefined;
-    return parseSaved(await readFile(file));
+    return immutable(parseSaved(await readFile(file)));
   }
 
   private validateConfiguration(targetType: CommunicationTarget, current: ModelCommunicationSettings, raw: unknown) {
@@ -625,4 +636,15 @@ export class ModelCommunicationSettingsService {
       return { status: code, message: typeof value.message === 'string' ? value.message : String(error) };
     }
   }
+}
+
+// Also support Host adapters that expose only the catalog (legacy API).
+const byCatalog = new WeakMap<CatalogService, ModelCommunicationSettingsService>();
+export function communicationSettingsFor(catalog: CatalogService) {
+  let service = byCatalog.get(catalog);
+  if (!service) {
+    service = new ModelCommunicationSettingsService(catalog);
+    byCatalog.set(catalog, service);
+  }
+  return service;
 }

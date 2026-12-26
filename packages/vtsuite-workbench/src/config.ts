@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { parseCatalogPathFromPatch } from '../../vtsuite-library/src/catalog/catalog.js';
+import { resolveCatalogScalar } from '../../vtsuite-library/src/catalog/catalog.js';
 import { parseDocument } from 'yaml';
 import type { LibraryOptions } from '../../vtsuite-library/src/tools/index.js';
 
 export interface WorkbenchOptions extends LibraryOptions {
+  runtimeDiagnostics?: boolean;
   tcEnabled?: boolean;
   tmEnabled?: boolean;
   disabled?: string[];
@@ -38,14 +39,24 @@ function legacyOverrides(profile: string): ProfilePatch[] {
   if (doc.errors.length) throw new Error('无法读取 VTSuite 旧版 Profile 配置，请检查 cordis.patch.yml。');
   const patches = doc.toJS();
   if (!Array.isArray(patches)) throw new Error('VTSuite Profile 补丁必须是列表。');
-  const selected: ProfilePatch[] = patches.filter(p => p && moduleIds.includes(p.id));
-  for (const patch of selected) {
+  const selected: ProfilePatch[] = [];
+  for (const [index, patch] of patches.entries()) {
+    if (!patch || !moduleIds.includes(patch.id)) continue;
+    selected.push(patch);
     const config = patch.config;
-    if (patch.id === 'vtsuite-library' && patch.name === '@vtsuite/library' &&
-        typeof config?.catalogPath === 'string' && !path.isAbsolute(config.catalogPath)) {
-      // Reuse the catalog's restricted parser for old LOCALAPPDATA expressions.
+    if (patch.id === 'vtsuite-library' && config?.catalogPath !== undefined) {
       const base = process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local');
-      config.catalogPath = parseCatalogPathFromPatch(text, base) ?? config.catalogPath;
+      const resolved = resolveCatalogScalar(doc.getIn([index, 'config', 'catalogPath'], true), base);
+      if (resolved) config.catalogPath = resolved;
+      else console.warn('[VTSuite] cordis.patch.yml 第 ' + (index + 1) +
+        ' 项 catalogPath 无法解析。不会执行 !!js，请使用绝对路径或受支持的 LOCALAPPDATA 表达式。');
+    }
+    if (patch.id === 'vtsuite-runtime-host' && config) {
+      for (const key of ['tcEnabled', 'tmEnabled']) {
+        if (config[key] !== undefined && typeof config[key] !== 'boolean')
+          console.warn('[VTSuite] cordis.patch.yml 第 ' + (index + 1) + ' 项 ' + key +
+            ' 必须是布尔值。已按 false 处理，请直接填写 true 或 false，勿使用 !!js。');
+      }
     }
   }
   return selected;
@@ -76,7 +87,9 @@ export function resolveOptions(profile: string, options: WorkbenchOptions) {
   if (!Array.isArray(off) || off.some(id => !moduleIds.includes(id))) throw new Error('工作台 disabled 包含未知的组件。');
   if (typeof tc !== 'boolean' || typeof tm !== 'boolean') throw new Error('tcEnabled 和 tmEnabled 必须为布尔值。');
   for (const id of off) disabled.add(id);
-  // Preserve dependencies of disabled legacy services without hiding an unrelated tool.
+  // The Host, client views and Agent tools all consume the native dependency closure.
+  if (!tc || !tcEnabled) disabled.add('vtsuite-telecommand');
+  if (!tm || !tmEnabled) disabled.add('vtsuite-telemetry');
   if (disabled.has('vtsuite-runtime-host')) {
     for (const id of ['vtsuite-events', 'vtsuite-telemetry', 'vtsuite-history', 'vtsuite-testing']) disabled.add(id);
   }
@@ -85,7 +98,9 @@ export function resolveOptions(profile: string, options: WorkbenchOptions) {
   if (disabled.has('vtsuite-telemetry')) {
     disabled.add('vtsuite-telemetry-ui');
     disabled.add('vtsuite-monitoring');
+    disabled.add('vtsuite-history'); // HistoryService acquires TM.
   }
+  if (disabled.has('vtsuite-telecommand') || disabled.has('vtsuite-telemetry')) disabled.add('vtsuite-testing');
   if (disabled.has('vtsuite-testing')) disabled.add('vtsuite-testing-ui');
   return {
     library: { ...library, ...settings }, disabled,

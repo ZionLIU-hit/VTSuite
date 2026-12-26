@@ -476,8 +476,10 @@ test('control endpoint import is additive, idempotent on re-selection, and publi
   assert.ok(after.routes?.every(r => r.enabled && r.mode === 'real' && r.standardEnvelope === 'sunwise_control'));
   assert.ok(planControlImport(text, after).every(r => !r.selected && r.status === '已存在'));
   assert.equal(planControlImport(text.replace('45000','46000'),after)[0].status,'地址冲突');
-  after.routes![1].enabled = false;
-  assert.equal(planControlImport(text,after)[1].status,'已停用');
+  const draft = structuredClone(after);
+  draft.routes![1].enabled = false;
+  assert.equal(planControlImport(text,draft)[1].status,'已停用');
+  assert.equal(after.routes![1].enabled, true);
 });
 
 test('VX splitting belongs to the route independently of the three command defaults', async t => {

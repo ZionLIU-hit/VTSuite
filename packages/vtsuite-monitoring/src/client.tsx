@@ -2,7 +2,6 @@ import { TelemetrySearch } from '../../vtsuite-library-ui/src/telemetry-search.j
 import { eventStatus } from '../../vtsuite-events/src/presentation.js';
 import { retainedPanel, usePanelVisible } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
-import selectionStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { WorkbenchHeader } from '../../vtsuite-library-ui/src/workbench-header.js';
 import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
@@ -13,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
-import { readMonitorReport, MonitorCompletions } from './report-items.js';
+import { MonitorCompletions } from './report-items.js';
 import { MonitorController, type MonitorState } from './controller.js';
 import { copy, independent, persistableProfile, modes, criteriaSummary, intervalSummary, type Json } from './model.js';
 import { criterionView, WithId } from './criterion-view.js';
@@ -56,7 +55,7 @@ export function mountMonitoring(ctx: Context) {
     vtsuiteMonitoring: { request(op: string, args: Json): Promise<{ ok: boolean; value?: Json; error?: { message: string } }> };
   };
   const completions = new MonitorCompletions((modelId, profileId, sessionId) => {
-    if (w.report?.policy() === 'auto' && c.getSnapshot().modelId === modelId) {
+    if (links.monitoringReport && library.isPanelOwner('vtsuite-monitoring') && c.getSnapshot().modelId === modelId) {
       void openReport(profileId, sessionId, true);
     }
   });
@@ -75,11 +74,10 @@ export function mountMonitoring(ctx: Context) {
   const openReport = (profileId: string, sessionId: string, automatic = false) => {
     const modelId = c.getSnapshot().modelId;
     return c.run('读取监视报告', async () => {
-      const run = await readMonitorReport(c, modelId, profileId, sessionId);
-      if (c.getSnapshot().modelId !== modelId) return;
-      if (!w.report) throw new Error('测试报告服务尚未就绪，请在运行监视中查看报告。');
-      if (!automatic && c.getSnapshot().dialog?.kind === 'history') c.patch({ dialog: undefined });
-      w.report.open([run], automatic);
+      if (!links.monitoringReport) throw new Error('测试报告服务尚未就绪。');
+      await links.monitoringReport(modelId, profileId, sessionId, automatic);
+      if (!automatic && c.getSnapshot().modelId === modelId && c.getSnapshot().dialog?.kind === 'history')
+        c.patch({ dialog: undefined });
     });
   };
 
@@ -110,7 +108,8 @@ export function mountMonitoring(ctx: Context) {
 
   ctx.effect(() => {
     const style = document.createElement('style');
-    style.textContent = styles + '\n' + selectionStyles;
+    style.dataset.pluginCss = '@vtsuite/monitoring';
+    style.textContent = styles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -129,7 +128,7 @@ export function mountMonitoring(ctx: Context) {
           lastDirectoryRevision = snapshot.directoryRevision;
           if (snapshot.selectedId && !switched) void c.refresh();
         }
-      } else if (!library.windows.config && c.getSnapshot().modelId) {
+      } else if (!library.windows.config && !library.windows.closed && c.getSnapshot().modelId) {
         c.releaseWindow();
       }
     };
@@ -551,7 +550,7 @@ export function mountMonitoring(ctx: Context) {
         <w.EventLog active={visible} modelId={s.modelId} modelCode={model?.code}/>
         {s.editor && <TelemetrySearch.Provider value={links.telemetrySelection?.search}><ProfileEditor controller={c} state={s} picker={picker}/></TelemetrySearch.Provider>}
         {s.composer && <Composer controller={c} state={s}/>}
-        {s.dialog && <Dialogs controller={c} state={s} openReport={w.report ? openReport : undefined} definitions={picker.definitions()} sources={shared.sources.filter(source => source.modelId === s.modelId)}/>}
+        {s.dialog && <Dialogs controller={c} state={s} openReport={links.monitoringReport ? openReport : undefined} definitions={picker.definitions()} sources={shared.sources.filter(source => source.modelId === s.modelId)}/>}
       </div>
     </DialogErrorContext.Provider>;
   }

@@ -5,7 +5,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { TcState, TelecommandController } from './controller.js';
 import { Frame } from './modal-frame.js';
 import { compileInjection, injectionName, type TableReview, type ParameterItem } from './parameter-table.js';
-import styles from './parameter-injection.css';
 
 const replaced = 'vtsuite:parameter-table-replaced';
 interface TableProps { controller: TelecommandController; modelId: string }
@@ -49,7 +48,6 @@ export function ParameterTableManager({ controller, modelId, onClose }: TablePro
       {table.info ? '确认替换' : '确认导入'}
     </button>}
   </>}>
-    <style>{styles}</style>
     <section className="vtc-pt">
       {table.info ? <p>当前总表　{table.info.filename} · {table.info.sheet} · {table.info.count} 项</p>
         : !table.pending && !table.error && <p>请选择包含参数名称、参数编码、参数类型的 XLSX 表格。导入后可离线使用。</p>}
@@ -134,7 +132,6 @@ function InjectionSession({ controller, state, title, headerExtra }: {
   }, [modelId]);
   const disabled = !!state.busy || !!state.modal;
   return <section className="vtc-pt vtc-pt-injection" aria-label="参数注入">
-    <style>{styles}</style>
     {table.error && <p className="vtc-form-error" role="alert">{table.error}</p>}
     {restoring && !waiting && <p role="status">正在编辑生成快照。当前参数总表版本不同，清空后可改用当前总表。</p>}
     <ParameterInjectionGrid key={revision} table={table} items={items} setItems={setItems} restoring={restoring}

@@ -1,5 +1,6 @@
 import { createSearchMatcher } from '../search/matcher.js';
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { communicationSettingsFor } from '../catalog/communication-settings.js';
 import { CatalogService } from '../catalog/catalog.js';
 import { ProjectService } from '../catalog/project.js';
 import { decodeResourceId } from '../search/resources.js';
@@ -25,7 +26,7 @@ export function createServices(options: LibraryOptions = {}, native?: NativeAdap
   const catalog = new CatalogService(options.catalogPath);
   const resolver = new ResourceResolver(catalog);
   const search = new ResourceSearchService(catalog, { maxEntries: options.maxEntries ?? 50000, maxDepth: options.maxDepth ?? 12, timeoutMs: options.timeoutMs ?? 15000 });
-  return { catalog, project: new ProjectService(catalog), resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
+  return { catalog, communications: communicationSettingsFor(catalog), project: new ProjectService(catalog), resolver, search, reader: new ResourceReaderService(resolver), native: new NativeFileService(resolver, native) };
 }
 export function createTools(services: ReturnType<typeof createServices>): ToolDefinition[] {
   const { catalog, search, reader, native } = services;

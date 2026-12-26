@@ -34,7 +34,8 @@ test('step editor orders command, trigger and verdict, preserving internal telem
     atoms: [{ kind: 'STRUCTURED' as const, telemetry_ref, op: 'equal', value: 0 }] } };
   const html = renderToStaticMarkup(React.createElement(StepEditor, { step, resources: files, definitions: [], update() {} }));
   assert.match(html, /vt-test-block vt-test-action.*vt-test-block vt-test-trigger.*vt-test-block vt-test-verdict/s);
-  assert.match(html, /value="10"/);
+  assert.match(html, /vt-test-verdict.*vt-timing-summary-pill" aria-expanded="false".*时限 10s · 连续 0s/s);
+  assert.doesNotMatch(html, /class="vt-timing-bar"/);
   assert.match(html, /test1/);
   assert.doesNotMatch(html, /uuid-private|internal-packet|来源标识|报文标识|添加字段/);
   assert.equal(step.expectation.atoms[0].telemetry_ref.sourceId, 'uuid-private');

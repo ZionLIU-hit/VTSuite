@@ -159,7 +159,14 @@ export function RunExplorer({
   };
 
   useEffect(() => {
-    if (!autoRunning || !active || showingRecords || busy || pendingStart.current || stopping) return;
+    if (autoRunning && stopping) {
+      pendingStart.current?.abort();
+      lastAutoRunId.current = '';
+      setAutoRunning(false);
+      setAutoNotice('收到停止请求，自动队列已暂停。请核对运行和发令记录后手动开始。');
+      return;
+    }
+    if (!autoRunning || !active || showingRecords || busy || pendingStart.current) return;
     if (lastAutoRunId.current) {
       const tracked = liveRuns.find(r => r.runId === lastAutoRunId.current);
       const decision = queueDecision(tracked, stopOnFail);

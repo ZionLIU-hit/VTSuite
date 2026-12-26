@@ -14,6 +14,27 @@ const built = 'packages/vtsuite-workbench/dist/client.js';
 assert.ok(existsSync(built), 'Run pnpm build before testing the workbench client.');
 const entry = readFileSync(built, 'utf8');
 
+test('the production client contains no development React DOM or unresolved environment checks', () => {
+  assert.ok(!entry.includes('react-dom.development.js'));
+  assert.ok(entry.includes('react-dom.production.min.js'));
+  assert.ok(!entry.includes('process.env.NODE_ENV'));
+});
+
+type StyleNode = {dataset: {pluginCss?:string}; textContent?: string};
+function checkSharedStyles(styles: Set<StyleNode>, paths: string[]) {
+  const names = [...styles].map(style => style.dataset.pluginCss);
+  assert.ok(names.includes('@vtsuite/shared'));
+  assert.ok(names.every(Boolean));
+  assert.equal(new Set(names).size,names.length);
+  const css = [...styles].map(style => style.textContent).join('\n').replaceAll('\r\n','\n');
+  for (const path of paths) {
+    const source = readFileSync('packages/vtsuite-' + path,'utf8').trim().replaceAll('\r\n','\n');
+    assert.equal(css.split(source).length - 1, 1, path);
+  }
+}
+const commandStyles = ['hex-bytes','picker-catalog','parameter-injection','zlq-header']
+  .map(name => 'telecommand-ui/src/' + name + '.css');
+
 // Load the SDK's real browser slot registry. No React root, DSH profile or native runtime is needed.
 function createSlots(ctx: Context) {
   const js = readFileSync(load.resolve('@deepseek-ai/dsh-client-ui-renderer/client'), 'utf8');
@@ -39,7 +60,7 @@ const testingRoutes = ['vtsuite-testing', 'vtsuite-testing-run'];
 const controls = ['vtsuite-telecommand', 'vtsuite-telemetry', 'vtsuite-monitoring'];
 const noop = () => {};
 
-async function fixture(t: TestContext, pluginId?: string) {
+async function fixture(t: TestContext, pluginId?: string, withMonitorSession = false) {
   const ctx = new Context();
   t.after(() => ctx.fiber.dispose());
   const typert = new TypertRegistry(ctx);
@@ -49,7 +70,8 @@ async function fixture(t: TestContext, pluginId?: string) {
   // Run the SDK gateway over a synthetic recording. No native runtime or hardware is used.
   let connected = false, disabled: string[] = [], lookups = 0;
   const listeners = new Set<() => void>();
-  async function connect(available: boolean) {
+  async function connect(available: boolean, off?: string[]) {
+    if (off) disabled = off;
     connected = available;
     for (const notify of listeners) notify();
     await setImmediate();
@@ -64,6 +86,17 @@ async function fixture(t: TestContext, pluginId?: string) {
       if (endpoint === 'vtsuiteLibrary/request' && args.operation === 'workbench.features') {
         lookups++;
         return { ok: true, value: { status, disabled } };
+      }
+      if (withMonitorSession && endpoint === 'vtsuiteLibrary/request') {
+        return {ok:true, value:{status, models:[{id:modelId,name:'Example'}], sources:[], activeModelId:modelId,
+          modelRevision:1, windowRevision:1, backendInstanceId:'fixture', catalogRevision:'1',
+          windows:[{windowId:'child',pluginId,ready:true,modelId}]}};
+      }
+      if (withMonitorSession && endpoint === 'vtsuiteMonitoring/request') {
+        assert.equal(args.args.modelId,modelId);
+        if (args.operation === 'sessions') return {ok:true, value:{status,session:{event_count:0,session_id:'run',
+          profile_id:'p',profile_name:'Synthetic',state:'STOPPED'}}};
+        if (args.operation === 'events') return {ok:true,value:{status,events:[]}};
       }
       if (endpoint !== 'vtsuiteHistory/request') return { ok: true, value: { status, models: [], sources: [] } };
       history.push(args.operation);
@@ -84,11 +117,11 @@ async function fixture(t: TestContext, pluginId?: string) {
   for (const service of ['sessions', 'uiWorkspace', 'conversation', 'uiConversation']) ctx.provide(service, {});
   ctx.provide('layout', { panelInfo: { getSnapshot: () => ({ activePanelId: pluginId ?? null }), subscribe: () => noop },
     closeRightbar: noop, selectPanel: noop });
-  const hash = pluginId ? '#vtsuite-window=' + Buffer.from(JSON.stringify({ windowId: 'child', pluginId })).toString('base64url') : '';
+  const hash = pluginId ? '#vtsuite-window=' + Buffer.from(JSON.stringify({ windowId: 'child', pluginId, backendInstanceId:'fixture' })).toString('base64url') : '';
   const window = Object.assign(new EventTarget(), { location: { hash }, innerWidth: 1280 });
-  const styles = new Set<object>();
+  const styles = new Set<StyleNode>();
   const document = {
-    documentElement: { dataset: {} }, head: { append: (style: object) => styles.add(style) },
+    documentElement: { dataset: {} }, head: { append: (style: StyleNode) => styles.add(style) },
     createElement: (tag: string) => tag === 'canvas'
       ? { getContext: () => ({ scale: noop, fillRect: noop, setLineDash: noop, fillText: noop,
           beginPath: noop, moveTo: noop, lineTo: noop, stroke: noop }), toDataURL: () => 'data:image/png;base64,fixture' }
@@ -123,11 +156,14 @@ test('the built DSH entry waits for connection without blocking the loader and p
   await connect(true);
   const workbench = ctx.vtsuiteWorkbench;
   assert.ok(workbench.testing && !workbench.monitoring);
+  assert.equal(workbench.links?.monitoring,undefined);
+  assert.equal(workbench.links?.monitoringReport,undefined);
+  assert.equal(workbench.monitoringReport,undefined);
   workbench.library.resourceQuery = 'saved search';
   assert.deepEqual(routes(), [...baseRoutes, 'vtsuite-telecommand', 'vtsuite-telemetry', 'vtsuite-history', ...testingRoutes].sort());
   await connect(false);
   await connect(true);
-  assert.equal(lookups(), 1);
+  assert.equal(lookups(), 2);
   assert.equal(ctx.vtsuiteWorkbench, workbench);
   assert.equal(ctx.vtsuiteWorkbench.library.resourceQuery, 'saved search');
   await client.dispose();
@@ -137,9 +173,25 @@ test('the built DSH entry waits for connection without blocking the loader and p
   const pending = await start([], false);
   await pending.dispose();
   await connect(true);
-  assert.equal(lookups(), 1);
+  assert.equal(lookups(), 2);
   assert.equal(listeners.size, 0);
   assert.deepEqual(remotes(), []);
+});
+
+test('a changed disabled set freezes the mounted workspace without replacing drafts or remounting', async t => {
+  const { ctx, start, connect, routes } = await fixture(t);
+  await start(['vtsuite-monitoring','vtsuite-history']);
+  const workbench = ctx.vtsuiteWorkbench;
+  const before = routes();
+  workbench.library.resourceQuery = 'saved search';
+  await connect(true,['vtsuite-history','vtsuite-monitoring']);
+  assert.equal(workbench.library.windows.closed,false);
+  await connect(true,[]);
+  assert.equal(workbench.library.windows.closed,true);
+  assert.match(workbench.library.getSnapshot().error,/重新打开/);
+  assert.equal(workbench.library.resourceQuery,'saved search');
+  assert.equal(ctx.vtsuiteWorkbench, workbench);
+  assert.deepEqual(routes(),before);
 });
 
 test('the real Cordis client registers one workbench and releases its routes and Remotes on reload', async t => {
@@ -147,6 +199,9 @@ test('the real Cordis client registers one workbench and releases its routes and
   for (let pass = 0; pass < 2; ++pass) {
     const client = await start();
     const workbench = ctx.vtsuiteWorkbench;
+    assert.ok([...styles].some(style => style.dataset.pluginCss === '@vtsuite/monitoring'));
+    checkSharedStyles(styles, [...commandStyles,'monitoring/src/styles.css','events/src/styles.css',
+      'telemetry-ui/src/selection-basket.css','telemetry-ui/src/plot-callout.css','library-ui/src/vtm-buttons.css']);
     assert.equal(slots.entriesOfSlot('sidebar').length, 1);
     assert.deepEqual(routes(), [...baseRoutes, ...controls, 'vtsuite-history', ...testingRoutes].sort());
     assert.deepEqual(slots.entriesOfSlot('sidebar.panellist').map(e => e.options.id).sort(), routes());
@@ -166,9 +221,10 @@ test('the real Cordis client registers one workbench and releases its routes and
 });
 
 for (const panel of testingRoutes) test(panel + ' renders a report through history without mounting its workspace', async t => {
-  const { ctx, routes, remotes, history, start } = await fixture(t, panel);
+  const { ctx, routes, remotes, history, styles, start } = await fixture(t, panel);
   const client = await start();
   assert.deepEqual(routes(), [...baseRoutes, ...testingRoutes].sort());
+  checkSharedStyles(styles, [...commandStyles,'monitoring/src/styles.css']);
   assert.deepEqual(remotes(), allRemotes);
   const workbench = ctx.vtsuiteWorkbench;
   assert.ok(workbench.testing && workbench.report && workbench.renderReportPlot);
@@ -184,6 +240,31 @@ for (const panel of testingRoutes) test(panel + ' renders a report through histo
   assert.deepEqual(history, ['variables.list', 'query.open', 'query.describe', 'query.plot', 'query.close']);
   await client.dispose();
   assert.deepEqual(remotes(), []);
+});
+
+test('a detached testing workspace reads monitoring evidence and preserves its own open preview', async t => {
+  const {ctx,start} = await fixture(t,'vtsuite-testing-run',true);
+  const client = await start();
+  const workbench = ctx.vtsuiteWorkbench;
+  assert.ok(!workbench.monitoring && workbench.monitoringReport);
+  const show = workbench.monitoringReport;
+  await assert.rejects(show('B','p','run',false), /型号/);
+  await assert.rejects(show('A','bad-profile','run',false), /档案/);
+  await show('A','p','run',false);
+  assert.match(workbench.library.windows.guard() ?? '', /报告/);
+  await assert.rejects(show('A','p','run',false), /报告编辑/);
+  await client.dispose();
+});
+
+test('a detached monitoring window offers no unavailable report, history or telemetry route', async t => {
+  const {ctx,start} = await fixture(t,'vtsuite-monitoring');
+  const client = await start(['vtsuite-testing-ui','vtsuite-history','vtsuite-telemetry-ui']);
+  const links = ctx.vtsuiteWorkbench.links!;
+  assert.equal(links.monitoringReport,undefined);
+  assert.equal(links.testing,undefined);
+  assert.equal(links.history,undefined);
+  assert.equal(links.telemetrySelection,undefined);
+  await client.dispose();
 });
 
 test('a detached telemetry workspace requests no unrelated service contracts', async t => {

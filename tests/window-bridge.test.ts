@@ -34,7 +34,7 @@ function fixture() {
     return { ...bridge, request, messages, workbench };
   }
   return { state, advance: (ms: number) => { time += ms; }, main: client('main'),
-    telemetry: client('telemetry'), testing: client('testing-run') };
+    monitoring: client('monitoring'), telemetry: client('telemetry'), testing: client('testing-run') };
 }
 
 test('window bridge rejects unknown actions, stale clients, wrong model or host and duplicate requests', () => {
@@ -230,3 +230,29 @@ test('detached search removes source hashes before the reply limit while keeping
   await testing.poll();
   assert.deepEqual(await result, [match]);
 });
+
+for (const detachedMonitor of [false, true]) for (const detachedTesting of [false, true]) {
+  test(`monitor reports route once to testing owner (monitor detached=${detachedMonitor}, testing detached=${detachedTesting})`, async () => {
+    const { main, monitoring, testing, state } = fixture();
+    if (!detachedTesting) state.windows.pop();
+    if (detachedMonitor) state.windows.push({ windowId:'monitoring', pluginId:'vtsuite-monitoring', modelId:'A', ready:true });
+    const origin = detachedMonitor ? monitoring : main, target = detachedTesting ? testing : main;
+    const calls: unknown[][] = [];
+    target.workbench.monitoringReport = async (...args) => { calls.push(args); };
+    const deliver = async (automatic: boolean) => {
+      const pending = origin.links.monitoringReport!('A','profile','session',automatic);
+      if (origin !== target) {
+        await target.poll();
+        await new Promise(resolve => setImmediate(resolve));
+        await origin.poll();
+      }
+      await pending;
+    };
+    await deliver(false);
+    await deliver(true);
+    await assert.rejects(origin.links.monitoringReport!('B','profile','session',false), /型号/);
+    assert.deepEqual(calls, [['A','profile','session',false],['A','profile','session',true]]);
+    if (detachedMonitor) assert.equal(main.request({kind:'post',id:'wrong',action:'monitoringReport',
+      payload:{profileId:'profile',sessionId:'session',automatic:true}}).status, 'WINDOW_ROUTING_ERROR');
+  });
+}

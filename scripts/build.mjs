@@ -43,6 +43,7 @@ const host = await build({
 });
 const client = await build({
   entryPoints: [workbench + '/src/client-entry.ts'], bundle: true, platform: 'browser',
+  define: { 'process.env.NODE_ENV': '"production"' }, minify: true, keepNames: true,
   format: 'cjs', target: 'es2022', external: manifest.dsh.client.external, loader: { '.css': 'text' },
   write: false, metafile: true,
 });

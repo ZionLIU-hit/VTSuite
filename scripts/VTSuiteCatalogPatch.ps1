@@ -1,12 +1,19 @@
+function Get-VTSuiteLibraryEntries {
+  param([string]$Content)
+  $id = '(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')'
+  [regex]::Matches($Content, "(?ms)^- id:[ \t]*$id[ \t]*(?:\r?\n|\z)(?<body>.*?)(?=^- |\z)")
+}
+
 function Resolve-VTSuiteCatalogPathFromPatch {
   param([string]$Patch, [string]$LocalAppData = $env:LOCALAPPDATA)
   if (-not $Patch -or -not (Test-Path -LiteralPath $Patch -PathType Leaf)) { return $null }
   $content = [IO.File]::ReadAllText($Patch)
-  $id = '(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')'
-  $entry = [regex]::Match($content, "(?ms)^- id:[ \t]*$id[ \t]*(?:\r?\n|\z)(?<body>.*?)(?=^- |\z)")
-  if (-not $entry.Success) { return $null }
-  $key = [regex]::Match($entry.Groups['body'].Value, '(?m)^    catalogPath:[ \t]*([^\r\n]*(?:\r?\n {6,}[^\r\n]*)*)(?=\r?$)')
-  if (-not $key.Success) { return $null }
+  $key = $null
+  foreach ($entry in @(Get-VTSuiteLibraryEntries $content)) {
+    $candidate = [regex]::Match($entry.Groups['body'].Value, '(?m)^    catalogPath:[ \t]*([^\r\n]*(?:\r?\n {6,}[^\r\n]*)*)(?=\r?$)')
+    if ($candidate.Success) { $key = $candidate }
+  }
+  if (-not $key) { return $null }
   $raw = [regex]::Replace($key.Groups[1].Value, '\r?\n[ \t]+', ' ').Trim()
   if (-not $raw) { return $null }
   $resolved = $null
@@ -20,6 +27,20 @@ function Resolve-VTSuiteCatalogPathFromPatch {
     $concat = [regex]::Match($expr.Trim(), "^process\.env\.LOCALAPPDATA\s*\+\s*(['""])(.+)\1$")
     if ($concat.Success -and $LocalAppData) {
       $resolved = $LocalAppData + $concat.Groups[2].Value
+    } elseif ($expr -match '^path\.join\(\s*process\.env\.LOCALAPPDATA\s*,\s*(.+)\)$') {
+      # Parse only quoted literal path components. Never evaluate patch code.
+      $rest = $Matches[1].Trim()
+      $resolved = $LocalAppData
+      while ($rest) {
+        $part = [regex]::Match($rest, '^([''"])([^''"]+)\1\s*(?:,\s*|$)')
+        if (-not $part.Success) { return $null }
+        $resolved = $resolved.TrimEnd([char[]]'\/') + '\' + $part.Groups[2].Value.TrimStart([char[]]'\/')
+        $rest = $rest.Substring($part.Length).TrimStart()
+      }
+    } elseif ($expr.Length -ge 2 -and $expr.StartsWith('"') -and $expr.EndsWith('"')) {
+      try { $resolved = ConvertFrom-Json -InputObject $expr } catch { return $null }
+    } elseif ($expr.Length -ge 2 -and $expr.StartsWith("'") -and $expr.EndsWith("'")) {
+      $resolved = $expr.Substring(1, $expr.Length - 2).Replace("''", "'")
     }
   } elseif (($raw.Length -ge 2) -and $raw.StartsWith('"') -and $raw.EndsWith('"')) {
     try { $resolved = ConvertFrom-Json -InputObject $raw } catch { return $null }
@@ -35,20 +56,19 @@ function Resolve-VTSuiteCatalogPathFromPatch {
 function Find-VTSuiteSharedCatalogPath {
   param(
     [Parameter(Mandatory)][string]$DshDataRoot,
-    [string]$CurrentProfileDir,
+    [string]$CurrentProfileDir, # retained for older installer callers
     [string]$LocalAppData = $env:LOCALAPPDATA
   )
   if (-not $LocalAppData) { $LocalAppData = Join-Path $env:USERPROFILE 'AppData\Local' }
-  $desktopPatch = Join-Path $DshDataRoot 'profiles\desktop\cordis.patch.yml'
-  $desktopCatalog = Resolve-VTSuiteCatalogPathFromPatch -Patch $desktopPatch -LocalAppData $LocalAppData
-  if ($desktopCatalog -and (Test-Path -LiteralPath $desktopCatalog -PathType Leaf)) { return $desktopCatalog }
-
+  # Match resolveSharedCatalogSelection. The active profile's explicit
+  # override is handled separately by the installer, even if it is offline.
   $canonical = Join-Path $LocalAppData 'VTSuite\library\catalog.json'
   if (Test-Path -LiteralPath $canonical -PathType Leaf) { return $canonical }
-
-  if ($CurrentProfileDir) {
-    $currentCatalog = Resolve-VTSuiteCatalogPathFromPatch -Patch (Join-Path $CurrentProfileDir 'cordis.patch.yml') -LocalAppData $LocalAppData
-    if ($currentCatalog -and (Test-Path -LiteralPath $currentCatalog -PathType Leaf)) { return $currentCatalog }
+  foreach ($name in @('desktop', 'web')) {
+    $patchPath = Join-Path $DshDataRoot "profiles\$name\cordis.patch.yml"
+    try { $candidate = Resolve-VTSuiteCatalogPathFromPatch -Patch $patchPath -LocalAppData $LocalAppData }
+    catch { continue }
+    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue)) { return $candidate }
   }
 
   $profilesRoot = Join-Path $LocalAppData 'VTSuite\profiles'
@@ -69,7 +89,7 @@ function Get-VTSuiteCatalogPatch {
   $original = if ($exists) { [IO.File]::ReadAllText($Patch) } else { '' }
   $line = '    catalogPath: ' + (ConvertTo-Json -InputObject $CatalogPath -Compress)
   $id = '(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')'
-  $library = [regex]::Match($original, "(?ms)^- id:[ \t]*$id[ \t]*(?:\r?\n|\z)(?<body>.*?)(?=^- |\z)")
+  $library = @(Get-VTSuiteLibraryEntries $original)[-1]
   if ($library.Success) {
     $body = $library.Groups['body']
     $key = [regex]::Match($body.Value, '(?m)^    catalogPath:[^\r\n]*(?:\r?\n {6,}[^\r\n]*)*(?=\r?$)')
@@ -106,10 +126,9 @@ function Set-VTSuiteCatalogPatch {
 
 function Get-VTSuiteManagedCatalogState {
   param($Plan, [string]$StatePath)
-  $entryPattern = '(?ms)^- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')[ \t]*(?:\r?\n|\z).*?(?=^- |\z)'
   $keyPattern = '(?m)^    catalogPath:[^\r\n]*(?:\r?\n {6,}[^\r\n]*)*(?=\r?$)'
-  $beforeBlock = [regex]::Match($Plan.Original, $entryPattern).Value
-  $appliedBlock = [regex]::Match($Plan.Updated, $entryPattern).Value
+  $beforeBlock = [string](@(Get-VTSuiteLibraryEntries $Plan.Original)[-1].Value)
+  $appliedBlock = [string](@(Get-VTSuiteLibraryEntries $Plan.Updated)[-1].Value)
   $beforeKey = [regex]::Match($beforeBlock, $keyPattern).Value
   if (Test-Path -LiteralPath $StatePath -PathType Leaf) {
     $previous = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json
@@ -131,8 +150,7 @@ function Restore-VTSuiteManagedCatalogPatch {
   if (-not (Test-Path -LiteralPath $Patch -PathType Leaf) -or -not (Test-Path -LiteralPath $StatePath -PathType Leaf)) { return }
   $state = Get-Content -Raw -LiteralPath $StatePath | ConvertFrom-Json
   $original = [IO.File]::ReadAllText($Patch)
-  $entryPattern = '(?ms)^- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|''vtsuite-library'')[ \t]*(?:\r?\n|\z).*?(?=^- |\z)'
-  $entry = [regex]::Match($original, $entryPattern)
+  $entry = @(Get-VTSuiteLibraryEntries $original)[-1]
   if (-not $entry.Success) { return }
   if ($entry.Value -ceq $state.AppliedBlock) { $restored = [string]$state.BeforeBlock }
   else {

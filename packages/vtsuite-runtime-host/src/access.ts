@@ -2,12 +2,18 @@ import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { decodeResourceId } from '../../vtsuite-library/src/search/resources.js';
 import { RuntimeFailure } from './manager.js';
 import { sourceResourceKind, type ResourceKind } from '../../vtsuite-library/src/resource-kinds.js';
+let nextAccess = 0;
 export interface NativeModelScope {
+  accessSerial?: number;
   modelId: string; modelName?: string; rootPath?: string; workspaceId?: string;
   sources: { id: string; modelId: string; absolutePath: string; type: 'file' | 'directory'; displayName: string; category: string; resourceKind?: ResourceKind }[];
   actor: { kind: 'ui' | 'agent' | 'api'; sessionId?: string };
   interfaceConfigurations?: Record<string, unknown>;
   receiverConfigurations?: Record<string, unknown>;
+}
+/** Estimate business payload only. The connection registers its source rows separately. */
+export function businessPayloadBytes(input: Record<string, unknown>): number {
+  return Buffer.byteLength(JSON.stringify({ ...input, scope: { ...(input.scope as object), sources: undefined } }));
 }
 /** Reads the existing Catalog/Project services. No database or session map. */
 export class LibraryScopeResolver {
@@ -15,9 +21,10 @@ export class LibraryScopeResolver {
   async forModel(modelId: unknown, signal: AbortSignal): Promise<NativeModelScope> {
     signal.throwIfAborted();
     if (typeof modelId !== 'string' || !modelId) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号。');
+    const accessSerial = ++nextAccess;
     const data = await this.library.catalog.load(signal), model = data.models.find(m => m.id === modelId);
     if (!model) throw new RuntimeFailure('MODEL_NOT_FOUND', '型号不存在或已取消登记。');
-    return { modelId: model.id, modelName: model.name, rootPath: model.rootPath, workspaceId: model.workspaceId,
+    return { accessSerial, modelId: model.id, modelName: model.name, rootPath: model.rootPath, workspaceId: model.workspaceId,
       sources: data.sources.filter(s => s.modelId === model.id).map(source => ({ id: source.id, modelId: source.modelId, absolutePath: source.absolutePath, type: source.type, displayName: source.displayName, category: source.category, resourceKind: sourceResourceKind(source) })), actor: { kind: 'ui' } };
   }
   async forAgent(agentId: string | undefined, requestedModel: unknown, signal: AbortSignal) {

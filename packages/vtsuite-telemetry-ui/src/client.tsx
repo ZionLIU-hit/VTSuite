@@ -5,7 +5,6 @@ import { TableOwner, SizingTable, useColumnSizing } from './column-sizing.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { PacketPlan } from './import-plan.js';
 import { SelectionBasket } from './selection-basket.js';
-import basketStyles from './selection-basket.css';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
@@ -38,7 +37,6 @@ import { SourcesWorkspace } from './sources-workspace.js';
 import { ProtocolSettings, FieldSettings } from './protocol-settings.js';
 import { IssuePanel, type IssueSeverity, type ProtocolIssue } from './issue-panel.js';
 import { ImportTableMapper } from './import-mapping.js';
-import calloutStyles from './plot-callout.css';
 import styles from './styles.css';
 import reviewStyles from './protocol-review.css';
 import importPlanStyles from './tm-import-plan.css';
@@ -46,7 +44,6 @@ import setSourceStyles from './set-source-dialog.css';
 import { SetSourceDialog, ReplaceSetSourceDialog, SourceImpactCheck, sourceImpactWarnings } from './set-source-dialog.js';
 import { ImportPicker, ImportReviewTabs, ImportFooter } from './import-review.js';
 import { edsAddress } from './eds-offset.js';
-import vtmButtons from '../../vtsuite-library-ui/src/vtm-buttons.css';
 
 interface TelemetryContextAction {
   label: string;
@@ -123,13 +120,13 @@ export function mountTelemetry(root: Context) {
       }}>导入遥测协议／协议集…</button>;
   }
   const links = ctx.vtsuiteWorkbench.links ?? ctx.vtsuiteWorkbench;
-  controller.addToMonitoring = definitions => {
+  if (!ctx.vtsuiteWorkbench.disabled?.has('vtsuite-monitoring')) controller.addToMonitoring = definitions => {
     if (links.monitoring) links.monitoring.add(definitions);
     else controller.patch({ error: '请先启用状态监视。' });
   };
   controller.testingSelection = () => links.testing;
   controller.historySelection = () => links.history;
-  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + calloutStyles + vtmButtons + reviewStyles + basketStyles + importPlanStyles + setSourceStyles; document.head.append(style);
+  ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + reviewStyles + importPlanStyles + setSourceStyles; document.head.append(style);
     const standalone = isStandaloneWindow();
     const stopGuard = library.registerPanelGuard(PANEL, () => controller.windowGuard());
     const stopTransfer = library.beforePanelTransfer(PANEL, () => controller.flushPreferences());
@@ -218,7 +215,7 @@ export function mountTelemetry(root: Context) {
         })}
         onRemove={keys => controller.removeSelection(keys)} onClear={() => controller.removeSelection()}
         onCancel={() => controller.cancelSelection()} onComplete={() => controller.finishSelection()}/>}
-      <TelemetryDock controller={controller} state={state} renderPage={(pageState,closeView) => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={async templates => { await controller.request('tm.preferences.update', { preferences: { plotTemplates: templates } }); controller.patch({ plotTemplates: templates }); }} onClose={closeView}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
+      <TelemetryDock controller={controller} state={state} renderPage={(pageState,closeView) => { const plotPage=pageState.pages.find(page=>page.id===pageState.page&&page.layout?.kind==='plot'); const packetForPage=packetKeyFromPageId(pageState.page); return !model ? <div className="vtm-empty"><TelemetryMark size={48}/><h2>选择型号开始遥测工作</h2><p>协议、页面和接收设置由当前型号统一管理。</p><button onClick={() => ctx.layout.selectPanel('vtsuite-library' as MainPanelId)}>打开型号库</button></div> : pageState.page === 'source' ? <Sources controller={controller} state={pageState}/> : pageState.page === 'plot' || plotPage ? <LivePlot controller={controller} state={pageState} page={plotPage} templates={pageState.plotTemplates} onSaveTemplates={templates => controller.savePlotTemplates(pageState.modelId,templates)} onClose={closeView}/> : pageState.page === 'live' ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: '' }}/> : packetForPage !== undefined ? <LiveTelemetry controller={controller} state={{ ...pageState, packet: packetForPage }}/> : <TelemetryTable controller={controller} state={pageState}/>}}/>
       <footer className="vtm-status"><span>{state.definitions.length} 项遥测</span><span>{state.selected.length} 项已选</span>{state.status?.pendingApply && <span className="vtm-pending-badge" title="下次启动接收时生效">协议待应用</span>}<span>{state.status ? `解码 ${state.status.decodedPackets ?? 0} · ${state.status.state ?? 'READY'}` : '连接 TM Core…'}</span></footer>
       <EventLog active={visible} modelId={state.modelId} modelCode={model?.code}/>
     </main>{state.agentExpanded && <NativeAgentPane controller={library} model={model} sessions={ctx.sessions} Provider={props.SessionProvider} renderConversation={() => props.renderSlot('vtsuite.tm-agent', {})} openSession={sessionId => ctx.uiWorkspace.openSession(sessionId as never)} onClose={() => controller.patch({ agentExpanded: false })} onConfigureModel={() => { ctx.layout.selectPanel('vtsuite-library' as MainPanelId); if (model) library.patch({ dialog: { kind: 'root', model } }); }}/>}{state.editor && <div className="vtm-modal-backdrop vtm-editor-backdrop"><section className={'vtm-modal vtm-editor-dialog' + (state.editor.importDraft ? ' vtm-import-dialog' : '')} role="dialog" aria-modal="true" aria-label="遥测协议编辑器"><header><strong>{state.editor.packetImport ? '导入分包 XLSX' : state.editor.importDraft ? '导入遥测协议' : '编辑遥测协议' + (state.editor.protocol?.file?.name ? ' · ' + state.editor.protocol.file.name : '')}</strong>

@@ -1,8 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { EventRequest, VTSuiteEvent } from './types.js';
-import styles from './styles.css';
-import hexByteStyles from '../../vtsuite-telecommand-ui/src/hex-bytes.css';
-import resizeStyles from './event-table.css';
 import { businessValue, rowTimestamp, eventGroups, mergeEventPage, isSend, sendEventRow, presentEvent } from './presentation.js';
 import { EventExportDialog } from './export-dialog.js';
 import { EventHistoryButton, EventRow, RunSendRows } from './event-rows.js';
@@ -128,7 +125,6 @@ function ModelEvents(props: EventPanelProps) {
   }, [active, selected]);
   const sendTable = category === 'send';
   return <EventDock active={props.active} collapsed={collapsed} height={height}>
-    <style>{styles + resizeStyles + hexByteStyles}</style>
     {!collapsed && <div className="vte-resize" role="separator" aria-label="调整运行记录高度" aria-orientation="horizontal" tabIndex={0}
       aria-valuemin={120} aria-valuemax={420} aria-valuenow={height}
       onPointerDown={e => {

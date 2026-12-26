@@ -824,6 +824,64 @@ private slots:
         }
     }
 
+    void formulaSkewIsIndependentOfOrderAndEpoch()
+    {
+        QVector<TelemetryDefinition> defs(4);
+        for (int i = 0; i < defs.size(); ++i) defs[i].id = QString(QChar('A' + i));
+        defs[3].isDerived = true;
+        FormulaDefinition formula;
+        formula.type = FormulaType::DerivedExpression;
+        formula.expression = "A + B + C";
+        formula.maxAgeMs = 100;
+        QStringList order{"A","B","C"};
+        do {
+            formula.dependencies = order;
+            defs[3].formula = formula;
+            TelemetryStore store;
+            QString error;
+            QVERIFY(store.initialize(defs, &error));
+            FormulaEngine engine;
+            QStringList errors;
+            QVERIFY(engine.configure(defs, &errors));
+            auto feed = [&](int index, int ms, QString epoch, const QString& source = "rx",
+                            const QString& clock = "GROUND_RECEIVE_UTC", quint64 segment = 1,
+                            DataQuality quality = DataQuality::Valid) {
+                TelemetryUpdate update;
+                update.telemetryIndex = index;
+                update.rawValue = 1;
+                update.quality = quality;
+                update.timestampNs = 42; // source clock cannot hide receive skew
+                TelemetryBatch batch;
+                batch.timestampNs = qint64(ms) * 1000000;
+                batch.observation = {source, epoch, clock, segment};
+                batch.updates = {update};
+                store.applyBatch(batch);
+                engine.evaluateChanged(&store, {index}, &errors);
+            };
+            feed(0,10,"e"); feed(1,90,"e"); feed(2,170,"e");
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Stale);
+            feed(0,190,"e");
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Valid);
+            QCOMPARE(store.runtimeValue(3).receiveTimestampNs, qint64(190000000));
+            feed(0,190,"e2");
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+            feed(1,190,"e2"); feed(2,190,"e2");
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Valid);
+            feed(2,190,"e2","other-source");
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+            feed(2,190,"e2","rx","SOURCE_CLOCK");
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+            feed(2,190,"e2","rx","GROUND_RECEIVE_UTC",2);
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+            feed(2,190,"e2","rx","GROUND_RECEIVE_UTC",1,DataQuality::ParseError);
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+            feed(2,190,{});
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+            feed(1,190,{}); feed(0,190,{});
+            QCOMPARE(store.runtimeValue(3).quality, DataQuality::Invalid);
+        } while (std::next_permutation(order.begin(),order.end()));
+    }
+
     void formulaChainAndDiamondPropagateOnlyDownstream()
     {
         QVector<TelemetryDefinition> definitions(5);

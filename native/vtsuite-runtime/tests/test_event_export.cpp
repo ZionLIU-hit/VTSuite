@@ -22,6 +22,37 @@ class EventExportTest final : public QObject {
     }}};
   }
 private slots:
+  void snapshotDoesNotRecoverLiveSendsOrBlockWrites() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const auto root = tmp.filePath("model"), data = tmp.filePath("model/data"), dir = tmp.filePath("runtime");
+    QVERIFY(QDir().mkpath(data));
+    const auto scope = makeScope("m", root, data, tmp.path());
+    EventStore writer(dir);
+    QSqlQuery q(writer.database());
+    QVERIFY(q.exec("INSERT INTO send_requests VALUES('pending','m','LOCAL_SENDING','{}')"));
+    EventStore reader(dir, EventStore::Access::Snapshot);
+    QVERIFY(q.exec("SELECT state FROM send_requests WHERE requestId='pending'"));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toString(), QString("LOCAL_SENDING"));
+    q.finish();
+    const auto count = [&] {
+      QSqlQuery rows(reader.database());
+      return rows.exec("SELECT count(*) FROM events") && rows.next() ? rows.value(0).toInt() : -1;
+    };
+    QVERIFY(reader.database().transaction());
+    const int before = count();
+    QVERIFY(before >= 0);
+    writer.append({{"modelId","m"},{"type","tc.send.written"},{"status","LOCAL_UDP_WRITTEN"}});
+    QCOMPARE(count(), before);
+    QVERIFY(reader.database().commit());
+    QCOMPARE(count(), before + 1);
+    const auto result = reader.exportEvents("m", {{"category","send"},{"destination",QJsonObject{{"sourceId","data-source"}}},{"fileName","snapshot.jsonl"}}, scope);
+    QCOMPARE(result.value("count").toInt(), 1);
+    QVERIFY(!result.value("destinationRemembered").toBool());
+    QVERIFY(writer.rememberExport(result));
+  }
+
   void writtenCommandsBySendTimeBeforePaging() {
     QTemporaryDir temp;
     QVERIFY(temp.isValid());

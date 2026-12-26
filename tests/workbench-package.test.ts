@@ -87,9 +87,9 @@ test('built Host honors legacy Profile restrictions and reads DOCX with its adja
   assert.equal(ctx.vtsuiteRuntime.options.tcEnabled, false);
   assert.equal(ctx.vtsuiteRuntime.options.tmEnabled, false);
   assert.equal(ctx.vtsuiteRuntime.status().state, 'STOPPED');
-  assert.ok(tools.get('vtsuite_tc_command_search'));
+  assert.equal(tools.get('vtsuite_tc_command_search'), undefined);
   assert.ok(!registry.local.list().some(d => d.namespace === 'vtsuiteTc'));
-  assert.ok(registry.local.list().some(d => d.namespace === 'vtsuiteTesting'));
+  assert.ok(!registry.local.list().some(d => d.namespace === 'vtsuiteTesting'));
   const { signal } = new AbortController();
   const model = await services.catalog.create({ name: '读取验证' }, signal);
   const word = path.join(profile, 'test.docx');
@@ -111,7 +111,7 @@ test('disabled service dependencies remain closed and malformed controls do not 
   const options = resolveOptions(root, { disabled: ['vtsuite-telemetry'] });
   assert.deepEqual(options.runtime, { tcEnabled: true, tmEnabled: false });
   assert.ok(options.disabled.has('vtsuite-telemetry-ui') && options.disabled.has('vtsuite-monitoring'));
-  assert.ok(!options.disabled.has('vtsuite-history'));
+  assert.ok(options.disabled.has('vtsuite-history') && options.disabled.has('vtsuite-testing-ui'));
   await writeFile(path.join(root, 'cordis.patch.yml'), '- id: vtsuite-runtime-host\n  config: {tcEnabled: !!js "true"}\n');
   assert.equal(resolveOptions(root, { tcEnabled: true }).runtime.tcEnabled, false);
 });

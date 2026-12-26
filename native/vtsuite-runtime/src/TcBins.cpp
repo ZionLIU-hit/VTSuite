@@ -608,6 +608,31 @@ QJsonObject TcService::generatedIdentity(const ResourceScope& scope, const QJson
   return fields;
 }
 
+// The registry is authoritative for managed artifacts. The SQLite view
+// follows only an edit whose unique marker survived the atomic registry
+// replacement. Recovery never re-creates a payload or sends a command.
+void TcService::reconcileMetadata(TcModel& m) {
+  const auto pending = getState(m.id, "bin-metadata-intent");
+  if (!pending.isEmpty()) {
+    auto* artifact = m.catalog.findBinaryByResourceId(pending.value("artifactId").toString());
+    const bool committed = artifact && !pending.value("operationId").toString().isEmpty() &&
+      artifact->resourceSha256 == pending.value("sha256").toString() &&
+      artifact->metadata.value("vtsuite_edit_id") == pending.value("operationId");
+    auto& db = events_.database();
+    require(db.transaction(), "STATE_STORE_ERROR", "无法核对制品元数据。");
+    try {
+      if (committed)
+        putState(m.id, "bin-meta:" + pending.value("resourceId").toString(), pending.value("metadata").toObject());
+      putState(m.id, "bin-metadata-intent", {});
+      require(db.commit(), "STATE_STORE_ERROR", "无法提交制品元数据。");
+    } catch (...) {
+      db.rollback();
+      throw;
+    }
+  }
+  m.reconcileMetadata = false;
+}
+
 QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const ResourceScope& scope, TcModel& m) {
   const bool routeBatch = method == "tc.bin.edit.routePreview" || method == "tc.bin.edit.routeApply";
   if (!routeBatch && method.startsWith("tc.bin.edit.")) return editBin(method,p,scope,m);
@@ -988,7 +1013,7 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     require(scope.actor.value("kind") == "ui" && p.value("expectedVersion").toString() == sourceVersion, "IMPORT_CONFIRMATION_REQUIRED", "复制导入需要用户在界面确认目标目录和当前源文件版本。");
     QJsonObject result; QString error, code; require(service.commitImport(&prepared, false, &result, &code, &error), code.isEmpty() ? "BIN_IMPORT_FAILED" : code, error);
     QJsonArray files; vtc::BinSettingsStore settings; QString settingsError; require(settings.configure(m.catalog.binaryContext().binRoot(), &settingsError), "BIN_METADATA_INVALID", settingsError);
-    for (const auto& value : result.value("resources").toArray()) { const auto row = value.toObject(); if (row.value("skipped").toBool()) continue; const auto relative = row.value("relative_path").toString(); QString pathError; const auto path = m.catalog.binaryContext().resolveReadPath(relative, {}, &pathError); require(!path.isEmpty() && QFileInfo::exists(path), "BIN_IMPORT_FAILED", pathError); auto semantics = settings.binaryPayloadSemantics(relative); if (!container && sourceMeta.contains("payloadSemantics")) semantics = sourceMeta.value("payloadSemantics").toString(); else if (semantics == "unknown" || semantics.isEmpty()) semantics = "command_payload"; files.append(QJsonObject{{"path", path}, {"name", row.value("name")}, {"targetType", settings.targetType(relative)}, {"payloadSemantics", semantics}}); }
+    for (const auto& value : result.value("resources").toArray()) { const auto row = value.toObject(); if (row.value("skipped").toBool()) continue; const auto relative = row.value("relative_path").toString(); QString pathError; const auto path = m.catalog.binaryContext().resolveReadPath(relative, {}, &pathError); require(!path.isEmpty() && QFileInfo::exists(path), "BIN_IMPORT_FAILED", pathError); auto semantics = settings.binaryPayloadSemantics(relative); if (!container && sourceMeta.contains("payloadSemantics")) semantics = sourceMeta.value("payloadSemantics").toString(); else if (semantics == "unknown" || semantics.isEmpty()) semantics = "command_payload"; files.append(QJsonObject{{"path", path}, {"sha256", fileVersion(path)}, {"name", row.value("name")}, {"targetType", settings.targetType(relative)}, {"payloadSemantics", semantics}}); }
     event(scope, "tc.bin.imported", "OK", "已按确认计划导入独立物理 BIN，原文件保留。", {{"resourceRef", rid}, {"count", prepared.entries.size()}}); return {{"status", "OK"}, {"result", result}, {"entries", entries}, {"files", files}, {"destinationRoot", m.catalog.binaryContext().binRoot()}};
   }
   if(method=="tc.bin.workset.openBatch"){
@@ -996,6 +1021,18 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     const bool scene=p.value("scene").toBool();
     require(!rows.isEmpty() && rows.size() <= (scene ? 1000 : 100),"INVALID_ARGUMENT","批量加入工作集数量无效。");
     if(scene)require(scope.actor.value("kind")=="ui","MODEL_SCOPE_DENIED","请从动力学场景页面登记完整帧。");
+    const auto operationId = p.value("registrationId").toString();
+    const int offset = p.value("registrationOffset").toInt();
+    QJsonArray receiptRows;
+    int registeredCount = 0;
+    if (!operationId.isEmpty()) {
+      const auto receipt = getState(m.id, "artifact-operation:" + operationId);
+      receiptRows = receipt.value("rows").toArray();
+      registeredCount = getState(m.id, "artifact-registration:" + operationId).value("count").toInt();
+      require(receipt.value("state") == "COMPLETE" && offset >= 0 && offset <= registeredCount &&
+              offset + rows.size() <= receiptRows.size(), "OPERATION_CONFLICT", "请按原始产物回执顺序恢复登记。");
+    }
+    int index = offset;
     QList<QPair<QString,QJsonObject>> metadata;
     for(const auto& value:rows){
       const auto row=value.toObject();
@@ -1003,6 +1040,13 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       const auto file=scope.resolveKind(id,"command_library");
       require(QFileInfo(file).suffix().compare("bin",Qt::CaseInsensitive)==0,"BIN_EXTENSION_REQUIRED","需要 BIN 文件。");
       requireOrdinaryBin(file, registered.lookup(file));
+      if (!operationId.isEmpty()) {
+        const auto expected = receiptRows.at(index++).toObject();
+        const auto hash = expected.value("content_sha256").toString(expected.value("sha256").toString());
+        require(QFileInfo(expected.value("path").toString()).canonicalFilePath() == QFileInfo(file).canonicalFilePath() &&
+                !hash.isEmpty() && fileVersion(file, 512LL * 1024 * 1024).compare(hash, Qt::CaseInsensitive) == 0,
+                "RESOURCE_CHANGED", "产物内容与操作回执不一致，已中止工作集登记。");
+      }
       const auto target=row.value("targetType").toString();
       const auto semantics=row.value("payloadSemantics").toString();
       require(target.isEmpty()||target=="standard"||target=="dynamics","INVALID_TARGET_TYPE","BIN 目标无效。");
@@ -1055,6 +1099,8 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
     try{
       for(const auto& entry:metadata)putState(m.id,entry.first,entry.second);
       state["items"]=items;putState(m.id,"bin-workset",state);
+      if (!operationId.isEmpty() && index > registeredCount)
+        putState(m.id, "artifact-registration:" + operationId, {{"count", index}});
       require(db.commit(),"STATE_STORE_ERROR","无法保存工作集登记。");
     }catch(...){db.rollback();throw;}
     return {{"status","OK"},{"count",rows.size()}};
@@ -1318,8 +1364,32 @@ QJsonObject TcService::bin(const QString& method, const QJsonObject& p, const Re
       scope.resolveKind(rid, "command_library");
       patchCatalog(meta, patch, rid, file, binIndex(events_.database(), m.id), scope);
     }
-    putState(m.id, "bin-meta:" + rid, meta);
-    if (!managedArtifactId.isEmpty()) { auto artifact = *m.catalog.findBinaryByResourceId(managedArtifactId); artifact.targetType = meta.value("targetType").toString(); artifact.metadata["binary_payload_semantics"] = meta.value("payloadSemantics"); m.catalog.upsert(artifact); QString error; require(m.catalog.saveMetadata(m.catalogPath, &error), "ARTIFACT_METADATA_SAVE_FAILED", error); }
+    if (managedArtifactId.isEmpty()) {
+      putState(m.id, "bin-meta:" + rid, meta);
+    } else {
+      auto next = m.catalog;
+      auto artifact = *next.findBinaryByResourceId(managedArtifactId);
+      const auto operationId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+      artifact.targetType = meta.value("targetType").toString();
+      artifact.metadata["binary_payload_semantics"] = meta.value("payloadSemantics");
+      artifact.metadata["vtsuite_edit_id"] = operationId;
+      next.upsert(artifact);
+      RequestGuard::checkpoint();
+      putState(m.id, "bin-metadata-intent", {{"artifactId", managedArtifactId}, {"resourceId", rid},
+        {"operationId", operationId}, {"sha256", artifact.resourceSha256}, {"metadata", meta}});
+      m.reconcileMetadata = true;
+      QString error;
+      if (!next.saveMetadata(m.catalogPath, &error)) {
+        reconcileMetadata(m); // the old registry is still authoritative
+        throw RuntimeError("ARTIFACT_METADATA_SAVE_FAILED", error);
+      }
+      m.catalog = std::move(next);
+      try { reconcileMetadata(m); }
+      catch (const RuntimeError& e) {
+        throw RuntimeError("ARTIFACT_METADATA_PENDING", "制品已保存，本地索引待恢复。请刷新核对，勿重复生成。",
+                           {{"operationId", operationId}, {"reason", e.code}});
+      }
+    }
   }
   if (method == "tc.bin.verify") {
     const auto hash = edited ? QString::fromLatin1(QCryptographicHash::hash(editBytes(),QCryptographicHash::Sha256).toHex()) : fileVersion(file, 512LL * 1024 * 1024); const auto expected = p.value("expectedVersion").toString(); require(expected.isEmpty() || expected == hash, "RESOURCE_CHANGED", "BIN 字节已变化，旧预览或授权不可继续使用。");

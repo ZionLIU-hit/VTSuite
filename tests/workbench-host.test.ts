@@ -8,6 +8,8 @@ import { ToolRuntime } from '@deepseek-ai/dsh-tools';
 import { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import type { LibraryUiHost } from '../packages/vtsuite-library-ui/src/index.js';
 import type { RuntimeManager } from '../packages/vtsuite-runtime-host/src/manager.js';
+import { TelemetryService } from '../packages/vtsuite-telemetry/src/service.js';
+import { TelecommandService } from '../packages/vtsuite-telecommand/src/service.js';
 import * as workbench from '../packages/vtsuite-workbench/src/index.js';
 
 const remotePackages = ['events', 'history', 'library-ui', 'monitoring', 'telecommand-ui', 'telemetry-ui', 'testing'];
@@ -23,6 +25,9 @@ const services = [
 
 test('one workbench owns the shared Host services, Remote contracts and tools across reloads', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'vtsuite-workbench-'));
+  // This suite tests plugin registration; do not spawn a device runtime for enabled modules.
+  t.mock.method(TelemetryService.prototype, 'initialize', async () => {});
+  t.mock.method(TelecommandService.prototype, 'initialize', async () => {});
   const previous = process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA = root;
   const ctx = new Context();
@@ -52,14 +57,14 @@ test('one workbench owns the shared Host services, Remote contracts and tools ac
   let lastToolNames: string[] | undefined;
   assert.equal(workbench.name, 'vtsuite-workbench');
   for (let pass = 0; pass < 2; pass++) {
-    const fork = await ctx.plugin(workbench, { catalogPath, ...limits, tcEnabled: false, tmEnabled: false });
+    const fork = await ctx.plugin(workbench, { catalogPath, ...limits });
     for (const key of services) assert.ok(ctx.get(key), key);
     const runtime = ctx.vtsuiteRuntime;
     assert.notEqual(runtime, lastRuntime);
     if (lastRuntime) assert.equal(runtime.options.profileId, lastRuntime.options.profileId);
     assert.equal(runtime.options.executable, path.join(bundle, 'runtime', 'vtsuite-runtime.exe'));
-    assert.equal(runtime.options.tcEnabled, false);
-    assert.equal(runtime.options.tmEnabled, false);
+    assert.equal(runtime.options.tcEnabled, true);
+    assert.equal(runtime.options.tmEnabled, true);
     const library = ctx.vtsuiteTelecommand.library;
     assert.equal(library, ctx.get('vtsuiteLibrary'));
     assert.equal(library.catalog.filename, catalogPath);
@@ -96,11 +101,10 @@ test('one workbench owns the shared Host services, Remote contracts and tools ac
     }
     const ui = ctx.get('vtsuiteLibraryUi') as LibraryUiHost;
     assert.deepEqual(await ui.request('workbench.features', {}, signal), { status: 'OK', disabled: [] });
-    const list = await ui.request('model_list', {}, signal);
+    const list = await ui.request('snapshot', {}, signal);
     assert.deepEqual((list.models as { name: string }[]).map(model => model.name), ['临时型号']);
-    for (const capability of ['tc', 'tm', 'test']) {
-      await assert.rejects(runtime.acquire('disabled-check', [capability]), { code: 'CAPABILITY_DISABLED' });
-    }
+    assert.equal((list.runtimeIdentity as {profileId: string}).profileId, runtime.options.profileId);
+    assert.equal((list.runtimeIdentity as {instanceId: string}).instanceId, '');
     assert.equal(runtime.status().state, 'STOPPED');
     assert.deepEqual(runtime.status().consumers, []);
     // RuntimeManager.launch creates this directory before attempting to spawn the native process.
@@ -112,6 +116,29 @@ test('one workbench owns the shared Host services, Remote contracts and tools ac
     assert.deepEqual(tools.schemas(), []);
     await assert.rejects(runtime.acquire('stale', []), { code: 'RUNTIME_DISPOSED' });
     lastRuntime = runtime;
+  }
+
+  for (const tcEnabled of [false, true]) for (const tmEnabled of [false, true]) {
+    const fork = await ctx.plugin(workbench, { catalogPath, tcEnabled, tmEnabled, runtimeDiagnostics: tcEnabled && tmEnabled });
+    const ui = ctx.get('vtsuiteLibraryUi') as LibraryUiHost;
+    const { disabled, reasons } = await ui.request('workbench.features', {}, signal) as {disabled: string[]; reasons?: Record<string, string>};
+    assert.equal(!!ctx.vtsuiteRuntime.options.observation, tcEnabled && tmEnabled);
+    if (!tcEnabled || !tmEnabled) assert.match(reasons?.['vtsuite-testing-ui'] ?? '', /遥测和遥控/);
+    const runtime = ctx.vtsuiteRuntime;
+    for (const [capability, enabled, panel, tool, namespace] of [
+      ['tc', tcEnabled, 'vtsuite-telecommand-ui', 'tc_command_search', 'vtsuiteTc'],
+      ['tm', tmEnabled, 'vtsuite-telemetry-ui', 'tm_live_snapshot', 'vtsuiteTm'],
+      ['test', tcEnabled && tmEnabled, 'vtsuite-testing-ui', 'test_list', 'vtsuiteTesting'],
+    ] as const) {
+      assert.equal(!disabled.includes(panel), enabled, panel);
+      assert.equal(Boolean(tools.get('vtsuite_' + tool)), enabled, tool);
+      assert.equal(typert.local.list().some(d => d.namespace === namespace), enabled, namespace);
+      if (!enabled) await assert.rejects(runtime.acquire('disabled-check', [capability]), { code: 'CAPABILITY_DISABLED' });
+    }
+    assert.equal(!disabled.includes('vtsuite-history'), tmEnabled);
+    assert.equal(!disabled.includes('vtsuite-monitoring'), tmEnabled);
+    assert.equal(runtime.status().state, 'STOPPED');
+    await fork.dispose();
   }
 
   // A disabled UI must still expose the feature handshake without exposing its business operations.

@@ -1,4 +1,4 @@
-import { isTerminal, RunStops } from './run-control.js';
+import { isTerminal, needsStopReview, readRunSnapshot, RunStops } from './run-control.js';
 import { runFailureMessage } from './verdict-alert.js';
 import { describeEnd } from './end-strategy.js';
 import { ProcessMonitor, type SampleCall } from './process-monitor.js';
@@ -110,6 +110,10 @@ export function Running({
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [stopRun, setStopRun] = useState<Run>();
+  const [reviewId, setReviewId] = useState('');
+  const reviews = [...pending.values()].filter(needsStopReview);
+  const review = reviews.find(stop => stop.target.runId === reviewId);
+  useEffect(() => { if (!review) setReviewId(''); }, [review]);
   const [ackTarget, setAckTarget] = useState<{ runId: string; section: 'live' | 'record'; ids: string[] }>();
   const [ackReason, setAckReason] = useState('');
   const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({});
@@ -222,13 +226,15 @@ export function Running({
       if (polling) return;
       polling = true;
       const epoch = controlEpoch.current;
+      const observed = stops.getSnapshot();
       try {
         const [snapshot, queued] = await Promise.all([
           call<{ runs?: Run[]; run?: Run }>('test.run.snapshot'),
           call<{ queue: QueueItem[] }>('test.queue.list'),
         ]);
         if (disposed || epoch !== controlEpoch.current || clock.hold.current) return;
-        let fetched = snapshot.runs ?? (snapshot.run ? [snapshot.run] : []);
+        const { runs: rows, complete } = readRunSnapshot(snapshot);
+        let fetched = rows;
         const nextQueue = queued.queue ?? [];
         const requestedRunId = selectedRef.current;
         const selectedRun = preferredRun(fetched, requestedRunId);
@@ -243,7 +249,8 @@ export function Running({
           if (isTerminal(detail.run.status) && !isTerminal(selectedRun.status))
             fetched = fetched.map(row => row.runId === detail.run.runId ? detail.run : row);
         }
-        const reconciled = stops.reconcile(fetched);
+        if (stops.getSnapshot() !== observed) return;
+        const reconciled = stops.reconcile(fetched, complete);
         setRuns(items => [...reconciled, ...items.filter(item => !reconciled.some(current => current.runId === item.runId) && isTerminal(item.status))]);
         onSyncRuntime?.(reconciled, nextQueue);
         if (errorSource.current === 'poll' && !disposed) { setError(''); errorSource.current = ''; }
@@ -277,7 +284,7 @@ export function Running({
     finally { setBusy(false); }
   };
   const requestStop = async (target: Run) => {
-    if (busy || target.runId !== active?.runId || stops.getSnapshot().has(target.runId)) return;
+    if (busy || target.runId !== active?.runId || !stops.canRequest(target)) return;
     setStopRun(undefined);
     setError(''); errorSource.current = '';
     ++controlEpoch.current;
@@ -430,6 +437,10 @@ export function Running({
   return <section className="vt-test-stage vt-test-runtime" aria-label="运行监视" aria-busy={busy}>
     {error && <div role="alert" className="vt-test-inline-alert">{error}<button className="vt-test-icon" aria-label="关闭错误" onClick={() => { setError(''); errorSource.current = ''; }}>×</button></div>}
 
+    {reviews.map(({ target }) => <div key={target.runId} className="vt-test-inline-alert" role="alert">
+      「{runName(target)}」连续三次未出现在运行列表中，服务可能已重启，停止结果未知。
+      <button type="button" disabled={busy} onClick={() => setReviewId(target.runId)}>核实停止状态</button>
+    </div>)}
     <div className={'vt-monitor-workspace' + (abnormalOpen ? ' has-drawer' : '')}>
       <div className="vt-monitor-main">
         {displayed ? <>
@@ -437,6 +448,10 @@ export function Running({
             <div className="vt-monitor-run-title">
               <h2 title={runName(displayed)}>{runName(displayed)}</h2>
               <Status value={displayed.status}/>
+              {displayed.archiveStatus && displayed.archiveStatus !== 'ARCHIVED' &&
+                <span className="vt-test-status" data-tone="warn" role="alert" title={displayed.archiveMessage}>
+                  {displayed.archiveStatus === 'UNPERSISTED' ? '证据未保存，请勿退出' : '证据待归档'}
+                </span>}
               {stopping && <span className="vt-test-status" data-tone="warn" role="status">{stopping.message}</span>}
               {displayed.status === 'STOPPED' && displayed.failureCode === 'OPERATOR_STOPPED' && readable(displayed.message) &&
                 <span className="vt-monitor-meta" role="status">{readable(displayed.message)}</span>}
@@ -475,7 +490,7 @@ export function Running({
               </>}
               {postMonitor && <FinishMonitoringAction key={modelId + '/' + postMonitor.runId} run={postMonitor}
                 disabled={busy || !!stopping || syncing} finish={finishMonitoring}/>}
-              {section === 'live' && isLive(displayed.status) && <button className="vt-test-danger" disabled={busy || !!stopping} onClick={() => setStopRun(displayed)}>停止…</button>}
+              {section === 'live' && isLive(displayed.status) && <button className="vt-test-danger" disabled={busy || !stops.canRequest(displayed)} onClick={() => setStopRun(displayed)}>{stopping?.retryable ? '重试停止…' : '停止…'}</button>}
               {onReport && !isLive(displayed.status) && (section === 'record' || reportPolicy !== 'manual') &&
                 <button className="vt-test-primary" disabled={busy} onClick={() => void act(() => onReport([displayed.runId]))}>查看报告</button>}
               {!isLive(displayed.status) && baselineId &&
@@ -666,7 +681,22 @@ export function Running({
       const { run } = await confirmStep({ runId: active.runId, stepId: gate.stepId, bindingMessage: gate.bindingMessage });
       retainRun(run); setConfirm(false);
     })} error={error}/>}
-    {stopRun && !stopping && section === 'live' && active?.runId === stopRun.runId && isLive(active.status) && <Dialog title="停止运行" close={() => setStopRun(undefined)} actions={<><button onClick={() => setStopRun(undefined)}>取消</button>
+    {review && <Dialog title="核实停止状态" close={() => setReviewId('')} actions={<>
+      <button onClick={() => setReviewId('')}>继续等待</button>
+      <button className="vt-test-danger" disabled={busy} onClick={() => void act(async () => {
+        ++controlEpoch.current;
+        const current = await stops.confirmMissing(review.target.runId, call);
+        ++controlEpoch.current;
+        setReviewId('');
+        setRuns(current);
+        setDetails(undefined);
+      })}>已核对记录，重新查询并解除等待</button>
+    </>}>
+      <p>「{runName(review.target)}」{modeName(review.target.mode)}，运行编号 {review.target.runId}。</p>
+      <p>请先核对发令记录和执行端状态，确认可以安全继续。再次查询仍无此任务或已确认结束时才会解除等待。解除等待不会重发指令或自动启动队列。</p>
+      {error && <p role="alert">{error}</p>}
+    </Dialog>}
+    {stopRun && section === 'live' && active?.runId === stopRun.runId && stops.canRequest(active) && <Dialog title="停止运行" close={() => setStopRun(undefined)} actions={<><button onClick={() => setStopRun(undefined)}>取消</button>
       <button className="vt-test-danger" disabled={busy} onClick={() => void requestStop(stopRun)}>确认停止</button></>}>
       <p>停止「{runName(stopRun)}」的{modeName(stopRun.mode)}。</p>
     </Dialog>}

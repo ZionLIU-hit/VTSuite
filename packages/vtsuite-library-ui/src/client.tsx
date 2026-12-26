@@ -2,7 +2,7 @@ import { retainedPanel } from './retained-panel.js';
 import { notifyCommandChange, watchCommandChanges } from './command-notifications.js';
 import { useSearchHighlight, ClearSearch } from './search-highlight.js';
 import { createWindowBridge } from './window-bridge-client.js';
-import { PanelOwnership, panelGroup } from './panel-ownership.js';
+import { ownedPanel, PanelOwnership, panelGroup } from './panel-ownership.js';
 import { commandDragProps, libraryCommandDrag } from './command-drag.js';
 import { FloatingMessage, FloatingMessages } from './floating-messages.js';
 import { defaultCategoryDirectory, groupRegisteredFiles } from './registered-directory.js';
@@ -51,7 +51,10 @@ const FIRMWARE_CATEGORY = '固件与符号';
 const FIRMWARE_EXTENSIONS = new Set(['.out', '.elf', '.axf']);
 const isFirmware = (source: UiSource) => source.type === 'file' && FIRMWARE_EXTENSIONS.has(source.absolutePath.match(/\.[^.\\/]+$/)?.[0]?.toLocaleLowerCase() ?? '');
 type Dialog = { kind: 'organize'; model: UiModel } | { kind: 'model'; model?: UiModel } | { kind: 'copy-model'; model: UiModel } | { kind: 'root'; model: UiModel } | { kind: 'source'; modelId: string; type: 'file' | 'directory'; source?: UiSource; category?: string; draft?: { path: string; name: string; resourceKind: ResourceKind } } | { kind: 'remove-unavailable'; model: UiModel; sources: UiSource[] } | { kind: 'remove-source'; source: UiSource } | { kind: 'remove-model'; model: UiModel } | null;
-interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; authorListHidden?: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string }
+interface ViewState { directoryRevision: number; models: UiModel[]; sources: UiSource[]; selectedId: string; loading: boolean; busy: boolean; error: string; notice: string; dialog: Dialog; results: UiResource[]; searchStatus: string; preview: string; previewResourceId: string; sidebarCollapsed: boolean; authorListHidden?: boolean; searchOpen: boolean; nextOffset: number | null; communicationRevisionByModel: Record<string, string>; catalogPath?: string;
+  catalogSelection?: { source: string; candidates: {path:string; source:string}[] };
+  runtimeIdentity?: { profileId:string; instanceId:string; pid?:number; state:string };
+}
 type Call = (operation: string, args: Record<string, unknown>) => Promise<UiResult>;
 interface PanelWebView {
   postMessage(value: string): void;
@@ -78,7 +81,41 @@ export class LibraryController {
   private modelRevision = 0;
   private checkingCatalog = false;
   private noticeTimer?: ReturnType<typeof setTimeout>;
-  constructor(readonly call: Call) {}
+  private generation = 0;
+  private connected = true;
+  readonly call: Call;
+  constructor(request: Call) {
+    this.call = async (operation, args) => {
+      const generation = this.generation;
+      if (!this.connected || this.windows.closed) throw new Error(this.state.error || '当前窗口已暂停。');
+      const result = await request(operation, args);
+      if (generation !== this.generation || this.windows.closed) throw new Error('连接已变化，请重新核对。');
+      return result;
+    };
+  }
+  connectionChanged(connected: boolean) {
+    if (this.windows.closed) return;
+    this.generation++;
+    this.connected = connected;
+    this.refreshTask = undefined;
+    this.checkingCatalog = false;
+    if (connected) return this.refresh();
+    this.patch({error:'与后台连接中断，正在重连…'});
+  }
+  freeze(reason: string) {
+    if (this.windows.closed) return;
+    this.generation++;
+    this.windows.stop();
+    this.windowError(reason);
+  }
+  private accepts(result: UiResult) {
+    const expected = this.windows.backend || this.windows.config?.backendInstanceId;
+    if (expected && result.backendInstanceId && result.backendInstanceId !== expected)
+      this.freeze('后台服务已重启，请重新打开 VTSuite。');
+    return this.connected && this.windows.acceptsRevision(result) &&
+      typeof result.backendInstanceId === 'string' && !!result.backendInstanceId && Array.isArray(result.windows) &&
+      Number(result.modelRevision ?? 0) >= this.modelRevision;
+  }
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   patch(patch: Partial<ViewState>) {
@@ -89,13 +126,14 @@ export class LibraryController {
     this.state = { ...this.state, ...patch };
     for (const listener of this.listeners) listener();
   }
-  dispose() { clearTimeout(this.noticeTimer); this.listeners.clear(); }
+  dispose() { this.connected = false; this.generation++; clearTimeout(this.noticeTimer); this.listeners.clear(); }
   publishCommunicationRevision(modelId: string, settings: ModelCommunicationSettings) {
     if (!modelId || !settings.revision || this.state.communicationRevisionByModel[modelId] === settings.revision) return;
     notifyCommandChange(modelId, 'routes');
     this.patch({ communicationRevisionByModel: { ...this.state.communicationRevisionByModel, [modelId]: settings.revision } });
   }
-  readonly windows = new PanelOwnership(() => this.patch({}));
+  private publishing = false;
+  readonly windows = new PanelOwnership(() => { if (!this.publishing) this.patch({}); });
   readonly windowClientId = this.windows.clientId;
   private switching = false;
   windowNotify?: (text: string, error: boolean) => void;
@@ -121,6 +159,7 @@ export class LibraryController {
 
   async checkWindowOwner(panelId: string, modelId: string) {
     const result = await this.call('window_list', {});
+    if (!this.accepts(result)) throw new Error('窗口状态已过期，请核对后重新操作。');
     this.windows.accept(result);
     if (this.switching || !this.isPanelOwner(panelId) || !modelId || modelId !== this.state.selectedId ||
         result.backendInstanceId !== this.windows.backend || result.modelRevision !== this.modelRevision ||
@@ -133,30 +172,36 @@ export class LibraryController {
     this.patch({ ...snapshot, selectedId: id, results: [], searchStatus: '', preview: '', previewResourceId: '', error: '', notice: '', searchOpen: false, nextOffset: null });
   }
 
-  syncWindows(result: UiResult, heartbeat = false) {
-    if (this.windows.backend && result.backendInstanceId && this.windows.backend !== result.backendInstanceId) {
-      if (!this.windows.closed) {
-        this.windows.stop();
-        this.windowError('后台服务已重启，请重新打开 VTSuite。');
-      }
-      return;
-    }
-    this.windows.accept(result, heartbeat);
+  syncWindows(result: UiResult, heartbeat = false, snapshot?: Partial<ViewState>) {
+    if (!this.accepts(result) || this.switching) return false;
     const revision = Number(result.modelRevision ?? 0);
     const id = String(result.activeModelId ?? '');
-    if (revision < this.modelRevision || !id || this.switching || this.windows.closed ||
-        (result.backendInstanceId && result.backendInstanceId !== this.windows.backend)) return;
-    if (this.state.selectedId && id !== this.state.selectedId) {
+    const models = snapshot?.models ?? this.state.models;
+    if (this.windows.suspended && this.state.selectedId && id && id !== this.state.selectedId) {
+      this.freeze('暂停期间型号已切换，请在主窗口重新打开。');
+      return false;
+    }
+    if (this.state.selectedId && id && id !== this.state.selectedId) {
       const reason = this.windows.guard();
       if (reason) {
         const warning = '主窗口已切换型号，当前仍在原型号。' + reason;
         if (this.state.error !== warning) this.windowError(warning);
-        return;
+        return false;
       }
     }
-    if (!this.state.models.some(m => m.id === id)) return;
-    this.modelRevision = revision;
-    if (this.state.selectedId !== id) this.applySelection(id);
+    const selected = id && models.some(m => m.id === id) ? id : '';
+    const changing = !!selected && selected !== this.state.selectedId;
+    // Publish the catalog, active model and ownership in one notification.
+    this.publishing = changing || !!snapshot;
+    try { this.windows.accept(result, heartbeat); }
+    finally { this.publishing = false; }
+    if (this.windows.closed) return false;
+    if (selected || snapshot) this.modelRevision = revision;
+    if (snapshot) this.catalogRevision = typeof result.catalogRevision === 'string' ? result.catalogRevision : undefined;
+    if (changing || (snapshot && this.state.selectedId && !models.some(m => m.id === this.state.selectedId)))
+      this.applySelection(selected, snapshot);
+    else if (snapshot) this.patch(snapshot);
+    return true;
   }
 
   async select(id: string) {
@@ -166,6 +211,7 @@ export class LibraryController {
     this.switching = true;
     try {
       const result = await this.call('window_set_model', { modelId: id, expectedModelRevision: this.modelRevision });
+      if (!this.accepts(result)) return;
       this.windows.accept(result);
       const revision = Number(result.modelRevision ?? 0);
       if (revision < this.modelRevision || (result.activeModelId && result.activeModelId !== id)) return;
@@ -275,41 +321,47 @@ export class LibraryController {
     await this.refresh();
   }
   refresh(refreshDirectories = true) {
+    if (this.windows.closed || !this.connected) return Promise.resolve();
     this.refreshDirectories ||= refreshDirectories;
     if (this.refreshTask) return this.refreshTask;
+    const generation = this.generation;
     this.refreshTask = (async () => {
       try {
         const result = await this.call('snapshot', {});
-        const catalogRevision = typeof result.catalogRevision === 'string' ? result.catalogRevision : undefined;
-        const changeDirectories = this.refreshDirectories || catalogRevision !== this.catalogRevision;
-        this.catalogRevision = catalogRevision;
+        if (generation !== this.generation) return;
+        const changeDirectories = this.refreshDirectories || result.catalogRevision !== this.catalogRevision;
         const models = result.models ?? [], sources = result.sources ?? [];
         const catalogPath = typeof result.catalogPath === 'string' ? result.catalogPath : undefined;
-        this.patch({ models, sources, catalogPath, loading: false,
-          directoryRevision: this.state.directoryRevision + (changeDirectories ? 1 : 0) });
-        this.syncWindows(result);
-        const revision = Number(result.modelRevision ?? 0);
-        if (!this.windows.config && revision >= this.modelRevision && !this.switching &&
-            !models.some(m => m.id === result.activeModelId)) {
-          this.modelRevision = revision;
+        if (!this.syncWindows(result, false, { models, sources, catalogPath, loading: false,
+          catalogSelection: result.catalogSelection as ViewState['catalogSelection'],
+          runtimeIdentity: result.runtimeIdentity as ViewState['runtimeIdentity'],
+          ...(this.state.error === '与后台连接中断，正在重连…' ? {error:''} : {}),
+          directoryRevision: this.state.directoryRevision + (changeDirectories ? 1 : 0) })) return;
+        if (!this.windows.config && !models.some(m => m.id === result.activeModelId)) {
           const preferred = models.find(m => m.id === this.state.selectedId) ?? models[0];
-          if (preferred || this.state.selectedId) await this.select(preferred?.id ?? '');
+          if (preferred || result.activeModelId) await this.select(preferred?.id ?? '');
         }
-      } catch (error) { this.patch({ loading: false, error: message(error) }); }
-      finally { this.refreshDirectories = false; this.refreshTask = undefined; }
+      } catch (error) {
+        if (generation === this.generation && !this.windows.closed) this.patch({ loading:false, error:message(error) });
+      } finally {
+        if (generation === this.generation) { this.refreshDirectories = false; this.refreshTask = undefined; }
+      }
     })();
     return this.refreshTask;
   }
   async checkCatalog() {
-    if (this.checkingCatalog || this.refreshTask || this.state.busy) return;
+    if (!this.connected || this.windows.closed || this.checkingCatalog || this.refreshTask || this.state.busy) return;
+    const generation = this.generation;
     this.checkingCatalog = true;
     try {
       const result = await this.call('catalog_status', {});
-      this.syncWindows(result);
-      if (!this.state.busy && result.catalogRevision !== this.catalogRevision) await this.refresh();
+      if (generation !== this.generation || this.refreshTask || !this.accepts(result)) return;
+      if (result.catalogRevision !== this.catalogRevision) {
+        if (!this.state.busy) await this.refresh();
+      } else this.syncWindows(result);
     } catch {
       // The next poll can recover from a transient connection error.
-    } finally { this.checkingCatalog = false; }
+    } finally { if (generation === this.generation) this.checkingCatalog = false; }
   }
   async perform(operation: string, args: Record<string, unknown>, notice: string, closeDialog = false) {
     if (this.state.busy) return;
@@ -369,7 +421,7 @@ function Glyph({ kind }: { kind: 'file' | 'directory' }) {
   return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{kind === 'directory' ? <path d="M3 6h7l2 3h9v11H3V6z"/> : <path d="M6 3h8l4 4v14H6V3zM14 3v5h4M9 12h6M9 16h6"/>}</svg>;
 }
 
-export function mountLibrary(root: Context, { eventsEnabled }: { eventsEnabled: boolean }) {
+export function mountLibrary(root: Context, { eventsEnabled, disabled }: { eventsEnabled: boolean; disabled?: string[] }) {
   // Host and Client both augment Cordis Context in the workspace typecheck.
   // The browser half explicitly selects the documented Client sessions face.
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
@@ -405,7 +457,7 @@ export function mountLibrary(root: Context, { eventsEnabled }: { eventsEnabled: 
       }
       history.fromEvent({...event, modelId:props.modelId});
     }}/>;
-  const workbench: VTSuiteWorkbench = { library: controller, EventLog };
+  const workbench: VTSuiteWorkbench = { library: controller, EventLog, disabled: new Set(disabled) };
   let bridgeNotice: { text: string; error: boolean } | undefined;
   const listeners = new Set<() => void>();
   const notify = (text: string, error: boolean) => {
@@ -900,7 +952,7 @@ export function mountLibrary(root: Context, { eventsEnabled }: { eventsEnabled: 
   }
 
   function DshRoute() { useEffect(() => ctx.layout.selectPanel(null), []); return null; }
-  const MainWorkspace = retainedPanel(ctx, controller, PANEL, Workspace);
+  const MainWorkspace = ownedPanel(controller, PANEL, retainedPanel(ctx, controller, PANEL, Workspace));
   ctx.slots.inject('main', function* () {
     yield ctx.slots.register({ name: 'main', key: PANEL, children: {
       'vtsuite.model-file-create': { kind: 'list', scope: 'root' },
@@ -962,7 +1014,8 @@ export function mountLibrary(root: Context, { eventsEnabled }: { eventsEnabled: 
           });
           if (hidden) return;
           const recovering = !controller.isPanelOwner(standalone.pluginId);
-          controller.syncWindows(result, true);
+          controller.windows.checkLease(Date.now() - lastOK);
+          if (!controller.syncWindows(result, true)) return;
           lastOK = Date.now();
           if (recovering && controller.isPanelOwner(standalone.pluginId)) {
             previousClientId = undefined;
@@ -986,7 +1039,7 @@ export function mountLibrary(root: Context, { eventsEnabled }: { eventsEnabled: 
       };
       void heartbeat();
       const timer = setInterval(() => {
-        if (Date.now() - lastOK > 9000) controller.windows.suspend();
+        controller.windows.checkLease(Date.now() - lastOK);
         void heartbeat();
       }, 1500);
       const release = () => {
@@ -1416,6 +1469,17 @@ function Editor({ dialog, state, controller, pickDirectory }: { dialog: NonNulla
     {(dialog.kind === 'model' || dialog.kind === 'copy-model') && <><label>{dialog.kind === 'copy-model' ? '副本型号名称' : '型号名称'} *<input autoFocus required aria-label="型号名称" value={name} onChange={event => setName(event.target.value)} maxLength={256}/></label><label>型号编码<input aria-label="型号编码" value={code} onChange={event => setCode(event.target.value)} maxLength={128}/></label><label>型号说明<textarea aria-label="型号说明" value={description} onChange={event => setDescription(event.target.value)} maxLength={2048}/></label>{dialog.kind === 'model' && dialog.model &&
       <dl className="vt-catalog-info" aria-label="当前型号库">
         <dt>型号库文件</dt><dd>{state.catalogPath || '未获取到路径'}</dd>
+        {state.catalogSelection && <><dt>选库来源</dt><dd>{state.catalogSelection.source}</dd>
+          {!!state.catalogSelection.candidates.length && <>
+            <dt>多库冲突</dt><dd role="alert">以下候选库未使用，请核对当前型号库。
+              {state.catalogSelection.candidates.map(item => <div key={item.path}>{item.source} · {item.path}</div>)}</dd>
+          </>}</>}
+        {state.runtimeIdentity && <>
+          <dt>Profile</dt><dd>{state.runtimeIdentity.profileId}</dd>
+          <dt>运行实例</dt><dd>{state.runtimeIdentity.instanceId || '未启动'} · {state.runtimeIdentity.state}
+            {state.runtimeIdentity.pid && ' · PID ' + state.runtimeIdentity.pid}
+            <div>同库不同实例的事件、运行与工作集相互独立。</div></dd>
+        </>}
         <dt>型号 ID</dt><dd>{dialog.model.id}</dd>
         <dt>主文件夹</dt><dd>{dialog.model.rootPath || '未设置'}</dd>
       </dl>}</>}

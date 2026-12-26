@@ -7,7 +7,7 @@ export interface RuntimeObservationOptions {
   host: string;
   profileDirectory: string;
   catalogPath: string;
-  catalogSource: 'configured' | 'canonical' | 'desktop' | 'legacy';
+  catalogSource: 'configured' | 'canonical' | 'desktop' | 'web' | 'legacy';
   resourceRevision?: () => string | undefined;
   now?: () => number;
   onSample(sample: RuntimeRpcSample): void;
@@ -63,12 +63,12 @@ export class RuntimeObserver {
       const { deadlineUtcMs, token, operatorProof, bindingMessage, ...input } = params;
       const model = input.scope?.modelId ?? input.modelId;
       const root = input.scope?.rootPath;
-      const revision = resourceRevision?.() ?? input.resourceRevision ?? input.sourceRevision;
+      const revision = resourceRevision?.() ?? input.resourceRevision ?? input.scope?.sourceRevision ?? input.sourceRevision;
       const sample: RuntimeRpcSample = {
         hostPid: process.pid, hostKey: key(host), profileKey: key(profileId),
         profileDirectoryKey: pathKey(profileDirectory), stateDirectoryKey: pathKey(this.stateDirectory),
         catalogKey: pathKey(catalogPath),
-        catalogSource: ['configured', 'canonical', 'desktop', 'legacy'].includes(catalogSource) ? catalogSource : 'unknown',
+        catalogSource: ['configured', 'canonical', 'desktop', 'web', 'legacy'].includes(catalogSource) ? catalogSource : 'unknown',
         modelKey: typeof model === 'string' ? key(model) : undefined,
         modelRootKey: typeof root === 'string' ? pathKey(root) : undefined,
         resourceRevisionKey: typeof revision === 'string' ? key(revision) : undefined,

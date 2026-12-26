@@ -141,6 +141,45 @@ void lockRecords(QLockFile& lock) {
   require(lock.tryLock(1000), "TEST_RECORD_BUSY", "测试档案正在由其他工作台写入，请重试。");
 }
 
+QString pendingPath(const QString& directory, const QString& runId) {
+  return QDir(directory).filePath("pending-" + checkedRunId(runId) + ".json");
+}
+
+// Both files live in the same directory. A crash leaves either the complete
+// pending record or the complete final record, never a separately written index.
+bool publishPending(const QString& directory, const QString& runId, const ResourceScope& scope,
+                    const QString& digest, const QJsonObject& staged) {
+  const auto finalPath = recordPath(directory, runId);
+  const auto pending = pendingPath(directory, runId);
+  require(staged.value("summary").toObject().value("runId") == runId && staged.value("evidenceSha256") == digest,
+          "TEST_RECORD_CORRUPT", "待归档证据与运行编号或摘要不符。");
+  if (QFileInfo::exists(finalPath)) {
+    require(readRecord(finalPath, scope).value("evidenceSha256") == digest,
+            "TEST_RECORD_EXISTS", "此运行编号已存在不同的归档证据。");
+    return QFile::remove(pending);
+  }
+  return QFile::rename(pending, finalPath);
+}
+
+void recoverPending(const ResourceScope& scope, const QString& requested = {}) {
+  const auto directory = recordDirectory(scope, "records", false);
+  if (directory.isEmpty()) return;
+  const auto files = QDir(directory).entryInfoList({requested.isEmpty() ? QStringLiteral("pending-*.json")
+    : QStringLiteral("pending-") + checkedRunId(requested) + ".json"}, QDir::Files | QDir::NoSymLinks);
+  if (files.isEmpty()) return;
+  QLockFile lock(QDir(directory).filePath(".write.lock"));
+  lockRecords(lock);
+  for (const auto& file : files) {
+    RequestGuard::checkpoint();
+    const auto runId = checkedRunId(file.completeBaseName().mid(8));
+    QLockFile claim(file.filePath() + ".lock");
+    if (!claim.tryLock(0) || !QFileInfo::exists(file.filePath())) continue;
+    const auto staged = readRecord(file.filePath(), scope);
+    require(publishPending(directory, runId, scope, staged.value("evidenceSha256").toString(), staged),
+            "TEST_RECORD_WRITE_FAILED", "已有待归档证据，暂时无法完成归档。");
+  }
+}
+
 QJsonArray readDispositions(const QString& directory, const QString& runId, const QJsonObject& record) {
   const auto run = record.value("run").toObject();
   auto result = firstValue(run, {"acknowledgements", "dispositions"}).toArray();
@@ -445,8 +484,9 @@ QJsonObject exportRecord(const ResourceScope& scope, const QString& runId, const
 QJsonObject TestRecords::archive(const ResourceScope& scope, const QJsonObject& run, const QJsonObject& publication) const {
   const auto runId = checkedRunId(firstValue(run, {"runId", "run_id", "id"}).toString());
   const auto directory = recordDirectory(scope, "records", true);
-  QLockFile lock(QDir(directory).filePath(".write.lock"));
-  lockRecords(lock);
+  const auto pending = pendingPath(directory, runId);
+  QLockFile claim(pending + ".lock");
+  lockRecords(claim);
   const auto path = recordPath(directory, runId), digest = evidenceHash(run, publication);
   if (QFileInfo::exists(path)) {
     const auto previous = readRecord(path, scope);
@@ -465,9 +505,32 @@ QJsonObject TestRecords::archive(const ResourceScope& scope, const QJsonObject& 
       {"startedAtUtc", firstValue(run, {"startedAtUtc", "started_at_utc", "startedUtc", "startedAt"})},
       {"finishedAtUtc", firstValue(run, {"finishedAtUtc", "finished_at_utc", "finishedUtc", "finishedAt"})},
       {"archivedAtUtc", utcNow()}, {"stepCount", run.value("steps").toArray().size()}, {"abnormalCount", abnormalRows(run).size()}};
-  saveNewJson(path, {{"schemaVersion", 1}, {"modelId", scope.modelId}, {"summary", summary}, {"run", run},
-                    {"publication", publication}, {"evidenceSha256", digest}});
-  return summary;
+  QJsonObject staged{{"schemaVersion", 1}, {"modelId", scope.modelId}, {"summary", summary}, {"run", run},
+                     {"publication", publication}, {"evidenceSha256", digest}};
+  if (QFileInfo::exists(pending)) {
+    staged = readRecord(pending, scope);
+    require(staged.value("evidenceSha256") == digest, "TEST_RECORD_EXISTS", "此运行编号已存在不同的待归档证据。");
+  } else saveNewJson(pending, staged);
+  QLockFile lock(QDir(directory).filePath(".write.lock"));
+  auto result = staged.value("summary").toObject();
+  if (!lock.tryLock(0) || !publishPending(directory, runId, scope, digest, staged)) {
+    result["archivePending"] = true;
+    result["evidenceSha256"] = digest;
+  }
+  return result;
+}
+
+bool TestRecords::retryArchive(const ResourceScope& scope, const QString& id, const QString& digest) {
+  const auto directory = recordDirectory(scope, "records", false);
+  if (directory.isEmpty()) return false;
+  QLockFile lock(QDir(directory).filePath(".write.lock"));
+  if (!lock.tryLock(0)) return false;
+  const auto pending = pendingPath(directory, id);
+  QLockFile claim(pending + ".lock");
+  if (!claim.tryLock(0)) return false;
+  if (QFileInfo::exists(pending)) return publishPending(directory, id, scope, digest, readRecord(pending, scope));
+  const auto finalPath = recordPath(directory, id);
+  return QFileInfo::exists(finalPath) && readRecord(finalPath, scope).value("evidenceSha256") == digest;
 }
 
 QJsonObject TestRecords::acknowledge(const ResourceScope& scope, const QJsonObject& parameters) const {
@@ -554,7 +617,13 @@ QJsonObject TestRecords::call(const QString& method, const QJsonObject& paramete
     result["status"] = "OK";
     return result;
   };
-  if (method == "test.record.list") return ok(listRecords(scope, parameters));
+  if (method == "test.record.list") {
+    recoverPending(scope);
+    return ok(listRecords(scope, parameters));
+  }
+  if (method == "test.record.delete") recoverPending(scope);
+  else if (parameters.contains("runId") && method != "test.record.exportChunk")
+    recoverPending(scope, checkedRunId(parameters.value("runId").toString()));
   if (method == "test.record.exportChunk") return ok(exportChunk(scope, parameters));
   if (method == "test.record.ackAbnormal") return ok(acknowledge(scope, parameters));
   if (method == "test.record.delete") return ok(remove(scope, parameters));

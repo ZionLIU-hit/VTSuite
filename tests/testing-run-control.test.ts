@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Call, Json, Run } from '../packages/vtsuite-testing-ui/src/model.js';
-import { RunStops, queueDecision } from '../packages/vtsuite-testing-ui/src/run-control.js';
+import { RunStops, needsStopReview, queueDecision, readRunSnapshot } from '../packages/vtsuite-testing-ui/src/run-control.js';
 import { TestingController } from '../packages/vtsuite-testing-ui/src/controller.js';
 
 const task: Run = { runId: 'A', mode: 'EXECUTE', status: 'RUNNING', steps: [], abnormals: [] };
@@ -32,7 +32,8 @@ test('stopping an execution is single-flight until its own terminal snapshot, ev
 test('a rejected stop can be requested manually again, but wrong-task acknowledgements never replace state', async () => {
   const stops = new RunStops();
   await assert.rejects(stops.request(other,async () => { throw Error('offline'); }), /offline/);
-  assert.equal(stops.getSnapshot().size,0);
+  assert.equal(stops.getSnapshot().size,1);
+  assert.ok(stops.canRequest(other));
   await assert.rejects(stops.request(other,(async () => ({run:{...task,status:'STOPPED'}})) as Call), /不一致/);
   const end = {...other,status:'STOPPED'};
   const result = await stops.request(other,(async (method,args) => {
@@ -81,4 +82,94 @@ test('a late stop error cannot supersede a terminal snapshot or unlock another r
   assert.equal(await pending,undefined);
   assert.deepEqual([...stops.getSnapshot().keys()], ['B']);
   assert.equal(stops.reconcile([{ ...other, status:'UNKNOWN' }])[0].status,'RUNNING');
+});
+
+test('three complete missing snapshots require manual review and a fresh read before new starts', async () => {
+  const calls: string[] = [];
+  const c = new TestingController(async (_,method) => { calls.push(method); return {}; },
+    async (_,method) => { calls.push(method); return {}; });
+  c.selectModel('demo');
+  const stops = c.getSnapshot().stops;
+  await stops.request(task, (async () => ({stopPending:true,runId:'A'})) as Call);
+  assert.equal(stops.reconcile([]).length,1);
+  assert.equal(stops.reconcile([]).length,1);
+  assert.equal(stops.reconcile([task]).length,1); // restart the consecutive-miss count
+  const legacy = readRunSnapshot({run:other});
+  for (let i=0; i<4; ++i) stops.reconcile(legacy.runs, legacy.complete);
+  assert.equal(stops.getSnapshot().get('A')!.missing,0);
+  assert.throws(() => readRunSnapshot({}), /不完整/);
+  stops.reconcile([]);
+  stops.reconcile([]);
+  assert.deepEqual(stops.reconcile([other]),[other]);
+  assert.ok(needsStopReview(stops.getSnapshot().get('A')!));
+  await assert.rejects(c.ui('demo','startExecution',{}), /核对发令记录/);
+  await assert.rejects(c.call('demo')('test.judge.start'), /核对发令记录/);
+  await assert.rejects(stops.confirmMissing('A', async () => { throw Error('offline'); }), /offline/);
+  await assert.rejects(stops.confirmMissing('A', (async () => ({run:other})) as Call), /完整快照/);
+  assert.equal(stops.getSnapshot().size,1);
+  const requests: string[] = [];
+  const rows = await stops.confirmMissing('A', (async method => {
+    requests.push(method); return {runs:[other]};
+  }) as Call);
+  assert.deepEqual(requests,['test.run.snapshot']);
+  assert.deepEqual(rows,[other]);
+  assert.equal(stops.getSnapshot().size,0);
+  assert.deepEqual(calls.filter(m => m.includes('start')),[]);
+  await c.ui('demo','startExecution',{});
+  assert.equal(calls.at(-1),'startExecution');
+});
+
+test('manual verification never unlocks a returned live run or consumes another pending stop', async () => {
+  const stops = new RunStops();
+  await stops.request(task,(async () => ({stopPending:true,runId:'A'})) as Call);
+  await stops.request(other,(async () => ({run:other})) as Call);
+  for (let i=0;i<3;++i) stops.reconcile([]);
+  await assert.rejects(stops.confirmMissing('A',(async () => ({runs:[task]})) as Call), /重新出现/);
+  assert.equal(stops.getSnapshot().get('A')!.missing,0);
+  assert.ok(needsStopReview(stops.getSnapshot().get('B')!));
+  let finish!: (value:Json) => void;
+  const query = stops.confirmMissing('B', () => new Promise(resolve => {finish=resolve as typeof finish;}));
+  stops.reconcile([task,other]);
+  finish({runs:[]});
+  await assert.rejects(query, /完整快照/);
+  assert.equal(stops.getSnapshot().size,2);
+  stops.reconcile([{...task,status:'STOPPED'},other]);
+  assert.deepEqual([...stops.getSnapshot().keys()],['B']);
+});
+
+test('missing stop review is reachable even when disconnected runtime has no displayed run', async () => {
+  const React = await import('react');
+  const {renderToStaticMarkup} = await import('react-dom/server');
+  const {Running} = await import('../packages/vtsuite-testing-ui/src/running.js');
+  const stops = new RunStops();
+  await stops.request(task,(async () => ({stopPending:true,runId:'A'})) as Call);
+  for (let i=0; i<3; ++i) stops.reconcile([]);
+  const view = renderToStaticMarkup(React.createElement(Running, {
+    stops,modelId:'demo',call:async () => { throw Error('unexpected call'); },
+    confirmStep:async () => { throw Error('unexpected confirmation'); },
+  }));
+  assert.match(view,/停止结果未知/);
+  assert.match(view,/核实停止状态/);
+  assert.doesNotMatch(view,/已停止|>停止…</);
+});
+
+test('a lost stop response blocks new starts but permits an explicit retry of stop only', async () => {
+  const c = new TestingController(async () => ({}),async () => ({}));
+  c.selectModel('demo');
+  const stops = c.getSnapshot().stops;
+  const calls: string[] = [];
+  const call = (async (method: string) => {
+    calls.push(method);
+    if (calls.length === 1) throw Error('connection lost');
+    return {run:{...task,status:'STOPPED'}};
+  }) as Call;
+  await assert.rejects(stops.request(task,call), /connection lost/);
+  assert.ok(stops.canRequest(task));
+  await assert.rejects(c.ui('demo','startExecution',{}), /停止/);
+  await assert.rejects(c.call('demo')('test.judge.start'), /停止/);
+  stops.reconcile([task]);
+  assert.deepEqual(calls,['test.execute.stop']);
+  assert.equal((await stops.request(task,call))?.status,'STOPPED');
+  assert.deepEqual(calls,['test.execute.stop','test.execute.stop']);
+  assert.equal(stops.getSnapshot().size,0);
 });

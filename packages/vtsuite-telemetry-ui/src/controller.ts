@@ -296,8 +296,21 @@ export class TelemetryController {
     if (state.historyReplay || state.selectionRequest) return '请先结束遥测回放或变量选择。';
   }
   async flushPreferences() {
-    const modelId = this.selectedId;
-    while (this.preferenceWrites.has(modelId)) await this.preferenceWrites.get(modelId);
+    // Switching models does not cancel an already submitted write.
+    while (this.preferenceWrites.size) await Promise.all(this.preferenceWrites.values());
+  }
+  async savePlotTemplates(modelId: string, templates: Definition[]) {
+    const epoch = this.viewEpoch;
+    if (!modelId || !this.activeView(modelId, epoch)) return false;
+    const plotTemplates = structuredClone(templates);
+    try { await this.savePreferences(modelId, { plotTemplates }); }
+    catch (error) {
+      if (this.activeView(modelId, epoch)) throw error;
+      return false;
+    }
+    if (!this.activeView(modelId, epoch)) return false;
+    this.patch({ plotTemplates }, modelId);
+    return true;
   }
   private savePreferences(modelId: string, preferences: Definition) {
     const pending = this.preferenceWrites.get(modelId);
@@ -1614,7 +1627,7 @@ export class TelemetryController {
     for (let offset = definitions.length; offset < info.total;) { const part = await this.request('tm.protocol.snapshot', { resourceId, protocolSourceId, saved: true, offset, limit: 1000 }), rows = part.definitions ?? part.telemetry ?? []; if (!rows.length) throw new Error('来源定义分页不完整。'); definitions.push(...rows); offset = definitions.length; }
     this.patch({ editor: { protocol: { ...state.protocol, ...info, resourceId, setMetadata: state.protocol?.setMetadata ?? state.metadata, protocolSourceId }, definitions: protocolSourceId ? definitions.map(d => ({ ...d, identity: { ...identity(d), sourceId: protocolSourceId } })) : definitions, originals: structuredClone(definitions), metadata: structuredClone(info.protocol ?? info.metadata), originalMetadata: structuredClone(info.protocol ?? info.metadata), editorIssues: [], dirty: false } });
   }); }
-  async preference(value: boolean) { this.patch({ autoUpdateFollowing: value }); await this.run('保存编辑偏好', async () => { await this.request('tm.preferences.update', { preferences: { autoUpdateFollowing: value } }); }); }
+  async preference(value: boolean) { this.patch({ autoUpdateFollowing: value }); await this.run('保存编辑偏好', async () => { await this.savePreferences(this.selectedId, { autoUpdateFollowing: value }); }); }
   select(key: string, additive: boolean, column?: string) { const state = this.getSnapshot(); this.patch({ selected: additive ? state.selected.some(k => k === key) ? state.selected.filter(k => k !== key) : [...state.selected, key] : [key], ...(column ? { activeCell: { key, column } } : {}) }); }
   display(patch: Definition) {
     const state = this.getSnapshot(), modelId = state.modelId;
@@ -1832,7 +1845,7 @@ export class TelemetryController {
     await this.loadProtocol(resourceId, resourceId === state.protocol?.resourceId ? 'tm.protocol.open' : 'tm.protocol.snapshot', modelId, false);
   }); }
   discard() { const state = this.getSnapshot(); this.patch({ definitions: structuredClone(state.originals), metadata: structuredClone(state.originalMetadata), dirty: false, externalChange: false, modal: null }); }
-  async rememberSaveLocation(group:SaveLocationGroup,sourceId:string,relativePath:string,modelId=this.selectedId) { const location={sourceId,relativeDirectory:destinationDirectory(relativePath)},state=this.states.get(modelId)??initial(modelId);this.patch({saveLocations:{...state.saveLocations,[group]:location}},modelId);try {await this.request('tm.preferences.update',{preferences:{saveLocations:{[group]:location}}},modelId);}catch(error){this.patch({notice:'文件操作已完成，但保存位置偏好未能持久化：'+(error instanceof Error?error.message:String(error))},modelId);} }
+  async rememberSaveLocation(group:SaveLocationGroup,sourceId:string,relativePath:string,modelId=this.selectedId) { const location={sourceId,relativeDirectory:destinationDirectory(relativePath)},state=this.states.get(modelId)??initial(modelId);this.patch({saveLocations:{...state.saveLocations,[group]:location}},modelId);try {await this.savePreferences(modelId,{saveLocations:{[group]:location}});}catch(error){this.patch({notice:'文件操作已完成，但保存位置偏好未能持久化：'+(error instanceof Error?error.message:String(error))},modelId);} }
   async addPage(includeSelection = false) { await this.run('创建临时页面', async () => { const state = this.getSnapshot(); const names = new Set(state.pages.map(page => page.name)); let number = 1; while (names.has('临时页面 ' + number)) number++; const name = '临时页面 ' + number; const result = await this.request('tm.page.create', { name, references: includeSelection ? this.selectedDefinitions().map(identity) : [], layout: { twoColumns: state.twoColumns }, protocolResourceId: state.protocol?.resourceId }); const page = result.page ?? result; await this.refresh(); this.patch({ page: page.id, modal: null }); }); }
   async addPlotPage(type: TmState['plotType'] = 'time', references: Reference[] = []) {
     await this.run('创建临时绘图', async () => {

@@ -167,3 +167,51 @@ test('temporary navigation waits for an editor choice and is independent from ow
   assert.equal(visits, 3);
   ctl.dispose();
 });
+
+test('a twelve-second heartbeat gap suspends the window, a 26-second gap permanently expires its lease', async () => {
+  const moved = { ...base, windows: [child], windowRevision: 2 };
+  const ctl = controller(async () => moved, true);
+  await ctl.refresh();
+  ctl.syncWindows(moved as any, true);
+  const ownership: boolean[] = [];
+  ctl.subscribe(() => ownership.push(ctl.isPanelOwner(tm)));
+  ctl.windows.checkLease(12_000);
+  assert.equal(ctl.isPanelOwner(tm), false);
+  ctl.syncWindows(moved as any, true);
+  assert.equal(ctl.isPanelOwner(tm), true);
+  assert.deepEqual(ownership, [false, true]);
+  ctl.windows.checkLease(26_000);
+  ctl.syncWindows(moved as any, true);
+  assert.equal(ctl.isPanelOwner(tm), false);
+  assert.equal(ctl.windows.closed, true);
+  await assert.rejects(ctl.call('window_heartbeat', {}));
+  ctl.dispose();
+});
+
+test('stale generations, catalog responses and foreign backends never publish mixed library state', async () => {
+  let latest: any = base;
+  const ctl = controller(async () => latest);
+  await ctl.refresh();
+  const observations: string[] = [];
+  ctl.subscribe(() => {
+    const {selectedId, models} = ctl.getSnapshot();
+    observations.push(selectedId + ':' + models.map(m => m.id).join(''));
+  });
+  let resolve!: (value: unknown) => void;
+  latest = new Promise(done => { resolve = done; });
+  const pending = ctl.refresh();
+  ctl.connectionChanged(false);
+  latest = {...base,activeModelId:'B',models:[{id:'B'}],catalogRevision:'new',modelRevision:2,windowRevision:2};
+  await ctl.connectionChanged(true);
+  resolve({...base,models:[{id:'obsolete'}]});
+  await pending;
+  latest = {...latest,windowRevision:1,models:[{id:'outdated'}]};
+  await ctl.refresh();
+  latest = {...latest,backendInstanceId:'foreign',models:[{id:'foreign'}],windowRevision:3};
+  await ctl.refresh();
+  assert.equal(ctl.windows.closed, true);
+  assert.equal(ctl.getSnapshot().selectedId, 'B');
+  assert.deepEqual(ctl.getSnapshot().models.map(m => m.id), ['B']);
+  assert.deepEqual([...new Set(observations)].sort(), ['A:AB','B:B']);
+  ctl.dispose();
+});

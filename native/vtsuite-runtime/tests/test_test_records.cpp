@@ -9,6 +9,7 @@
 #include "testing/TestingRunner.h"
 
 #include <QDirIterator>
+#include <QLockFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -347,6 +348,40 @@ private slots:
       QCOMPARE(last.value("monitorRules").toArray().first().toObject().value("rule_id").toString(), "b");
     }
   }
+  void pendingArchiveRecoversOnceAfterRestart() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const auto scope = scopeFor(root);
+    const auto run = exampleRun(), publication = examplePublication();
+    QString digest;
+    {
+      const vtsuite::TestRecords records;
+      auto seed = run;
+      seed["runId"] = "seed";
+      records.archive(scope, seed, publication);
+      QDirIterator files(root.filePath(".vtsuite/testing/records"), {"run-seed.json"}, QDir::Files, QDirIterator::Subdirectories);
+      QVERIFY(files.hasNext());
+      QLockFile writer(QFileInfo(files.next()).dir().filePath(".write.lock"));
+      QVERIFY(writer.tryLock(0));
+      const auto pending = records.archive(scope, run, publication);
+      QVERIFY(pending.value("archivePending").toBool());
+      digest = pending.value("evidenceSha256").toString();
+      QVERIFY(!digest.isEmpty());
+      QCOMPARE(records.archive(scope, run, publication), pending);
+      auto tampered = run;
+      tampered["status"] = "PASS";
+      QCOMPARE(errorFrom([&] { records.archive(scope, tampered, publication); }), "TEST_RECORD_EXISTS");
+      QVERIFY(recordFile(root).isEmpty());
+    }
+    const vtsuite::TestRecords restarted;
+    QCOMPARE(restarted.call("test.record.list", {}, scope).value("total").toInt(), 2);
+    QVERIFY(!recordFile(root).isEmpty());
+    QVERIFY(vtsuite::TestRecords::retryArchive(scope, "abc-run-1", digest));
+    QCOMPARE(restarted.call("test.record.list", {}, scope).value("total").toInt(), 2);
+    const auto record = restarted.call("test.record.get", {{"runId", "abc-run-1"}}, scope);
+    QCOMPARE(record.value("evidenceSha256").toString(), digest);
+  }
+
   void archivesOneImmutableRunAndSeparatesModels() {
     QTemporaryDir root;
     QVERIFY(root.isValid());

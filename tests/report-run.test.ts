@@ -86,7 +86,11 @@ test('report reads all pages, expands deferred evidence, uses actual receipts an
   assert.equal(run.databasePath,'D:/test/1.sqlite');
   assert.deepEqual(run.anomalies,['缺少观测']);
   assert.equal(run.items.length,2);
-  assert.deepEqual(run.commands,[{timeNs:'100',name:'c'}]);
+  // A readable step label takes precedence over opaque command IDs.
+  assert.deepEqual(run.commands,[{timeNs:'100',name:'后续'}]);
+  const unlabelled = await readReportRun((async()=>({...archive,
+    steps:[{status:'PASS',sentCommands:[{sentAtNs:'100',commandId:'c'}]}]})) as Call,'m','r');
+  assert.deepEqual(unlabelled.commands,[{timeNs:'100',name:'c'}]);
   await assert.rejects(readReportRun(call,'other','r'),/不匹配/);
   assert.notEqual(automaticFilename({...run,evidenceSha256:undefined,runId:'MON-SESSION-1'}),
     automaticFilename({...run,evidenceSha256:undefined,runId:'MON-SESSION-2'}));
@@ -109,7 +113,11 @@ test('automatic mode consumes a new terminal archive once and retains the verdic
   c.observe([terminal]);
   assert.equal(finished,0);
   c.setPolicy('auto');
-  c.observe([{...terminal,runId:'old',finishedAtUtc:'2000-01-01T00:00:00Z'},terminal]);
+  c.observe([{...terminal,archiveStatus:'UNPERSISTED'}]);
+  c.observe([{...terminal,archiveStatus:'PENDING'}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(finished,0);
+  c.observe([{...terminal,runId:'old',finishedAtUtc:'2000-01-01T00:00:00Z'},{...terminal,archiveStatus:'ARCHIVED'}]);
   c.observe([terminal]);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(finished,1);
@@ -117,4 +125,44 @@ test('automatic mode consumes a new terminal archive once and retains the verdic
   assert.equal(input.runs[0].items[0].verdict,'FAIL');
   assert.match(input.runs[0].items[0].warning,/数据缺失/);
   assert.match(messages[0],/绘图提示/);
+});
+
+test('report ownership pause preserves preview, blocks writes, resumes terminal snapshots once', async t => {
+  const terminal: Run = {runId:'r',mode:'JUDGE',steps:[],abnormals:[],status:'FAIL',finishedAtUtc:new Date(Date.now()+1000).toISOString()};
+  let snapshots = 0, finished = 0;
+  const messages: string[] = [];
+  const call = (async (method:string) => {
+    if (method === 'test.run.snapshot') { snapshots++; return {runs:[terminal]}; }
+    if (method === 'test.report.locations') return {sources:[],defaultRoot:''};
+    if (method === 'test.record.get') return archive;
+    if (method === 'test.report.begin') return {uploadId:'upload'};
+    if (method === 'test.report.chunk') return {};
+    if (method === 'test.report.finish') {finished++;return {path:'demo.docx'};}
+    throw Error(method);
+  }) as Call;
+  const c = new ReportController({call:()=>call,show:()=>{},notify:(_,m)=>messages.push(m),
+    renderPlot:async()=>{throw Error('数据缺失');}});
+  t.after(()=>c.dispose());
+  c.select('m');
+  c.setPolicy('auto');
+  const run = await readReportRun(call,'m','r');
+  c.open([run]);
+  c.rememberDraft({title:'标题',notes:'未完成',filename:'报告',runs:[run]});
+  const {serial} = c.get();
+  c.suspend();
+  assert.throws(() => c.open([run]), /暂停/);
+  c.observe([terminal]);
+  assert.equal(finished,0);
+  assert.match(c.recoveryText(),/未完成/);
+  c.select('m');
+  c.select('m');
+  await new Promise(resolve=>setImmediate(resolve));
+  c.observe([terminal]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(c.get().serial,serial);
+  assert.equal(finished,1);
+  assert.equal(messages.length,1);
+  assert.equal(snapshots,1);
+  c.close();
+  assert.equal(c.recoveryText(),'');
 });

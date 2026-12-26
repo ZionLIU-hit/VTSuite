@@ -22,12 +22,9 @@ import { FeatureMark } from '../../vtsuite-library-ui/src/icons.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { captureHistoryFigures, HistoryFigures } from './history-figures.js';
 import historyPlotStyles from './history-plot.css';
-import calloutStyles from '../../vtsuite-telemetry-ui/src/plot-callout.css';
 import styles from './styles.css';
-import vtmButtons from '../../vtsuite-library-ui/src/vtm-buttons.css';
 import { downloadHistoryDiagnostics, HistoryDialog } from './history-dialog.js';
 import { SelectionBasket } from '../../vtsuite-telemetry-ui/src/selection-basket.js';
-import basketStyles from '../../vtsuite-telemetry-ui/src/selection-basket.css';
 import { HistoryReplayDialog } from './history-replay-dialog.js';
 import { HistoryResultTabs } from './history-result-tabs.js';
 import { captureHistoryPlotPng } from './history-plot.js';
@@ -270,7 +267,7 @@ export function mountHistory(root: Context) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.pluginCss = '@vtsuite/history';
-    style.textContent = styles + calloutStyles + historyPlotStyles + vtmButtons + basketStyles;
+    style.textContent = styles + historyPlotStyles;
     document.head.append(style);
     const previousHistory = ctx.vtsuiteWorkbench.history;
     const historyCallbacks: NonNullable<VTSuiteWorkbench['history']> = {

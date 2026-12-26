@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile, mkdir, open, rename, rm, lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
+import { isScalar, parseDocument } from 'yaml';
 import { type Catalog, type Model, type Source, checkSignal, fail, text, tags } from '../types.js';
 import { RESOURCE_KINDS, parseResourceKind, sourceResourceKind } from '../resource-kinds.js';
 
@@ -29,17 +30,13 @@ function unquoteYamlString(raw: string): string | undefined {
   return trimmed;
 }
 
-export function parseCatalogPathFromPatch(content: string, localAppData: string): string | undefined {
-  const entry = content.match(/(?:^|\r?\n)- id:[ \t]*(?:vtsuite-library|"vtsuite-library"|'vtsuite-library')[ \t]*(?:\r?\n|$)([\s\S]*?)(?=\r?\n- |$)/);
-  if (!entry) return undefined;
-  const key = entry[1].match(/(?:^|\r?\n)    catalogPath:[ \t]*([^\r\n]*(?:\r?\n {6,}[^\r\n]*)*)/);
-  if (!key) return undefined;
-  const collapsed = key[1].replace(/\r?\n[ \t]+/g, ' ').trim();
-  if (!collapsed) return undefined;
+// Accept only literal paths and the two historical LOCALAPPDATA forms.
+// Never evaluate a Profile's JavaScript tag, even for the current Profile.
+export function resolveCatalogScalar(value: unknown, localAppData: string): string | undefined {
+  if (!isScalar(value) || typeof value.value !== 'string') return undefined;
   let resolved: string | undefined;
-  if (collapsed.startsWith('!!js')) {
-    const expr = unquoteYamlString(collapsed.slice(4));
-    if (!expr) return undefined;
+  if (value.tag === 'tag:yaml.org,2002:js') {
+    const expr = value.value;
     const concat = expr.trim().match(/^process\.env\.LOCALAPPDATA\s*\+\s*(['"])(.+)\1$/);
     if (concat) {
       resolved = localAppData + concat[2];
@@ -65,41 +62,71 @@ export function parseCatalogPathFromPatch(content: string, localAppData: string)
       }
     }
   } else {
-    resolved = unquoteYamlString(collapsed);
+    resolved = value.value;
   }
   if (!resolved || resolved.includes('\0') || !path.isAbsolute(resolved)) return undefined;
   return path.normalize(resolved);
 }
 
-export function resolveSharedCatalogPath(options?: { localAppData?: string; dshHome?: string }): string {
-  const localAppData = options?.localAppData ?? process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local');
-  const dshHome = options?.dshHome ?? process.env.DSH_HOME ?? path.join(homedir(), '.dsh');
+export function parseCatalogPathFromPatch(content: string, localAppData: string): string | undefined {
+  const doc = parseDocument(content);
+  if (doc.errors.length) return undefined;
+  const entries = doc.toJS();
+  if (!Array.isArray(entries)) return undefined;
+  let resolved: string | undefined;
+  for (const [index, entry] of entries.entries()) {
+    if (entry?.id !== 'vtsuite-library' || entry.config?.catalogPath === undefined) continue;
+    // An unrelated later patch must not erase an earlier catalog override.
+    resolved = resolveCatalogScalar(doc.getIn([index, 'config', 'catalogPath'], true), localAppData);
+  }
+  return resolved;
+}
+
+type CatalogOptions = { localAppData?: string; dshHome?: string; explicitPath?: string };
+
+// Keep the default order in sync with Find-VTSuiteSharedCatalogPath. Never
+// redirect an explicit path, including one on a temporarily unavailable drive.
+export function resolveSharedCatalogSelection(options: CatalogOptions = {}) {
+  const localAppData = options.localAppData ?? process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local');
+  const dshHome = options.dshHome ?? process.env.DSH_HOME ?? path.join(homedir(), '.dsh');
   const canonical = path.join(localAppData, 'VTSuite', 'library', 'catalog.json');
-  if (existsSync(canonical)) return canonical;
+  const found = new Map<string, { path: string; source: string }>();
+  const add = (file: string, source: string, explicit = false) => {
+    try {
+      const normalized = path.normalize(file);
+      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+      if (!found.has(key) && (explicit || statSync(normalized).isFile())) found.set(key, { path: normalized, source });
+    } catch { /* absent or offline candidate */ }
+  };
+  if (options.explicitPath) add(options.explicitPath, '显式配置', true);
+  add(canonical, '标准型号库');
+  for (const [profile, label] of [['desktop', 'Desktop 配置'], ['web', 'Web 配置']]) {
+    try {
+      const patch = path.join(dshHome, 'profiles', profile, 'cordis.patch.yml');
+      const candidate = parseCatalogPathFromPatch(readFileSync(patch, 'utf8'), localAppData);
+      if (candidate) add(candidate, label);
+    } catch { /* no readable profile */ }
+  }
   try {
-    const desktopPatch = path.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml');
-    if (existsSync(desktopPatch)) {
-      const candidate = parseCatalogPathFromPatch(readFileSync(desktopPatch, 'utf8'), localAppData);
-      if (candidate && existsSync(candidate)) return candidate;
+    const profiles = path.join(localAppData, 'VTSuite', 'profiles');
+    const legacy: { file: string; mtimeMs: number }[] = [];
+    for (const entry of readdirSync(profiles, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const file = path.join(profiles, entry.name, 'catalog.json');
+      try {
+        const info = statSync(file);
+        if (info.isFile()) legacy.push({ file, mtimeMs: info.mtimeMs });
+      } catch { /* absent or offline candidate */ }
     }
-  } catch { /* ignore unreadable desktop patch */ }
-  try {
-    const profilesRoot = path.join(localAppData, 'VTSuite', 'profiles');
-    if (existsSync(profilesRoot)) {
-      const candidates: { file: string; mtimeMs: number }[] = [];
-      for (const entry of readdirSync(profilesRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const file = path.join(profilesRoot, entry.name, 'catalog.json');
-        try {
-          const info = statSync(file);
-          if (info.isFile()) candidates.push({ file, mtimeMs: info.mtimeMs });
-        } catch { /* skip missing/unreadable */ }
-      }
-      candidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.file.localeCompare(b.file));
-      if (candidates.length > 0) return candidates[0].file;
-    }
-  } catch { /* ignore unreadable profiles dir */ }
-  return canonical;
+    legacy.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.file.localeCompare(b.file));
+    for (const item of legacy) add(item.file, '历史 Profile');
+  } catch { /* no historical profiles */ }
+  const [selected, ...candidates] = found.values();
+  return { ...(selected ?? { path: canonical, source: '默认新库' }), candidates };
+}
+
+export function resolveSharedCatalogPath(options?: CatalogOptions): string {
+  return resolveSharedCatalogSelection(options).path;
 }
 function validatePurpose(source: Pick<Source, 'type' | 'absolutePath'>, kind: Source['resourceKind']) {
   if (source.type !== 'file') return;
@@ -125,7 +152,12 @@ export async function inspectSourcePath(value: unknown, signal: AbortSignal): Pr
 
 export class CatalogService {
   private pending: Promise<unknown> = Promise.resolve();
-  constructor(readonly filename = defaultCatalogPath()) {}
+  readonly filename: string;
+  readonly selection: ReturnType<typeof resolveSharedCatalogSelection>;
+  constructor(filename?: string) {
+    this.selection = resolveSharedCatalogSelection({ explicitPath: filename });
+    this.filename = this.selection.path;
+  }
   async revision(signal: AbortSignal) {
     checkSignal(signal);
     try {
