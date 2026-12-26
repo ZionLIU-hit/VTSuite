@@ -132,7 +132,38 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
     addCommand: row => local('testingCommands') ? required(w.testing).addCommand(row) : invoke('testingCommands', { rows: [row] }),
   };
 
+  // A detached monitor may have a different storage origin. Wait for the
+  // report owner's next policy sample on the existing 500 ms bridge, without
+  // sending a report intent, opening the archive or changing foreground UI.
+  const policyWaiters = new Set<(sequence:number, enabled:boolean)=>void>();
+  const reportScope = () => {
+    const {backendInstanceId,modelRevision} = library.windowContext();
+    return JSON.stringify([backendInstanceId,modelRevision,model(),library.detachedWindow('vtsuite-testing')?.windowId ?? 'main']);
+  };
+  const autoReportEnabled = async () => {
+    if (stopped || !model() || !library.isPanelOwner('vtsuite-monitoring')) return false;
+    if (local('monitoringReport')) return w.report?.policy() === 'auto';
+    const scope = reportScope();
+    // A previously unseen policy may already be stale when the session ends.
+    // First establish a sequence baseline, then require a fresh owner poll.
+    let baseline: number | undefined;
+    return new Promise<boolean>(resolve=>{
+      const receive = (sequence:number, enabled:boolean) => {
+        if (sequence !== 0 && scope === reportScope()) {
+          baseline ??= sequence;
+          if (sequence === baseline) return;
+        }
+        clearTimeout(timer);
+        policyWaiters.delete(receive);
+        resolve(enabled && scope === reportScope() && library.isPanelOwner('vtsuite-monitoring'));
+      };
+      const timer = setTimeout(()=>receive(0,false),5000);
+      policyWaiters.add(receive);
+    });
+  };
+
   const links: NonNullable<VTSuiteWorkbench['links']> = {
+    autoReportEnabled,
     get testing() { return w.disabled?.has('vtsuite-testing-ui') || (local('testingCommands') && !w.testing) ? undefined : routedTesting; },
     monitoringReport(modelId, profileId, sessionId, automatic) {
       if (stopped || !modelId || modelId !== model() || !library.isPanelOwner('vtsuite-monitoring'))
@@ -222,8 +253,15 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
         !Object.values(panelForAction).some(panel => library.detachedWindow(panel)))) return;
     polling = true;
     try {
-      const result = await rpc('poll', modelId, {});
+      const scope = reportScope();
+      const waiting = [...policyWaiters];
+      const result = await rpc('poll', modelId, local('monitoringReport')
+        ? {autoReportEnabled:w.report?.policy() === 'auto'} : {});
       if (stopped || modelId !== model()) return;
+      const policy = result.reportPolicy as {owner:string;sequence:number;enabled:boolean}|undefined;
+      if (policy && scope === reportScope() && policy.owner === (library.detachedWindow('vtsuite-testing')?.windowId ?? 'main')) {
+        for (const receive of waiting) if (policyWaiters.has(receive)) receive(policy.sequence,policy.enabled === true);
+      }
       const reply = result.reply as WindowReply | undefined;
       if (reply) {
         const entry = pending.get(reply.id);
@@ -244,6 +282,7 @@ export function createWindowBridge(w: VTSuiteWorkbench, notify: (message: string
       const timer = setInterval(() => void poll(), 500);
       return () => {
         stopped = true; clearInterval(timer);
+        for (const receive of policyWaiters) receive(0,false);
         for (const task of pending.values()) { clearTimeout(task.timer); task.reject(new Error('窗口已关闭。')); }
         pending.clear();
       };

@@ -104,11 +104,13 @@ export function ownedPanel<P extends object>(library: LibraryController, id: str
     if (!library.isPanelOwner(id)) {
       const record = library.detachedWindow(id);
       const recovery = library.windows.closed && panelGroup(id) === 'vtsuite-testing' && library.windows.recovery?.();
-      return <div className="vt-panel-away" role="status">
-        {library.windows.closed ? snap.error || '窗口已交还主窗口' : config ? snap.error || '正在连接主窗口…'
+      return <div className="vt-panel-away">
+        <div role="status">{library.windows.closed ? snap.error || '窗口已交还主窗口' : config ? snap.error || '正在连接主窗口…'
           : record?.ready ? <button onClick={() => void library.openPluginWindow(id, record.label)}>定位到独立窗口</button>
-          : '正在切换窗口…'}
-        {recovery && <label>窗口已失效，可以复制报告草稿。<textarea readOnly rows={10} value={recovery}/></label>}
+          : '正在切换窗口…'}</div>
+        {recovery && <label className="vt-panel-recovery">报告草稿（只读，可复制）
+          <textarea readOnly rows={10} value={recovery} spellCheck={false}/>
+        </label>}
       </div>;
     }
     if (!config) return <Component {...props}/>;

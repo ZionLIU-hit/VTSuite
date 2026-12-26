@@ -1,9 +1,9 @@
 #include "core/BinWorksetStore.h"
+#include "core/BinMetadataReader.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -52,21 +52,12 @@ bool BinWorksetStore::load(QString *error) {
         return true;
     }
 
-    QFile file(filePath_);
-    if (!file.open(QIODevice::ReadOnly)) {
-        loadError_ = file.errorString();
+    QJsonObject root;
+    if (!detail::readBinMetadataObject(filePath_, QStringLiteral("BIN 工作集文件无效：%1"),
+                                       root, loadError_)) {
         if (error) *error = loadError_;
         return false;
     }
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        loadError_ = QStringLiteral("BIN 工作集文件无效：%1").arg(parseError.errorString());
-        if (error) *error = loadError_;
-        return false;
-    }
-
-    const QJsonObject root = document.object();
     if (root.value(QStringLiteral("schema_version")).toString() != QStringLiteral("1.0")
         || !root.value(QStringLiteral("selections")).isArray()
         || !root.value(QStringLiteral("exclusions")).isArray()) {
@@ -115,6 +106,10 @@ bool BinWorksetStore::load(QString *error) {
 }
 
 bool BinWorksetStore::save(QString *error) {
+    if (!loadError_.isEmpty()) {
+        if (error) *error = loadError_;
+        return false;
+    }
     if (filePath_.isEmpty()) {
         if (error) *error = QStringLiteral("BIN 工作集配置目录尚未指定。");
         return false;

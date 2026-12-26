@@ -1366,7 +1366,27 @@ div:has([data-slot=sidebar] > .vt-sidebar[data-standalone-no-sidebar=true]) > [d
 
 .vt-rail-link[data-detached=true]{position:relative}
 .vt-rail-link[data-detached=true]::after{content:'↗';position:absolute;top:1px;right:4px;font-size:13px;color:var(--vt-accent)}
-.vt-panel-away{display:grid;place-items:center;flex:1;min-height:120px;color:var(--dsw-alias-label-secondary)}
+.vt-panel-away {
+  display: flex; flex: 1; flex-direction: column; align-items: center;
+  min-width: 0; min-height: 0; box-sizing: border-box; overflow: auto;
+  gap: 12px; padding: 16px; color: var(--dsw-alias-label-secondary, #5e7083);
+}
+/* Auto margins center the content but keep its start reachable on short panels. */
+.vt-panel-away > [role="status"] {
+  flex: none; max-width: 100%; margin-top: auto; overflow-wrap: anywhere; text-align: center;
+}
+.vt-panel-away > :last-child { margin-bottom: auto; }
+.vt-panel-recovery {
+  display: flex; flex: none; flex-direction: column; gap: 6px;
+  width: min(680px, 100%); min-width: 0; font-size: 13px;
+}
+.vt-panel-recovery textarea {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 6em; resize: vertical;
+  padding: 10px; border: 1px solid var(--dsw-alias-border-l2, #c4ccd6); border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-1, #f4f6f9); color: var(--dsw-alias-label-primary, #202936);
+  font: 13px/1.5 Consolas, ui-monospace, monospace; overflow-wrap: anywhere; user-select: text;
+}
+.vt-panel-recovery textarea:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, #3066be); }
 .vt-panel-popout{display:flex;flex-direction:column;flex:1;width:100%;height:100%;min-width:0;min-height:0}
 .vt-panel-content{position:relative;display:flex;flex:1;min-width:0;min-height:0}
 .vt-panel-actions{display:flex;gap:6px;align-items:center;flex:none;padding:3px 10px;border-bottom:1px solid var(--dsw-alias-border-l2)}
@@ -1405,3 +1425,7 @@ body:has(.vt-sidebar > .vt-rail) :is(
 }
 .vt-dialog .vt-catalog-info dt { color: var(--dsw-alias-label-secondary, #5e7083); }
 .vt-dialog .vt-catalog-info dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.vt-dialog .vt-catalog-info dd[role="alert"] {
+  color: var(--dsw-alias-state-warn-label, #914600); font-weight: 600;
+}
+.vt-dialog .vt-catalog-info dd[role="alert"] > div { font-weight: 400; }

@@ -5,6 +5,7 @@ import { TestingAgentContext } from '../packages/vtsuite-testing/src/agent-conte
 import { bindTestingAgent, testingAgentSummary } from '../packages/vtsuite-testing-ui/src/agent-context.js';
 import { TestingController } from '../packages/vtsuite-testing-ui/src/controller.js';
 import { makeStep, makeSpecification } from '../packages/vtsuite-testing-ui/src/model.js';
+import { communicationSettingsFor } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
 import type { TestingService } from '../packages/vtsuite-testing/src/service.js';
 
 const signal = new AbortController().signal;
@@ -63,6 +64,21 @@ test('opening the testing Agent attaches bounded runtime context to its session 
   assert.deepEqual(await context('active'), []);
   assert.ok(methods.every(name => name === 'test.ui.context'));
   await assert.rejects(service.forAgent('test.ui.context', {}, 'active', signal), /不对 Agent 开放/);
+  // This host only provides prompt context. It cannot grant access to a model or launch the runtime.
+  await assert.rejects(service.forModel('A', 'test.spec.list', {}, signal), { code: 'CATALOG_UNAVAILABLE' });
+  await assert.rejects(service.forAgent('test.spec.list', {}, 'active', signal), { code: 'CATALOG_UNAVAILABLE' });
+  await assert.rejects(service.confirm('A', 'test.publish.approve', {}, signal), { code: 'CATALOG_UNAVAILABLE' });
+  await service.dispose();
+});
+
+test('communication settings require a readable catalog and remain isolated per catalog', () => {
+  for (const invalid of [null, undefined, 'bad', {}, {load:true}]) {
+    assert.throws(() => communicationSettingsFor(invalid as any), { status: 'CATALOG_UNAVAILABLE' });
+  }
+  const catalog = { load: async () => ({models:[],sources:[]}) };
+  const first = communicationSettingsFor(catalog as any);
+  assert.equal(communicationSettingsFor(catalog as any), first);
+  assert.notEqual(communicationSettingsFor({...catalog} as any), first);
 });
 
 test('a selected old publication never inherits pending draft findings', () => {

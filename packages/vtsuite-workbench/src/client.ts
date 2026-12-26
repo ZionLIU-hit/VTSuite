@@ -27,7 +27,10 @@ const views = [
 ];
 const testingDependencies = new Set([telecommandRemote, telemetryRemote, monitoringRemote, historyRemote]);
 
-export async function apply(ctx: Context, config: { disabled?: string[] } = {}) {
+export async function apply(ctx: Context, config: {
+  disabled?: string[];
+  initializeLibrary?: (controller: Context['vtsuiteWorkbench']['library']) => void;
+} = {}) {
   const disabled = new Set(config.disabled);
   if (disabled.has('vtsuite-library-ui')) return;
 
@@ -46,7 +49,7 @@ export async function apply(ctx: Context, config: { disabled?: string[] } = {}) 
   for (const contract of contracts) await ctx.remote.$mount(contract);
   await ctx.plugin({
     name: 'vtsuite-library-ui', inject: eventsEnabled ? ['remote.vtsuiteEvents'] : [], apply: mountLibrary,
-  }, { eventsEnabled, disabled: config.disabled });
+  }, { eventsEnabled, disabled: config.disabled, initializeLibrary: config.initializeLibrary });
   mountSharedStyles(ctx, new Set(active.map(view => view.id)), disabled);
   if (contracts.has(historyRemote)) {
     await ctx.plugin({ name: 'vtsuite-report-plot', inject: ['vtsuiteWorkbench', 'remote.vtsuiteHistory'], apply: mountReportPlot });

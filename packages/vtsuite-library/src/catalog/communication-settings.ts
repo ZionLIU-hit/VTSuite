@@ -641,6 +641,8 @@ export class ModelCommunicationSettingsService {
 // Also support Host adapters that expose only the catalog (legacy API).
 const byCatalog = new WeakMap<CatalogService, ModelCommunicationSettingsService>();
 export function communicationSettingsFor(catalog: CatalogService) {
+  if (!catalog || typeof catalog !== 'object' || typeof catalog.load !== 'function')
+    throw new LibraryError('CATALOG_UNAVAILABLE', '型号库不可用，无法访问通信设置。');
   let service = byCatalog.get(catalog);
   if (!service) {
     service = new ModelCommunicationSettingsService(catalog);

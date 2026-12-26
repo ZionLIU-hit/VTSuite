@@ -26,6 +26,9 @@ function owner(state: Shared, panel: string) {
 /** Process-local, bounded, single-consumer mailbox. A claimed edit is never
  * replayed, even if the receiver closes or its acknowledgement gets lost. */
 export class WindowBridgeHost {
+  // Only the current testing owner can advertise its session preference. A
+  // monitor consumes it on its ordinary bridge poll, not a report request.
+  private report?: {owner:string; client:string; revision:number; enabled:boolean; sequence:number};
   private readonly tickets = new Map<string, Ticket>();
   constructor(private readonly now = Date.now) {}
   handle(args: Record<string, unknown>, manager: WindowAuthority): Record<string, unknown> {
@@ -51,18 +54,28 @@ export class WindowBridgeHost {
         !current(windowId, clientId))
       return invalid('窗口与当前型号未同步，请稍后再试。');
     if (args.kind === 'poll') {
+      const testing = owner(state, 'vtsuite-testing');
+      if (windowId === testing && typeof args.autoReportEnabled === 'boolean') {
+        this.report = {owner:windowId, client:clientId, revision:state.modelRevision,
+          enabled:args.autoReportEnabled, sequence:(this.report?.sequence ?? 0) + 1};
+      }
+      const result: Record<string,unknown> = {status:'OK'};
+      if (this.report && this.report.owner === testing && this.report.revision === state.modelRevision &&
+          current(testing, this.report.client) && owner(state, 'vtsuite-monitoring') === windowId) {
+        result.reportPolicy = {owner:testing, sequence:this.report.sequence, enabled:this.report.enabled};
+      }
       for (const [key, ticket] of this.tickets) {
         if (ticket.fromWindow === windowId && ticket.fromClient === clientId && ticket.reply) {
           this.tickets.delete(key);
-          return { status: 'OK', reply: ticket.reply };
+          return { ...result, reply: ticket.reply };
         }
         if (ticket.toWindow === windowId && !ticket.reply && !ticket.toClient) {
           ticket.toClient = clientId;
           ticket.expiresAt = now + (ticket.message.action === 'telemetryBrowse' ? selectionTimeout : deliveryTimeout);
-          return { status: 'OK', delivery: ticket.message };
+          return { ...result, delivery: ticket.message };
         }
       }
-      return { status: 'OK' };
+      return result;
     }
     if (!validToken(id)) return invalid('窗口请求编号无效。');
     if (args.kind === 'reply') {

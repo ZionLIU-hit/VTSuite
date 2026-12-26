@@ -60,7 +60,7 @@ const testingRoutes = ['vtsuite-testing', 'vtsuite-testing-run'];
 const controls = ['vtsuite-telecommand', 'vtsuite-telemetry', 'vtsuite-monitoring'];
 const noop = () => {};
 
-async function fixture(t: TestContext, pluginId?: string, withMonitorSession = false) {
+async function fixture(t: TestContext, pluginId?: string, withMonitorSession = false, deferLayout = false) {
   const ctx = new Context();
   t.after(() => ctx.fiber.dispose());
   const typert = new TypertRegistry(ctx);
@@ -68,7 +68,7 @@ async function fixture(t: TestContext, pluginId?: string, withMonitorSession = f
   const history: string[] = [];
   const status = 'OK', queryId = 'query', modelId = 'A', fromNs = '10000000000', toNs = '11000000001';
   // Run the SDK gateway over a synthetic recording. No native runtime or hardware is used.
-  let connected = false, disabled: string[] = [], lookups = 0;
+  let connected = false, disabled: string[] = [], lookups = 0, snapshots = 0;
   const listeners = new Set<() => void>();
   async function connect(available: boolean, off?: string[]) {
     if (off) disabled = off;
@@ -87,6 +87,7 @@ async function fixture(t: TestContext, pluginId?: string, withMonitorSession = f
         lookups++;
         return { ok: true, value: { status, disabled } };
       }
+      if (endpoint === 'vtsuiteLibrary/request' && args.operation === 'snapshot') snapshots++;
       if (withMonitorSession && endpoint === 'vtsuiteLibrary/request') {
         return {ok:true, value:{status, models:[{id:modelId,name:'Example'}], sources:[], activeModelId:modelId,
           modelRevision:1, windowRevision:1, backendInstanceId:'fixture', catalogRevision:'1',
@@ -115,8 +116,9 @@ async function fixture(t: TestContext, pluginId?: string, withMonitorSession = f
   } });
   await ctx.plugin(gateway);
   for (const service of ['sessions', 'uiWorkspace', 'conversation', 'uiConversation']) ctx.provide(service, {});
-  ctx.provide('layout', { panelInfo: { getSnapshot: () => ({ activePanelId: pluginId ?? null }), subscribe: () => noop },
+  const provideLayout = () => ctx.provide('layout', { panelInfo: { getSnapshot: () => ({ activePanelId: pluginId ?? null }), subscribe: () => noop },
     closeRightbar: noop, selectPanel: noop });
+  if (!deferLayout) provideLayout();
   const hash = pluginId ? '#vtsuite-window=' + Buffer.from(JSON.stringify({ windowId: 'child', pluginId, backendInstanceId:'fixture' })).toString('base64url') : '';
   const window = Object.assign(new EventTarget(), { location: { hash }, innerWidth: 1280 });
   const styles = new Set<StyleNode>();
@@ -144,7 +146,7 @@ async function fixture(t: TestContext, pluginId?: string, withMonitorSession = f
   }
   const remotes = () => [...new Set(typert.remotes.list().map(d => d.namespace))].sort();
   const routes = () => slots.entriesOfSlot('main').map(entry => entry.options.key).sort();
-  return { ctx, slots, history, styles, remotes, routes, start, connect, listeners, lookups: () => lookups };
+  return { ctx, slots, history, styles, remotes, routes, start, connect, provideLayout, listeners, snapshots: () => snapshots, lookups: () => lookups };
 }
 
 test('the built DSH entry waits for connection without blocking the loader and preserves workbench state across reconnects', async t => {
@@ -192,6 +194,37 @@ test('a changed disabled set freezes the mounted workspace without replacing dra
   assert.equal(workbench.library.resourceQuery,'saved search');
   assert.equal(ctx.vtsuiteWorkbench, workbench);
   assert.deepEqual(routes(),before);
+});
+
+test('a changed disabled set during initial mount freezes the late workbench before reading any catalog', async t => {
+  const {ctx,start,connect,provideLayout,lookups,snapshots} = await fixture(t,undefined,false,true);
+  await start(['vtsuite-monitoring']);
+  assert.equal(ctx.get('vtsuiteWorkbench'),undefined);
+  await connect(true,[]);
+  assert.equal(lookups(),2);
+  provideLayout();
+  await setImmediate();
+  const library = ctx.vtsuiteWorkbench.library;
+  assert.equal(library.windows.closed,true);
+  assert.equal(snapshots(),0);
+  assert.match(library.getSnapshot().error,/重新打开/);
+  await connect(true,['vtsuite-monitoring']);
+  assert.equal(library.windows.closed,true);
+});
+
+test('a disconnect during initial mount pauses the late library until the same configuration reconnects', async t => {
+  const {ctx,start,connect,provideLayout,snapshots} = await fixture(t,undefined,true,true);
+  await start();
+  await connect(false);
+  provideLayout();
+  await setImmediate();
+  const library = ctx.vtsuiteWorkbench.library;
+  assert.match(library.getSnapshot().error,/连接中断/);
+  assert.equal(snapshots(),0);
+  await connect(true);
+  assert.equal(library.windows.closed,false);
+  assert.equal(library.getSnapshot().selectedId,'A');
+  assert.equal(library.getSnapshot().error,'');
 });
 
 test('the real Cordis client registers one workbench and releases its routes and Remotes on reload', async t => {

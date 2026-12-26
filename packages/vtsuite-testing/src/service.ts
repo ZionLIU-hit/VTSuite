@@ -7,7 +7,7 @@ import { exportDelivery, type FrozenPublication } from './delivery.js';
 import { businessPayloadBytes, LibraryScopeResolver, type NativeModelScope } from '../../vtsuite-runtime-host/src/access.js';
 import { RuntimeFailure, type RuntimeManager } from '../../vtsuite-runtime-host/src/manager.js';
 import type { createServices } from '../../vtsuite-library/src/tools/index.js';
-import { type ModelCommunicationSettingsService, communicationSettingsFor, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
+import { communicationSettingsFor, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { TestingAgentContext } from './agent-context.js';
 import { ReportService } from './report-service.js';
 import { buildSpecificationFromSimpleDraft, type SimpleDraftInput } from './draft-upsert.js';
@@ -40,7 +40,6 @@ const agentMethods = new Set([
 export class TestingService {
   readonly agentContext: TestingAgentContext;
   private readonly access: LibraryScopeResolver;
-  private readonly communications: ModelCommunicationSettingsService;
   private reports?: ReportService;
   private startup?: Promise<() => Promise<void>>;
 
@@ -48,7 +47,6 @@ export class TestingService {
     this.agentContext = new TestingAgentContext(async (sessionId, signal) =>
       (await library.project.modelForSession(sessionId, signal))?.id);
     this.access = new LibraryScopeResolver(library);
-    this.communications = library.communications ?? communicationSettingsFor(library.catalog);
   }
 
   private ready() {
@@ -67,7 +65,9 @@ export class TestingService {
   }
 
   private async nativeArgs(scope: NativeModelScope, args: Args, signal: AbortSignal) {
-    const settings = await this.communications.snapshot(scope.modelId, signal);
+    // Prompt-only hosts can bind UI context without a model catalog. Resolve settings only after model access.
+    const communications = this.library.communications ?? communicationSettingsFor(this.library.catalog);
+    const settings = await communications.snapshot(scope.modelId, signal);
     const interfaceConfigurations = nativeCommunicationSettings(settings);
     return this.access.nativeArguments({ ...scope, interfaceConfigurations }, args);
   }
@@ -235,8 +235,8 @@ export class TestingService {
   }
 
   async confirm(modelId: string, method: TestingOperatorMethod, args: Args, signal: AbortSignal) {
-    await this.ready();
     const scope = await this.access.forModel(modelId, signal);
+    await this.ready();
     return this.runtime.confirmOperatorAction(method, await this.nativeArgs(scope, args, signal), signal);
   }
 

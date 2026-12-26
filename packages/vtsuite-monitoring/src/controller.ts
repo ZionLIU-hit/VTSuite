@@ -46,9 +46,9 @@ export class MonitorController {
     if (op === 'list') for (const profile of result.profiles ?? []) if (profile.runtime) this.runtimeObserved?.(modelId,profile.runtime);
     return result;
   }
-  async run(label: string, fn: () => Promise<void>) {
+  async run(label: string, fn: () => Promise<void>, background = false) {
     const id = this.state.modelId, epoch = this.epoch;
-    this.patch({busy:label,error:''},id);
+    if (!background) this.patch({busy:label,error:''},id);
     try { await fn(); }
     catch (e) {
       if (!this.current(epoch,id)) return;
@@ -57,12 +57,15 @@ export class MonitorController {
       const invalid=rules.find((r:Json)=>r.name&&error.includes('“'+r.name+'”'));
       this.patch({error,...(invalid?{editor:{...this.state.editor,selected:invalid.rule_id}}:{})},id);
     } finally {
-      if (this.current(epoch,id) && this.state.busy === label) this.patch({busy:''},id);
+      if (!background && this.current(epoch,id) && this.state.busy === label) this.patch({busy:''},id);
     }
   }
   async refresh() {
     const id = this.state.modelId, epoch = this.epoch, serial = ++this.reading;
     if (!id) return;
+    // Refresh is also the final phase of save, control and template operations.
+    // The initiating operation keeps its label and ownership guard throughout.
+    const nested = !!this.state.busy && this.state.busy !== '读取监视准则';
     await this.run('读取监视准则',async()=>{
       const [p,t]=await Promise.all([this.request('list',{},id),this.request('templates',{},id)]);
       if (!this.current(epoch,id) || serial !== this.reading) return;
@@ -70,7 +73,7 @@ export class MonitorController {
       const selected=p.profiles.some((x:Json)=>x.profile_id===current.selected)?current.selected:(p.profiles[0]?.profile_id||'');
       const selectedTemplate=t.templates.some((x:Json)=>x.templateId===current.selectedTemplate)?current.selectedTemplate:(t.templates[0]?.templateId||'');
       this.patch({profiles:p.profiles,templates:t.templates,folders:t.folders,binding:p.binding,selected,selectedTemplate},id);
-    });
+    }, nested);
     if (this.current(epoch,id) && serial === this.reading) await this.poll();
   }
   private statusKey(profileId: string) {

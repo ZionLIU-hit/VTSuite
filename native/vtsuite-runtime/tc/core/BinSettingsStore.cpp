@@ -1,4 +1,5 @@
 #include "core/BinSettingsStore.h"
+#include "core/BinMetadataReader.h"
 
 #include <QDir>
 #include <QFile>
@@ -34,20 +35,12 @@ bool BinSettingsStore::load(QString *error) {
         return true;
     }
 
-    QFile file(filePath_);
-    if (!file.open(QIODevice::ReadOnly)) {
-        loadError_ = file.errorString();
+    QJsonObject root;
+    if (!detail::readBinMetadataObject(filePath_, QStringLiteral("BIN 设置文件无效：%1"),
+                                       root, loadError_)) {
         if (error) *error = loadError_;
         return false;
     }
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        loadError_ = QStringLiteral("BIN 设置文件无效：%1").arg(parseError.errorString());
-        if (error) *error = loadError_;
-        return false;
-    }
-    const QJsonObject root = document.object();
     if (root.value(QStringLiteral("schema_version")).toString() != QStringLiteral("1.0")
         || !root.value(QStringLiteral("bins")).isObject()) {
         loadError_ = QStringLiteral("BIN 目标设置文件格式不受支持。");

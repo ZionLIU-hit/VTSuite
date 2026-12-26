@@ -425,7 +425,9 @@ function Glyph({ kind }: { kind: 'file' | 'directory' }) {
   return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">{kind === 'directory' ? <path d="M3 6h7l2 3h9v11H3V6z"/> : <path d="M6 3h8l4 4v14H6V3zM14 3v5h4M9 12h6M9 16h6"/>}</svg>;
 }
 
-export function mountLibrary(root: Context, { eventsEnabled, disabled }: { eventsEnabled: boolean; disabled?: string[] }) {
+export function mountLibrary(root: Context, { eventsEnabled, disabled, initializeLibrary }: {
+  eventsEnabled: boolean; disabled?: string[]; initializeLibrary?: (controller: LibraryController) => void;
+}) {
   // Host and Client both augment Cordis Context in the workspace typecheck.
   // The browser half explicitly selects the documented Client sessions face.
   const ctx = root as unknown as Omit<Context, 'sessions'> & { sessions: ISessions };
@@ -439,6 +441,7 @@ export function mountLibrary(root: Context, { eventsEnabled, disabled }: { event
     return result;
   };
   const controller = new LibraryController(call);
+  initializeLibrary?.(controller);
   const events = ctx.remote as unknown as {
     vtsuiteEvents: { request(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; value?: Awaited<ReturnType<EventRequest>>; error?: { message: string } }> };
   };

@@ -2,6 +2,7 @@ import { curveCriteria } from '../../vtsuite-library-ui/src/criterion-curves.js'
 import type { ReportCalculation, ReportItem, ReportRun, ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 import { criteriaSummary, methods, modes, type Json } from './model.js';
 import type { MonitorController } from './controller.js';
+import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
 
 function ns(...times: unknown[]): string | undefined {
   for (const time of times) {
@@ -246,6 +247,22 @@ export async function readMonitorReport(c: Pick<MonitorController, 'request'> & 
 
 /** The monitor plugin stays mounted when another panel is active. Observe transitions
  * here rather than depending on a component or exporting old sessions at startup. */
+export function monitorReports(w: VTSuiteWorkbench, selected:()=>string) {
+  const {library} = w, links = w.links ?? w;
+  return new MonitorCompletions(async (modelId,profileId,sessionId)=>{
+    const current = () => library.isPanelOwner('vtsuite-monitoring') && selected() === modelId;
+    if (!current() || !links.monitoringReport) return;
+    const enabled = links.autoReportEnabled ? await links.autoReportEnabled() : w.report?.policy() === 'auto';
+    if (!enabled || !current()) return;
+    try {
+      await links.monitoringReport(modelId,profileId,sessionId,true);
+    } catch (error) {
+      if (current()) library.windowNotify?.('自动报告未生成，可从历史记录重试。' +
+        (error instanceof Error ? error.message : String(error)),true);
+    }
+  });
+}
+
 export class MonitorCompletions {
   private active = new Map<string, Map<string, string>>();
   private checking = false;

@@ -2,6 +2,7 @@
 #include "ProtocolCommit.h"
 #include <future>
 #include "TcService.h"
+#include "core/CommandSetService.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -45,6 +46,139 @@ bool writeBin(const QString& path) {
 class BinCatalogScopeTest : public QObject {
   Q_OBJECT
 private slots:
+  void metadataInitialLoad() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    vtc::BinSettingsStore settings;
+    vtc::BinWorksetStore workset;
+    QString error = "stale";
+    QVERIFY(settings.configure(temp.path(), &error));
+    QVERIFY(error.isEmpty());
+    error = "stale";
+    QVERIFY(workset.configure(temp.filePath("bin-workset.json"), &error));
+    QVERIFY(error.isEmpty());
+    QVERIFY(!QFileInfo::exists(settings.filePath()));
+    QVERIFY(!QFileInfo::exists(workset.filePath()));
+    QVERIFY(settings.setTargetType("example.bin", "standard"));
+    QVERIFY(settings.save());
+    QVERIFY(workset.addSelection("file", "example.bin"));
+    QVERIFY(workset.addExclusion("other"));
+    QVERIFY(workset.save());
+    QVERIFY(settings.load());
+    QVERIFY(workset.load());
+    QCOMPARE(settings.targetType("example.bin"), "standard");
+    QVERIFY(workset.containsSelection("file", "example.bin"));
+    QCOMPARE(workset.exclusions(), QStringList{"other"});
+  }
+
+  void metadataFailure_data() {
+    QTest::addColumn<QByteArray>("bytes");
+    QTest::addColumn<bool>("parseError");
+    QTest::newRow("malformed") << QByteArray("{") << true;
+    QTest::newRow("array") << QByteArray("[]") << true;
+    QTest::newRow("old-schema") << QByteArray(R"({"schema_version":"0.9","bins":{},"selections":[],"exclusions":[]})") << false;
+    QTest::newRow("invalid-fields") << QByteArray(R"({"schema_version":"1.0","bins":[],"selections":{},"exclusions":[]})") << false;
+  }
+
+  void metadataFailure() {
+    QFETCH(QByteArray, bytes);
+    QFETCH(bool, parseError);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    vtc::BinSettingsStore settings;
+    vtc::BinWorksetStore workset;
+    QVERIFY(settings.configure(temp.path()));
+    QVERIFY(workset.configure(temp.filePath("bin-workset.json")));
+    auto check = [&](auto &store, const QString &expected) {
+      QFile file(store.filePath());
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write(bytes), bytes.size());
+      file.close();
+      QString error;
+      QVERIFY(!store.load(&error));
+      QVERIFY2(error.startsWith(expected), qPrintable(error));
+      QCOMPARE(store.loadError(), error);
+      QString saveError;
+      QVERIFY(!store.save(&saveError));
+      QCOMPARE(saveError, error);
+      QVERIFY(file.open(QIODevice::ReadOnly));
+      QCOMPARE(file.readAll(), bytes);
+    };
+    check(settings, parseError ? "BIN 设置文件无效：" : "BIN 目标设置文件格式不受支持。");
+    check(workset, parseError ? "BIN 工作集文件无效：" : "BIN 工作集文件格式不受支持。");
+  }
+
+  void metadataServiceRetryAfterRepair() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto workset = temp.filePath("bin-workset.json");
+    const auto settings = temp.filePath("bin-settings.json");
+    auto replace = [](const QString &path, const QByteArray &bytes) {
+      QFile file(path);
+      return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(replace(workset, "{"));
+    QVERIFY(replace(settings, "[]"));
+    const auto originalWorkset = fileVersion(workset), originalSettings = fileVersion(settings);
+    vtc::CommandCatalog catalog;
+    vtc::CommandSetService service;
+    auto configure = [&] { service.configure(&catalog, temp.filePath("catalog.json"), temp.path(), temp.path()); };
+    configure();
+    QString code, error;
+    QVERIFY(!service.clearCurrentManualBinWorkset(&code, &error));
+    QCOMPARE(code, "BIN_WORKSET_INVALID");
+    QVERIFY(!service.removeTargetSettings({"example.bin"}, &error));
+    QCOMPARE(error, service.binSettingsError());
+    QCOMPARE(fileVersion(workset), originalWorkset);
+    QCOMPARE(fileVersion(settings), originalSettings);
+
+    // Repair and reload one file at a time. Failed settings cannot block a workset reset.
+    QVERIFY(replace(workset, R"({"schema_version":"1.0","selections":[{"type":"file","path":"example.bin"}],"exclusions":[]})"));
+    QVERIFY(service.clearCurrentManualBinWorkset(&code, &error));
+    QCOMPARE(fileVersion(settings), originalSettings);
+    vtc::BinWorksetStore cleared;
+    QVERIFY(cleared.configure(workset));
+    QVERIFY(cleared.selections().isEmpty());
+    QVERIFY(replace(settings, R"({"schema_version":"1.0","bins":{"example.bin":{"target_type":"standard"}}})"));
+    configure();
+    QVERIFY(service.binSettingsError().isEmpty());
+    QVERIFY(service.removeTargetSettings({"example.bin"}, &error));
+    vtc::BinSettingsStore repaired;
+    QVERIFY(repaired.configure(temp.path()));
+    QVERIFY(!repaired.contains("example.bin"));
+  }
+
+  void metadataPermissionDenied() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    vtc::BinSettingsStore settings;
+    vtc::BinWorksetStore workset;
+    QVERIFY(settings.configure(temp.path()));
+    QVERIFY(workset.configure(temp.filePath("bin-workset.json")));
+    auto check = [&](auto &store) {
+      QFile file(store.filePath());
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      QCOMPARE(file.write("original"), 8);
+      file.close();
+      // Deny reads while the parent directory still permits replacement via QSaveFile.
+      QVERIFY(file.setPermissions(QFileDevice::WriteOwner));
+      if (file.open(QIODevice::ReadOnly)) {
+        file.close();
+        QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+        QSKIP("This filesystem or account cannot deny read access via mode bits");
+      }
+      const auto expected = file.errorString();
+      QVERIFY(!store.load());
+      QCOMPARE(store.loadError(), expected);
+      QVERIFY(!store.save());
+      QVERIFY(file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+      QVERIFY(file.open(QIODevice::ReadOnly));
+      QCOMPARE(file.readAll(), QByteArray("original"));
+    };
+    check(settings);
+    check(workset);
+  }
+
   void fileListingPreservesConflictsAndSpecificOwners() {
     QTemporaryDir temp;
     const auto file = temp.filePath("file.bin");

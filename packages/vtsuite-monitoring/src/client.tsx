@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '../../vtsuite-library-ui/src/workbench.js';
-import { MonitorCompletions } from './report-items.js';
+import { monitorReports } from './report-items.js';
 import { MonitorController, type MonitorState } from './controller.js';
 import { copy, independent, persistableProfile, modes, criteriaSummary, intervalSummary, type Json } from './model.js';
 import { criterionView, WithId } from './criterion-view.js';
@@ -54,11 +54,7 @@ export function mountMonitoring(ctx: Context) {
   const remote = ctx.remote as unknown as {
     vtsuiteMonitoring: { request(op: string, args: Json): Promise<{ ok: boolean; value?: Json; error?: { message: string } }> };
   };
-  const completions = new MonitorCompletions((modelId, profileId, sessionId) => {
-    if (links.monitoringReport && library.isPanelOwner('vtsuite-monitoring') && c.getSnapshot().modelId === modelId) {
-      void openReport(profileId, sessionId, true);
-    }
-  });
+  const completions = monitorReports(ctx.vtsuiteWorkbench, () => c.getSnapshot().modelId);
   const c: MonitorController = new MonitorController(
     async (op, args) => {
       const r = await remote.vtsuiteMonitoring.request(op, args);
@@ -72,12 +68,12 @@ export function mountMonitoring(ctx: Context) {
   const library = w.library;
   const links = w.links ?? w;
 
-  const openReport = (profileId: string, sessionId: string, automatic = false) => {
+  const openReport = (profileId: string, sessionId: string) => {
     const modelId = c.getSnapshot().modelId;
     return c.run('读取监视报告', async () => {
       if (!links.monitoringReport) throw new Error('测试报告服务尚未就绪。');
-      await links.monitoringReport(modelId, profileId, sessionId, automatic);
-      if (!automatic && c.getSnapshot().modelId === modelId && c.getSnapshot().dialog?.kind === 'history')
+      await links.monitoringReport(modelId, profileId, sessionId, false);
+      if (c.getSnapshot().modelId === modelId && c.getSnapshot().dialog?.kind === 'history')
         c.patch({ dialog: undefined });
     });
   };

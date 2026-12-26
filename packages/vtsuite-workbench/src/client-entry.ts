@@ -21,6 +21,8 @@ export async function apply(ctx: Context) {
   ctx.effect(() => {
     let controller: AbortController | undefined;
     let mounted: string | undefined;
+    let online = false, incompatible = false;
+    const reason = '工作台组件配置已变更，请重新打开 VTSuite。';
     let retry: ReturnType<typeof setTimeout> | undefined;
     const start = async (signal: AbortSignal) => {
       if (signal.aborted) return;
@@ -31,12 +33,22 @@ export async function apply(ctx: Context) {
           throw new Error(reply.error?.message ?? '无法取得工作台组件配置。');
         }
         const features = JSON.stringify([...new Set(reply.value.disabled)].sort());
+        online = true;
         if (mounted === undefined) {
           mounted = features;
-          ctx.plugin(workspace, { disabled: reply.value.disabled });
+          // Cordis may still be waiting for layout or remote contracts on
+          // reconnect. Gate the controller before it reads its first snapshot.
+          ctx.plugin(workspace, {
+            disabled: reply.value.disabled,
+            initializeLibrary(library: Context['vtsuiteWorkbench']['library']) {
+              if (incompatible) library.freeze(reason);
+              else if (!online) library.connectionChanged(false);
+            },
+          });
         } else {
           const current = ctx.get('vtsuiteWorkbench')?.library;
-          if (mounted !== features) current?.freeze('工作台组件配置已变更，请重新打开 VTSuite。');
+          incompatible ||= mounted !== features;
+          if (incompatible) current?.freeze(reason);
           else await current?.connectionChanged(true);
         }
       } catch (error) {
@@ -46,6 +58,7 @@ export async function apply(ctx: Context) {
       }
     };
     const changed = () => {
+      online = false;
       controller?.abort();
       clearTimeout(retry);
       if (mounted !== undefined) ctx.get('vtsuiteWorkbench')?.library.connectionChanged(false);

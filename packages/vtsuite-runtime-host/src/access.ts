@@ -21,6 +21,8 @@ export class LibraryScopeResolver {
   async forModel(modelId: unknown, signal: AbortSignal): Promise<NativeModelScope> {
     signal.throwIfAborted();
     if (typeof modelId !== 'string' || !modelId) throw new RuntimeFailure('MODEL_REQUIRED', '请先选择型号。');
+    if (typeof this.library.catalog?.load !== 'function')
+      throw new RuntimeFailure('CATALOG_UNAVAILABLE', '型号库不可用，无法确认型号访问权限。');
     const accessSerial = ++nextAccess;
     const data = await this.library.catalog.load(signal), model = data.models.find(m => m.id === modelId);
     if (!model) throw new RuntimeFailure('MODEL_NOT_FOUND', '型号不存在或已取消登记。');

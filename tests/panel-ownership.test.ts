@@ -215,3 +215,33 @@ test('stale generations, catalog responses and foreign backends never publish mi
   assert.deepEqual([...new Set(observations)].sort(), ['A:AB','B:B']);
   ctl.dispose();
 });
+
+test('a lost testing window offers the full read-only draft outside its live status, with an adaptive recovery area', async () => {
+  const {createElement} = await import('react');
+  const {renderToStaticMarkup} = await import('react-dom/server');
+  const {readFileSync} = await import('node:fs');
+  const mod = {exports:{} as typeof import('../packages/vtsuite-library-ui/src/panel-ownership.js')};
+  const source = buildSync({ entryPoints: ['packages/vtsuite-library-ui/src/panel-ownership.tsx'],
+    bundle:true, format:'cjs', platform:'node', write:false, external:['react'] }).outputFiles[0].text;
+  // Render a fixed store snapshot with no running client subscription.
+  new Function('module','exports','require',source)(mod,mod.exports,(name:string)=> name==='react'
+    ? {...load(name),useSyncExternalStore:(_subscribe:unknown,get:()=>unknown)=>get()} : load(name));
+  const library = controller(async()=>base);
+  const draft = JSON.stringify({text:'x'.repeat(32000),note:'<draft>'});
+  library.windows.recovery = () => draft;
+  library.freeze('窗口已失效');
+  const render = (id:string) => renderToStaticMarkup(createElement(mod.exports.ownedPanel(library,id,()=>null)));
+  for (const id of ['vtsuite-testing','vtsuite-testing-run']) {
+    const html = render(id);
+    assert.match(html,/role="status">窗口已失效<\/[^>]+>\s*<label class="vt-panel-recovery">/);
+    assert.match(html,/<textarea [^>]*readonly/i);
+    assert.ok(html.includes('x'.repeat(32000)) && html.includes('&lt;draft&gt;'));
+  }
+  assert.doesNotMatch(render(tm),/textarea/);
+  library.dispose();
+  const css = readFileSync('packages/vtsuite-library-ui/src/styles.css','utf8');
+  assert.match(css,/\.vt-panel-away\s*\{[^}]*overflow:\s*auto/);
+  assert.match(css,/\.vt-panel-recovery\s*\{[^}]*flex-direction:\s*column/);
+  assert.match(css,/\.vt-panel-recovery textarea\s*\{[^}]*width:\s*100%[^}]*resize:\s*vertical/);
+  assert.match(css,/\.vt-catalog-info dd\[role="alert"\]\s*\{[^}]*--dsw-alias-state-warn-label/);
+});
