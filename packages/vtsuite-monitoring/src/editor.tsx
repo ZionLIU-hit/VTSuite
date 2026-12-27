@@ -80,6 +80,7 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false,definiti
 }
 export interface Picker {readonly remote?:boolean;definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void,title?:string):void;}
 export interface SingleRuleActions {
+  schedule?:React.ReactNode;
   phaseBound?:boolean;
   nameRef?: React.Ref<HTMLInputElement>;
   onSaveDraft():void;
@@ -221,6 +222,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  </section>
  <section className="vtsm-schedule">
   <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
+  {single?.schedule}
   {!single?.phaseBound&&<><div className="vtsm-interval-line">
    <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>
    <div className="vtsm-boundary-slot">{conditionRow('start')}</div>

@@ -30,7 +30,7 @@ function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional, 
   const invalid = draft != null && !(optional && draft === '') && parse(draft) == null;
   const messageId = React.useId();
   return <label className="vt-test-field vt-seconds"><span>{label}{!unitAfter && <span className="vt-seconds-inline">（s）</span>}</span>
-    <input inputMode="decimal" value={draft ?? value} aria-invalid={invalid}
+    <input inputMode="decimal" aria-label={label+'（s）'} value={draft ?? value} aria-invalid={invalid}
       aria-describedby={invalid ? messageId : undefined}
       onChange={event => {
         const text = event.currentTarget.value;

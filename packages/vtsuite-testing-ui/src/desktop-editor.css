@@ -1,0 +1,220 @@
+/* Keep the common shell and its native title controls outside the editing grid. */
+.vt-test-main > .vt-workspace-header[data-feature=testing] {
+  min-height:36px; height:36px; padding:0 10px; flex-wrap:nowrap; gap:8px;
+  background:#fff; border-color:#e1e6ed; color:#1e3044; font-size:13px;
+}
+.vt-test-main > [data-feature=testing] .vt-workspace-identity { gap:7px; flex-basis:0; }
+.vt-test-main > [data-feature=testing] .vt-workspace-identity h1 { font-size:15px; }
+.vt-test-main > [data-feature=testing] .vt-workspace-model { max-width:23%; color:#617185; }
+.vt-test-main > [data-feature=testing] .vt-workspace-actions { flex-wrap:nowrap; gap:4px; }
+.vt-test-main > [data-feature=testing] .vt-test-phases {
+  display:flex; align-items:center; height:35px; padding:0 0 0 12px; gap:3px;
+  background:none; border:0; position:relative;
+}
+.vt-test-main > [data-feature=testing] .vt-test-phases::before {
+  content:""; position:absolute; left:3px; height:16px; border-left:1px solid #d9dee5;
+}
+.vt-test-main > [data-feature=testing] .vt-test-phases button {
+  height:35px; min-height:0; padding:0 10px; font-size:13px; gap:5px; color:#44546a;
+}
+.vt-test-main > [data-feature=testing] .vt-test-phases button[aria-current] { color:var(--vt-test-accent); }
+.vt-test-main > [data-feature=testing] .vt-test-phases button > span { width:16px; height:16px; font-size:11px; }
+.vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) {
+  flex:none; flex-wrap:nowrap; padding:0 10px; height:38px; min-height:38px;
+  gap:6px; background:#fff; font-size:13px; color:#25364a; border-color:#dde3eb;
+}
+.vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) > div { flex-wrap:nowrap; gap:5px; }
+.vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) > .vt-test-actions { flex:none; }
+.vt-test-main .vt-test-author-bar > .vt-test-author-name { flex:1 1 0; min-width:0; }
+.vt-test-main .vt-test-author-bar > .vt-test-author-name > input { height:30px; min-height:30px; font-size:13px; border:1px solid #d9dee5; background:#fff; color:#203149; }
+.vt-test-main .vt-test-document-bar .vt-test-document-title { flex:1; min-width:0; }
+.vt-test-main .vt-test-document-bar .vt-test-document-title h2 { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.vt-test-main > [data-feature=testing] .vt-workspace-actions button,
+.vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) :is(button,summary) {
+  min-height:27px; height:27px; padding:0 8px; font-size:13px;
+  display:inline-flex; align-items:center; justify-content:center; white-space:nowrap;
+}
+.vt-test-main :is(.vt-workspace-header[data-feature=testing],.vt-test-author-bar,.vt-test-document-bar,.vt-test-editor-pane) button:not(.vt-test-primary,.vt-test-danger,[aria-current],:hover,:focus-visible) { border-color:#e3e8ef; }
+.vt-test-main .vt-test-stage > .vt-test-author-bar .vt-test-file-menu > summary,
+.vt-test-main :is(.vt-test-author-bar,[data-feature=testing]) button.vt-compact-tool {
+  padding:0; width:28px; min-width:28px; color:#53647a; border:0; border-radius:3px; list-style:none; background:transparent;
+}
+.vt-test-main .vt-test-author-bar .vt-test-file-menu > summary::-webkit-details-marker { display:none; }
+.vt-test-main .vt-test-author-bar .vt-test-file-menu > summary:hover,.vt-test-main .vt-test-author-bar .vt-test-file-menu[open]>summary { background:#ebf2fd; }
+.vt-test-main .vt-test-author-bar .vt-test-file-menu > div { min-width:210px; z-index:12; }
+@container (max-width:700px) {
+  .vt-test-main .vt-test-stage > .vt-test-author-bar button.vt-test-list-toggle { font-size:0; gap:0; width:28px; padding:0; }
+  .vt-test-main > [data-feature=testing] .vt-workspace-model { display:none; }
+  .vt-test-main > [data-feature=testing] .vt-test-phases button { padding-inline:6px; }
+}
+.vt-test-main .vt-test-editor-pane {
+  --vt-test-panel:#fff; --vt-test-bg:#fff; --vt-test-text:#23354a; --vt-test-muted:#607086;
+  --vt-test-line:#dfe5ec; --vt-test-selection:#edf4ff;
+  --edit-height:30px; --edit-border:#d9dee5; --edit-radius:4px;
+  font:13px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif; background:#fff; color:var(--vt-test-text);
+}
+.vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body { --canvas:#fff; --control:#fff; background:#fff; padding:10px 12px; }
+.vt-test-stage .vt-test-editor-pane .vt-test-inspector > header {
+  background:#fff; min-height:36px; padding:4px 12px; border-bottom:1px solid #dfe5ec;
+  font-size:13px; flex-wrap:nowrap; overflow-x:auto; flex:none;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-inspector>header>strong { white-space:nowrap; font-size:14px; }
+.vt-test-stage .vt-test-editor-pane :is(button,summary) { font-size:13px; }
+.vt-test-stage .vt-test-editor-pane .vt-test-inspector > header button,
+.vt-test-main .vt-test-editor-pane .vt-phase-scope button { min-height:26px; height:26px; font-size:12px; padding:0 8px; border-radius:3px; }
+.vt-test-main .vt-test-editor-pane .vt-phase-name { --edit-height:32px; }
+.vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body :is(input:not([type=checkbox],[type=radio]),textarea,select),
+.vt-test-main .vt-test-editor-pane .vt-phase-scope :is(input:not([type=checkbox]),select) {
+  height:var(--edit-height); min-height:var(--edit-height); background:#fff; color:#25364b;
+  border:1px solid var(--edit-border); border-radius:var(--edit-radius); font-size:13px; line-height:normal;
+  padding-block:0; box-sizing:border-box; min-width:0; font-weight:400;
+}
+.vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body textarea { resize:none; padding-block:4px; }
+.vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body :is(input,textarea,select):disabled { background:#f2f4f7; color:#778394; opacity:1; }
+.vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body :is(input,textarea,select):focus-visible { outline:1px solid #497fd0; outline-offset:0; }
+.vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body :is(input,textarea,select)[aria-invalid=true] { border-color:var(--vt-test-bad); }
+.vt-test-main .vt-test-editor-pane .vt-phase-add button { white-space:nowrap; }
+.vt-test-editor-pane .vt-phase-editor .vt-phase-boundary { gap:6px; padding:7px 0 0; }
+.vt-test-main .vt-test-editor-pane .vt-test-inspector-body .vt-test-block { border-radius:0; box-shadow:none; border-top:1px solid #e1e6ed; padding:7px 0; }
+.vt-test-main .vt-test-editor-pane .vt-test-step-identity,.vt-test-main .vt-test-editor-pane .vt-test-step-options { padding:0; }
+.vt-test-editor-pane .vt-test-inspector-body .vt-test-step-options { padding-top:8px; }
+
+/* All condition collections pair consecutive items, including a formula next to a scalar. */
+.vt-test-stage .vt-test-editor-pane .vt-test-inspector-body .vt-test-expectation,
+.vt-test-stage .vt-test-editor-pane .vtsm-single-rule :is(.vtsm-criteria-grid,.vtsm-boundary-grid) {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px 12px;
+  max-width:none; width:100%; min-width:0; align-items:start; padding:0;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion {
+  grid-column:auto; display:grid; grid-template-columns:20px minmax(0,1fr) 0 22px;
+  align-items:center; gap:3px; padding:3px 2px; min-height:36px;
+  border:0; border-radius:0; border-bottom:1px solid #e4e8ef; background:white; box-shadow:none;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion[data-editing] {
+  grid-template-columns:20px minmax(0,1fr) 22px 22px; background:#f5f9ff;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion::before {
+  font:12px/1.3 "Segoe UI",sans-serif; color:#67778a; padding:0; min-width:0; background:none;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > :is(button.vt-rule-read,.vt-test-criterion-fields) {
+  grid-area:1/2; display:grid; align-items:center; gap:4px; min-width:0; padding:0; min-height:30px;
+  grid-template-columns:minmax(74px,1fr) 74px 62px minmax(58px,.85fr); font-size:13px;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion[data-kind=FORMULA]>button.vt-rule-read {
+  grid-template-columns:40px minmax(0,1fr);
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion > button.vt-rule-read > * {
+  line-height:28px; height:28px; min-height:28px; font-size:13px; padding:0 3px;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion > button.vt-rule-read > .vt-rule-name:has(small) { height:28px; display:block; line-height:28px; }
+.vt-test-editor-pane .vt-test-criterion :is(.vt-rule-name,.vt-telemetry-combo) > small { display:none; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion > button.vt-rule-read > span:last-child { grid-column:auto; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion > :is(.vt-rule-done,.vt-test-icon) {
+  display:grid; place-items:center; min-height:24px; height:24px; width:22px; padding:0; border:0;
+  grid-area:1/4; font-size:16px; background:none; color:#637793;
+}
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion > .vt-rule-done { grid-column:3; color:var(--vt-test-accent); }
+.vt-test-stage .vt-test-editor-pane .vt-criterion-source { position:relative; min-width:0; }
+.vt-test-stage .vt-test-editor-pane .vt-criterion-source .vt-command-combo { flex:1; width:100%; min-width:0; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion-fields .vt-criterion-source:has(.vt-criterion-browse) input {
+  padding:0 26px 0 6px; width:100%; text-overflow:ellipsis;
+}
+.vt-test-stage .vt-test-editor-pane .vt-criterion-source .vt-search-clear { right:24px; }
+.vt-test-stage .vt-test-editor-pane .vt-criterion-source:has(.vt-search-clear) input { padding-right:46px; }
+.vt-test-stage .vt-test-editor-pane .vt-criterion-source > button.vt-criterion-browse {
+  position:absolute; inset:auto 2px auto auto; width:23px; min-height:24px; height:24px;
+  display:grid; place-items:center; color:#506785; background:transparent; padding:0; border:0; border-radius:3px;
+}
+.vt-test-stage .vt-test-editor-pane .vt-criterion-source > button.vt-criterion-browse:hover { color:var(--vt-test-accent); background:#e9f1ff; }
+.vt-test-editor-pane .vt-test-criterion-fields :is(input,select) { padding-inline:4px; }
+.vt-test-editor-pane .vt-test-criterion-fields :is(.vt-test-range,.vt-test-tolerance) { grid-column:1/-1; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion .vt-test-formula { min-width:0; grid-area:1/2; gap:5px; }
+.vt-test-editor-pane .vt-test-formula .vt-test-field { display:grid; align-items:center; grid-template-columns:50px minmax(0,1fr); }
+.vt-test-stage .vt-test-editor-pane .vt-test-formula .vt-test-field textarea { min-height:58px; }
+.vt-test-editor-pane .vt-test-formula .vt-test-insert { flex-wrap:wrap; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-kind=FORMULA][data-editing] { align-items:start; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-kind=FORMULA][data-editing]::before { line-height:30px; }
+.vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-op=counter_increment] > .vt-test-criterion-fields { grid-template-columns:minmax(68px,1fr) 62px 108px 64px; }
+@container criterion (max-width:340px) {
+  .vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > button.vt-rule-read {
+    grid-template-columns:minmax(42px,1fr) 44px 21px minmax(26px,.65fr);
+  }
+  .vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > .vt-test-criterion-fields {
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  }
+}
+
+/* Inline monitoring uses the same control scale throughout, independent of the standalone library. */
+.vt-test-editor-pane .vt-process-inspector {
+  container:process-editor / inline-size;
+  --edit-height:28px; --edit-radius:3px; --edit-border:#cfd7e2; font-size:13px; color:#223044;
+}
+.vt-test-stage .vt-process-inspector > header.vt-process-head { display:flex; align-items:center; gap:7px; white-space:nowrap; }
+.vt-test-stage .vt-process-head .vt-test-step-index { min-width:0; font:inherit; font-weight:600; }
+.vt-test-stage .vt-process-head>strong { flex:0 0 auto; font-size:13px; }
+.vt-process-phase { font-size:12px; padding:1px 7px; border:1px solid #d7e3f4; background:#f2f6fc; border-radius:3px; color:#325b90; max-width:180px; flex:none; overflow:hidden; text-overflow:ellipsis; }
+.vt-process-actions { display:flex; align-items:center; margin-left:auto; gap:5px; }
+.vt-test-stage .vt-process-inspector .vt-test-inspector-body { padding:0 12px; gap:0; }
+.vt-test-stage .vt-process-inspector .vtsm-inline-rule { --sm-divider:#dfe5ec; --sm-bg:#fff; --sm-layer:#fff; --sm-muted:#627085; --sm-text:#23354a; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form { padding:0; gap:0; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > :is(section,details),
+.vt-test-stage .vt-process-inspector .vt-test-inspector-body > .vt-monitor-interrupt-bar {
+  padding:10px 0; gap:7px; box-shadow:none; border:0; border-top:1px solid #dce3eb;
+  border-radius:0; width:100%; max-width:none; background:#fff;
+}
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > section:first-child { border-top:0; }
+.vt-test-main .vt-process-inspector :is(input,button,select,textarea,label,strong,summary,.vtsm-time-line,.vtsm-inline-title,.vtsm-info-grid) {
+  font-size:13px; line-height:1.4;
+}
+.vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid,
+.vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid .vtsm-modes { gap:6px 18px; }
+.vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid label { column-gap:6px; }
+.vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid .vtsm-modes { display:contents; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-rule-form .vt-phase-scope {
+  background:#fff; padding:2px 0; border:0; gap:8px; flex:none; flex-wrap:nowrap;
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vt-phase-time>label:not(.vt-seconds) { flex:1 0 202px; max-width:228px; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-rule-form .vt-phase-time select { width:100%; padding-inline:5px; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block header select { min-width:154px; width:154px; padding:0 6px; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header { gap:6px 9px; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header label { display:flex; align-items:center; gap:7px; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-table-actions button { font-size:12px; min-height:26px; height:26px; padding:0 6px; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule :is(.vtsm-criteria-scroll,.vtsm-boundary-table) { border:0; border-radius:0; background:#fff; min-height:0; height:auto; padding:0; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule :is(.vt-inline-condition,.vtsm-boundary-card) {
+  display:grid; align-items:center; justify-content:start; gap:5px; padding:2px 0;
+  grid-template-columns:20px 96px 60px 48px 80px 24px;
+  font-size:13px; line-height:1.4; height:32px; min-width:0; white-space:nowrap;
+  background:#fff; border-radius:0; border:0; border-bottom:1px solid #e1e6ec;
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vtsm-boundary-card {
+  grid-template-columns:20px minmax(60px,104px) 56px 50px minmax(48px,84px) auto; overflow-x:auto;
+}
+.vt-process-inspector :is(.vt-inline-condition,.vtsm-boundary-card)>span { overflow:hidden; text-overflow:ellipsis; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vt-inline-condition:is(:hover,[aria-selected=true]) { background:#edf4ff; }
+.vt-process-inspector .vt-inline-condition span:nth-child(4) { color:var(--vt-test-accent); }
+.vt-process-inspector .vt-inline-condition .vt-special-expression { grid-column:4/6; }
+.vt-test-stage .vt-process-inspector .vt-inline-condition button { background:none; padding:0; border:0; min-height:24px; height:24px; color:#62728a; }
+.vt-test-stage .vt-process-inspector .vt-inline-condition button:hover { color:var(--vt-test-bad); }
+@container (max-width:830px) {
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vt-inline-condition {
+    grid-template-columns:14px minmax(36px,96px) 42px 24px minmax(32px,74px) 20px; gap:3px;
+    overflow-x:auto;
+  }
+}
+
+@container process-editor (max-width:810px) {
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-rule-form .vt-phase-scope { gap:4px; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vt-phase-time>label:not(.vt-seconds) { flex-basis:196px; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vt-phase-time .vt-seconds { grid-template-columns:84px 52px; }
+}
+@container process-editor (max-width:560px) {
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector > header.vt-process-head { gap:4px; padding-inline:6px; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-head .vt-process-actions { gap:2px; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-head .vt-process-actions button { padding-inline:3px; }
+  .vt-test-stage .vt-process-head .vt-process-phase { padding-inline:3px; }
+}
+@container (max-width:600px) {
+  .vt-test-main .vt-test-editor-pane .vt-phase-add { padding-inline:6px; }
+  .vt-test-main .vt-test-editor-pane .vt-phase-add>div { gap:3px; }
+  .vt-test-main .vt-test-editor-pane .vt-phase-add button { padding-inline:3px; }
+}

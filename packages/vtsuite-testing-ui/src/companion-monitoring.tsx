@@ -256,11 +256,13 @@ function RuleSummary({rule, mode}: {rule: MonitorRule; mode: string}) {
 }
 
 export function GlobalMonitoring({
-  unplaced, busy, monitoring, warning, open, feedback,
+  unplaced, busy, monitoring, warning, open, feedback, phaseName, onCopyRule,
   activeRuleId, onOpenPicker, onCreateRule, canReference = true, onRemoveRule, updateWarning,
   onClose, children, browse, onReportChange,
 }: ReportProps & {
   unplaced: number;
+  phaseName?: string;
+  onCopyRule?():void;
   busy: boolean;
   monitoring: Monitoring;
   warning: Specification['telemetry_interruption_warning'];
@@ -287,15 +289,20 @@ export function GlobalMonitoring({
        hasVerdict(activeRule.requirement) ? (ACTION_LABELS[activeRule.action] ?? activeRule.action) : ''].filter(Boolean).join(' · ')
     : '';
 
-  return <section className="vt-test-inspector" aria-label="过程判读">
-    <header>
+  return <section className="vt-test-inspector vt-process-inspector" aria-label="过程判读">
+    <header className="vt-process-head">
       <span className="vt-test-step-index">{activeRule ? activeIndex + 1 : '◎'}</span>
       <strong>过程判读</strong>
-      {unplaced > 0 && <span role="alert" style={{ color: '#b42318', fontSize: 12, marginLeft: 8 }}>{unplaced} 个阶段需重新定位</span>}
-      {activeRule && children && <span className="vt-monitor-origin" title="编辑仅影响本细则">
-        {[activeRule.sourceName, activeRule.groupName].filter(Boolean).join(' / ') || '本细则'}
-      </span>}
-      {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
+      {phaseName && <span className="vt-process-phase" title={phaseName}>{phaseName}</span>}
+      {unplaced > 0 && <span role="alert">{unplaced} 个阶段需重新定位</span>}
+      <div className="vt-process-actions">
+        {activeRule && children && <>
+          <button type="button" disabled={busy||!canReference} onClick={onOpenPicker}>从判读库引用</button>
+          {onCopyRule&&<button type="button" disabled={busy} onClick={onCopyRule}>复制规则</button>}
+          <button type="button" disabled={busy} onClick={()=>onRemoveRule(activeRule.id)}>删除规则</button>
+        </>}
+        {onClose && <button type="button" onClick={onClose}>返回步骤配置</button>}
+      </div>
     </header>
     <div className="vt-test-inspector-body">
       {activeRule ? children ?? (

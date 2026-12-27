@@ -128,15 +128,10 @@
 }
 .vt-end-editor > .vt-test-inspector-body > * { flex: none; min-width: 0; }
 .vt-end-card {
-  width: 100%; max-width: 1160px; padding: 14px 18px; border-radius: 8px;
+  width: 100%; padding: 6px 0;
   background: var(--vt-test-bg); display: flex; flex-direction: column; gap: 12px;
 }
-.vt-end-schedule-card {
-  box-shadow: inset 3px 0 color-mix(in srgb, #e8a338 65%, var(--vt-test-bg));
-}
-.vt-end-conditions-card {
-  box-shadow: inset 3px 0 color-mix(in srgb, #159d80 65%, var(--vt-test-bg));
-}
+.vt-end-conditions-card { border-top: 1px solid var(--vt-test-line); padding-top: 10px; }
 .vt-end-mode { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; font-weight: 600; color: var(--vt-test-text); }
 .vt-end-mode > div {
   display: inline-grid; grid-auto-flow: column; grid-auto-columns: max-content; width: fit-content; padding: 3px;
@@ -194,7 +189,6 @@
   font-size: 12.5px; padding: 1px 7px; border-radius: 999px;
   background: var(--vt-test-panel); color: var(--vt-test-muted); font-variant-numeric: tabular-nums;
 }
-.vt-end-editor .vt-end-conditions .vt-test-expectation { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .vt-end-conditions .vt-criteria-heading { padding-bottom: 10px; border-bottom: 1px solid var(--vt-test-line); }
 .vt-end-conditions .vt-criteria-heading h4 { font-size: 15.5px; color: var(--vt-test-text); }
 @container end-step (max-width: 860px) {
@@ -222,60 +216,12 @@
 .vt-end-conditions .vt-rule-add button.vt-browse-criteria { background: var(--vt-test-bg); border-color: var(--vt-test-line); color: var(--vt-test-text); }
 .vt-end-conditions .vt-criteria-heading .vt-rule-add button:hover { background: color-mix(in srgb, var(--vt-test-accent) 16%, var(--vt-test-bg)); }
 
-/* Keep the normal step editor's read/edit transition, with one bounded row per end condition. */
-.vt-end-conditions .vt-test-expectation > .vt-test-criterion {
-  grid-template-columns: minmax(0, 1fr) 52px 30px; gap: 8px; padding: 8px 10px;
-  background: transparent; border: 0; border-bottom: 1px solid var(--vt-test-line); border-radius: 0;
-}
-.vt-end-conditions .vt-test-expectation > .vt-test-criterion:is(:hover,[data-editing]) {
-  background: var(--vt-test-selection);
-}
-.vt-end-conditions .vt-test-expectation:not(:has([data-editing])) .vt-test-criterion > button.vt-rule-read { grid-column: 1 / 3; }
-.vt-end-conditions .vt-test-criterion > button.vt-test-icon {
-  padding: 0; width: 30px; border: none; background: transparent; color: var(--vt-test-muted); font-size: 19px;
-}
 .vt-end-editor .vt-end-conditions .vt-test-criterion > button.vt-rule-read:focus-visible {
   outline: 2px solid var(--vt-test-accent); outline-offset: 1px; border-radius: 5px;
 }
 .vt-end-conditions .vt-test-criterion > button.vt-test-icon:hover { color: var(--vt-test-bad); background: color-mix(in srgb, var(--vt-test-bad) 10%, transparent); }
-.vt-end-editor .vt-test-inspector-body :is(input:not([type=checkbox]),select) {
-  height: 32px; min-height: 32px; padding: 0 8px; font-size: 14.5px; border-radius: 4px;
-  border: 1px solid var(--vt-test-line); color: var(--vt-test-text); background: var(--vt-test-bg);
-}
-.vt-end-editor .vt-end-conditions .vt-test-criterion > button.vt-rule-read > * {
-  min-height: 32px; padding: 0 6px; font-size: 15px; color: var(--vt-test-text); border: 0; background: transparent;
-}
 .vt-end-editor .vt-test-inspector-body input::placeholder,
 .vt-end-conditions .vt-test-criterion > button.vt-rule-read > :is([title=""],[title="待填写"]) { color: var(--vt-test-muted); }
-.vt-end-editor .vt-end-conditions .vt-test-criterion:not([data-kind=FORMULA]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-  grid-template-columns: minmax(180px, 1fr) 88px var(--operator-width, 66px) var(--target-width, 146px);
-  gap: 8px; font-size: 14.5px;
-}
-.vt-end-conditions .vt-test-criterion[data-op=counter_increment] { --operator-width: 112px; }
-.vt-end-conditions .vt-test-criterion:is([data-op=between],[data-op=outside]) { --target-width: 204px; }
-.vt-end-conditions .vt-test-criterion .vt-test-tolerance { grid-column: 1 / -1; }
-.vt-end-conditions .vt-test-criterion .vt-test-range { grid-column: auto; }
-.vt-end-conditions .vt-test-criterion .vt-test-formula textarea {
-  font-size: 14.5px; border-radius: 4px; background: var(--vt-test-bg); border: 1px solid var(--vt-test-line);
-}
-.vt-end-conditions .vt-test-criterion > button.vt-rule-read > .vt-rule-op,
-.vt-end-conditions .vt-test-criterion .vt-test-criterion-fields > label:nth-child(3) select {
-  color: var(--vt-test-accent); font-weight: 600; text-align: center; padding-inline: 3px;
-}
-@container criterion (max-width: 644px) {
-  .vt-end-editor .vt-end-conditions .vt-test-criterion:not([data-kind=FORMULA]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-    grid-template-columns: 84px var(--operator-width, 64px) minmax(0, 1fr);
-  }
-  .vt-end-conditions .vt-test-criterion :is(.vt-rule-name,.vt-criterion-source) { grid-column: 1 / -1; }
-}
-@container criterion (max-width: 405px) {
-  .vt-end-editor .vt-end-conditions .vt-test-criterion:not([data-kind=FORMULA]) > :is(button.vt-rule-read,.vt-test-criterion-fields) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .vt-end-conditions .vt-test-criterion .vt-test-range,
-  .vt-end-conditions .vt-test-criterion .vt-test-criterion-fields > :nth-child(4),
-  .vt-end-conditions .vt-test-criterion .vt-rule-read > span:last-child { grid-column: 1 / -1; }
-}
 .vt-end-review { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 10px 12px;
   background: var(--vt-test-panel); border-top: 1px solid var(--vt-test-line); overflow-wrap: anywhere; }
 .vt-end-review > strong { color: var(--vt-test-accent); }

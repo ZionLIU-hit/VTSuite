@@ -50,6 +50,7 @@ import reportStyles from './report-preview.css';
 import rulePickerStyles from './monitor-rule-picker.css';
 import { Running } from './running.js';
 import phaseStyles from './phase-outline.css';
+import desktopEditor from './desktop-editor.css';
 import styles from './styles.css';
 import editorStyles from './focus-editor.css';
 import stepConfigStyles from './step-config.css';
@@ -172,7 +173,7 @@ export function mountTesting(ctx: Context) {
     if (alert) void library.call('system_alert', alert).catch(() => {});
   };
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + phaseStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + phaseStyles + '\n' + desktopEditor;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -553,13 +554,19 @@ export function mountTesting(ctx: Context) {
     const eventLog = modelId && <EventLog active={visible} modelId={modelId} modelCode={model?.code} collapsed={eventsCollapsed} onCollapsedChange={setEventsCollapsed}/>;
     return <div className="vt-test-shell" data-testid="testing-workbench">
       <main className="vt-test-main vt-message-anchor">
-        <WorkbenchHeader kind="testing" model={model?.name}><button disabled={!modelId || state.busy} onClick={() => void c.act(async id => c.list(id))}>刷新细则</button>
-            <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
-        {!browsing && <div className="vt-test-phases" aria-label="测试细则工作步骤">
-          {phases.map(([key, title], index) => <button key={key} aria-current={state.phase === key ? 'step' : undefined}
-            disabled={!modelId || state.busy || (key === 'author' && !state.draft)}
-            onClick={() => setPhase(key)}><span>{index + 1}</span>{title}</button>)}
-        </div>}
+        <WorkbenchHeader kind="testing" model={model?.name} context={!browsing &&
+          <nav className="vt-test-phases" aria-label="测试细则工作步骤">
+            {phases.map(([key,title],index)=><button key={key} aria-current={state.phase===key?'step':undefined}
+              disabled={!modelId||state.busy||(key==='author'&&!state.draft)} onClick={()=>setPhase(key)}>
+              <span>{index+1}</span>{title}</button>)}
+          </nav>}>
+          <button className="vt-compact-tool" title="刷新细则" aria-label="刷新细则" disabled={!modelId||state.busy} onClick={()=>void c.act(async id=>c.list(id))}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M16.5 8a7 7 0 1 0-.6 5M16.5 3v5h-5"/>
+            </svg>
+          </button>
+          <button disabled={!modelId} aria-pressed={agentOpen} onClick={()=>setAgentOpen(value=>!value)}>DSH Agent</button>
+        </WorkbenchHeader>
         <FloatingMessages>
           {!modal && <FloatingMessage text={state.error} tone="error" dismiss={() => c.patch({ error: '' })}/>}
           <FloatingMessage text={state.notice} timeout={state.commandUndo ? undefined : 3500} dismiss={() => c.patch({ notice: '' })}>

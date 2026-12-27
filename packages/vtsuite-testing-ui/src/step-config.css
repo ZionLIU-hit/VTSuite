@@ -2,7 +2,7 @@
 .vt-test-inspector-body {
   --step-label: 92px;
   --step-gap: 10px;
-  --step-control-height: 34px;
+  --step-control-height: var(--edit-height, 30px);
 }
 .vt-test-inspector-body > .vt-test-step-identity {
   grid-template-columns: minmax(0, 1fr);
@@ -31,9 +31,9 @@
 .vt-test-inspector-body > :is(.vt-test-step-identity, .vt-step-target) > .vt-test-field > :is(input,select),
 .vt-test-inspector-body > .vt-test-trigger > header > .vt-card-tools > .vt-test-field:first-child > select {
   min-height: var(--step-control-height);
-  border-radius: 5px;
+  border-radius: var(--edit-radius, 4px);
   background-color: var(--vt-test-panel);
-  border: 1px solid var(--vt-test-line);
+  border: 1px solid var(--edit-border, var(--vt-test-line));
   font-size: 1em;
 }
 .vt-test-inspector-body > .vt-test-trigger > header > .vt-card-tools > .vt-test-field:first-child > select {
@@ -87,7 +87,7 @@
 .vt-test-inspector-body > .vt-test-step-options .vt-test-step-row > .vt-test-field > small { grid-column: 1 / -1; }
 @container step-editor (min-width: 550px) {
   .vt-test-inspector-body > .vt-test-step-identity {
-    grid-template-columns: minmax(0, 1fr) 12em;
+    grid-template-columns: minmax(0, 1fr) 204px;
   }
   .vt-test-inspector-body > .vt-test-step-identity > .vt-test-field:nth-child(2) {
     grid-template-columns: auto minmax(0, 1fr);
@@ -149,10 +149,6 @@
 .vt-test-inspector-body > .vt-monitor-interrupt-bar {
   min-width: 0; max-width: 1160px; width: 100%; padding: 12px 16px; gap: var(--step-gap);
   background: var(--vt-test-bg); border: 0; border-radius: 8px;
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-schedule { --vt-block-color: #e8a338; }
-.vt-test-inspector-body .vtsm-inline-rule :is(.vtsm-schedule, .vtsm-criteria-block) {
-  box-shadow: inset 3px 0 color-mix(in srgb, var(--vt-block-color, #159d80) 65%, var(--vt-test-bg));
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-rule-form > details {
   --sm-divider: transparent; max-width: 1160px; width: 100%;
@@ -226,7 +222,7 @@
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table { overflow-x:auto; }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card {
-  display:grid; align-items:center; grid-template-columns:24px minmax(100px,1fr) 84px 92px minmax(84px,.7fr) auto;
+  display:grid; align-items:center; grid-template-columns:20px minmax(0,1fr) 60px 52px minmax(48px,90px) auto;
   padding:3px 6px; min-width:560px; gap:6px; font-size:14px;
 }
 .vt-test-inspector-body .vtsm-boundary-card>span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

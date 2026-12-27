@@ -50,6 +50,17 @@ test('an existing process rule opens in the pane with no modal or second apply a
   assert.doesNotMatch(html,/<dialog|应用到细则|编辑规则|另存为/);
 });
 
+test('phase scope appears once before timing constraints in the inline editor', () => {
+  const existing = summarizeMonitoringRules({profile:processDraft()})[0];
+  const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
+    existing, definitions:[], phaseBound:true, commit(){}, onSaveDraft(){},
+    schedule:React.createElement('div', null, '监视范围'),
+  }));
+  assert.match(html,/基本信息.*判读时机与约束.*监视范围.*时间约束.*判读内容/s);
+  assert.equal(html.split('监视范围').length, 2);
+  assert.doesNotMatch(html,/vtsm-interval-line/);
+});
+
 test('inline validation protects draft saves, leaves library originals intact, and ignores removed rules',async()=>{
   const source = processDraft();
   const original = summarizeMonitoringRules({profile:source})[0];

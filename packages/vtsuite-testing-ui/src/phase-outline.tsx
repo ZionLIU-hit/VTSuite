@@ -94,18 +94,20 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
   const inUse=spec.steps.some(s=>s.phase_id===id)||phases.some(p=>p.parent_phase_id===id)||
     Object.values(readPhaseBindings(spec.monitoring_snapshot)).some(b=>b.phase_id===id||b.until_phase_id===id);
   const unassigned=spec.steps.filter(s=>!s.phase_id);
-  return <section className="vt-test-inspector vt-phase-editor">
+  return <section className="vt-test-inspector vt-phase-editor" data-initial={initial}>
     <header><strong>{initial?'初始设置':phase.parent_phase_id?'子阶段设置':'阶段设置'}</strong>
       {!initial&&<><button disabled={index<=0} onClick={()=>update(movePhase(spec,id,-1))}>上移</button>
         <button disabled={index===peers.length-1} onClick={()=>update(movePhase(spec,id,1))}>下移</button>
         <button onClick={()=>{const copy=duplicatePhaseSubtree(spec,id);if(copy){update(copy.specification);select(copy.newPhaseId)}}}>复制阶段</button>
+        <button onClick={()=>saveTemplate(id)}>另存为判读模板</button>
         <button title={inUse?'先移走步骤、监视和子阶段，解除跨阶段引用':'删除空阶段'} disabled={inUse} onClick={()=>{update({...spec,phases:phases.filter(p=>p.phase_id!==id)});select('')}}>删除</button></>}
     </header>
     <div className="vt-test-inspector-body">
       {!initial&&<label className="vt-phase-name"><span>阶段名称</span><input value={phase.name} onChange={e=>patch({name:e.target.value})}/></label>}
-      <label className="vt-phase-name"><span>{initial?'初始要求':'阶段说明'}</span><textarea rows={2} value={phase.description??(initial?spec.initial_state_note:'')??''}
-        placeholder={initial?'记录测试开始前的状态、准备操作和检查要求':'描述这一阶段要完成的动作和预期状态'}
-        onChange={e=>patch({description:e.target.value})}/></label>
+      <label className="vt-phase-name"><span>{initial?'初始要求':'阶段说明'}</span>
+        <input type="text" title={phase.description??(initial?spec.initial_state_note:'')} value={phase.description??(initial?spec.initial_state_note:'')??''}
+          placeholder={initial?'记录测试开始前的状态、准备操作和检查要求':'描述这一阶段要完成的动作和预期状态'}
+          onChange={e=>patch({description:e.target.value})}/></label>
       {initial?<p>初始化步骤按顺序先执行，完成后进入后续流程。发令仍需审核和运行授权。</p>:
         (['enter','exit'] as const).map(side=><Boundary key={side} side={side} parent={!!phase.parent_phase_id}
           value={phase[side]??{mode:side==='enter'?'AFTER_PREVIOUS':'NEXT_PHASE'}} change={v=>patch({[side]:v})}
@@ -117,8 +119,7 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
       </div>
       <div className="vt-phase-add"><strong>阶段监视</strong><span>与步骤同时判读，可指定持续时间或后续结束阶段</span>
         <div><button onClick={()=>addRule(id)}>＋ 监视规则</button><button onClick={()=>reference(id)}>引用准则…</button>
-          {!initial&&<><button onClick={()=>{const next=createTestPhase(phases,{parentPhaseId:id});update({...spec,phases:next.phases});select(next.phase.phase_id)}}>＋ 子阶段</button>
-            <button onClick={()=>saveTemplate(id)}>另存为判读模板</button></>}</div>
+          {!initial&&<button onClick={()=>{const next=createTestPhase(phases,{parentPhaseId:id});update({...spec,phases:next.phases});select(next.phase.phase_id)}}>＋ 子阶段</button>}</div>
       </div>
     </div>
   </section>;

@@ -119,11 +119,12 @@ export async function validateInlineRules(snapshot: Json, validate:(profile:Json
   await validate(profile);
 }
 
-export function ProcessRuleEditor({existing, phaseBound, definitions, commit, browseRule, onSaveDraft, nameRef}: {
+export function ProcessRuleEditor({existing, phaseBound, schedule, definitions, commit, browseRule, onSaveDraft, nameRef}: {
   onSaveDraft():void;
   nameRef?: React.Ref<HTMLInputElement>;
   browseRule?: ReturnType<typeof processRuleBrowser>;
   phaseBound?: boolean;
+  schedule?: React.ReactNode;
   existing: MonitorRule; definitions: Json[];
   commit(rule: Json): void;
 }) {
@@ -160,6 +161,6 @@ export function ProcessRuleEditor({existing, phaseBound, definitions, commit, br
   };
   return <DialogErrorContext.Provider value={state.error}>
     <ProfileEditor controller={controller} state={state} picker={picker}
-      single={{nameRef, onSaveDraft, phaseBound}}/>
+      single={{nameRef, onSaveDraft, phaseBound, schedule}}/>
   </DialogErrorContext.Provider>;
 }

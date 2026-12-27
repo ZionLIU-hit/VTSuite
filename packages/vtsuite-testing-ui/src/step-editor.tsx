@@ -466,16 +466,6 @@ export function RuleSummary({ atom }: { atom: Atom }) {
   </>;
 }
 
-// Full-width rules (formulas) break the pair; all single-parameter operators stay in their column.
-function criterionColumns(atoms: Atom[]) {
-  const columns: ('left' | 'right' | 'full')[] = [];
-  for (const atom of atoms) {
-    const full = atom.kind === 'FORMULA';
-    columns.push(full ? 'full' : columns.at(-1) === 'left' ? 'right' : 'left');
-  }
-  return columns;
-}
-
 export function ExpectationEditor({ expectation, update, definitions, browse, validate, criteriaOnly = false, allowFormula = true, groupKey, heading }: RuleProps & {
   expectation: Expectation; update(value: Expectation): void; criteriaOnly?: boolean; allowFormula?: boolean; groupKey: string; heading?: React.ReactNode;
 }) {
@@ -485,7 +475,6 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
   const root = useRef<HTMLDivElement>(null);
   const targetField = useRef(false);
   const atoms = expectation.atoms ?? [];
-  const columns = criterionColumns(atoms);
   const stepVariables = useMemo(() => criteriaOnly ? [] : atoms.flatMap(atom => {
     if (atom.kind === 'FORMULA' || atom.expression != null) return [];
     const ref = telemetryIdentity(atom);
@@ -553,7 +542,7 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
       if (def) insert([def]);
     }}>
     {heading && <header className="vt-criteria-heading">{heading}{actions}</header>}
-    {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} data-column={columns[index]}
+    {atoms.map((atom, index) => <div className="vt-test-criterion" data-criterion-index={index} data-column={index%2?'right':'left'}
       data-kind={atom.kind} data-op={atom.op} key={index} role="group"
       data-editing={current === index || undefined} onKeyDown={event => {
         if (current !== index || event.nativeEvent.isComposing) return;
@@ -575,8 +564,10 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
         <div className="vt-criterion-source">
           <TelemetryCombo definitions={definitions} label="遥测标识" value={telemetryIdentity(atom).telemetryId}
             display={telemetryLabel(atom, definitions)} onSelect={(ref, name) => rebind(index, rebindTelemetry(atom, ref, name))}/>
-          {browse && <button type="button" aria-label="浏览选取遥测" title="浏览选取遥测"
-            onClick={() => browse(picks => insert(picks, 'replace'), 30, '选择单参遥测')}>浏览…</button>}
+          {browse && <button type="button" className="vt-criterion-browse" aria-label="浏览选取遥测" title="浏览选取遥测"
+            onClick={() => browse(picks => insert(picks, 'replace'), 30, '选择单参遥测')}>
+              <svg width="14" height="14" aria-hidden="true" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="7.5" cy="7.5" r="4.9"/><path d="M11 11l4.5 4.5"/></svg>
+            </button>}
         </div>
         {atom.op === 'counter_increment' ? <label className="vt-test-field"><span>值类型</span>
           <select disabled aria-label="值类型" title="计数增加按原码和遥测位宽计算"><option>原码</option></select>
@@ -633,7 +624,9 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
               onChange={absolute_tolerance => patch(index, { absolute_tolerance, tolerance_mode: atom.tolerance_mode || 'absolute' })}/>}
         </div>}
       </div>}
-      <button type="button" className="vt-rule-done" onClick={() => finish(index)}>完成</button>
+      <button type="button" className="vt-rule-done" title="结束编辑（Enter）" aria-label="结束编辑" onClick={() => finish(index)}>
+        <svg width="14" height="14" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M2 8l4 4 8-8"/></svg>
+      </button>
       {current === index && atom.kind !== 'FORMULA' && references.filter(ref => ref.telemetryId === telemetryIdentity(atom).telemetryId).length > 1 &&
         (!telemetryIdentity(atom).sourceId || !telemetryIdentity(atom).packetId) &&
         <div className="vt-test-inline-alert">存在同名遥测，请从列表选择具体参数。

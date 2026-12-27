@@ -695,12 +695,20 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
-        <button aria-haspopup="dialog" disabled={busy} title="用中文核对当前草稿的试验顺序、重点判据和结束方式"
-          onClick={()=>setPreview(true)}>流程说明</button>
+        <button className="vt-compact-tool" aria-haspopup="dialog" aria-label="流程说明" disabled={busy}
+          title="流程说明 · 查看试验顺序、重点判读和结束条件" onClick={()=>setPreview(true)}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 2.5h8l4 4v11H4zM12 3v4h4M7 10h6M7 13.5h5"/>
+          </svg>
+        </button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
-          <summary>文件</summary>
+          <summary aria-label="文件" title="文件 · 版本、导入和删除草稿">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
+              <circle cx="4" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="16" cy="10" r="1.6"/>
+            </svg>
+          </summary>
           <div>
             <label>自定义版本<input aria-label="细则版本" value={spec.version} disabled={busy} onChange={event => patch({ version: event.target.value })}/></label>
             <button disabled={busy} onClick={event => { event.currentTarget.closest('details')!.open = false; onImport(); }}>导入细则…</button>
@@ -860,12 +868,6 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
           {!selected.phase_id&&<button disabled={busy||adding} title="把当前步骤移入新阶段，排在未分阶段步骤前" onClick={groupSelection}>划为阶段</button>}
           <button disabled={busy} onClick={()=>insert()}>插入步骤</button><button disabled={busy} onClick={duplicate}>复制</button>
           <button disabled={busy} onClick={remove}>删除</button></div>}
-        {showMonitor&&activeRule&&!selectingRules&&!!spec.phases?.length&&<fieldset disabled={busy||adding} className="vt-phase-scope-wrap">
-          <RuleScope phases={spec.phases} binding={bindingFor(activeRuleId)} change={changeScope}/></fieldset>}
-        {outline&&showMonitor&&!selectingRules&&activeRule&&<div className="vt-phase-fields vt-phase-buttons">
-          <button disabled={busy||adding||missingProfile} onClick={()=>{setReferencePhase(bindings[activeRuleId]?.phase_id??'');setRulePickerOpen(true)}}>从判读库引用…</button>
-          <button disabled={busy||adding} onClick={copyRules}>复制规则</button><button disabled={busy||adding} onClick={deleteRules}>删除规则</button>
-        </div>}
         {focused?<fieldset className="vt-test-step-config" disabled={busy||adding}><ResourceFocus.Provider value={spec.model_id}>
           <PhaseEditor phase={focused} spec={spec} update={onUpdate} select={pickPhase} definitions={definitions} browse={browse}
             validate={resources.validateCriterion} reference={id=>{setReferencePhase(id);setRulePickerOpen(true)}} addRule={id=>createRule(false,id)} addStep={addPhaseStep} saveTemplate={setTemplateScope}/>
@@ -890,11 +892,14 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
             <GlobalMonitoring unplaced={0} busy={busy} monitoring={monitoring}
               warning={spec.telemetry_interruption_warning} browse={browse} onReportChange={updateReport}
               open={showMonitor} feedback={monitorFeedback} activeRuleId={activeRuleId}
-              onOpenPicker={() => setRulePickerOpen(true)} onCreateRule={() => createRule()} canReference={!missingProfile}
+              phaseName={spec.phases?.find(p=>p.phase_id===bindings[activeRuleId]?.phase_id)?.name}
+              onCopyRule={copyRules}
+              onOpenPicker={()=>{setReferencePhase(bindings[activeRuleId]?.phase_id??'');setRulePickerOpen(true)}} onCreateRule={() => createRule()} canReference={!missingProfile}
               onRemoveRule={deleteRules}
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
               onClose={() => setShowMonitor(false)}>
               {activeRule && <ProcessRuleEditor
+                schedule={!!spec.phases?.length && <RuleScope phases={spec.phases} binding={bindingFor(activeRuleId)} change={changeScope}/>}
                 phaseBound={!!bindings[activeRuleId]} key={spec.specification_id + '/' + activeRule.id + JSON.stringify(bindings[activeRuleId])}
                 existing={activeRule} definitions={definitions} browseRule={browseRule}
                 nameRef={ruleName} onSaveDraft={onSave} commit={commitRule}/>}
