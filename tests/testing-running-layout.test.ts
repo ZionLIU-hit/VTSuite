@@ -4,7 +4,6 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { resizeRunColumns } from '../packages/vtsuite-testing-ui/src/run-columns.js';
 import { RunClock, seconds, relativeSeconds } from '../packages/vtsuite-testing-ui/src/run-clock.js';
-import { currentPhaseIndex } from '../packages/vtsuite-testing-ui/src/phase-strip.js';
 import { Running } from '../packages/vtsuite-testing-ui/src/running.js';
 import type { Json, Run } from '../packages/vtsuite-testing-ui/src/model.js';
 import { failedStepIdsOf } from '../packages/vtsuite-testing-ui/src/run-meta.js';
@@ -388,26 +387,17 @@ test('phase headers follow live IDs and frozen step plans without merging names 
       {stepId:'3',stepPlan:{phase_id:'b'},status:'PASS'},{stepId:'4',stepPlan:{phase_id:'c'},status:'PASS'},
       {stepId:'5',status:'NOT_RUN'}],
   });
-  const banner=html.split('vt-phase-strip')[0];
+  const banner=html.split('vt-run-timeline')[0];
   assert.doesNotMatch(visibleText(banner),/操作员停止运行任务|主动执行|细则第/);
   assert.match(banner,/title="测试任务 · 操作员停止运行任务。 · 主动执行 · 细则第 2 版"/);
   assert.deepEqual([...html.matchAll(/vt-run-phase-heading">([^<]+)/g)].map(m=>m[1]),['准备','准备','准备 / 确认','未分阶段的步骤']);
 });
 
-test('phase progress tracks the active child, waiting stage and final stop even with trailing unentered stages',()=>{
-  const phases=Array.from({length:60},(_,i)=>({phase_id:String(i),name:'阶段 '+(i+1),status:'PENDING'}));
-  phases[39].status='ACTIVE';
-  phases[40].status='WAITING_ENTER';
-  assert.equal(currentPhaseIndex(phases),40);
-  phases[40].status='ACTIVE';
-  assert.equal(currentPhaseIndex(phases),40);
-  phases[39].status='STOPPED';
-  phases[40].status='STOPPED';
-  phases.slice(41).forEach(p=>p.status='NOT_RUN');
-  assert.equal(currentPhaseIndex(phases),40);
-  phases[39].status='COMPLETED';
-  phases[40].status='COMPLETED';
-  assert.equal(currentPhaseIndex(phases),40);
+test('large phase plans keep their table headings without a separate progress strip or pager',()=>{
+  const phases=Array.from({length:60},(_,i)=>({phase_id:String(i),name:'阶段 '+(i+1),status:i===38?'ACTIVE':'PENDING'}));
+  const html=timeline({stepId:'s',phaseId:'38',status:'WAITING'}, {status:'RUNNING',phases});
+  assert.match(html,/vt-run-phase-heading">阶段 39</);
+  assert.doesNotMatch(html,/vt-phase-strip|阶段进度|定位阶段|上一页阶段|下一页阶段|阶段 60/);
 });
 
 test('one visible criterion spans the detail region, several retain the two-table layout',()=>{

@@ -5,7 +5,6 @@ import { ProcessMonitor, type SampleCall } from './process-monitor.js';
 import type { ProcessRow } from './process-runtime.js';
 import { abnormalHistory, eventHistory, readingVariable, stepHistory, stepTimes } from './run-history.js';
 import { planReader, RunPlan } from './run-plan.js';
-import { PhaseStrip, type RunPhase } from './phase-strip.js';
 import { RunColumns, ReadingTable } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import { eventStatus } from '../../vtsuite-events/src/presentation.js';
@@ -402,15 +401,10 @@ export function Running({
   const failure = showTriage && displayed ? failureSummary(displayed) : undefined;
   const phaseList = Array.isArray(displayed?.phases) ? displayed.phases as TestPhase[] : section === 'record' ? record?.phasePlan ?? [] : [];
   const phaseNames = new Map<string,string>();
-  const phaseNumbers = new Map<string,string>();
-  const siblings = new Map<string,number>();
   for (const phase of phaseList) {
     const parent = phase.parent_phase_id ?? '';
     const parentName = phaseNames.get(parent);
     phaseNames.set(phase.phase_id, parentName ? parentName + ' / ' + phase.name : phase.name);
-    const number = (siblings.get(parent) ?? 0) + 1;
-    siblings.set(parent, number);
-    phaseNumbers.set(phase.phase_id, parent ? phaseNumbers.get(parent) + '.' + number : String(number));
   }
   const phaseOf = (step: RunStep) => String(step.phaseId ?? asJson(step.stepPlan).phase_id ?? '');
   const runHint = displayed && [runName(displayed), readable(displayed.message), modeName(displayed.mode),
@@ -518,8 +512,6 @@ export function Running({
               </select>}
             </div>
           </div>
-          {Array.isArray(displayed.phases) && displayed.phases.length > 0 &&
-            <PhaseStrip key={displayed.runId} phases={displayed.phases as RunPhase[]} names={phaseNames} numbers={phaseNumbers}/>}
           {archivedOnly && <div className="vt-test-inline-alert" role="status">
             该发布版本已不存在，无法按原版回归或复测。可从运行档案修订细则，重新送审后再执行。
             {!showTriage && canRevise && <button type="button" disabled={busy} onClick={revise}>修订细则</button>}
