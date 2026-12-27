@@ -6,7 +6,7 @@
   gap: 9px;
   padding: 10px;
 }
-.vt-test-inspector-body :is(.vt-card-content, .vt-time-fields)[hidden] { display: none; }
+.vt-test-inspector-body .vt-card-content[hidden] { display: none; }
 .vt-test-inspector-body :is(.vt-test-block, .vt-test-step-options),
 .vt-test-inspector-body > :is(.vt-test-step-identity, fieldset) {
   min-width: 0; max-width: 1160px; width: 100%; border-radius: 8px; background: var(--vt-test-bg); padding: 10px 14px; border: 0;
@@ -47,21 +47,12 @@
   position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
 }
 .vt-test-inspector-body .vt-test-block .vt-card-tools > :is(select,.vt-test-field) select,
-.vt-test-inspector-body .vt-test-block .vt-card-tools > select,
-.vt-test-inspector-body .vt-card-time > button {
+.vt-test-inspector-body .vt-test-block .vt-card-tools > select {
   background-color: var(--control); border: 1px solid transparent; border-radius: 16px; min-height: 25px;
   width: auto; max-width: 100%; padding: 2px 8px; color: var(--vt-test-text); font-size: .9em; cursor: pointer;
 }
 .vt-test-inspector-body .vt-test-block .vt-card-tools :is(select, button):is(:hover,:focus-visible,[aria-expanded=true]) {
   border-color: var(--vt-test-accent); color: var(--vt-test-accent); background-color: var(--vt-test-selection);
-}
-.vt-card-time { position: relative; max-width: 100%; }
-.vt-card-time > button { white-space: normal; font-variant-numeric: tabular-nums; }
-.vt-card-time .vt-time-fields {
-  position: absolute; z-index: 5; display: grid; gap: 8px; overflow: auto;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr)); padding: 10px;
-  border: 1px solid var(--vt-test-line); border-radius: 7px; background: var(--vt-test-bg);
-  box-shadow: 0 5px 18px #15294b20;
 }
 .vt-test-inspector-body :is(.vt-test-expectation, .vt-test-command-value-list) {
   container: step-fields / inline-size;
@@ -228,23 +219,17 @@
   .vt-test-action > header > small { display:none; }
 }
 
-/* Inline VTP-style timing bar shared by step trigger, verdict, branch and end step cards. */
+/* The timing editor floats in the browser top layer, anchored to its summary. */
 .vt-test-inspector-body .vt-test-block > header > .vt-card-tools:has(.vt-timing-summary-pill) {
   flex: 1 1 auto;
 }
 .vt-timing-bar {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 6px 10px;
-  margin-bottom: 8px;
-  border-radius: 6px;
-  background: var(--vt-test-panel);
-  border: 1px solid var(--vt-test-line);
-  font-size: 13px;
-  overflow-x: auto;
+  position:fixed; inset:auto; margin:0; padding:12px; box-sizing:border-box;
+  width:min(246px, calc(100vw - 16px)); overflow:auto; border-radius:6px;
+  background:var(--vt-test-bg); color:var(--vt-test-text); border:1px solid var(--vt-test-line);
+  box-shadow:0 5px 18px #16345c24; font-size:13px; text-align:left;
 }
+.vt-timing-bar:popover-open { display:grid; gap:8px; }
 .vt-timing-bar .vt-timing-item {
   display: inline-flex;
   align-items: center;
@@ -290,8 +275,9 @@
   color: var(--vt-test-text);
   font-size: 12.5px;
 }
+.vt-timing-summary-pill > span { overflow:hidden; text-overflow:ellipsis; }
 .vt-timing-summary-pill {
-  display: inline-flex;
+  min-width:0; max-width:100%; display: inline-flex;
   align-items: center;
   gap: 5px;
   margin-left: auto;

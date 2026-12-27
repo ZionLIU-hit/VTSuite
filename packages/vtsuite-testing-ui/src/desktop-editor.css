@@ -35,8 +35,7 @@
   display:inline-flex; align-items:center; justify-content:center; white-space:nowrap;
 }
 .vt-test-main :is(.vt-workspace-header[data-feature=testing],.vt-test-author-bar,.vt-test-document-bar,.vt-test-editor-pane) button:not(.vt-test-primary,.vt-test-danger,[aria-current],:hover,:focus-visible) { border-color:#e3e8ef; }
-.vt-test-main .vt-test-stage > .vt-test-author-bar .vt-test-file-menu > summary,
-.vt-test-main :is(.vt-test-author-bar,[data-feature=testing]) button.vt-compact-tool {
+.vt-test-main .vt-test-stage > .vt-test-author-bar .vt-test-file-menu > summary {
   padding:0; width:28px; min-width:28px; color:#53647a; border:0; border-radius:3px; list-style:none; background:transparent;
 }
 .vt-test-main .vt-test-author-bar .vt-test-file-menu > summary::-webkit-details-marker { display:none; }
@@ -248,4 +247,19 @@
   .vt-test-main .vt-test-editor-pane .vt-phase-add { padding-inline:6px; }
   .vt-test-main .vt-test-editor-pane .vt-phase-add>div { gap:3px; }
   .vt-test-main .vt-test-editor-pane .vt-phase-add button { padding-inline:3px; }
+}
+
+.vt-test-main .vt-test-editor-pane .vt-test-inspector-body :is(.vt-test-block,.vt-test-step-options) { max-width:none; box-sizing:border-box; }
+.vt-test-stage .vt-test-inspector > header .vt-step-tools {
+  flex:none; flex-wrap:nowrap; white-space:nowrap; gap:6px; padding:0; border:0;
+}
+.vt-test-stage .vt-test-editor-pane header .vt-step-tools > label { display:flex; gap:6px; }
+.vt-test-stage .vt-test-editor-pane header .vt-step-tools select { max-width:22ch; text-overflow:ellipsis; }
+.vt-test-stage .vt-test-editor-pane header .vt-step-tools > label > span:first-child { width:auto; }
+.vt-test-stage .vt-test-editor-pane .vt-timing-bar .vt-seconds { grid-template-columns:var(--field-width) minmax(80px,1fr); width:100%; }
+.vt-test-stage .vt-test-editor-pane .vt-timing-bar .vt-timing-item:has(.vt-timing-optional) {
+  display:grid; grid-template-columns:var(--field-width) minmax(80px,1fr); gap:6px;
+}
+.vt-test-stage .vt-test-editor-pane .vt-timing-bar .vt-timing-item:has(.vt-timing-optional) .vt-seconds {
+  grid-template-columns:0 minmax(80px,1fr);
 }

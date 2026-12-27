@@ -207,7 +207,9 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
     tracesFor(store,chosen,cycle.start,cycle.end),mode) : [],[chosen,cycle,historical,mode,store]);
   const records = rows.filter(row=>row.recording).length;
   const plotCount = rows.filter(row=>row.plotOnly).length;
-  const filtered = rows.filter(r=>filter==='all' || (filter==='plots' ? r.plotOnly : filter==='records' ? r.recording : filter==='active' ? r.active : r.alarm));
+  const phaseOrder = new Map<string,number>((Array.isArray(run.phases) ? run.phases : []).map((p,i)=>[p.phase_id,i+1]));
+  const order = (row:ProcessRow)=>phaseOrder.get(data?.phases?.[row.rule.id]?.id ?? '') ?? 0;
+  const filtered = rows.filter(r=>filter==='all' || (filter==='plots' ? r.plotOnly : filter==='records' ? r.recording : filter==='active' ? r.active : r.alarm)).sort((a,b)=>order(a)-order(b));
   if (!expanded && !chosen) return null;
   return <section className={'vt-pr'+(expanded?' expanded':'')} aria-label="细则过程判读">
     {expanded && <>
@@ -222,8 +224,11 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
         {!filtered.length ? <p>{!data && !error ? '正在读取过程判读…' : rows.length ? '没有符合筛选条件的规则' : '本次运行没有过程判读规则。'}</p>
           : <table><thead><tr><th>规则 / 模式</th><th>生效区间</th><th>内容 / 实测</th><th>状态</th>
             <th>{onHistory ? '曲线 / 历史' : '曲线'}</th></tr></thead>
-            <tbody>{filtered.map(row=>{
+            <tbody>{filtered.map((row,index)=>{
               const r = row.rule;
+              const scope = data?.phases?.[r.id];
+              const heading = phaseOrder.size && (!index || order(filtered[index-1]) !== order(row))
+                ? scope?.name || '全程 / 自定义区间' : '';
               const selected = inspect === r.id;
               const chart = plots.includes(row);
               const activeCycle = row.cycles[indexOf(row)];
@@ -231,14 +236,16 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
                 : row.active ? 'active'
                 : row.state === '通过' || row.state === '已完成' ? 'good'
                 : 'pending';
-              return <React.Fragment key={r.id}><tr className="vt-pr-row" data-expanded={selected || undefined}
+              return <React.Fragment key={r.id}>
+                {heading && <tr><td className="vt-run-phase-heading" colSpan={5}>{heading}</td></tr>}
+                <tr className="vt-pr-row" data-expanded={selected || undefined}
                 data-alarm={row.alarm} data-latest-alarm={row.cycles.at(-1)?.alarm} data-active={row.active}
                 onClick={()=>setInspect(selected?'':r.id)}>
                 <td><button type="button" aria-expanded={selected} title={[r.sourceName,r.groupName,r.name].filter(Boolean).join(' / ')}
                   onClick={e=>{e.stopPropagation();setInspect(selected?'':r.id);}}>
                   <span className="vt-pr-chevron" aria-hidden="true">{selected?'▾':'▸'}</span> {r.name}</button>
                   <small>{r.localGroup && r.localGroup+' · '}{REQ_LABELS[r.requirement] || '过程判读'}{row.cycle>1 && ' · '+row.cycle+' 个区间'}</small></td>
-                <td>{r.intervalText}<small>{row.start!=null && timeText(row.start)+' – '+(row.active?'现在':timeText(row.end))}</small></td>
+                <td>{scope ? (phaseOrder.size ? scope.interval : [scope.name,scope.interval].filter(Boolean).join(" · ")) : r.intervalText}<small>{row.start!=null && timeText(row.start)+' – '+(row.active?'现在':timeText(row.end))}</small></td>
                 <td>{row.variables.length > 4 || r.summary.length > 90 ? <>
                   <div className="vt-pr-summary" title={r.summary}>{r.summary}</div>
                   <small>{row.variables.length > 4 ? `共 ${row.variables.length} 项遥测 · ` : ''}{actual(row, byRule.get(r.id))}</small>

@@ -11,12 +11,11 @@ export function ClockIcon() {
   </svg>;
 }
 
-export function EditorCard({ title, group, resourceKey, open = true, forceOpen, tools, children, className, note }: {
-  title: string; group?: string; resourceKey: string; open?: boolean; forceOpen?: boolean; tools: React.ReactNode;
+export function EditorCard({ title, group, resourceKey, open = true, tools, children, className, note }: {
+  title: string; group?: string; resourceKey: string; open?: boolean; tools: React.ReactNode;
   children: React.ReactNode; className: string; note?: string;
 }) {
   const [expanded, setExpanded] = useState(open);
-  useEffect(() => { if (forceOpen) setExpanded(true); }, [forceOpen]);
   const id = useId();
   return <section className={'vt-test-block ' + className} data-criterion-group={group}
     data-resource-key={resourceKey}>
@@ -33,47 +32,11 @@ export function EditorCard({ title, group, resourceKey, open = true, forceOpen, 
 export function Timing({ label, children }: { label: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
   const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const host = root.current!, form = panel.current!;
-    const position = () => {
-      const bounds = host.closest('.vt-test-inspector-body')!.getBoundingClientRect();
-      const anchor = host.getBoundingClientRect();
-      const w = Math.min(366, bounds.width - 24);
-      form.style.width = w + 'px';
-      form.style.left = Math.min(0, Math.max(bounds.left + 8 - anchor.left, anchor.width - w)) + 'px';
-      const above = anchor.top - bounds.top;
-      const below = bounds.bottom - anchor.bottom;
-      const flip = below < form.scrollHeight + 14 && above > below;
-      form.style.top = flip ? 'auto' : 'calc(100% + 4px)';
-      form.style.bottom = flip ? 'calc(100% + 4px)' : 'auto';
-      form.style.maxHeight = Math.max(70, (flip ? above : below) - 12) + 'px';
-    };
-    const outside = (event: Event) => {
-      if (!host.contains(event.target as Node)) setOpen(false);
-    };
-    position();
-    form.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true });
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('focusin', outside);
-    window.addEventListener('resize', position);
-    return () => {
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('focusin', outside);
-      window.removeEventListener('resize', position);
-    };
-  }, [open]);
-  return <div ref={root} className="vt-card-time" onKeyDown={event => {
-    if (open && (event.key === 'Escape' || event.key === 'Enter')) {
-      event.preventDefault(); event.stopPropagation(); setOpen(false); button.current?.focus();
-    }
-  }}>
-    <button type="button" ref={button} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{label}</button>
-    <div ref={panel} hidden={!open} id={id} className="vt-time-fields" role="group" aria-label="时序设置">{children}</div>
-  </div>;
+  return <>
+    <TimingPill label={label} open={open} onToggle={()=>setOpen(v=>!v)} buttonRef={button} controlsId={id}/>
+    <InlineTimingBar id={id} open={open} toggleRef={button} onClose={()=>setOpen(false)}>{children}</InlineTimingBar>
+  </>;
 }
 
 export function MaxAgeField({ value, onChange }: { value?: number; onChange(ms: number | undefined): void }) {
@@ -95,7 +58,7 @@ export function TimingPill({ label, open, onToggle, buttonRef, controlsId }: {
   label: string; open: boolean; onToggle(): void; buttonRef?: React.RefObject<HTMLButtonElement>; controlsId?: string;
 }) {
   return <button type="button" ref={buttonRef} className="vt-timing-summary-pill"
-    aria-expanded={open} aria-controls={controlsId} title="点击展开时间约束设置"
+    aria-expanded={open} aria-controls={controlsId} title={'时间约束 · '+label}
     onClick={onToggle}>
     <ClockIcon />
     <span>{label}</span>
@@ -106,29 +69,53 @@ export function InlineTimingBar({ id, open, onClose, toggleRef, children }: {
   id?: string; open: boolean; onClose(): void; toggleRef?: React.RefObject<HTMLButtonElement>; children: React.ReactNode;
 }) {
   const bar = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
-    if (!open) return;
-    const node = bar.current;
-    if (!node) return;
-    const first = node.querySelector<HTMLElement>('input, select');
-    first?.focus({ preventScroll: true });
+    const node = bar.current, button = toggleRef?.current;
+    if (!open || !node || !button) return;
+    // Keep the popover in its fieldset for disabled state and editor styling.
+    node.setAttribute('popover', 'manual');
+    node.showPopover();
+    const position = () => {
+      const anchor = button.getBoundingClientRect();
+      const below = window.innerHeight - anchor.bottom - 12;
+      const above = anchor.top - 12;
+      const up = below < node.scrollHeight && above > below;
+      node.style.maxHeight = Math.max(0, up ? above : below) + 'px';
+      node.style.top = (up ? anchor.top - node.offsetHeight - 5 : anchor.bottom + 5) + 'px';
+      node.style.left = Math.max(8, Math.min(window.innerWidth - node.offsetWidth - 8, anchor.right - node.offsetWidth)) + 'px';
+    };
+    position();
+    node.querySelector('input')?.focus({preventScroll:true});
+    const observer = new ResizeObserver(position);
+    observer.observe(node);
+    observer.observe(button);
     const outside = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target || node.contains(target) || toggleRef?.current?.contains(target)) return;
-      onClose();
+      const target = event.target as Node;
+      if (!node.contains(target) && !button.contains(target)) close.current();
     };
     document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
-  }, [open, onClose, toggleRef]);
+    window.addEventListener('resize', position);
+    document.addEventListener('scroll', position, true);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('resize', position);
+      document.removeEventListener('scroll', position, true);
+      if (node.matches(':popover-open')) node.hidePopover();
+    };
+  }, [open, toggleRef]);
   if (!open) return null;
   return <div ref={bar} id={id} className="vt-timing-bar" role="group" aria-label="时间约束"
+    onChange={event=>event.stopPropagation()}
     onBlur={event => {
       const next = event.relatedTarget as Node | null;
       if (!next || bar.current?.contains(next) || toggleRef?.current?.contains(next)) return;
       onClose();
     }}
     onKeyDown={event => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' || event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
         onClose();

@@ -4,7 +4,7 @@ import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
 import { criteriaSummary, intervalSummary, modes, truthText, type Json } from '../../vtsuite-monitoring/src/model.js';
 import { readMonitorReport } from '../../vtsuite-monitoring/src/report-items.js';
 import type { ReportRun } from '../../vtsuite-library-ui/src/report-types.js';
-import { Dialog, Empty } from './components.js';
+import { Dialog, Empty, Status } from './components.js';
 
 const labels: Record<string,string> = {RUNNING:'运行中', PAUSED:'已暂停', STOPPED:'已停止'};
 const elapsed = (ms?: number) => typeof ms === 'number' && ms >= 0 ? (ms / 1000).toFixed(1) + ' s' : '—';
@@ -60,18 +60,22 @@ export function IndependentMonitor({controller: c, modelId, active, openReport, 
   }, [onAlert, modelId, profile, runtime]);
 
   return <section className="vt-independent" aria-label="独立判读监视" aria-busy={disabled}>
-    <div className="vt-independent-bar">
-      <label>判读准则
+    <div className="vt-monitor-run-banner vt-independent-bar">
+      <div className="vt-monitor-run-title">
+      <label title={profile?.name}>判读准则
         <select aria-label="选择判读准则" value={s.selected} disabled={disabled || !s.profiles.length}
           onChange={e => c.select(e.target.value)}>
           {!s.profiles.length && <option value="">暂无准则</option>}
           {s.profiles.map(p => {
-            const state = p.profile_id === s.selected ? runtime.state : p.runtime?.state;
-            return <option key={p.profile_id} value={p.profile_id}>{p.name}{state && state !== 'STOPPED' ? ' · ' + labels[state] : ''}</option>;
+            const state = p.profile_id !== s.selected && p.runtime?.state;
+            return <option key={p.profile_id} value={p.profile_id}>{p.name}{state && labels[state] && state !== 'STOPPED' ? ' · ' + labels[state] : ''}</option>;
           })}
         </select>
       </label>
-      {profile && <span>{labels[runtime.state] || '未运行'}　{elapsed(runtime.elapsedMs)}</span>}
+      {profile && <><Status value={labels[runtime.state] ? runtime.state : '未运行'}/>
+        {typeof runtime.elapsedMs === 'number' && <span className="vt-monitor-meta">运行 {elapsed(runtime.elapsedMs)}</span>}</>}
+      </div>
+      <div className="vt-test-actions">
       <button disabled={disabled} onClick={() => void c.refresh()}>刷新</button>
       {profile && (live ? <>
         <button disabled={disabled} onClick={() => void c.control(runtime.state === 'PAUSED' ? 'resume' : 'pause')}>
@@ -84,35 +88,40 @@ export function IndependentMonitor({controller: c, modelId, active, openReport, 
         <button className="vt-test-primary" disabled={disabled || profile.validation?.status === 'ERROR'}
           onClick={() => void c.control('start')}>开始判读</button>
       </>)}
+      </div>
     </div>
     {s.error && <div className="vt-test-inline-alert" role="alert">{s.error}
       <button aria-label="关闭错误" onClick={() => c.patch({error:''})}>×</button></div>}
     {!profile ? <Empty title={s.busy || '暂无判读准则'} actions={!disabled && openLibrary && <button onClick={openLibrary}>打开判读库</button>}>
       请先在判读库保存准则，再刷新列表，即可独立监视遥测。
-    </Empty> : <div className="vt-independent-list">
+    </Empty> : <div className="vt-pr-list vt-independent-list">
       {profile.validation?.errors?.length > 0 && <p className="vt-test-inline-alert">{profile.validation.errors.join('，')}</p>}
       {runtime.reminders?.length > 0 && <p className="vt-test-inline-alert">遥测未更新　{runtime.reminders.map((r:Json) => r.name || r.telemetryId).join('、')}</p>}
       <table>
-        <thead><tr><th>分组 / 规则</th><th>判读区间</th><th>判读内容</th><th>区间用时</th><th>状态</th></tr></thead>
-        <tbody>{profile.groups.flatMap((g:Json) => g.rules.map((rule:Json) => {
+        <thead><tr><th>规则 / 模式</th><th>生效区间</th><th>内容 / 实测</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>{profile.groups.flatMap((g:Json) => g.rules.map((rule:Json,index:number) => {
           const row = rows.get(rule.rule_id);
           const mode = modes.find(([key]) => key === rule.judgement_interval.requirement)?.[1];
           const measured = (row?.evidence?.criteria ?? []).map((sample:Json) => sampleText(sample, '')).filter(Boolean).join('，');
-          return <tr key={rule.rule_id} data-alarm={!!row?.activeAlarm}>
-            <td><small>{g.name}</small>{rule.name}</td>
-            <td><small>{mode}</small>{intervalSummary(rule)}</td>
+          const state = rule.enabled === false ? '未启用' : row?.stateText || '未运行';
+          const tone = row?.activeAlarm || state==='失败' ? 'bad' : state==='通过' ? 'good' : live && row && rule.enabled!==false ? 'active' : 'pending';
+          return <React.Fragment key={rule.rule_id}>
+            {!index && g.name && <tr><td className="vt-run-phase-heading" colSpan={5}>{g.name}</td></tr>}
+            <tr data-alarm={!!row?.activeAlarm}>
+            <td><strong>{rule.name}</strong><small>{mode}</small></td>
+            <td>{intervalSummary(rule)}{typeof row?.intervalElapsedMs === 'number' && <small>区间用时 {elapsed(row.intervalElapsedMs)}</small>}</td>
             <td>{rule.assertion.criteria.map((criterion:Json) => criteriaSummary(criterion)).join(rule.assertion.logic === 'OR' ? ' 或 ' : ' 且 ')}
               {measured && <small>{measured}</small>}</td>
-            <td>{elapsed(row?.intervalElapsedMs)}</td>
-            <td>{rule.enabled === false ? '未启用' : row?.stateText || '未运行'}
-              {row && <small>{row.reason || truthText(row.assertionTruth)}</small>}
+            <td><span className="vt-pr-state-badge" data-tone={tone}>{state}</span>
+              {row && <small>{row.reason || truthText(row.assertionTruth)}</small>}</td>
+            <td className="vt-pr-row-actions">
               {row?.activeAlarm && !row.acknowledged && row.alarmEventId &&
                 <button disabled={disabled} onClick={() => void c.run('确认告警', async () => {
                   await c.request('acknowledge',{profileId:s.selected,eventId:row.alarmEventId});
                   await c.poll();
                 })}>确认告警</button>}
             </td>
-          </tr>;
+          </tr></React.Fragment>;
         }))}</tbody>
       </table>
     </div>}

@@ -22,8 +22,8 @@ test('authoring exposes step menus on the row buttons without rendering a menu p
     onUpdate() {}, onSave() {}, onNew() {}, onImport() {}, onReview() {}, onRemove() {},
   }));
   assert.equal((html.match(/class="vt-test-step-select"[^>]*aria-haspopup="menu"/g) ?? []).length, 2);
-  assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, 1);
-  assert.equal((html.match(/aria-pressed="false"/g) ?? []).length, 1);
+  assert.equal((html.match(/class="vt-test-step-select"[^>]*aria-pressed="true"/g) ?? []).length, 1);
+  assert.equal((html.match(/class="vt-test-step-select"[^>]*aria-pressed="false"/g) ?? []).length, 1);
   assert.match(html, /aria-current="step"[^>]*>[^]*?vt-test-step-index">2</);
   assert.doesNotMatch(html, /vt-test-step-menu/);
 });

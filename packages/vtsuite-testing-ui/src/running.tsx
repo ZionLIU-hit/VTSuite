@@ -14,7 +14,7 @@ import {
   CommandBytes, Dialog, Empty, evidenceRows, reasonText, Status, TextField, timestampFromNs,
 } from './components.js';
 import {
-  asJson, evidenceIdentity, isLive, localTime, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
+  asJson, phaseDisplayName, type TestPhase, evidenceIdentity, isLive, localTime, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
   type Abnormal, type Atom, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
 import { formatDuration } from './duration.js';
@@ -29,7 +29,7 @@ import type { MonitorTarget } from './controller.js';
 
 import { attributions, recordTime, type RecordSummary } from './record-explorer.js';
 type RecordPage = {
-  summary: RecordSummary; run: Omit<Run, 'steps' | 'abnormals'>; steps: RunStep[];
+  phasePlan?: TestPhase[]; summary: RecordSummary; run: Omit<Run, 'steps' | 'abnormals'>; steps: RunStep[];
   abnormalities?: Abnormal[]; acknowledgements?: Json[]; monitorEvents?: Json[]; nextOffset?: number | null; abnormalTotal?: number;
 };
 const runName = (run: Run) => readable(run.name) || '测试运行';
@@ -399,8 +399,24 @@ export function Running({
     row.focus({ preventScroll: true });
   };
   const failure = showTriage && displayed ? failureSummary(displayed) : undefined;
-  const triageControls = showTriage && displayed && <>
-    <label className="vt-run-attribution">异常归因
+  const phaseList = Array.isArray(displayed?.phases) ? displayed.phases as TestPhase[] : section === 'record' ? record?.phasePlan ?? [] : [];
+  const phaseNames = new Map(phaseList.map(p=>[p.phase_id, phaseDisplayName(phaseList,p.phase_id)]));
+  const phaseNumbers = new Map<string,string>();
+  const siblings = new Map<string,number>();
+  for (const phase of phaseList) {
+    const parent = phase.parent_phase_id ?? '';
+    const number = (siblings.get(parent) ?? 0) + 1;
+    siblings.set(parent, number);
+    phaseNumbers.set(phase.phase_id, parent ? phaseNumbers.get(parent) + '.' + number : String(number));
+  }
+  const phaseOf = (step: RunStep) => String(step.phaseId ?? asJson(step.stepPlan).phase_id ?? '');
+  const runHint = displayed && [runName(displayed), readable(displayed.message), modeName(displayed.mode),
+    displayed.publicationRevision != null && '细则第 ' + displayed.publicationRevision + ' 版',
+    section === 'record' && record && recordTime(record.summary),
+    displayedMeta?.dutVersion && '软件 ' + displayedMeta.dutVersion,
+    displayedMeta?.runPurpose === 'SW_REGRESSION' && '软件回归'].filter(Boolean).join(' · ');
+  const triageControls = showTriage && displayed && <div className="vt-run-triage-controls">
+    <label className="vt-run-attribution" title={displayedMeta?.attribution?.reason || "异常归因"}><span>异常归因</span>
       <select aria-label="异常归因" value={displayedMeta?.attribution?.kind ?? ''} disabled={busy}
         onChange={event => {
           const choice = event.currentTarget.value;
@@ -433,8 +449,7 @@ export function Running({
         仅复测失败步骤{incomplete ? '（请先加载全部步骤）' : displayedFailedSteps.length ? '（' + displayedFailedSteps.length + ' 步）' : '（无失败步骤）'}
       </option>}
     </select>}
-    {displayedMeta?.attribution && <span className="vt-triage-note" title={displayedMeta.attribution.reason}>{displayedMeta.attribution.reason}</span>}
-  </>;
+  </div>;
   return <section className="vt-test-stage vt-test-runtime" aria-label="运行监视" aria-busy={busy}>
     {error && <div role="alert" className="vt-test-inline-alert">{error}<button className="vt-test-icon" aria-label="关闭错误" onClick={() => { setError(''); errorSource.current = ''; }}>×</button></div>}
 
@@ -446,21 +461,15 @@ export function Running({
       <div className="vt-monitor-main">
         {displayed ? <>
           <div className="vt-monitor-run-banner">
-            <div className="vt-monitor-run-title">
-              <h2 title={runName(displayed)}>{runName(displayed)}</h2>
+            <div className="vt-monitor-run-title" title={runHint}>
+              <h2>{runName(displayed)}</h2>
               <Status value={displayed.status}/>
               {displayed.archiveStatus && displayed.archiveStatus !== 'ARCHIVED' &&
                 <span className="vt-test-status" data-tone="warn" role="alert" title={displayed.archiveMessage}>
                   {displayed.archiveStatus === 'UNPERSISTED' ? '证据未保存，请勿退出' : '证据待归档'}
                 </span>}
               {stopping && <span className="vt-test-status" data-tone="warn" role="status">{stopping.message}</span>}
-              {displayed.status === 'STOPPED' && displayed.failureCode === 'OPERATOR_STOPPED' && readable(displayed.message) &&
-                <span className="vt-monitor-meta" role="status">{readable(displayed.message)}</span>}
-              <span className="vt-monitor-mode-pill">{modeName(displayed.mode)}</span>
-              {displayed.publicationRevision != null && <span className="vt-monitor-meta">细则第 {displayed.publicationRevision} 版</span>}
-              {section === 'record' && record && <span className="vt-monitor-meta">{recordTime(record.summary)}</span>}
-              {displayedMeta?.dutVersion && <span className="vt-dut-pill">软件 {displayedMeta.dutVersion}</span>}
-              {displayedMeta?.runPurpose === 'SW_REGRESSION' && <span className="vt-attr-badge is-regression">软件回归</span>}
+              {section === 'record' && record && <span className="vt-monitor-meta vt-run-date">{recordTime(record.summary)}</span>}
               {syncing && <span className="vt-monitor-meta">同步计时…</span>}
               {!syncing && typeof displayed.elapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.elapsed}>{'运行 ' + seconds(displayed.elapsedMs)}</span>}
               {!syncing && typeof displayed.t0ElapsedMs === 'number' && <span className="vt-monitor-meta" ref={clock.t0}>{'T0 ' + relativeSeconds((displayed.elapsedMs ?? displayed.t0ElapsedMs) - displayed.t0ElapsedMs)}</span>}
@@ -478,7 +487,7 @@ export function Running({
             </div>
             <div className="vt-test-actions">
               {policy}
-              {!failure && triageControls}
+              {triageControls}
               <button aria-pressed={abnormalOpen} onClick={() => setAbnormalOpen(open => !open)}>
                 异常与事件{openAbnormalCount > 0 && <span className="vt-monitor-count is-bad">{openAbnormalCount}</span>}
               </button>
@@ -507,8 +516,8 @@ export function Running({
             </div>
           </div>
           {Array.isArray(displayed.phases)&&displayed.phases.length>0&&<div className="vt-phase-strip" aria-label="阶段进度">
-            {displayed.phases.map((p:Json,i:number)=><span key={String(p.phase_id)} data-state={String(p.status)} title={String(p.failureReason??p.name)}>
-              {i+1}. {String(p.name)}　{({ACTIVE:'进行中',WAITING_ENTER:'等待进入',COMPLETED:'已结束',PENDING:'待进入',SKIPPED:'已跳过',FAILED:'失败',NOT_RUN:'未进入',STOPPED:'已停止',INCOMPLETE:'未完成'} as Record<string,string>)[String(p.status)]??String(p.status)}
+            {displayed.phases.map((p:Json)=><span key={String(p.phase_id)} data-state={String(p.status)} title={String(p.failureReason??phaseNames.get(String(p.phase_id))??p.name)}>
+              {phaseNumbers.get(String(p.phase_id))}. {String(p.name)}　{({ACTIVE:'进行中',WAITING_ENTER:'等待进入',COMPLETED:'已结束',PENDING:'待进入',SKIPPED:'已跳过',FAILED:'失败',NOT_RUN:'未进入',STOPPED:'已停止',INCOMPLETE:'未完成'} as Record<string,string>)[String(p.status)]??String(p.status)}
               {typeof p.durationMs==='number'?' '+(p.durationMs/1000).toFixed(2)+' s':''}</span>)}</div>}
           {archivedOnly && <div className="vt-test-inline-alert" role="status">
             该发布版本已不存在，无法按原版回归或复测。可从运行档案修订细则，重新送审后再执行。
@@ -519,7 +528,6 @@ export function Running({
             {failure.index >= 0
               ? <button className="vt-run-failure" title={failure.text} onClick={() => locateStep(failure.index)}>{failure.text}</button>
               : <strong className="vt-run-failure" title={failure.text}>{failure.text}</strong>}
-            {triageControls}
           </div>}
 
           <div ref={stepsArea} className="vt-scope vt-monitor-layered vt-run-timeline"
@@ -561,25 +569,32 @@ export function Running({
                 from && from.day + ' ' + from.clock + (to ? ' 至 ' + (to.day === from.day ? '' : to.day + ' ') + to.clock : ''),
               ].filter(Boolean).join(' · ');
               const label = stepLabel(displayed, step);
-              const groupName = groupNames?.get(step.stepId);
-              return <section key={step.stepId} tabIndex={-1} data-run-step={index} data-unstarted={unstarted || undefined}
+              const phaseId = phaseOf(step);
+              const groupName = !phaseId && (groupNames?.get(step.stepId) || readable(asJson(asJson(step.stepPlan).step_group).name));
+              const heading = phaseNames.size && (!index || phaseId !== phaseOf(displayed.steps[index-1]))
+                ? phaseNames.get(phaseId) || (phaseId ? '未命名阶段' : '未分阶段的步骤') : '';
+              return <React.Fragment key={step.stepId}>
+                {heading && <div className="vt-run-phase-heading">{heading}</div>}
+                <section tabIndex={-1} data-run-step={index} data-unstarted={unstarted || undefined}
                 className={'vt-run-row' + (isCurrent ? ' is-current' : '')} data-tone={tone} aria-label={`第 ${index + 1} 步 ${kind}`}>
                 <header className="vt-run-summary">
                   <button type="button" className="vt-run-toggle" aria-expanded={hasDetail ? !collapsed : undefined}
                     disabled={!hasDetail} onClick={() => toggleStepCollapsed(step.stepId, collapsed)}>
                     <span className="vt-step-chevron" aria-hidden="true">{hasDetail && (collapsed ? '▸' : '▾')}</span>
                     <span className="vt-step-code vt-num">{index + 1}</span>
-                    <span className="vt-run-kind vt-tag" data-kind={step.kind}>{kind}</span>
+                    <span className="vt-run-kind" data-kind={step.kind}>{kind}</span>
                     <span className="vt-run-title">
                       {groupName && <span className="vt-run-step-group" title={groupName}>{groupName}</span>}
                       <strong className="vt-step-name" title={step.name}>{readable(step.name) || '未命名步骤'}</strong>
-                      {isCurrent && section === 'live' && rows.length === 1
-                        && rows[0].reason === 'WAITING_DELAY' && typeof rows[0].remainingMs === 'number'
-                        ? !syncing && <span className="vt-run-brief vt-inline-hint vt-num" ref={clock.delay}>{'等待延时，剩余 ' + seconds(rows[0].remainingMs)}</span>
-                        : brief && brief !== label && <span className="vt-run-brief vt-inline-hint" title={brief}>{brief}</span>}
-                      {count > 1 && <span className="vt-run-sent-count vt-num">{count} 条{observed ? '观测' : '发令'}</span>}
                     </span>
                   </button>
+                  <div className="vt-run-description">
+                    {isCurrent && section === 'live' && rows.length === 1
+                      && rows[0].reason === 'WAITING_DELAY' && typeof rows[0].remainingMs === 'number'
+                      ? !syncing && <span className="vt-run-brief vt-num" ref={clock.delay}>{'等待延时，剩余 ' + seconds(rows[0].remainingMs)}</span>
+                      : brief && brief !== label && <span className="vt-run-brief" title={brief}>{brief}</span>}
+                    {count > 1 && <span className="vt-run-sent-count vt-num">{count} 条{observed ? '观测' : '发令'}</span>}
+                  </div>
                   <span className="vt-run-duration vt-num" title={timingHint || undefined}>{durationText}</span>
                   <span className="vt-run-offset vt-num" title={timingHint || undefined}>{offsetText}</span>
                   <span className="vt-run-state">
@@ -590,12 +605,6 @@ export function Running({
                   </span>
                 </header>
                 {hasDetail && !collapsed && <div className="vt-step-group-body vt-grid-expand">
-                  {collapsedSteps[step.stepId] === false && <details className="vt-run-more" open={!evidence}>
-                    <summary>步骤设定</summary><RunPlan key={section + '/' + displayed.runId + '/' + step.stepId}
-                      step={step} steps={displayed.steps} read={readPlan}/></details>}
-                  <RunEvidence run={displayed} step={step} rows={rows} brief={brief}
-                      hideDelayMessage={isCurrent && section === 'live' && rows.length === 1 && rows[0].reason === 'WAITING_DELAY'}
-                      history={onHistory && stepTimes(displayed,step) ? history : undefined}/>
                   <StepTiming
                     step={step}
                     from={from}
@@ -608,8 +617,14 @@ export function Running({
                     judgeFrom={judgeFrom}
                     judgeTo={judgeTo}
                   />
+                  {collapsedSteps[step.stepId] === false && <details className="vt-run-more" open={!evidence}>
+                    <summary>步骤设定</summary><RunPlan key={section + '/' + displayed.runId + '/' + step.stepId}
+                      step={step} steps={displayed.steps} read={readPlan}/></details>}
+                  <RunEvidence run={displayed} step={step} rows={rows} brief={brief}
+                      hideDelayMessage={isCurrent && section === 'live' && rows.length === 1 && rows[0].reason === 'WAITING_DELAY'}
+                      history={onHistory && stepTimes(displayed,step) ? history : undefined}/>
                 </div>}
-              </section>;
+              </section></React.Fragment>;
             })}
             {record?.nextOffset != null && section === 'record' && <div className="vt-monitor-load-more">
               <button disabled={busy} onClick={loadMore}>加载后续步骤</button>
@@ -904,7 +919,6 @@ function StepTiming({
   const hasTimes = hasDelay || hasStepRange || Boolean(commandTime) || hasJudgeRange;
   if (!hasTimes) return null;
   return <div className="vt-run-timing">
-    <div className="vt-run-timing-bar">
       <dl className="vt-run-times">
         {typeof step.delayWaitMs === 'number' && <div className="vt-kv" title="从相对延时开始到执行器检测到期的有效时间，不含暂停、后续发令和判读">
           <dt className="vt-kv-k">延时实测</dt><dd className="vt-kv-v vt-num">{seconds(step.delayWaitMs)}</dd></div>}
@@ -914,7 +928,6 @@ function StepTiming({
         {hasJudgeRange && <div className="vt-kv"><dt className="vt-kv-k">判读起止</dt>
           <dd className="vt-kv-v vt-num"><Interval from={judgeFrom} to={judgeTo} day={day} ongoing={ongoing && step.phase === 'EXPECTATION'}/></dd></div>}
       </dl>
-    </div>
   </div>;
 }
 
@@ -998,7 +1011,7 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
     {message && message !== '—' && message !== brief && <div className="vt-run-message">{message}</div>}
     {hasCommands && commands.map((item, index) => {
       const command = asJson(item);
-      // A timed write already appears in CommandTime below the readings.
+      // A timed write already appears in CommandTime above the readings.
       if (!observed && criteria.length && timestampFromNs(command.sentAtNs)) return null;
       const code = displayCommandCode(readable(command.commandId ?? command.command_id), command.vtcNode || command.vtcControl);
       const name = readable(command.commandName ?? command.command_name);

@@ -1119,8 +1119,6 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
     }
     if (ph.value("name").toString().trimmed().isEmpty())
       errors.append(problem("TEST_PHASE_NAME_REQUIRED","请填写阶段名称。",{}, "phases"));
-    if ((ph.value("kind") == "INITIAL" || pid == "__vts_initial_setup__") && (pi != 0 || !parentId.isEmpty()))
-      errors.append(problem("TEST_PHASE_INITIAL_ORDER","初始设置必须位于流程开头。",{}, "phases"));
     const auto previous = lastSibling.value(parentId);
     if (previous == "PARENT_EXIT" || previous == "SESSION_END")
       errors.append(problem("TEST_PHASE_UNREACHABLE","前一阶段一直持续到父阶段或测试结束，后续同级阶段无法进入。",{}, "phases"));

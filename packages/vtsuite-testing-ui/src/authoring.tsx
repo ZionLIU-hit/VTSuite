@@ -1,4 +1,3 @@
-import {WorkflowPreview} from './workflow-preview.js';
 import {Dialog} from './components.js';
 import {PhaseOutline, PhaseEditor, PhaseTemplates, RuleScope, phaseOptions, type TemplateCall} from './phase-outline.js';
 import {applyPhaseRuleBinding, createTestPhase, readPhaseBindings, syncStepsWithPhases, type PhaseRuleBinding} from './model.js';
@@ -82,7 +81,6 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
   const steps = specification?.steps ?? [];
   const requested = selection ?? fallbackId;
   const current = steps.find(step => step.step_id === requested);
-  const [preview,setPreview]=useState(false);
   // Presentation only: opening an older draft must not synthesize phases or step groups.
   const [outline,setOutline]=useState(()=>!!specification?.phases?.length ||
     !(specification?.revision || specification?.steps.length || specification?.monitoring_snapshot));
@@ -695,12 +693,6 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
-        <button className="vt-compact-tool" aria-haspopup="dialog" aria-label="流程说明" disabled={busy}
-          title="流程说明 · 查看试验顺序、重点判读和结束条件" onClick={()=>setPreview(true)}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M4 2.5h8l4 4v11H4zM12 3v4h4M7 10h6M7 13.5h5"/>
-          </svg>
-        </button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
@@ -722,10 +714,6 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
           disabled={busy || !!waiting || !spec.name.trim() || (!steps.length && !pure && !autonomous) || missingEnd}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
-    {preview&&<Dialog title="流程说明" wide className="vt-workflow-dialog" close={()=>setPreview(false)} actions={<button onClick={()=>setPreview(false)}>返回编制</button>}>
-      <WorkflowPreview spec={!snapshot.profile && (snapshot.profile_id||snapshot.profileId) && !missingProfile
-        ? {...spec,monitoring_snapshot:{...snapshot,profile:materializeRules().profile}}:spec}/>
-    </Dialog>}
     {resources.routeError && <p role="alert" className="vt-test-inline-alert">
       指令接口与封装读取失败，{resources.routeError}
       <button type="button" disabled={busy} onClick={() => resources.refreshFiles?.()}>重新加载</button>
@@ -778,7 +766,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
           <PhaseOutline spec={spec} rules={monitoring.rules} focus={phaseId} stepId={!focused&&!atEnd&&!showMonitor?stepId:''}
             ruleId={showMonitor?activeRuleId:''} end={atEnd&&!showMonitor} endLabel={describeEnd(end)}
             update={onUpdate} pick={pickPhase} selectStep={setSelectedId} selectRule={pickRule} selectEnd={()=>{pickPhase('');setEditingEnd(true);setPicked(undefined)}}
-            addStep={addPhaseStep} addRule={id=>createRule(false,id)} templates={()=>setTemplateScope('')}/>
+            addRule={id=>createRule(false,id)} templates={()=>setTemplateScope('')}/>
         </fieldset>:<>
         {!showMonitor ? <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
@@ -859,15 +847,6 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       <div className="vt-test-editor-pane">
         {templateScope!==undefined&&templateCall&&<PhaseTemplates spec={snapshot.profile||!snapshot.profile_id?spec:{...spec,monitoring_snapshot:{...snapshot,profile:materializeRules().profile}}} focus={templateScope} call={templateCall}
           close={()=>setTemplateScope(undefined)} insert={(next,id)=>{onUpdate(next);setTemplateScope(undefined);pickPhase(id);if(!id)setShowMonitor(true)}}/>}
-        {outline&&!focused&&!atEnd&&!showMonitor&&selected&&<div className="vt-phase-fields vt-phase-scope">
-          <label><span>所属阶段</span><select disabled={busy} value={selected.phase_id??''} onChange={e=>{
-            const id=e.target.value;
-            edit({...selected,phase_id:id||undefined,step_group:undefined,
-              dispatch:!id&&selected.dispatch?.anchor==='ANCHOR_PHASE'?{...selected.dispatch,anchor:'PREVIOUS_STEP'}:selected.dispatch});
-          }}><option value="">未分阶段</option>{phaseOptions(spec.phases??[])}</select></label>
-          {!selected.phase_id&&<button disabled={busy||adding} title="把当前步骤移入新阶段，排在未分阶段步骤前" onClick={groupSelection}>划为阶段</button>}
-          <button disabled={busy} onClick={()=>insert()}>插入步骤</button><button disabled={busy} onClick={duplicate}>复制</button>
-          <button disabled={busy} onClick={remove}>删除</button></div>}
         {focused?<fieldset className="vt-test-step-config" disabled={busy||adding}><ResourceFocus.Provider value={spec.model_id}>
           <PhaseEditor phase={focused} spec={spec} update={onUpdate} select={pickPhase} definitions={definitions} browse={browse}
             validate={resources.validateCriterion} reference={id=>{setReferencePhase(id);setRulePickerOpen(true)}} addRule={id=>createRule(false,id)} addStep={addPhaseStep} saveTemplate={setTemplateScope}/>
@@ -928,7 +907,17 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
               </div>
             </section>
           </div>
-        ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
+        ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit}
+          tools={outline&&<div className="vt-phase-fields vt-phase-scope vt-step-tools">
+          <label><span>所属阶段</span><select disabled={busy} value={selected.phase_id??''} onChange={e=>{
+            const id=e.target.value;
+            edit({...selected,phase_id:id||undefined,step_group:undefined,
+              dispatch:!id&&selected.dispatch?.anchor==='ANCHOR_PHASE'?{...selected.dispatch,anchor:'PREVIOUS_STEP'}:selected.dispatch});
+          }}><option value="">未分阶段</option>{phaseOptions(spec.phases??[])}</select></label>
+          {!selected.phase_id&&<button disabled={busy||adding} title="把当前步骤移入新阶段，排在未分阶段步骤前" onClick={groupSelection}>划为阶段</button>}
+          <button disabled={busy} onClick={()=>insert()}>插入步骤</button><button disabled={busy} onClick={duplicate}>复制</button>
+          <button disabled={busy} onClick={remove}>删除</button></div>}
+          resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
           browse={browse}/></ResourceFocus.Provider></fieldset>
           : outline?<div className="vt-phase-start"><strong>从第一步开始</strong><p>先写顺序步骤，或按试验过程划分阶段。全程判读与步骤同时运行。</p>
             <div><button className="vt-test-primary" onClick={()=>addPhaseStep('','COMMAND')}>添加发令</button>

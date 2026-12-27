@@ -1,4 +1,4 @@
-import { asJson, isLive, type Call, type Run } from './model.js';
+import { asJson, isLive, describePhaseRuleBinding, normalizePhases, phaseDisplayName, readPhaseBindings, type Call, type Run } from './model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
@@ -12,7 +12,7 @@ export type ProcessCycle = {
   events: Json[]; start?: number; end?: number; state: string; active: boolean; occurrences: Occurrence[];
   changes: number; measured: string; alarm: boolean;
 };
-export type RuleSet = {rules: MonitorRule[]; archive?: ReportRun; events?: Json[]; stepGroups?:Record<string,string>; version?: string; resourceId?: string};
+export type RuleSet = {rules: MonitorRule[]; phases?: Record<string,{id:string; name:string; interval:string}>; archive?: ReportRun; events?: Json[]; stepGroups?:Record<string,string>; version?: string; resourceId?: string};
 export type ProcessRow = {
   rule: MonitorRule; events: Json[]; start?: number; end?: number; plotOnly: boolean; recording: boolean; changes: number;
   alarm: boolean; state: string; measured: string; variables: ReportVariable[]; thresholds: number[];
@@ -22,6 +22,14 @@ export const variableKey = (v:ReportVariable) => JSON.stringify([v.sourceId || '
 export const eventRule = (e: Json) => String(e.rule_id || e.monitor_id || e.ruleId || e.evidence?.rule_id || '');
 const list = (v: unknown): Json[] => Array.isArray(v) ? v : [];
 
+function rulePhases(snapshot: Json) {
+  const phases = normalizePhases(snapshot.phases);
+  const bindings = readPhaseBindings(snapshot);
+  return Object.fromEntries(Object.entries(bindings).map(([ruleId,b])=>[ruleId,{
+    id:b.phase_id, name:phaseDisplayName(phases,b.phase_id), interval:describePhaseRuleBinding(b,phases),
+  }]));
+}
+
 export async function loadRuleSet(call: Call, run: Run, archived: boolean, signal: AbortSignal): Promise<RuleSet> {
   if (!archived) {
     const {specificationId,publicationRevision} = run;
@@ -30,15 +38,16 @@ export async function loadRuleSet(call: Call, run: Run, archived: boolean, signa
     if (p.specification_id !== specificationId || p.publication_revision !== publicationRevision)
       throw Error('发布版本与当前运行不一致。');
     const original = p.specification?.monitoring_snapshot ?? {};
-    const snapshot = {...original,...p.monitoring_snapshot};
+    const snapshot = {phases:p.specification?.phases,...original,...p.monitoring_snapshot};
     const stepGroups = Object.fromEntries(list(p.specification?.steps).flatMap(s=>
       typeof s.step_id==='string' && typeof s.step_group?.name==='string' ? [[s.step_id,s.step_group.name]] : []));
-    return {rules:summarizeMonitoringRules(snapshot),stepGroups,version:snapshot.profile?.telemetry_protocol?.version,
+    return {rules:summarizeMonitoringRules(snapshot),phases:rulePhases(snapshot),stepGroups,version:snapshot.profile?.telemetry_protocol?.version,
       resourceId:p.dependency_fingerprint?.tm_protocol_resource_id};
   }
   // Supporting sections of record.get are truncated. Read both authoritative sections to completion.
   let hash: string | undefined;
   let reports: Json = {};
+  let phases: RuleSet["phases"];
   let archive: ReportRun | undefined;
   async function read(section: 'monitorRules'|'monitorEvents') {
     const items: Json[] = [];
@@ -56,6 +65,7 @@ export async function loadRuleSet(call: Call, run: Run, archived: boolean, signa
         databasePath: saved.recordingContext?.databasePath, evidenceSha256: hash, items: [], commands: [], anomalies: [],
       };
       reports = page.reportByRule ?? reports;
+      if (page.phaseBindings && !phases) phases = rulePhases({phases:page.phasePlan,phaseBindings:page.phaseBindings});
       const before = items.length;
       items.push(...list(page[section]));
       if (page.nextOffset == null) {
@@ -69,7 +79,7 @@ export async function loadRuleSet(call: Call, run: Run, archived: boolean, signa
   const rules = await read('monitorRules');
   const events = await read('monitorEvents');
   const sourceByRule = Object.fromEntries(rules.map(r=>[r.rule_id,{profileName:r.sourceName,groupName:r.groupName}]));
-  return {events,archive,rules:summarizeMonitoringRules({profile:{groups:[{rules}]},sourceByRule,reportByRule:reports})};
+  return {events,archive,phases,rules:summarizeMonitoringRules({profile:{groups:[{rules}]},sourceByRule,reportByRule:reports})};
 }
 
 const alarms = new Set(['ALARM_STARTED','ALARM_OCCURRED','RULE_FAILED','VIOLATION_STARTED','VIOLATION_LOGGED','PROMPT_STARTED','PROMPT_OCCURRED']);

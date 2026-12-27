@@ -2134,6 +2134,10 @@ private slots:
     }
     const auto run=f.awaitArchive();
     QCOMPARE(run.value("status").toString(),QString("PASS"));
+    const auto executed = run.value("steps").toArray();
+    QCOMPARE(executed.size(), 3);
+    for (int i = 0; i < 3; ++i)
+      QCOMPARE(executed.at(i).toObject().value("phaseId").toString(), QString::number(i+1));
     int starts=0, ends=0;
     for(const auto& row:run.value("monitorEvents").toArray()){
       const auto e=row.toObject();

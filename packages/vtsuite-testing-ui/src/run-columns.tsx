@@ -1,9 +1,9 @@
 import { widthTransfer } from '../../vtsuite-library-ui/src/column-width.js';
 import React, { useEffect, useRef } from 'react';
 
-const columns = ['步骤', '耗时', '相对开始', '状态'];
-const minimum = [210, 70, 88, 122];
-const storage = 'vtsuite.testing.runColumns.v1';
+const columns = ['步骤', '说明', '耗时', '相对开始', '状态'];
+const minimum = [210, 110, 70, 88, 122];
+const storage = 'vtsuite.testing.runColumns.v2';
 
 // A divider transfers space between its two neighbours. Keep both outer edges fixed.
 export function resizeRunColumns(widths: number[], index: number, delta: number) {
@@ -97,7 +97,7 @@ export function RunColumns({ history }: { history?: boolean }) {
     return () => { events.abort(); observer.disconnect(); clear(); };
   }, []);
   return <div ref={header} className="vt-run-columns">
-    {columns.map((label, i) => <span key={label} title={i === 2 ? '从用例启动到本步开始的时间' : undefined}>
+    {columns.map((label, i) => <span key={label} title={i === 3 ? '从用例启动到本步开始的时间' : undefined}>
       {i === columns.length - 1 ? <><span>{label}</span>{history && <span>操作</span>}</> : label}
       {i < columns.length - 1 && <i role="separator" tabIndex={0}
         aria-label={'调整' + label + '与' + columns[i + 1] + '列宽'} aria-orientation="vertical"

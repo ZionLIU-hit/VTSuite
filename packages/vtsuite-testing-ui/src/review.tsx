@@ -6,7 +6,7 @@ import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
 import {stepGroups} from './step-groups.js';
-import {describePhaseBoundary,describePhaseRuleBinding,phaseDisplayName,readPhaseBindings,type TestPhase} from './model.js';
+import {describePhaseBoundary,describePhaseRuleBinding,isInitialPhase,phaseDisplayName,readPhaseBindings,type TestPhase} from './model.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Status, frozenInterfaceName } from './components.js';
 import { formatDuration } from './duration.js';
@@ -464,6 +464,16 @@ function VersionReview({
     while (first<=group.end && !visibleStep(first)) first++;
     if (first<=group.end) headings.set(first,group.name);
   }
+  if (document.phases?.length) {
+    let previous: string | undefined;
+    steps.forEach((step,index)=>{
+      if (!visibleStep(index)) return;
+      const phaseId = step.phase_id ?? '';
+      if (phaseId !== previous && phaseId) headings.set(index,phaseDisplayName(document.phases!,phaseId));
+      if (previous && !phaseId && !headings.has(index)) headings.set(index,'未分阶段的步骤');
+      previous = phaseId;
+    });
+  }
   return <section className="vt-test-stage vt-test-review" aria-label={browsing ? '细则预览' : '审核固化'} aria-busy={busy}>
     <div className="vt-test-document-bar">
       <div className="vt-test-document-title">
@@ -508,10 +518,11 @@ function VersionReview({
     </div>}
     <div className="vt-test-review-content">
       <section className="vt-test-review-section">
-        {!!document.phases?.length&&<details className="vt-phase-review" open><summary>阶段与初始设置（{document.phases.length}）</summary>
-          {document.initial_state_note&&<p>{document.initial_state_note}</p>}
-          {document.phases.map(p=><div key={p.phase_id}><strong>{phaseDisplayName(document.phases!,p.phase_id)}</strong>
-            <span>{describePhaseBoundary(p.enter,'enter',p.kind==='INITIAL')}</span><span>{describePhaseBoundary(p.exit,'exit',p.kind==='INITIAL')}</span></div>)}
+        {!!document.phases?.length&&<details className="vt-phase-review"><summary>阶段（{document.phases.length}）</summary>
+          {document.initial_state_note && !document.phases.some(isInitialPhase) && <p>{document.initial_state_note}</p>}
+          {document.phases.map(p=><div key={p.phase_id}><div><strong>{phaseDisplayName(document.phases!,p.phase_id)}</strong>
+              <div>{p.description || (isInitialPhase(p) && document.initial_state_note)}</div></div>
+            <span>{describePhaseBoundary(p.enter,'enter',isInitialPhase(p))}</span><span>{describePhaseBoundary(p.exit,'exit',isInitialPhase(p))}</span></div>)}
         </details>}
         <div className="vt-test-section-head">
           <div className="vt-author-left-tabs" role="tablist" aria-label="审核视图" onKeyDown={event => {

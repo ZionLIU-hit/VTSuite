@@ -737,7 +737,7 @@ export function mountTesting(ctx: Context) {
               <button type="button" aria-pressed={view === 'steps'} onClick={() => setView('steps')}>细则运行
                 {waiting ? <strong>待确认</strong> : runningCount > 0 && <small>{runningCount}</small>}</button>
               <button type="button" aria-pressed={view === 'process'} onClick={() => setView('process')}>过程判读</button>
-              {links.monitoring && <button type="button" aria-pressed={watchRules} onClick={() => setView('library')}>独立判读</button>}
+              {links.monitoring && <button type="button" aria-pressed={watchRules} onClick={() => setView('library')}>独立监视</button>}
             </div>}
             <button disabled={!modelId} aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button></WorkbenchHeader>
         <FloatingMessages>

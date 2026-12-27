@@ -95,9 +95,9 @@ export function workflowReading(spec:Json) {
   const finish=mode==='MANUAL'?'流程完成后继续监视，由操作员手动结束。':
     mode==='FIXED_DURATION'?'流程完成后继续监视 '+(end.durationSeconds??Number(end.durationMs??60000)/1000)+' 秒，再结束测试。':
     mode==='UNTIL_CONDITION'?'当 '+(condition((end.criteriaGroup??end.criteria_group) as Expectation)||'待补充的结束条件')+' 成立后结束测试。':'流程完成后结束测试。';
-  const main=phases.filter(p=>!isInitialPhase(p)&&!p.parent_phase_id);
+  const main=phases.filter(p=>!p.parent_phase_id);
   const route=main.map(p=>p.name);
-  const lead=route.length ? (phases.some(isInitialPhase)?'完成初始设置后，':'')+'依次进行'+route.map(name=>'「'+name+'」').join('、')+'。' :
+  const lead=route.length ? '依次进行'+route.map(name=>'「'+name+'」').join('、')+'。' :
     steps.length ? '按编制顺序执行 '+steps.length+' 个步骤。' : rules.length?'本次只进行过程判读，没有顺序步骤。':'尚未添加执行步骤或判读规则。';
   const global=watches.filter(w=>!w.owner);
   const highlights=watches.filter(w=>w.abort||w.scope==='跨阶段'||w.scope==='限时');
@@ -109,7 +109,7 @@ export function workflowReading(spec:Json) {
     const start=p.enter?.mode==='CONDITION'?boundary(p.enter)+'，满足后进入本阶段。':'';
     const exit=p.exit;
     const stop=exit?.mode==='DURATION'?'本阶段持续 '+secs(exit.duration_ms)+'。':exit?.mode==='CONDITION'?boundary(exit)+'后结束本阶段。':
-      exit?.mode==='PARENT_EXIT'?'随父阶段结束。':exit?.mode==='STEPS_COMPLETED'&&!isInitialPhase(p)?'完成本段步骤及子阶段后结束。':
+      exit?.mode==='PARENT_EXIT'?'随父阶段结束。':exit?.mode==='STEPS_COMPLETED'?'完成本段步骤及子阶段后结束。':
       exit?.mode==='NEXT_PHASE'&&next?.enter?.mode==='CONDITION'?'持续至进入「'+next.name+'」。':'';
     return {title:p.name,initial:isInitialPhase(p),parent:names.get(p.parent_phase_id??''),start,stop,
       note:sentence(isInitialPhase(p)?prep:p.description??''),steps:actionList(p.phase_id),watches:watches.filter(w=>w.owner===p.phase_id)};

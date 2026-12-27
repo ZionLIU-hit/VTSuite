@@ -24,10 +24,12 @@ const frame=(offset:number,a:number|null=28,b=29)=>({timestampNs:String(BigInt(t
     quality:'VALID',rawValue:122+i,engineeringValue}))});
 
 test('live rules follow the pinned publication, archive pages stay independent of the current library',async()=>{
+  const phases=[{phase_id:'p',name:'准备'},{phase_id:'q',name:'检查'}];
+  const phaseBindings={r:{phase_id:'p',end_mode:'UNTIL_PHASE_END',until_phase_id:'q'}};
   const live = await loadRuleSet((async(method:string,args:Record<string,unknown>)=>{
     assert.equal(method,'test.publish.get');assert.equal(args.publicationRevision,5);
     return {publication:{specification_id:'fly',publication_revision:5,
-      specification:{steps:[{step_id:'s1',step_group:{name:'准备'}}]},monitoring_snapshot:{
+      specification:{phases,steps:[{step_id:'s1',step_group:{name:'准备'}}]},monitoring_snapshot:{phaseBindings,
       profile:{groups:[{name:'电源组',rules:[rawRule()]}]},reportByRule:{r:{plot:'always',curveMode:'both'}}}}};
   }) as Call,run,false,new AbortController().signal);
   assert.deepEqual(live.stepGroups,{s1:'准备'});
@@ -35,11 +37,13 @@ test('live rules follow the pinned publication, archive pages stay independent o
   assert.equal(live.rules[0].report.curveMode,'both');
   const page = (async(method:string,args:Record<string,unknown>)=>{
     assert.equal(method,'test.record.get');
-    return {summary:{...run,modelId:'demo'},run:{recordingContext:{databasePath:'demo.db'}},evidenceSha256:'h',monitorRuleTotal:1,monitorEventTotal:2,
+    return {phasePlan:phases,phaseBindings,summary:{...run,modelId:'demo'},run:{recordingContext:{databasePath:'demo.db'}},evidenceSha256:'h',monitorRuleTotal:1,monitorEventTotal:2,
       ...(args.section==='monitorRules'?{monitorRules:[rawRule()]}:args.offset?{monitorEvents:[{...start,kind:'JUDGEMENT_CYCLE_ENDED'}]}:
       {monitorEvents:[start],nextOffset:1})};
   }) as Call;
   const archive=await loadRuleSet(page,run,true,new AbortController().signal);
+  assert.deepEqual(live.phases?.r,{id:'p',name:'准备',interval:'直到「检查」结束'});
+  assert.deepEqual(archive.phases,live.phases);
   assert.equal(archive.archive?.databasePath,'demo.db');
   assert.equal(archive.archive?.modelId,'demo');
   assert.equal(archive.events?.length,2);assert.equal(archive.rules[0].id,'r');

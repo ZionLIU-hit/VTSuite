@@ -119,7 +119,7 @@ test('duration and relative start use the run start, independently of the T0 anc
   assert.match(visibleText(summary), /370 ms\s+T\+6\.450s/);
   assert.doesNotMatch(visibleText(summary), /\d\d:\d\d:\d\d|步骤起止|本机发令|判读起止/);
   assert.doesNotMatch(html, /vt-run-scale/);
-  const [business, timing] = details.split('vt-run-times');
+  const [timing, business] = details.split('</dl>');
   assert.match(visibleText(business), /触发结果.*1 .*test1 = 1.*结束前未收到遥测.*2 .*test1 = 1.*结束前未收到遥测/);
   assert.doesNotMatch(business, /步骤起止|本机发令|判读起止/);
   assert.match(visibleText(timing), /步骤起止/);
@@ -206,8 +206,7 @@ test('readings omit the redundant write summary and sample details table while k
   const html = timeline({ stepId: 's', kind: 'COMMAND', phase: 'EXPECTATION', status: 'PASS',
     startedAtUtc: at, sentCommands: [{commandId:'TC_004',sentAtNs:ns(at)}],
     diagnostics: [{ ...missing, criterionIndex:0, reason:'READY', value:1, timestampUtc:at, ageMs:24, frame_sequence:'103' }] });
-  const [business, ...times] = html.split('</header>')[1].split('vt-run-times');
-  const timing = times.join('');
+  const [timing, business] = html.split('</header>')[1].split('</dl>');
   assert.doesNotMatch(html, /样本明细|vt-run-sample-toggle|vt-run-samples/);
   assert.doesNotMatch(business, /vt-run-evidence|TC_004|本机已写入/);
   assert.match(visibleText(business), /状态 1.*当前值 1/);
@@ -236,17 +235,17 @@ test('commands without readings, missing receipts and failure reasons retain the
   const startedAtUtc = '2026-12-13T13:08:13.045Z';
   const sent = { commandId: 'TC_004', sentAtNs: ns(startedAtUtc) };
   const step = { stepId: 's', kind: 'COMMAND', startedAtUtc, status: 'PASS', sentCommands: [sent] };
-  assert.match(visibleText(timeline(step)), /发令 1 TC_004 本机已写入.*本机发令 1 条/);
+  assert.match(visibleText(timeline(step)), /本机发令 1 条.*发令 1 TC_004 本机已写入/);
   const failed = { ...step, status: 'FAIL', message: '未收到设备响应', diagnostics: [missing] };
   const received = visibleText(timeline(failed, { status: 'FAIL' }));
-  assert.match(received, /未收到设备响应.*结束前未收到遥测.*本机发令 1 条/);
+  assert.match(received, /未收到设备响应.*本机发令 1 条.*结束前未收到遥测/);
   assert.doesNotMatch(received, /本机已写入/);
   const unconfirmed = visibleText(timeline({ ...failed, sentCommands: [{ commandId: 'TC_005' }] }, { status: 'FAIL' }));
   assert.match(unconfirmed, /未收到设备响应.*发令 1 TC_005/);
   assert.doesNotMatch(unconfirmed, /本机已写入|本机发令/);
 });
 
-test('a live countdown stays next to the name and only new metadata is shown below it', () => {
+test('a live countdown stays in the description column and only new metadata is shown below it', () => {
   const html = timeline({ stepId: 's', name: 'GNC转恒星定向', kind: 'COMMAND', status: 'WAITING', phase: 'DISPATCH',
     startedAtUtc: '2026-12-13T10:55:13.883Z', diagnostics: [{ reason: 'WAITING_DELAY', remainingMs: 22274 }] },
     { status: 'RUNNING', stepId: 's', startedAtUtc: '2026-12-13T10:54:39.537Z' });
@@ -256,7 +255,7 @@ test('a live countdown stays next to the name and only new metadata is shown bel
   assert.doesNotMatch(body, /触发 1|判读明细/);
   assert.doesNotMatch(body, /等待延时|本机发令|判读起止|暂无执行明细/);
   assert.doesNotMatch(visibleText(head + body), /—/);
-  assert.equal(html.match(/role="separator"/g)?.length, 3);
+  assert.equal(html.match(/role="separator"/g)?.length, 4);
 });
 
 test('an unstarted step has empty timings and received identities use the catalog display code', () => {
@@ -274,26 +273,28 @@ test('elapsed delay and total step duration are different measurements', () => {
   assert.match(visibleText(html), /3\.100 s.*延时实测 3\.002 s/);
 });
 
-test('the monitor exposes three internal dividers and keeps the status edge fixed', () => {
+test('the monitor exposes four internal dividers and keeps the status edge fixed', () => {
   const html = render('RUNNING', 'WAITING');
-  assert.match(html, /调整步骤与耗时列宽/);
+  assert.match(html, /调整步骤与说明列宽/);
+  assert.match(html, /调整说明与耗时列宽/);
   assert.match(html, /调整耗时与相对开始列宽/);
   assert.match(html, /调整相对开始与状态列宽/);
-  const initial = [555, 94, 108, 142];
+  const initial = [345, 210, 94, 108, 142];
   const moved = resizeRunColumns(initial, 0, -80);
-  assert.deepEqual(moved, [475, 174, 108, 142]);
+  assert.deepEqual(moved, [265, 290, 94, 108, 142]);
   assert.deepEqual(resizeRunColumns(moved, 0, 80), initial);
-  assert.deepEqual(resizeRunColumns(initial, 1, -16), [555, 78, 124, 142]);
-  assert.deepEqual(resizeRunColumns(initial, 2, 12), [555, 94, 120, 130]);
+  assert.deepEqual(resizeRunColumns(initial, 2, -16), [345, 210, 78, 124, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 3, 12), [345, 210, 94, 120, 130]);
 });
 
 test('a drag stops at the adjacent minimum without borrowing from another column', () => {
-  const initial = [555, 94, 108, 142];
-  assert.deepEqual(resizeRunColumns(initial, 0, -500), [210, 439, 108, 142]);
-  assert.deepEqual(resizeRunColumns(initial, 0, 200), [579, 70, 108, 142]);
-  assert.deepEqual(resizeRunColumns(initial, 1, 200), [555, 114, 88, 142]);
-  assert.deepEqual(resizeRunColumns(initial, 2, 200), [555, 94, 128, 122]);
-  assert.deepEqual(resizeRunColumns([210, 82.25, 100.5, 134.25], 1, 24), [210, 94.75, 88, 134.25]);
+  const initial = [345, 210, 94, 108, 142];
+  assert.deepEqual(resizeRunColumns(initial, 0, -500), [210, 345, 94, 108, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 0, 200), [445, 110, 94, 108, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 1, 200), [345, 234, 70, 108, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 2, 200), [345, 210, 114, 88, 142]);
+  assert.deepEqual(resizeRunColumns(initial, 3, 200), [345, 210, 94, 128, 122]);
+  assert.deepEqual(resizeRunColumns([210, 110, 82.25, 100.5, 134.25], 2, 24), [210, 110, 94.75, 88, 134.25]);
 });
 
 test('one running segment is monotonic despite uneven polls and a blocked frame', () => {
@@ -376,4 +377,18 @@ test('the final operator-stop message distinguishes a completed local write from
     {status:'STOPPED',failureCode:'OPERATOR_STOPPED',message:'当前指令已写入，已停止后续执行。'});
   assert.match(html,/当前指令已写入，已停止后续执行/);
   assert.doesNotMatch(html,/触发前停止|停止请求中|停止已受理/);
+});
+
+test('phase headers follow live IDs and frozen step plans without merging names or repeating run metadata',()=>{
+  const html=timeline({stepId:'s',status:'PASS'}, {
+    status:'STOPPED',name:'测试任务',publicationRevision:2,message:'操作员停止运行任务。',
+    phases:[{phase_id:'a',name:'准备'},{phase_id:'b',name:'准备'},{phase_id:'c',parent_phase_id:'b',name:'确认'}],
+    steps:[{stepId:'1',phaseId:'a',status:'PASS'},{stepId:'2',phaseId:'a',status:'PASS'},
+      {stepId:'3',stepPlan:{phase_id:'b'},status:'PASS'},{stepId:'4',stepPlan:{phase_id:'c'},status:'PASS'},
+      {stepId:'5',status:'NOT_RUN'}],
+  });
+  const banner=html.split('vt-phase-strip')[0];
+  assert.doesNotMatch(visibleText(banner),/操作员停止运行任务|主动执行|细则第/);
+  assert.match(banner,/title="测试任务 · 操作员停止运行任务。 · 主动执行 · 细则第 2 版"/);
+  assert.deepEqual([...html.matchAll(/vt-run-phase-heading">([^<]+)/g)].map(m=>m[1]),['准备','准备','准备 / 确认','未分阶段的步骤']);
 });

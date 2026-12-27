@@ -74,8 +74,8 @@ export function useCriterionRowEditor() {
 }
 export const RowEditor = React.createContext<{ editing?: Editing; edit(value?: Editing): void; definitions?: Json[] }>({ edit() {} });
 
-export function StepEditor({ step, update, resources, definitions, browse, close }: {
-  step: Step; update(step: Step): void; resources: EditorResources; definitions: Json[]; browse?: TelemetryPicker; close?(): void;
+export function StepEditor({ step, update, resources, definitions, browse, close, tools }: {
+  step: Step; update(step: Step): void; tools?: React.ReactNode; resources: EditorResources; definitions: Json[]; browse?: TelemetryPicker; close?(): void;
 }) {
   const patch = (change: Partial<Step>) => update({ ...step, ...change });
   const branches = step.payload?.conditional_branches ?? [];
@@ -88,7 +88,7 @@ export function StepEditor({ step, update, resources, definitions, browse, close
   const { editing, edit, leaveRow } = useCriterionRowEditor();
   return <RowEditor.Provider value={{ editing, edit, definitions }}><section className="vt-test-inspector" aria-label="步骤配置"
     onFocusCapture={leaveRow} onClick={leaveRow}>
-    <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>
+    <header><span className="vt-test-step-index">{step.sequence || '—'}</span><strong>步骤配置</strong>{tools}
       {close && <button className="vt-test-icon" aria-label="关闭步骤配置" onClick={close}>×</button>}</header>
     <div className="vt-test-inspector-body" data-step-kind={step.step_kind}>
       <div className="vt-test-step-identity">
@@ -157,12 +157,13 @@ function RuleCard({ group, title, value, update, open, ...props }: RuleProps & {
   const [timingOpen, setTimingOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   return <EditorCard title={title} className={trigger ? 'vt-test-trigger' : 'vt-test-verdict'} group={group}
-    resourceKey={id} open={open} forceOpen={timingOpen} note={value.atoms?.length ? value.atoms.length + ' 条判据' : '未配置'}
-    tools={<GroupOptions value={value} update={update} timing={!trigger}
+    resourceKey={id} open={open} note={value.atoms?.length ? value.atoms.length + ' 条判据' : '未配置'}
+    tools={<><GroupOptions value={value} update={update} timing={!trigger}
       timingOpen={timingOpen} onToggleTiming={() => setTimingOpen(v => !v)}
-      toggleRef={toggleRef} timingControlsId={timingId}/>}>
+      toggleRef={toggleRef} timingControlsId={timingId}/>
     {!trigger && <ExpectationTimingBar id={timingId} value={value} update={update}
       open={timingOpen} onClose={() => setTimingOpen(false)} toggleRef={toggleRef}/>}
+    </>}>
     <ExpectationEditor {...props} groupKey={id} expectation={value} update={update} criteriaOnly={trigger}/>
   </EditorCard>;
 }
@@ -206,7 +207,7 @@ function DispatchEditor({ phased, dispatch, update, ...props }: RuleProps & { ph
     group.max_age_ms ? '有效期 ' + formatSeconds(group.max_age_ms) + 's' : '',
   ].filter(Boolean).join(' · ');
   return <EditorCard title="步骤触发" group="trigger" className="vt-test-trigger" resourceKey={id}
-    open={condition} forceOpen={condition && timingOpen} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
+    open={condition} note={condition && group.atoms?.length ? group.atoms.length + ' 条条件' : undefined} tools={<>
       <SelectField label="触发方式" value={dispatch.mode ?? 'IMMEDIATE'} options={triggerModes}
         onChange={mode => patch({ mode, anchor: mode === 'DELAY' || mode === 'CONDITION' ? (dispatch.anchor && mode === 'CONDITION' ? dispatch.anchor : 'PREVIOUS_STEP') : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : (mode === 'CONDITION' ? dispatch.delay_ms ?? 0 : 0),
           ...(mode === 'CONDITION' ? { timeout_ms: waitLimit } : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
@@ -221,13 +222,11 @@ function DispatchEditor({ phased, dispatch, update, ...props }: RuleProps & { ph
         <GroupOptions value={group} update={changeGroup} timing={false}/>
         <TimingPill label={timingSummary} open={timingOpen}
           onToggle={() => setTimingOpen(v => !v)} buttonRef={toggleRef} controlsId={timingId}/>
+        <DispatchTimingBar dispatch={dispatch} update={update} id={timingId} open={timingOpen}
+          onClose={() => setTimingOpen(false)} toggleRef={toggleRef}/>
       </>}
     </>}>
-    {condition && <>
-      <DispatchTimingBar dispatch={dispatch} update={update} id={timingId} open={timingOpen}
-        onClose={() => setTimingOpen(false)} toggleRef={toggleRef}/>
-      <ExpectationEditor {...props} groupKey={id} expectation={group} update={changeGroup} criteriaOnly/>
-    </>}
+    {condition && <ExpectationEditor {...props} groupKey={id} expectation={group} update={changeGroup} criteriaOnly/>}
   </EditorCard>;
 }
 function ResourceField({ label, value, options, onChange }: { label: string; value: string; options: ResourceChoice[]; onChange(value: string): void }) {

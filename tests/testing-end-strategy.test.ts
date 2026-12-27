@@ -42,7 +42,7 @@ test('terminal condition reuses only trigger criteria, with a separate timeout a
     criteriaGroup:{logic:'OR',atoms:[{kind:'STRUCTURED',telemetry_ref:'A',op:'equal',value:4},
       {kind:'STRUCTURED',telemetry_ref:'B',op:'greater_equal',value:8}]}};
   const html = renderToStaticMarkup(React.createElement(EndStep,{value, update(){},pure:false,definitions:[],browse(){}}));
-  assert.match(html,/触发方式.*遥测条件.*等待上限.*value="90".*<span>s<\/span>.*0 表示不限时.*结束条件.*任一满足.*＋ 单参.*＋ 公式.*浏览遥测.*data-criterion-index="0"/s);
+  assert.match(html,/触发方式.*遥测条件.*等待上限.*value="90".*<span class="vt-seconds-inline">s<\/span>.*0 表示不限时.*结束条件.*任一满足.*＋ 单参.*＋ 公式.*浏览遥测.*data-criterion-index="0"/s);
   assert.doesNotMatch(html,/条件满足时结束测试|等待上限为 0 时不限时/);
   assert.doesNotMatch(html,/发送接口|指令来源|结果判读|报告设置|步骤名称/);
   assert.match(describeEnd(value),/任一满足.*A = 4.*B ≥ 8.*90 s/);

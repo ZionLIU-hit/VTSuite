@@ -228,6 +228,18 @@ test('structured authoring separates global and phase rules, trigger and verdict
     assert.ok(html.includes(label), label);
   // Timing constraints stay collapsed behind clickable clock pills until opened.
   assert.equal(html.match(/class="vt-timing-summary-pill"/g)?.length, 2);
-  assert.match(html, /aria-expanded="false"[^>]*title="点击展开时间约束设置"/);
+  assert.equal(html.match(/class="vt-timing-summary-pill" aria-expanded="false" aria-controls="[^"]+" title="时间约束 · [^"]+"/g)?.length, 2);
   assert.doesNotMatch(html, /class="vt-timing-bar"/);
+});
+
+test('phase authoring shows only stored phases and shares the step header with its tools', async () => {
+  const { Authoring } = await import('../packages/vtsuite-testing-ui/src/authoring.js');
+  const specification = { ...makeSpecification('test'), phases:[{phase_id:'a',name:'状态确认'}],
+    steps:[{...makeStep('COMMAND'),phase_id:'a',sequence:1}] };
+  const html = renderToStaticMarkup(React.createElement(Authoring, {
+    specification, dirty:false,busy:false,definitions:[],resources:{protocols:[],bins:[],firmware:[]},
+    async loadMonitoringProfiles(){return []},onNew(){},onSave(){},onImport(){},onRemove(){},onReview(){},onUpdate(){},
+  }));
+  assert.doesNotMatch(html,/流程说明|初始设置|vt-phase-quick/);
+  assert.match(html,/<header>[^]*?步骤配置<\/strong><div class="vt-phase-fields vt-phase-scope vt-step-tools">.*所属阶段.*状态确认.*插入步骤.*复制.*删除.*<\/header>/s);
 });

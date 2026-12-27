@@ -4,7 +4,7 @@ import {ExpectationEditor, RowEditor, useCriterionRowEditor, type TelemetryPicke
 import {SecondsField} from './seconds-field.js';
 import {GroupOptions, MaxAgeField} from './editor-card.js';
 import {boundaryToExpectation, buildPhaseMonitoringTemplate, createTestPhase, describePhaseBoundary,
-  describePhaseRuleBinding, duplicatePhaseSubtree, ensureInitialPhase, INITIAL_PHASE_ID, insertTemplateIntoSpecification,
+  describePhaseRuleBinding, duplicatePhaseSubtree, insertTemplateIntoSpecification,
   isInitialPhase, laterPhasesFor, normalizePhases, phaseDisplayName, readPhaseBindings, stepKinds,
   syncStepsWithPhases, type Json, type PhaseBoundary, type PhaseRuleBinding, type Specification, type StepKind, type TestPhase} from './model.js';
 import type {MonitorRule} from './companion-monitoring.js';
@@ -16,7 +16,7 @@ export const phaseOptions = (phases: TestPhase[]) => phases.map(p =>
 export function movePhase(spec: Specification, id: string, delta: number) {
   const phases = normalizePhases(spec.phases);
   const focus = phases.find(p => p.phase_id === id);
-  const siblings = phases.filter(p => !isInitialPhase(p) && p.parent_phase_id === focus?.parent_phase_id);
+  const siblings = phases.filter(p => p.parent_phase_id === focus?.parent_phase_id);
   const i = siblings.findIndex(p => p.phase_id === id);
   if (i < 0 || !siblings[i+delta]) return spec;
   const a = phases.indexOf(siblings[i]), b = phases.indexOf(siblings[i+delta]);
@@ -85,32 +85,31 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
   browse?:TelemetryPicker;validate?:CriterionValidator;addRule(id:string):void;addStep(id:string,kind:StepKind):void;saveTemplate(id:string):void;reference(id:string):void;
 }) {
   const phases=spec.phases??[], initial=isInitialPhase(phase), id=phase.phase_id;
-  const peers=phases.filter(p=>p.parent_phase_id===phase.parent_phase_id&&!isInitialPhase(p));
+  const peers=phases.filter(p=>p.parent_phase_id===phase.parent_phase_id);
   const index=peers.findIndex(p=>p.phase_id===id);
   const patch=(delta:Partial<TestPhase>)=>{
     const next=phases.map(p=>p.phase_id===id?{...p,...delta}:p);
-    update({...spec,phases:next,steps:syncStepsWithPhases(spec.steps,next),...(initial?{initial_state_note:delta.description}: {})});
+    update({...spec,phases:next,steps:syncStepsWithPhases(spec.steps,next),...(initial && 'description' in delta ? {initial_state_note:delta.description} : {})});
   };
   const inUse=spec.steps.some(s=>s.phase_id===id)||phases.some(p=>p.parent_phase_id===id)||
     Object.values(readPhaseBindings(spec.monitoring_snapshot)).some(b=>b.phase_id===id||b.until_phase_id===id);
   const unassigned=spec.steps.filter(s=>!s.phase_id);
-  return <section className="vt-test-inspector vt-phase-editor" data-initial={initial}>
-    <header><strong>{initial?'初始设置':phase.parent_phase_id?'子阶段设置':'阶段设置'}</strong>
-      {!initial&&<><button disabled={index<=0} onClick={()=>update(movePhase(spec,id,-1))}>上移</button>
+  return <section className="vt-test-inspector vt-phase-editor">
+    <header><strong>{phase.parent_phase_id?'子阶段设置':'阶段设置'}</strong>
+      <button disabled={index<=0} onClick={()=>update(movePhase(spec,id,-1))}>上移</button>
         <button disabled={index===peers.length-1} onClick={()=>update(movePhase(spec,id,1))}>下移</button>
         <button onClick={()=>{const copy=duplicatePhaseSubtree(spec,id);if(copy){update(copy.specification);select(copy.newPhaseId)}}}>复制阶段</button>
         <button onClick={()=>saveTemplate(id)}>另存为判读模板</button>
-        <button title={inUse?'先移走步骤、监视和子阶段，解除跨阶段引用':'删除空阶段'} disabled={inUse} onClick={()=>{update({...spec,phases:phases.filter(p=>p.phase_id!==id)});select('')}}>删除</button></>}
+        <button title={inUse?'先移走步骤、监视和子阶段，解除跨阶段引用':'删除空阶段'} disabled={inUse} onClick={()=>{update({...spec,phases:phases.filter(p=>p.phase_id!==id),...(initial?{initial_state_note:undefined}:{})});select('')}}>删除</button>
     </header>
     <div className="vt-test-inspector-body">
-      {!initial&&<label className="vt-phase-name"><span>阶段名称</span><input value={phase.name} onChange={e=>patch({name:e.target.value})}/></label>}
-      <label className="vt-phase-name"><span>{initial?'初始要求':'阶段说明'}</span>
+      <label className="vt-phase-name"><span>阶段名称</span><input value={phase.name} onChange={e=>patch({name:e.target.value})}/></label>
+      <label className="vt-phase-name"><span>阶段说明</span>
         <input type="text" title={phase.description??(initial?spec.initial_state_note:'')} value={phase.description??(initial?spec.initial_state_note:'')??''}
-          placeholder={initial?'记录测试开始前的状态、准备操作和检查要求':'描述这一阶段要完成的动作和预期状态'}
+          placeholder="描述这一阶段要完成的动作和预期状态"
           onChange={e=>patch({description:e.target.value})}/></label>
-      {initial?<p>初始化步骤按顺序先执行，完成后进入后续流程。发令仍需审核和运行授权。</p>:
-        (['enter','exit'] as const).map(side=><Boundary key={side} side={side} parent={!!phase.parent_phase_id}
-          value={phase[side]??{mode:side==='enter'?'AFTER_PREVIOUS':'NEXT_PHASE'}} change={v=>patch({[side]:v})}
+      {(['enter','exit'] as const).map(side=><Boundary key={side} side={side} parent={!!phase.parent_phase_id}
+          value={phase[side]??{mode:side==='enter'?'AFTER_PREVIOUS':initial?'STEPS_COMPLETED':'NEXT_PHASE'}} change={v=>patch({[side]:v})}
           definitions={definitions} browse={browse} validate={validate}/>)}
       <div className="vt-phase-add"><strong>顺序步骤</strong><span>按序推进，判读通过后继续</span>
         <div><button onClick={()=>addStep(id,'COMMAND')}>＋ 发令</button><button onClick={()=>addStep(id,'VERDICT')}>＋ 单步判读</button><button onClick={()=>addStep(id,'TEXT')}>＋ 说明</button></div>
@@ -119,18 +118,18 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
       </div>
       <div className="vt-phase-add"><strong>阶段监视</strong><span>与步骤同时判读，可指定持续时间或后续结束阶段</span>
         <div><button onClick={()=>addRule(id)}>＋ 监视规则</button><button onClick={()=>reference(id)}>引用准则…</button>
-          {!initial&&<button onClick={()=>{const next=createTestPhase(phases,{parentPhaseId:id});update({...spec,phases:next.phases});select(next.phase.phase_id)}}>＋ 子阶段</button>}</div>
+          <button onClick={()=>{const next=createTestPhase(phases,{parentPhaseId:id});update({...spec,phases:next.phases});select(next.phase.phase_id)}}>＋ 子阶段</button></div>
       </div>
     </div>
   </section>;
 }
 
-export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel, pick, selectStep, selectRule, selectEnd, update, addRule, addStep, templates}:{
+export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel, pick, selectStep, selectRule, selectEnd, update, addRule, templates}:{
   spec:Specification;rules:MonitorRule[];focus:string;stepId:string;ruleId:string;end:boolean;endLabel:string;
   pick(id:string):void;selectStep(id:string):void;selectRule(id:string):void;selectEnd():void;update(s:Specification):void;
-  addRule(id:string):void;addStep(id:string,kind:StepKind):void;templates():void;
+  addRule(id:string):void;templates():void;
 }) {
-  const phases=spec.phases??[], init=phases.find(isInitialPhase);
+  const phases=spec.phases??[];
   const bindings=readPhaseBindings(spec.monitoring_snapshot);
   const tree=React.useRef<HTMLDivElement>(null);
   const [fold,setFold]=useState<Set<string>>(new Set());
@@ -146,17 +145,18 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
     const children=phases.filter(p=>p.parent_phase_id===id);
     const key=kind+'/'+id;
     const toggle=()=>setFold(old=>{const n=new Set(old);if(n.has(key))n.delete(key);else n.add(key);return n});
-    const selectable=kind==='phase'||kind==='init';
-    const open=()=>{if(!selectable)return toggle();if(fold.has(key))toggle();
-      if(kind==='init'&&!init){const next=ensureInitialPhase(phases);update({...spec,phases:next.phases});}
-      pick(id)};
+    const open=()=>{
+      if(kind!=='phase')return toggle();
+      if(fold.has(key))toggle();
+      pick(id);
+    };
     const hint=[title,subtitle,rows.length?rows.length+' 个步骤':'',watches.length?watches.length+' 条监视':''].filter(Boolean).join(' · ');
     return <div key={key} className="vt-phase-block" data-kind={kind}>
       <div className="vt-phase-head" data-current={!!id&&id===focus} title={hint}>
         <button className="vt-fold-slot" aria-label={(fold.has(key)?'展开':'折叠')+title} aria-expanded={!fold.has(key)} onClick={toggle}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg>
         </button>
-        <button className="vt-phase-title" onClick={open} title={hint}><b>{number}</b><strong>{title}</strong></button>
+        <button className="vt-phase-title" onClick={open} title={hint}>{number&&<b>{number}</b>}<strong>{title}</strong></button>
         {kind==='global'&&<button className="vt-watch-add" title="新增全程判读规则" aria-label="新增全程监视" onClick={()=>{if(fold.has(key))toggle();addRule('')}}>＋</button>}
       </div>
       {!fold.has(key)&&<div className="vt-phase-lines">
@@ -166,28 +166,26 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
         {watches.map(r=><button key={r.id} className="vt-phase-row vt-phase-watch" aria-current={r.id===ruleId?'true':undefined}
           onClick={()=>selectRule(r.id)} title={[r.name,describePhaseRuleBinding(bindings[r.id],phases),r.summary].filter(Boolean).join(' · ')}>
           <span>{r.name||'未命名监视'}</span><small>{r.enabled?'监视':'已停用'}</small></button>)}
-        {kind==='free'&&<div className="vt-phase-quick">{(['COMMAND','VERDICT','TEXT'] as const).map(k=><button key={k} title={'添加未分阶段的'+stepKinds[k]+'步骤'} onClick={()=>addStep('',k)}>＋ {k==='VERDICT'?'判读':stepKinds[k]}</button>)}</div>}
         {children.map((p,i)=>phaseBlock(p,number+'.'+(i+1)))}
       </div>}
     </div>
   };
   const phaseBlock=(p:TestPhase,number:string)=>block(p.phase_id,p.name,
-    [describePhaseBoundary(p.enter,'enter'),describePhaseBoundary(p.exit,'exit'),p.description].filter(Boolean).join(' · '),number);
-  const roots=phases.filter(p=>!isInitialPhase(p)&&!p.parent_phase_id);
+    [describePhaseBoundary(p.enter,'enter',isInitialPhase(p)),describePhaseBoundary(p.exit,'exit',isInitialPhase(p)),p.description].filter(Boolean).join(' · '),number);
+  const roots=phases.filter(p=>!p.parent_phase_id);
   const showFree=!roots.length||spec.steps.some(s=>!s.phase_id);
   return <>
     <div className="vt-phase-tools"><button className="vt-test-primary" title="在流程末尾添加一个阶段" onClick={()=>{const n=createTestPhase(phases);update({...spec,phases:n.phases});pick(n.phase.phase_id)}}>＋ 新建阶段</button>
       <button title="保存当前判读，或插入本型号已有模板的副本" onClick={templates}>判读模板</button>
-      <button title={fold.size?'展开全部':'折叠全部'} aria-label={fold.size?'展开全部':'折叠全部'} onClick={()=>setFold(fold.size?new Set():new Set(['init/'+(init?.phase_id??INITIAL_PHASE_ID),'global/','free/',...phases.map(p=>'phase/'+p.phase_id)]))}>
+      <button title={fold.size?'展开全部':'折叠全部'} aria-label={fold.size?'展开全部':'折叠全部'} onClick={()=>setFold(fold.size?new Set():new Set(['global/','free/',...phases.map(p=>'phase/'+p.phase_id)]))}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d={fold.size?'M3 6l5-4 5 4M3 10l5 4 5-4':'M3 2l5 4 5-4M3 14l5-4 5 4'}/></svg>
       </button></div>
     <div className="vt-phase-tree" ref={tree}>
-      {block(init?.phase_id??INITIAL_PHASE_ID,'初始设置','测试前准备与初始化','1','init')}
-      {block('','全程判读','与顺序步骤同时运行','2','global')}
-      {roots.map((p,i)=>phaseBlock(p,String(i+3)))}
-      {showFree&&block('',roots.length?'未分阶段的步骤':'顺序步骤','可先编写，再移入阶段',String(roots.length+3),'free')}
+      {block('','全程判读','与顺序步骤同时运行','','global')}
+      {roots.map((p,i)=>phaseBlock(p,String(i+1)))}
+      {showFree&&block('',roots.length?'未分阶段的步骤':'顺序步骤','可先编写，再移入阶段','','free')}
     </div>
-    <button type="button" className="vt-end-row" aria-current={end?'step':undefined} onClick={selectEnd} title={endLabel}><b>{roots.length+(showFree?4:3)}</b><strong>结束条件</strong></button>
+    <button type="button" className="vt-end-row" aria-current={end?'step':undefined} onClick={selectEnd} title={endLabel}><strong>结束条件</strong></button>
   </>;
 }
 
@@ -200,7 +198,7 @@ export function PhaseTemplates({spec,focus,call,close,insert}:{spec:Specificatio
   React.useEffect(()=>{let live=true;call('test.phaseTemplate.list').then(r=>{if(live)setList(r.templates as Json[])},e=>{if(live)setError(e.message)});return()=>{live=false}},[call]);
   return <Dialog title="型号判读模板" close={close} actions={<button onClick={close}>关闭</button>}>
     <div className="vt-phase-templates"><strong>保存为模板</strong>
-      <div className="vt-phase-fields"><select aria-label="模板范围" value={scope} onChange={e=>setScope(e.target.value)}><option value="">全部判读</option>{phaseOptions((spec.phases??[]).filter(p=>!isInitialPhase(p)))}</select>
+      <div className="vt-phase-fields"><select aria-label="模板范围" value={scope} onChange={e=>setScope(e.target.value)}><option value="">全部判读</option>{phaseOptions(spec.phases??[])}</select>
         <input aria-label="模板名称" value={name} onChange={e=>setName(e.target.value)}/>
         <button disabled={busy||!name.trim()} onClick={async()=>{setBusy(true);setError('');try{
           const template=buildPhaseMonitoringTemplate(spec,{phaseId:scope||undefined,name});

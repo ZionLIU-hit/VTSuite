@@ -1077,8 +1077,10 @@ struct TestingRunner::Impl {
       require(!id.isEmpty() && !run.stepIndices.contains(id), "PUBLICATION_INVALID", "发布版本的步骤标识重复或缺失。");
       run.stepIndices[id] = i;
       const bool included = run.selected.contains(id);
-      run.rows.append(QJsonObject{{"stepId", id}, {"name", stepName(step)}, {"kind", stepKind(step)}, {"diagnostics", QJsonArray{}},
-        {"status", included ? "PENDING" : "SKIPPED_BY_SELECTION"}, {"phase", "QUEUED"}});
+      QJsonObject row{{"stepId", id}, {"name", stepName(step)}, {"kind", stepKind(step)}, {"diagnostics", QJsonArray{}},
+        {"status", included ? "PENDING" : "SKIPPED_BY_SELECTION"}, {"phase", "QUEUED"}};
+      if (step.contains("phase_id")) row["phaseId"] = step.value("phase_id");
+      run.rows.append(row);
       if (included) {
         const auto frozen = run.frozen.value(id);
         require(validExpectationTiming(step.value("expectation").toObject()), "PUBLICATION_INVALID", "结果判读时间无效。");

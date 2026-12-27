@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { buildSpecificationFromSimpleDraft } from '../packages/vtsuite-testing/src/draft-upsert.js';
+import { movePhase } from '../packages/vtsuite-testing-ui/src/phase-outline.js';
+import { createTestPhase, describePhaseBoundary } from '../packages/vtsuite-core/src/testing/phases.js';
 import { describeWorkflow } from '../packages/vtsuite-core/src/testing/workflow-text.js';
 import { buildPhaseMonitoringTemplate, duplicatePhaseSubtree, insertTemplateIntoSpecification, readPhaseBindings, type Step, type TestPhase } from '../packages/vtsuite-core/src/testing/step.js';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
@@ -74,6 +76,13 @@ test('DSH session can preview without writing, save and read back a staged draft
   assert.equal(saved.status,'OK');assert.deepEqual(saved.preflight.errors,[]);
   const fetched=await agent('spec.get',{specificationId:saved.specification.specification_id});
   assert.equal(fetched.workflow,preview.workflow);
+  const reordered=movePhase(saved.specification,saved.specification.phases[0].phase_id,1);
+  const {specification}=await service.forModel(model.id,'test.spec.saveDraft',
+    {specification:reordered,expectedRevision:saved.specification.revision},signal) as {specification:Specification};
+  assert.equal(specification.phases?.[1].name,'初始设置');
+  const {preflight}=await service.forModel(model.id,'test.spec.preflight',
+    {specificationId:specification.specification_id},signal) as {preflight:{errors:unknown[]}};
+  assert.deepEqual(preflight.errors,[]);
   const template=buildPhaseMonitoringTemplate(preview.specification,{name:'待机模板'});
   await service.forModel(model.id,'test.phaseTemplate.save',{template},signal);
   const list=await agent('phaseTemplate.list',{});
@@ -116,4 +125,20 @@ test('workflow reading prioritizes stage windows, names the end phase, and descr
   assert.match(text,/mode = 1 连续满足 0.2 秒/);
   assert.ok(text.indexOf('重点判读')<text.indexOf('初始设置\n'));
   assert.equal(text.match(/持续检查：/g)?.length,1);
+});
+
+test('legacy setup retains its boundaries and accepts ordinary editing, nesting, copying and reordering',()=>{
+  const spec=buildSpecificationFromSimpleDraft('m',example) as Specification;
+  const setup=spec.phases![0];
+  const moved=movePhase(spec,setup.phase_id,1);
+  assert.deepEqual(moved.phases!.map(p=>p.name),['待机','初始设置','检查','启动']);
+  assert.equal(moved.steps[1].phase_id,setup.phase_id);
+  assert.deepEqual(moved.phases![1].exit,setup.exit);
+  assert.equal(describePhaseBoundary({mode:'DURATION',duration_ms:2500},'exit',true),'持续 2.5s');
+  const nested=createTestPhase(spec.phases!,{parentPhaseId:setup.phase_id});
+  assert.equal(nested.phases[1].parent_phase_id,setup.phase_id);
+  const copy=duplicatePhaseSubtree({...spec,phases:nested.phases},setup.phase_id)!;
+  assert.equal(copy.specification.phases[2].kind,'PHASE');
+  assert.equal(copy.specification.phases[3].parent_phase_id,copy.newPhaseId);
+  assert.equal(copy.specification.steps[1].phase_id,copy.newPhaseId);
 });

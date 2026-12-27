@@ -18,12 +18,12 @@
 .vt-phase-tools svg { display:block; }
 .vt-test-stage .vt-phase-tree { flex:1; min-height:0; overflow:auto; padding:4px 6px; }
 .vt-phase-lines { padding-inline-start:16px; }
-.vt-test-stage .vt-phase-nav :is(.vt-phase-head,button.vt-phase-row,button.vt-end-row,.vt-phase-quick) {
-  display:flex; flex:none; align-items:center; width:100%; min-width:0; height:30px; min-height:30px;
-  padding:0; margin:0; gap:0; font-size:14px; line-height:1.25; border:0; border-radius:3px;
+.vt-test-stage .vt-phase-nav :is(.vt-phase-head,button.vt-phase-row,button.vt-end-row) {
+  display:flex; flex:none; align-items:center; width:100%; min-width:0; height:33px; min-height:33px;
+  padding:0; margin:0; gap:0; font-size:15px; line-height:1.4; border:0; border-radius:3px;
   background:transparent; text-align:left; color:var(--vt-test-text); box-sizing:border-box;
 }
-.vt-test-stage .vt-phase-head>button,.vt-test-stage .vt-phase-quick button {
+.vt-test-stage .vt-phase-head>button {
   display:flex; align-items:center; min-width:0; height:30px; min-height:0; padding:0; gap:0;
   color:inherit; background:none; border:0; text-align:left; font-size:inherit;
 }
@@ -41,10 +41,8 @@
   color:color-mix(in srgb,var(--vt-test-accent) 70%,var(--vt-test-text)); background:color-mix(in srgb,var(--vt-test-accent) 8%,transparent);
 }
 .vt-test-stage .vt-phase-nav .vt-phase-watch>small { color:var(--watch); background:color-mix(in srgb,var(--watch) 9%,transparent); }
-.vt-test-stage .vt-phase-nav .vt-phase-quick { padding-left:12px; }
-.vt-test-stage .vt-phase-quick button { font-size:12px; padding:0 4px; color:var(--vt-test-accent); white-space:nowrap; }
 .vt-test-stage .vt-phase-nav>button.vt-end-row { border-top:1px solid var(--vt-test-line); padding-left:6px; border-radius:0; }
-.vt-test-stage .vt-phase-nav :is(.vt-phase-row,.vt-phase-head,.vt-end-row,.vt-phase-quick button):hover { background:var(--vt-test-panel); }
+.vt-test-stage .vt-phase-nav :is(.vt-phase-row,.vt-phase-head,.vt-end-row):hover { background:var(--vt-test-panel); }
 .vt-test-stage .vt-phase-nav :is(.vt-phase-row[aria-current],.vt-phase-head[data-current=true],.vt-end-row[aria-current]) {
   background:var(--vt-test-selection); color:var(--vt-test-accent);
 }
@@ -59,7 +57,7 @@
 .vt-test-stage .vt-phase-editor .vt-test-inspector-body {
   display:grid; align-content:start; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 14px; container-type:inline-size;
 }
-.vt-phase-editor .vt-test-inspector-body>:is(p,.vt-phase-boundary), .vt-phase-editor[data-initial=true] .vt-phase-name { grid-column:1/-1; }
+.vt-phase-editor .vt-test-inspector-body>.vt-phase-boundary { grid-column:1/-1; }
 .vt-test-stage .vt-phase-name>input { width:100%; min-width:0; padding:4px 8px; text-overflow:ellipsis; }
 .vt-test-stage .vt-phase-add {
   display:grid; align-content:start; gap:5px; min-width:0; padding:10px 12px; background:#fff;
@@ -128,31 +126,7 @@
 .vt-test-editor-pane .vtsm-single-rule .vtsm-time-fields { overflow-x:auto; padding:3px 0; }
 .vt-test-editor-pane .vtsm-single-rule .vtsm-time-fields>:first-child { margin-right:0; }
 
-.vt-test-dialog.vt-workflow-dialog { width:min(880px,calc(100vw - 32px)); }
-.vt-workflow-dialog .vt-test-dialog-body { display:block; padding:0; }
-.vt-reading { padding:16px 26px 24px; line-height:1.7; overflow-wrap:anywhere; color:var(--vt-test-text); }
-.vt-reading h3 { margin:0; font-size:21px; line-height:1.5; }
-.vt-reading p { margin:0; }
-.vt-reading .vt-reading-lead { margin:5px 0 15px; font-size:15px; }
-.vt-reading h4 { margin:18px 0 7px; font-size:15px; }
-.vt-reading-focus { padding:11px 16px; border-radius:6px; background:color-mix(in srgb,#078476 7%,var(--vt-test-bg)); }
-.vt-reading-focus h4 { margin:0 0 5px; color:color-mix(in srgb,#078476 75%,var(--vt-test-text)); }
-.vt-reading-focus .vt-reading-key { display:grid; grid-template-columns:66px minmax(0,1fr); align-items:baseline; padding:3px 0; }
-.vt-reading-focus b { font-size:13px; color:color-mix(in srgb,#078476 80%,var(--vt-test-text)); }
-.vt-reading [data-alert=true] b,.vt-reading li[data-alert=true] { color:var(--vt-test-bad); }
-.vt-reading-end { display:flex; gap:16px; padding:12px 0; border-bottom:1px solid var(--vt-test-line); }
-.vt-reading-end strong { flex:none; }
-.vt-reading details { border-bottom:1px solid var(--vt-test-line); }
-.vt-reading summary { cursor:pointer; padding:8px 0; }
-.vt-reading summary strong,.vt-reading-line strong { display:inline-block; min-width:145px; margin-right:12px; }
-.vt-reading summary span,.vt-reading-line span { color:var(--vt-test-muted); }
-.vt-reading details[open] summary { color:var(--vt-test-accent); }
-.vt-reading details>div { padding:0 12px 12px 24px; }
-.vt-reading :is(ol,ul) { margin:3px 0 6px; padding-left:22px; }
-.vt-reading-line { padding:8px 0 8px 15px; border-bottom:1px solid var(--vt-test-line); }
-.vt-reading [data-child=true] { margin-left:20px; }
-
-.vt-phase-strip{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:7px 12px;background:var(--vt-test-panel);border-bottom:1px solid var(--vt-test-line);flex:none}
+.vt-phase-strip{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:3px 12px;font-size:13px;background:var(--vt-test-panel);border-bottom:1px solid var(--vt-test-line);flex:none}
 .vt-phase-strip span{white-space:nowrap;padding:3px 6px;color:var(--vt-test-muted);border-bottom:2px solid var(--vt-test-line)}
 .vt-phase-strip [data-state=ACTIVE]{color:var(--vt-test-accent);border-color:currentColor;font-weight:600}.vt-phase-strip [data-state=FAILED]{color:#c54331}.vt-phase-strip [data-state=COMPLETED]{color:#198671}
 .vt-phase-review{flex:none;max-height:30vh;overflow:auto;background:var(--vt-test-panel);padding:8px 12px;margin-bottom:8px}
@@ -173,7 +147,7 @@
 .vt-test-stage .vt-test-editor-pane .vt-test-action .vt-card-tools > .vt-test-field>span:first-child { clip-path:none; }
 .vt-test-stage .vt-test-editor-pane .vt-test-action .vt-card-tools > .vt-test-field { min-width:200px; }
 .vt-test-stage .vt-test-step-list .vt-test-step-select {
-  height:30px; min-height:30px; padding:0 8px; align-items:center; font-size:14px;
+  height:33px; min-height:33px; padding:0 8px; align-items:center; font-size:14px;
 }
 .vt-test-stage .vt-test-step-list .vt-test-step-select>span:last-child {
   display:flex; align-items:center; width:100%; gap:6px; white-space:nowrap;

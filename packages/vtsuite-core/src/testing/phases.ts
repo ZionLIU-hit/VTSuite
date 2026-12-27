@@ -71,7 +71,7 @@ export function normalizePhaseBoundary(raw: unknown, fallbackMode: PhaseBoundary
   return out;
 }
 
-/** Order phases linearly: INITIAL first (if present), then top-level phases with each parent followed by its subphases. */
+/** Order phases linearly: top-level phases in authored order with each parent followed by its subphases. */
 export function normalizePhases(input: unknown): TestPhase[] {
   if (!Array.isArray(input) || !input.length) return [];
   const seen = new Set<string>();
@@ -82,7 +82,7 @@ export function normalizePhases(input: unknown): TestPhase[] {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const initial = obj.kind === 'INITIAL' || id === INITIAL_PHASE_ID;
-    const parentId = !initial && typeof obj.parent_phase_id === 'string' && obj.parent_phase_id.trim()
+    const parentId = typeof obj.parent_phase_id === 'string' && obj.parent_phase_id.trim()
       ? obj.parent_phase_id.trim()
       : undefined;
     rawList.push({
@@ -99,11 +99,11 @@ export function normalizePhases(input: unknown): TestPhase[] {
     });
   }
   const byId = new Map(rawList.map(p => [p.phase_id, p]));
-  // Clear orphaned or cyclic parent links (only 1-level or acyclic nesting under non-initial phases).
+  // Clear orphaned or cyclic parent links.
   for (const phase of rawList) {
     if (!phase.parent_phase_id) continue;
     const parent = byId.get(phase.parent_phase_id);
-    if (!parent || isInitialPhase(parent) || parent.phase_id === phase.phase_id) {
+    if (!parent || parent.phase_id === phase.phase_id) {
       delete phase.parent_phase_id;
       continue;
     }
@@ -128,8 +128,7 @@ export function normalizePhases(input: unknown): TestPhase[] {
       if (child.parent_phase_id === phase.phase_id) emitSubtree(child);
     }
   };
-  for (const p of rawList) if (isInitialPhase(p)) emitSubtree(p);
-  for (const p of rawList) if (!isInitialPhase(p) && !p.parent_phase_id) emitSubtree(p);
+  for (const p of rawList) if (!p.parent_phase_id) emitSubtree(p);
   for (const p of rawList) if (!emitted.has(p.phase_id)) emitSubtree(p);
   return ordered;
 }
@@ -162,7 +161,7 @@ export function laterPhasesFor(phases: readonly TestPhase[], phaseId: string): T
   const normalized = normalizePhases(phases);
   const idx = normalized.findIndex(p => p.phase_id === phaseId);
   if (idx < 0) return [];
-  return normalized.slice(idx + 1).filter(p => !isInitialPhase(p));
+  return normalized.slice(idx + 1);
 }
 
 export function ensureInitialPhase(phases: readonly TestPhase[], description?: string): { phases: TestPhase[]; phase: TestPhase } {
@@ -191,7 +190,7 @@ export function createTestPhase(
   options: { name?: string; parentPhaseId?: string; afterPhaseId?: string } = {},
 ): { phases: TestPhase[]; phase: TestPhase } {
   const list = normalizePhases(phases);
-  const parent = options.parentPhaseId ? list.find(p => p.phase_id === options.parentPhaseId && !isInitialPhase(p)) : undefined;
+  const parent = options.parentPhaseId ? list.find(p => p.phase_id === options.parentPhaseId) : undefined;
   const existingNames = new Set(list.map(p => p.name));
   const baseName = (options.name ?? '').trim() || (parent ? `${parent.name} 子阶段` : '阶段');
   let finalName = (options.name ?? '').trim();
@@ -329,11 +328,9 @@ export function applyPhaseRuleBinding(rule: Json, binding?: PhaseRuleBinding): J
 }
 
 export function describePhaseBoundary(boundary: PhaseBoundary | undefined, kind: 'enter' | 'exit', isInitial = false): string {
-  if (isInitial) return kind === 'enter' ? '测试启动立即执行' : '初始化步骤完成后结束';
-  const mode = boundary?.mode ?? (kind === 'enter' ? 'AFTER_PREVIOUS' : 'NEXT_PHASE');
+  const mode = boundary?.mode ?? (kind === 'enter' ? (isInitial ? 'IMMEDIATE' : 'AFTER_PREVIOUS') : (isInitial ? 'STEPS_COMPLETED' : 'NEXT_PHASE'));
   if (kind === 'enter') {
-    if (mode === 'IMMEDIATE') return '立即进入';
-    if (mode === 'AFTER_PREVIOUS') return '前序阶段完成后进入';
+    if (mode === 'IMMEDIATE' || mode === 'AFTER_PREVIOUS') return '轮到本阶段时进入';
     const count = boundary?.atoms?.length ?? 0;
     const limit = boundary?.timeout_ms && boundary.timeout_ms > 0 ? ` · 限时 ${boundary.timeout_ms / 1000}s` : '';
     const stable = boundary?.stable_for_ms && boundary.stable_for_ms > 0 ? ` · 防抖 ${boundary.stable_for_ms / 1000}s` : '';
@@ -372,7 +369,7 @@ export function duplicatePhaseSubtree<TSpec extends Json & { steps: Step[]; phas
 ): { specification: TSpec; newPhaseId: string } | undefined {
   const phases = normalizePhases(spec.phases);
   const rootPhase = phases.find(p => p.phase_id === targetPhaseId);
-  if (!rootPhase || isInitialPhase(rootPhase)) return undefined;
+  if (!rootPhase) return undefined;
 
   // Collect rootPhase + all descendants in order.
   const subtreeIds = new Set<string>([rootPhase.phase_id]);
@@ -398,6 +395,7 @@ export function duplicatePhaseSubtree<TSpec extends Json & { steps: Step[]; phas
     existingNames.add(name);
     return {
       ...structuredClone(p),
+      kind: 'PHASE',
       phase_id: newId,
       name,
       ...(p.parent_phase_id && phaseIdMap.has(p.parent_phase_id)
@@ -526,8 +524,8 @@ export function buildPhaseMonitoringTemplate(
       }
     }
   } else {
-    exportedPhases = allPhases.filter(p => !isInitialPhase(p) ||
-      Object.values(bindings).some(b => b.phase_id === p.phase_id));
+    exportedPhases = allPhases.filter(p => !isInitialPhase(p) || allPhases.some(child => child.parent_phase_id === p.phase_id) ||
+      Object.values(bindings).some(b => b.phase_id === p.phase_id || b.until_phase_id === p.phase_id));
   }
 
   const exportedPhaseIds = new Set(exportedPhases.map(p => p.phase_id));
@@ -657,13 +655,7 @@ export function insertTemplateIntoSpecification<TSpec extends Json & { specifica
 
   if (templatePhases.length && !options.targetPhaseId && options.asPhases !== false) {
     const phaseIdMap = new Map<string, string>();
-    const initial = templatePhases.find(isInitialPhase);
-    if (initial) {
-      const ensured = ensureInitialPhase(nextPhases);
-      nextPhases = ensured.phases;
-      phaseIdMap.set(initial.phase_id, ensured.phase.phase_id);
-    }
-    const createdPhases: TestPhase[] = templatePhases.filter(p=>!isInitialPhase(p)).map(tp => {
+    const createdPhases: TestPhase[] = templatePhases.map(tp => {
       const newId = newPhaseUid('phase');
       phaseIdMap.set(tp.phase_id, newId);
       let name = tp.name;
@@ -676,6 +668,7 @@ export function insertTemplateIntoSpecification<TSpec extends Json & { specifica
       insertedPhaseIds.push(newId);
       return {
         ...structuredClone(tp),
+        kind: 'PHASE',
         phase_id: newId,
         name,
         ...(templateDoc.templateId ? { source_template_id: String(templateDoc.templateId) } : {}),
