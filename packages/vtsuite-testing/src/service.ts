@@ -1,5 +1,6 @@
+import { describeWorkflow } from '../../vtsuite-core/src/testing/workflow-text.js';
 import path from 'node:path';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, readFile, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { binState, capturedView, describeLiveChanges, removeNote, saveNote, withNotes } from './publication-view.js';
 import { resourceId } from '../../vtsuite-library/src/search/resources.js';
@@ -10,6 +11,8 @@ import type { createServices } from '../../vtsuite-library/src/tools/index.js';
 import { communicationSettingsFor, nativeCommunicationSettings } from '../../vtsuite-library/src/catalog/communication-settings.js';
 import { TestingAgentContext } from './agent-context.js';
 import { ReportService } from './report-service.js';
+import { insertTemplateIntoSpecification, type Step } from '../../vtsuite-core/src/testing/step.js';
+type Specification = Args & {steps: Step[]};
 import { buildSpecificationFromSimpleDraft, type SimpleDraftInput } from './draft-upsert.js';
 
 type Args = Record<string, unknown>;
@@ -25,14 +28,14 @@ const uiMethods = new Set([
   'test.execute.reviewGrant', 'test.execute.pause', 'test.execute.resume', 'test.execute.stop',
   'test.judge.start', 'test.judge.stop', 'test.judge.list', 'test.judge.state',
   'test.run.snapshot', 'test.run.ackAbnormal', 'test.run.finishMonitoring',
-  'test.draft.upsert',
+  'test.draft.upsert', 'test.phaseTemplate.list', 'test.phaseTemplate.save',
   'test.record.list', 'test.record.get', 'test.record.draft', 'test.record.ackAbnormal', 'test.record.delete',
   'test.record.exportCsv', 'test.record.exportXlsx', 'test.record.exportDocx', 'test.record.exportChunk',
   'test.report.locations', 'test.report.begin', 'test.report.chunk', 'test.report.finish', 'test.report.cancel',
 ]);
 
 const agentMethods = new Set([
-  'test.spec.list', 'test.spec.get', 'test.spec.preflight', 'test.spec.diff', 'test.spec.saveDraft', 'test.draft.upsert',
+  'test.draft.preview', 'test.phaseTemplate.list', 'test.spec.list', 'test.spec.get', 'test.spec.preflight', 'test.spec.diff', 'test.spec.saveDraft', 'test.draft.upsert',
   'test.spec.folder.create', 'test.spec.move', 'test.spec.duplicate',
   'test.publish.list', 'test.publish.get', 'test.run.snapshot', 'test.record.list', 'test.record.get',
 ]);
@@ -180,8 +183,30 @@ export class TestingService {
         });
     }
     if (method === 'test.import.preview' && args.bytesBase64 !== undefined) return this.previewUpload(scope, args, signal);
+    if (method.startsWith('test.phaseTemplate.')) return this.phaseTemplate(scope, method, args, signal);
     if (method === 'test.draft.upsert') return this.upsertSimpleDraft(scope, args, signal);
     return this.request(scope, method, args, signal);
+  }
+
+  private async phaseTemplate(scope: NativeModelScope, method: string, args: Args, signal: AbortSignal) {
+    if (!scope.rootPath) throw new RuntimeFailure('ROOT_REQUIRED', '请先设置型号主目录。');
+    const dir = path.join(scope.rootPath, '.vtsuite', 'testing', 'phase-templates');
+    if (method === 'test.phaseTemplate.list') {
+      const names = await readdir(dir).catch(e => { if (e.code === 'ENOENT') return [] as string[]; throw e; });
+      const templates = [];
+      for (const file of names.filter(n => n.endsWith('.json'))) {
+        const t = JSON.parse(await readFile(path.join(dir, file), {encoding:'utf8',signal}));
+        if (t.modelId === scope.modelId) templates.push(t);
+      }
+      return { status:'OK', templates:templates.sort((a,b) => b.createdAt.localeCompare(a.createdAt)) };
+    }
+    const input = args.template as Args, profile = input?.profile as Args;
+    if (!String(input?.name ?? '').trim() || !Array.isArray(profile?.groups))
+      throw new RuntimeFailure('INVALID_ARGUMENT','请填写模板名称和判读内容。');
+    const template = {name:input.name,profile,templateId:randomUUID(),modelId:scope.modelId,createdAt:new Date().toISOString()};
+    await mkdir(dir,{recursive:true});
+    await writeFile(path.join(dir,template.templateId+'.json'), JSON.stringify(template,null,2),{flag:'wx',signal});
+    return { status:'OK',template };
   }
 
   private async upsertSimpleDraft(scope: NativeModelScope, args: Args, signal: AbortSignal) {
@@ -189,19 +214,29 @@ export class TestingService {
     if (!draft || typeof draft !== 'object' || typeof draft.name !== 'string' || !draft.name.trim()) {
       throw new RuntimeFailure('TEST_DRAFT_INVALID', '请提供包含细则名称（name）的简化草稿定义。');
     }
-    const specification = buildSpecificationFromSimpleDraft(scope.modelId, draft);
+    let specification = buildSpecificationFromSimpleDraft(scope.modelId, draft);
+    if (draft.templateIds?.length) {
+      const { templates } = await this.phaseTemplate(scope,'test.phaseTemplate.list',{},signal);
+      for (const id of draft.templateIds) {
+        const template = templates?.find(t=>t.templateId===id);
+        if (!template) throw new RuntimeFailure('TEMPLATE_NOT_FOUND','当前型号找不到判读模板 '+id);
+        specification = insertTemplateIntoSpecification(specification as Specification, template).specification;
+      }
+    }
+    const workflow = describeWorkflow(specification);
+    if (args.previewOnly === true) return {status:'OK',workflow,specification};
     const saveArgs: Args = {
       specification,
       ...(typeof args.expectedRevision === 'string' && args.expectedRevision ? { expectedRevision: args.expectedRevision } : {}),
     };
-    const saved = await this.request(scope, 'test.spec.saveDraft', saveArgs, signal);
+    const saved: Args = {...await this.request(scope, 'test.spec.saveDraft', saveArgs, signal), workflow};
     if (args.preflight === false || saved.status !== 'OK') return saved;
     const savedSpec = saved.specification as Args | undefined;
     const specificationId = String(savedSpec?.specification_id ?? specification.specification_id ?? '');
     if (!specificationId) return saved;
     try {
       const preflight = await this.request(scope, 'test.spec.preflight', { specificationId }, signal);
-      return { ...saved, preflight };
+      return { ...saved, preflight:preflight.preflight ?? preflight };
     } catch (error) {
       return { ...saved, preflightWarning: error instanceof Error ? error.message : String(error) };
     }
@@ -243,10 +278,16 @@ export class TestingService {
   async forAgent(method: string, args: Args, agentId: string | undefined, signal: AbortSignal) {
     if (!agentMethods.has(method)) throw new RuntimeFailure('TEST_METHOD_DENIED', '此测试操作不对 Agent 开放。');
     const scope = await this.access.forAgent(agentId, args.modelId, signal);
+    if (method === 'test.draft.preview') return this.upsertSimpleDraft(scope,{...args,previewOnly:true},signal);
+    if (method === 'test.spec.get') {
+      const result = await this.request(scope, method, args, signal);
+      return result.specification ? {...result, workflow:describeWorkflow(result.specification as Args)} : result;
+    }
     if (method === 'test.spec.saveDraft' || method === 'test.draft.upsert') {
       await this.runtime.policy.load();
       this.runtime.policy.checkInferences(args.inferences, true);
     }
+    if (method.startsWith('test.phaseTemplate.')) return this.phaseTemplate(scope, method, args, signal);
     if (method === 'test.draft.upsert') return this.upsertSimpleDraft(scope, args, signal);
     return this.request(scope, method, args, signal);
   }

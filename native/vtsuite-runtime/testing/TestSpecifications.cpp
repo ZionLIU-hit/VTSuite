@@ -1100,6 +1100,66 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   qsizetype nextReachable = 0;
   bool t0OnMainPath = false;
   bool t0Seen = false;
+  QHash<QString, int> phaseOrder;
+  const auto draftPhases = draft.value("phases").toArray();
+  bool hasPhaseConditions = false;
+  QHash<QString,QString> lastSibling;
+  int priorStepPhase = -1;
+  for (qsizetype pi = 0; pi < draftPhases.size(); ++pi) {
+    const auto ph = draftPhases.at(pi).toObject();
+    const auto pid = ph.value("phase_id").toString().trimmed();
+    if (pid.isEmpty() || phaseOrder.contains(pid)) {
+      errors.append(problem("TEST_PHASE_ID_INVALID", "阶段标识为空或重复。", {}, "phases"));
+      continue;
+    }
+    phaseOrder.insert(pid, int(pi));
+    const auto parentId = ph.value("parent_phase_id").toString().trimmed();
+    if (!parentId.isEmpty() && (!phaseOrder.contains(parentId) || parentId == pid)) {
+      errors.append(problem("TEST_PHASE_PARENT_INVALID", "子阶段所属的父阶段无效或顺序错误。", {}, "phases"));
+    }
+    if (ph.value("name").toString().trimmed().isEmpty())
+      errors.append(problem("TEST_PHASE_NAME_REQUIRED","请填写阶段名称。",{}, "phases"));
+    if ((ph.value("kind") == "INITIAL" || pid == "__vts_initial_setup__") && (pi != 0 || !parentId.isEmpty()))
+      errors.append(problem("TEST_PHASE_INITIAL_ORDER","初始设置必须位于流程开头。",{}, "phases"));
+    const auto previous = lastSibling.value(parentId);
+    if (previous == "PARENT_EXIT" || previous == "SESSION_END")
+      errors.append(problem("TEST_PHASE_UNREACHABLE","前一阶段一直持续到父阶段或测试结束，后续同级阶段无法进入。",{}, "phases"));
+    lastSibling[parentId] = ph.value("exit").toObject().value("mode").toString();
+
+    for (const auto* side : {"enter", "exit"}) {
+      const auto boundary = ph.value(side).toObject();
+      if (boundary.isEmpty()) continue;
+      const auto bMode = boundary.value("mode").toString();
+      const bool entering = QLatin1StringView(side) == "enter";
+      if (bMode != "CONDITION" && (entering ? bMode != "IMMEDIATE" && bMode != "AFTER_PREVIOUS"
+          : bMode != "DURATION" && bMode != "STEPS_COMPLETED" && bMode != "NEXT_PHASE" &&
+            !(bMode == "PARENT_EXIT" && !parentId.isEmpty()) && !(bMode == "SESSION_END" && parentId.isEmpty())))
+        errors.append(problem("TEST_PHASE_BOUNDARY_INVALID","阶段进入或结束方式无效。",{}, "phases"));
+      if (bMode == "CONDITION") {
+        hasPhaseConditions = true;
+        if (criteriaAtoms(boundary).isEmpty())
+          errors.append(problem("TEST_PHASE_CRITERION_REQUIRED",
+            QStringLiteral("阶段「%1」的%2条件尚未配置判据。").arg(ph.value("name").toString(pid),
+              QLatin1StringView(side) == "enter" ? QStringLiteral("进入") : QStringLiteral("退出")), {}, "phases"));
+        const auto timeout = boundary.value("timeout_ms").toInteger(0);
+        const auto stable = boundary.value("stable_for_ms").toInteger(0);
+        if (timeout > 0 && stable > timeout)
+          errors.append(problem("TEST_PHASE_TIME_INVALID", "连续满足时长不能超过阶段等待上限。", {}, "phases"));
+        if (timeout < 0 || stable < 0)
+          errors.append(problem("TEST_PHASE_TIME_INVALID", "阶段条件的等待时限与防抖时长不能为负数。", {}, "phases"));
+        const auto ageVal = boundary.value("max_age_ms");
+        if (!ageVal.isUndefined() && !ageVal.isNull() && ageVal.toInteger(-1) < 1)
+          errors.append(problem("TEST_PHASE_TIME_INVALID", "阶段条件数据有效期必须是正整数毫秒。", {}, "phases"));
+        checkExpectation(boundary, pid, QStringLiteral("phase/") + QLatin1StringView(side), false);
+      } else if (bMode == "DURATION") {
+        hasPhaseConditions = true;
+        if (boundary.value("duration_ms").toInteger(0) <= 0)
+          errors.append(problem("TEST_PHASE_TIME_INVALID",
+            QStringLiteral("阶段「%1」的持续时长必须大于 0。").arg(ph.value("name").toString(pid)), {}, "phases"));
+      }
+    }
+  }
+
   for (qsizetype index = 0; index < steps.size(); ++index) {
     RequestGuard::checkpoint();
     if (yield_) yield_();
@@ -1125,8 +1185,19 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       warnings.append(problem("TEST_T0_PRESET_REQUIRED", "本步骤之前没有建立 T0，本次运行需预置 T0。", id, "dispatch"));
     const auto anchor = dispatch.value("anchor").toString("TEST_STARTED");
     if (anchor != "TEST_STARTED" && anchor != "PREVIOUS_STEP" && anchor != "STEP_STARTED"
-        && anchor != "ANCHOR_T0" && anchor != "ANCHOR_F0")
+        && anchor != "ANCHOR_T0" && anchor != "ANCHOR_F0" && anchor != "ANCHOR_PHASE")
       errors.append(problem("TEST_DISPATCH_ANCHOR_INVALID", "无法识别时间锚点。", id, "dispatch"));
+    const auto owner = step.value("phase_id").toString().trimmed();
+    if (!owner.isEmpty()) {
+      if (!phaseOrder.contains(owner) || phaseOrder.value(owner) < priorStepPhase)
+        errors.append(problem("TEST_STEP_PHASE_INVALID","步骤所属阶段不存在或与阶段顺序不一致。",id,"phase_id"));
+      priorStepPhase = phaseOrder.value(owner);
+    }
+    if (anchor == "ANCHOR_PHASE") {
+      const auto stepPhaseId = step.value("phase_id").toString().trimmed();
+      if (stepPhaseId.isEmpty() || !phaseOrder.contains(stepPhaseId))
+        errors.append(problem("TEST_DISPATCH_ANCHOR_INVALID", "使用“本阶段开始”时间锚点前，请将步骤归入有效阶段。", id, "dispatch"));
+    }
     const auto dispatchMode = dispatch.value("mode").toString("IMMEDIATE");
     if (dispatchMode != "IMMEDIATE" && dispatchMode != "DELAY" && dispatchMode != "CONDITION")
       errors.append(problem("TEST_DISPATCH_MODE_INVALID", "请选择立即、延时或条件触发。", id, "dispatch"));
@@ -1249,21 +1320,48 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   }
   auto guards = monitor.value("step_scoped_guards").toArray();
   QHash<QString, QMap<int, int>> ruleIntervals;
-  QSet<QString> enabledRuleIds;
+  QSet<QString> enabledRuleIds, allRuleIds;
   const auto groups = monitoring.value("profile").toObject().value("groups").toArray();
   for (const auto& group : groups)
     for (const auto& rule : group.toObject().value("rules").toArray()) {
       const auto definition = rule.toObject();
+      allRuleIds.insert(definition.value("rule_id").toString());
       if (definition.value("enabled").toBool())
         enabledRuleIds.insert(definition.value("rule_id").toString(definition.value("ruleId").toString()));
     }
-  if (steps.isEmpty() && enabledRuleIds.isEmpty())
+  if (steps.isEmpty() && enabledRuleIds.isEmpty() && !hasPhaseConditions)
     errors.append(problem("TEST_EMPTY", "请至少添加一个测试步骤或启用一条过程监视规则。"));
+  const auto phaseBindings = monitor.value("phaseBindings").toObject();
+  if (!phaseBindings.isEmpty()) {
+    for (auto it = phaseBindings.constBegin(); it != phaseBindings.constEnd(); ++it) {
+      const auto binding = it.value().toObject();
+      const auto startPid = binding.value("phase_id").toString().trimmed();
+      const auto mode = binding.value("end_mode").toString("PHASE_END");
+      if (!allRuleIds.contains(it.key()) || (mode != "PHASE_END" && mode != "DURATION" && mode != "SESSION_END" && mode != "UNTIL_PHASE_END")
+          || (mode == "DURATION" && binding.value("duration_ms").toInteger() <= 0) || binding.value("start_delay_ms").toInteger() < 0)
+        errors.append(problem("TEST_PHASE_RULE_INVALID","阶段监视的规则、延迟或结束方式无效。",{}, "monitoring_snapshot"));
+      if (startPid.isEmpty() || !phaseOrder.contains(startPid)) {
+        errors.append(problem("TEST_MONITORING_PHASE_INVALID", "阶段监视规则绑定的起始阶段不存在。", {}, "monitoring_snapshot"));
+        continue;
+      }
+      if (binding.value("end_mode").toString() == "UNTIL_PHASE_END") {
+        const auto untilPid = binding.value("until_phase_id").toString().trimmed();
+        if (untilPid.isEmpty() || !phaseOrder.contains(untilPid) || phaseOrder.value(untilPid) <= phaseOrder.value(startPid))
+          errors.append(problem("TEST_MONITORING_PHASE_ORDER_INVALID", "跨阶段监视必须选择后续阶段。", {}, "monitoring_snapshot"));
+      }
+    }
+    monitoring["phaseBindings"] = phaseBindings;
+  }
+  if (!draftPhases.isEmpty()) monitoring["phases"] = draftPhases;
+  const auto sources = monitor.value("sourceByRule").toObject();
+  if (!sources.isEmpty()) monitoring["sourceByRule"] = sources;
   for (qsizetype i = 0; i < guards.size(); ++i) {
     auto guard = guards[i].toObject();
     const auto start = guard.value("start_step_id").toString(), configuredEnd = guard.value("end_step_id").toString();
     const auto end = callEnds.value(configuredEnd, configuredEnd);
     const auto ruleId = guard.value("rule_id").toString();
+    if (phaseBindings.contains(ruleId))
+      errors.append(problem("TEST_PHASE_GUARD_CONFLICT","同一规则不能同时绑定阶段和步骤区间。",{}, "monitoring_snapshot"));
     guard["end_step_id"] = end;
     guards[i] = guard;
     if (!order.contains(start) || !order.contains(end) || order.value(start) > order.value(end))

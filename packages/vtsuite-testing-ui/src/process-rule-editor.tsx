@@ -105,7 +105,7 @@ export function insertProcessRule(groups:Json[], anchorId:string, before = false
 
 export async function validateInlineRules(snapshot: Json, validate:(profile:Json)=>Promise<void>) {
   const edited = summarizeMonitoringRules(snapshot).filter(({raw}) =>
-    editedCopies.has(raw) || ['start','end'].some(key =>
+    !!snapshot.phaseBindings?.[String(raw.rule_id)] || editedCopies.has(raw) || ['start','end'].some(key =>
       (raw as Json).judgement_interval?.[key]?.criteria?.some((row:Json) => row._editingCondition)));
   if (!edited.length) return;
   const profile = newProfile();
@@ -119,10 +119,11 @@ export async function validateInlineRules(snapshot: Json, validate:(profile:Json
   await validate(profile);
 }
 
-export function ProcessRuleEditor({existing, definitions, commit, browseRule, onSaveDraft, nameRef}: {
+export function ProcessRuleEditor({existing, phaseBound, definitions, commit, browseRule, onSaveDraft, nameRef}: {
   onSaveDraft():void;
   nameRef?: React.Ref<HTMLInputElement>;
   browseRule?: ReturnType<typeof processRuleBrowser>;
+  phaseBound?: boolean;
   existing: MonitorRule; definitions: Json[];
   commit(rule: Json): void;
 }) {
@@ -159,6 +160,6 @@ export function ProcessRuleEditor({existing, definitions, commit, browseRule, on
   };
   return <DialogErrorContext.Provider value={state.error}>
     <ProfileEditor controller={controller} state={state} picker={picker}
-      single={{nameRef, onSaveDraft}}/>
+      single={{nameRef, onSaveDraft, phaseBound}}/>
   </DialogErrorContext.Provider>;
 }

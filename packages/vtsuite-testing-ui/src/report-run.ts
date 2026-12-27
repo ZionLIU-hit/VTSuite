@@ -1,4 +1,6 @@
 import type { ReportItem, ReportRun, ReportVariable, ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
+import { describeEnd } from './end-strategy.js';
+import { describePhaseBoundary, phaseDisplayName, type TestPhase } from './model.js';
 import { monitorReportItems } from '../../vtsuite-monitoring/src/report-items.js';
 import { evidenceIdentity, normalizeHistoryEvidence, statusLabels, type Call, type Dispatch, type Expectation } from './model.js';
 import { formatDuration } from './duration.js';
@@ -77,7 +79,7 @@ function describeTrigger(dispatch?: Dispatch, branches?: Row[]) {
   if (!criteria.length) return summary;
   const anchor = dispatch.anchor ?? 'TEST_STARTED';
   const delay = dispatch.delay_ms ?? 0;
-  const start = anchor === 'ANCHOR_T0' ? 'T0' : anchor === 'ANCHOR_F0' ? 'F0'
+  const start = anchor === 'ANCHOR_T0' ? 'T0' : anchor === 'ANCHOR_F0' ? 'F0' : anchor === 'ANCHOR_PHASE' ? '本阶段进入'
     : anchor === 'PREVIOUS_STEP' ? '上一步结束' : anchor === 'STEP_STARTED' ? '本步开始' : '测试开始';
   const prefix = delay ? start + '后 ' + formatDuration(delay) : anchor.startsWith('ANCHOR_') ? start + ' 时刻' : '';
   const after = dispatch.after_condition_delay_ms ? '再延时 ' + formatDuration(dispatch.after_condition_delay_ms) : '';
@@ -205,6 +207,39 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
   items.push(...monitorReportItems(events.map(withOptions), {
     rules:rules.map(withOptions), startedAtUtc:summary.startedAtUtc ?? run.startedAtUtc, finishedAtUtc:summary.finishedAtUtc ?? run.finishedAtUtc,
   }));
+  const plan = array(first.phasePlan) as TestPhase[];
+  const boundaryText = (p:TestPhase,side:'enter'|'exit') => {
+    const b=p[side];
+    if (b?.mode!=='CONDITION') return describePhaseBoundary(b,side,p.kind==='INITIAL');
+    return [describeExpectation({atoms:b.atoms??[],logic:b.logic}).join(b.logic==='OR'?' 或 ':' 且 '),
+      b.stable_for_ms?'连续满足 '+b.stable_for_ms/1000+' s':'', b.timeout_ms?'时限 '+b.timeout_ms/1000+' s':''].filter(Boolean).join('，');
+  };
+  const phases = plan.map(p=>{
+    const actual=array(run.phases).find(r=>r.phase_id===p.phase_id);
+    return {id:p.phase_id,name:phaseDisplayName(plan,p.phase_id),status:actual?.status??'NOT_RUN',
+      startNs:ns(actual?.enteredAtUtc),endNs:ns(actual?.exitedAtUtc),durationMs:actual?.durationMs,
+      enteredAtUtc:actual?.enteredAtUtc,exitedAtUtc:actual?.exitedAtUtc,
+      enter:boundaryText(p,'enter'),exit:boundaryText(p,'exit'),reason:actual?.failureReason};
+  });
+  items.forEach((item,i)=>{
+    const binding=item.ruleId?first.phaseBindings?.[item.ruleId]:undefined;
+    const id=binding?.phase_id??steps[i]?.stepPlan?.phase_id;
+    const phase=plan.find(p=>p.phase_id===id);
+    if(!phase)return;
+    const last=plan.find(p=>p.phase_id===binding?.until_phase_id)??phase;
+    item.phaseId=phase.phase_id;
+    item.phaseName=phaseDisplayName(plan,phase.phase_id);
+    if(item.ruleId) item.ruleGroup=item.phaseName+(last!==phase?' → '+phaseDisplayName(plan,last.phase_id):'');
+    const context=samples([...(phase.enter?.atoms??[]),...(last.exit?.atoms??[])],[]).variables;
+    if(context.length) {
+      const key=(v:ReportVariable)=>JSON.stringify([v.sourceId??'',v.packetId??'',v.telemetryId]);
+      const seen=new Set(item.variables.map(key));
+      const extra=context.filter(v=>!seen.has(key(v)));
+      item.directVariables=[...(item.directVariables??item.variables),...extra];
+      item.variables=[...item.variables,...extra];
+      item.options={...item.options,stepIds:[...new Set([...(item.options?.stepIds??[]),...extra.map(v=>v.telemetryId)])]};
+    }
+  });
   const commands = steps.flatMap(step => [...array(step.sentCommands),...array(step.observedCommands)]
     .map(c => ({
       timeNs: String(c.sentAtNs ?? c.receiveTimeNs ?? ''),
@@ -224,5 +259,7 @@ export async function readReportRun(call: Call, modelId: string, runId: string):
     startedAtUtc:summary.startedAtUtc,finishedAtUtc:summary.finishedAtUtc, databasePath:run.recordingContext?.databasePath,
     version:[summary.publicationRevision != null ? '细则第 ' + summary.publicationRevision + ' 版' : '',meta?.dutVersion && '软件 ' + meta.dutVersion].filter(Boolean).join(' · '),
     mode:summary.mode === 'JUDGE' ? '伴随判读' : summary.mode === 'EXECUTE' ? '主动执行' : summary.mode,
+    ...(phases.length ? {phases,initialStateNote:first.initialStateNote,
+      endDescription:run.endStrategy?describeEnd(run.endStrategy):undefined}:{}),
     evidenceSha256,commands,items,anomalies};
 }

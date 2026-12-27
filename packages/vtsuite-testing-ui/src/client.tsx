@@ -49,6 +49,7 @@ import workbenchStyles from '../../vtsuite-library-ui/src/vt-workbench.css';
 import reportStyles from './report-preview.css';
 import rulePickerStyles from './monitor-rule-picker.css';
 import { Running } from './running.js';
+import phaseStyles from './phase-outline.css';
 import styles from './styles.css';
 import editorStyles from './focus-editor.css';
 import stepConfigStyles from './step-config.css';
@@ -171,7 +172,7 @@ export function mountTesting(ctx: Context) {
     if (alert) void library.call('system_alert', alert).catch(() => {});
   };
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + phaseStyles;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;
@@ -571,7 +572,7 @@ export function mountTesting(ctx: Context) {
             <button disabled={state.busy} onClick={showImport}>导入细则…</button>
           </>}>从左侧列表选择草稿进行编制，或选择已发布的细则查看和执行。</Empty>
           : editing ? <TelemetrySearch.Provider value={telemetry?.search}>
-            <Authoring key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
+            <Authoring templateCall={call} key={modelId + '/' + state.authorEntry} setListHidden={setListHidden} listCollapsed={shared.sidebarCollapsed} expandList={expandList}
             specification={state.draft} dirty={state.dirty} busy={state.busy}
             onUpdate={draft => c.update(draft)} onSave={() => void c.save()} onNew={() => c.newDraft()} onImport={showImport} onReview={() => state.draft && !state.dirty && isPublished(state.draft, state.catalogPublications) ? setPhase('review') : void c.sendReview()} onRemove={() => setModal({ kind: 'remove' })}
             definitions={definitions} resources={resources} browse={browse} loadMonitoringProfiles={loadMonitoringProfiles} browseRule={processRuleBrowser(state, c.getSnapshot, telemetry, select)}

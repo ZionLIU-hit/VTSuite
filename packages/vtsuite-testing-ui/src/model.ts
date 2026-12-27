@@ -1,8 +1,8 @@
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import type { IncrementMode } from '../../vtsuite-monitoring/src/counter.js';
 
-import type { Json, StepKind, Atom, Expectation, Dispatch, Payload, Branch, StepGroup, Step } from '../../vtsuite-core/src/testing/step.js';
-export type * from '../../vtsuite-core/src/testing/step.js';
+import { syncStepsWithPhases, type Json, type StepKind, type Atom, type Expectation, type Dispatch, type Payload, type Branch, type StepGroup, type Step, type TestPhase } from '../../vtsuite-core/src/testing/step.js';
+export * from '../../vtsuite-core/src/testing/step.js';
 export type Phase = 'author' | 'review' | 'run';
 
 export type Specification = Json & {
@@ -14,6 +14,8 @@ export type Specification = Json & {
   folder?: string;
   review_status: string;
   revision?: string;
+  initial_state_note?: string;
+  phases?: TestPhase[];
   steps: Step[];
   end_strategy?: EndStrategy;
   endStrategy?: EndStrategy;
@@ -189,9 +191,22 @@ export function normalizeStepGroups(steps:Step[], previous?:Step[]):Step[] {
   }
   return out;
 }
-export const withSteps = (spec: Specification, steps: Step[]): Specification => ({
-  ...spec, steps: normalizeStepGroups(steps,spec.steps).map((step, index) => ({ ...step, sequence: index + 1 })),
-});
+export const withSteps = (spec: Specification, steps: Step[]): Specification => {
+  if (Array.isArray(spec.phases) && spec.phases.length > 0) {
+    const known = new Set(spec.steps.map(s => s.step_id));
+    const inherited = steps.map((step, i) => {
+      if (step.phase_id || known.has(step.step_id)) return step;
+      const prevPhase = steps[i - 1]?.phase_id;
+      const nextPhase = steps[i + 1]?.phase_id;
+      if (prevPhase && prevPhase === nextPhase) return { ...step, phase_id: prevPhase };
+      return step;
+    });
+    return { ...spec, steps: syncStepsWithPhases(inherited, spec.phases) };
+  }
+  return {
+    ...spec, steps: normalizeStepGroups(steps, spec.steps).map((step, index) => ({ ...step, sequence: index + 1 })),
+  };
+};
 export const publicRef = (publication: Publication) => ({
   specificationId: publication.specification_id, publicationRevision: publication.publication_revision,
 });
@@ -302,9 +317,13 @@ export function normalizeDraftTolerances(draft: Specification): Specification {
     if (Array.isArray(branches)) updated.payload = { ...step.payload, conditional_branches: branches.map(fixCriteria) };
     return updated;
   });
+  const phases = draft.phases?.map(p => {
+    const fix = (v:TestPhase['enter']) => v?.atoms ? {...v,atoms:fixGroup({atoms:v.atoms}).atoms} : v;
+    return {...p,enter:fix(p.enter),exit:fix(p.exit)};
+  });
   const end = draft.end_strategy ?? draft.endStrategy;
   const criteriaGroup = end?.criteriaGroup && fixGroup(end.criteriaGroup);
-  return changed ? { ...draft, steps, ...(criteriaGroup ? {
+  return changed ? { ...draft, steps, ...(phases?{phases}:{}), ...(criteriaGroup ? {
     [draft.end_strategy ? 'end_strategy' : 'endStrategy']: { ...end, criteriaGroup },
   } : {}) } : draft;
 }

@@ -501,17 +501,17 @@ def report_xlsx(report, path):
                 chapter_notes(report, r)) for r in runs]
     details = ((r["name"], r["runId"], i["id"], i["name"], i["actual"], REPORT_VERDICTS[i["verdict"]],
                 i.get("startNs"), i.get("endNs"), i.get("warning"), "是" if i["selected"] else "否",
-                report_category(r, i), i.get("ruleGroup"))
+                report_category(r, i), i.get("ruleGroup"), i.get("phaseName"))
                for r in runs for i in r["items"] if not i.get("plotOnly"))
     anomalies = ((r["name"], r["runId"], note) for r in runs for note in r.get("anomalies", []))
     write_workbook([
         ("运行汇总", ("名称", "运行编号", "状态", *REPORT_VERDICTS.values(), "通过率",
                     "开始时间 UTC", "结束时间 UTC", "数据库", "证据 SHA-256", "备注"), summary),
         ("判读明细", ("名称", "运行编号", "判读编号", "判读项", "测试结果", "结论",
-                    "起始时间 ns", "结束时间 ns", "数据提示", "纳入报告", "类别", "判读分组"), details),
+                    "起始时间 ns", "结束时间 ns", "数据提示", "纳入报告", "类别", "判读分组", "所属阶段"), details),
         ("异常记录", ("名称", "运行编号", "异常内容"), anomalies)
     ], ((28, 36, 16, 10, 10, 10, 10, 10, 10, 10, 12, 28, 28, 60, 68, 50),
-        (26, 36, 26, 30, 52, 17, 25, 25, 45, 12, 14, 30), (26, 36, 72)), path)
+        (26, 36, 26, 30, 52, 17, 25, 25, 45, 12, 14, 30, 28), (26, 36, 72)), path)
 
 
 def check_package(path):
@@ -813,10 +813,18 @@ def render_report(report, inputs, destination):
 
     def record_table(run, detail_items, notes):
         # Keep source order within each category, with independent row numbers.
-        groups = {"测试步骤": [], "过程判读": []}
+        phase_names = {p["id"]: p["name"] for p in run.get("phases", [])}
+        groups = {}
         for item in detail_items:
-            groups[report_category(run, item)].append(item)
-        sections = [(name, items) for name, items in groups.items() if items]
+            key = (item.get("phaseId"), report_category(run, item))
+            groups.setdefault(key, []).append(item)
+        sections = []
+        for phase in [None, *phase_names]:
+            for kind in ("测试步骤", "过程判读"):
+                rows = groups.pop((phase, kind), [])
+                if rows:
+                    sections.append(((phase_names[phase] + " · " if phase else "") + kind, rows))
+        sections.extend((kind, rows) for (_, kind), rows in groups.items())
         if not sections:
             categories = {report_category(run, i) for i in run["items"] if not i.get("plotOnly")}
             sections = [(next(iter(categories)) if len(categories) == 1 else report_category(run, {}), [])]
@@ -839,13 +847,13 @@ def render_report(report, inputs, destination):
         write_cell(prepare_cell(tbl.rows[2], 0, 1, col_twips, "D9D9D9"), ["被测功能"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
         write_cell(prepare_cell(tbl.rows[2], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 10)
 
-        # Row 3: Initial state (intentionally left blank per template)
+        # Initial settings are frozen with this publication.
         write_cell(prepare_cell(tbl.rows[3], 0, 1, col_twips, "D9D9D9"), ["设置初始状态"], WD_ALIGN_PARAGRAPH.CENTER, 10, "000000", True)
-        write_cell(prepare_cell(tbl.rows[3], 2, 8, col_twips), [""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
+        write_cell(prepare_cell(tbl.rows[3], 2, 8, col_twips), [run.get("initialStateNote") or ""], WD_ALIGN_PARAGRAPH.LEFT, 9.5)
 
         cursor = 4
         for category, items in sections:
-            process = category == "过程判读"
+            process = category.endswith("过程判读")
             result = "判读结果" if process else "测试结果"
             columns = ((0, 0, "序号"), (1, 2, "判读分组" if process else "触发条件"),
                        (3, 4, category), (5, 7, result), (8, 8, result + "说明"))
@@ -961,6 +969,19 @@ def render_report(report, inputs, destination):
             new_page = False
         on_plot_page = plots_only
         add_line(heading, size=14, color="000000", bold=True, new_page=new_page, keep=True, before=2, after=4)
+        if run.get("phases"):
+            add_line("阶段记录", bold=True, keep=True, before=4)
+            states = {"COMPLETED":"已结束","NOT_RUN":"未进入","FAILED":"失败","SKIPPED":"跳过","STOPPED":"已停止","INCOMPLETE":"未完成"}
+            for i, phase in enumerate(run["phases"], 1):
+                duration = f'　{phase["durationMs"]/1000:g} s' if phase.get("durationMs") is not None else ""
+                state = states.get(phase["status"], phase["status"])
+                interval = period_text({"startedAtUtc": phase.get("enteredAtUtc"), "finishedAtUtc": phase.get("exitedAtUtc")})
+                add_line(f'{i}. {phase["name"]}　{state}{duration}　{interval}', size=10, bold=True, keep=True)
+                add_line(f'进入：{phase["enter"]}　结束：{phase["exit"]}', size=9.5, color="364F61")
+                if phase.get("reason"):
+                    add_line(phase["reason"], size=9.5, color="AE2828")
+            if run.get("endDescription"):
+                add_line("结束条件　"+run["endDescription"], size=10, after=6)
         if with_table:
             record_table(run, detail_items, notes)
         else:

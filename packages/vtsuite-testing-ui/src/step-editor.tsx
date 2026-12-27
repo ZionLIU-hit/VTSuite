@@ -100,8 +100,8 @@ export function StepEditor({ step, update, resources, definitions, browse, close
         const autoName = !step.step_name.trim() || previous?.includes(step.step_name);
         patch({ payload, ...(autoName && label !== undefined ? { step_name: label } : {}) });
       }} resources={resources}/>}
-      {(step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') &&
-        <DispatchEditor dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>}
+      {(step.phase_id || step.step_kind !== 'TEXT' || triggerMode !== 'IMMEDIATE') &&
+        <DispatchEditor phased={!!step.phase_id} dispatch={dispatch} update={dispatch => patch({ dispatch })} definitions={definitions} browse={browse} validate={resources.validateCriterion}/>}
       {step.step_kind === 'CALL' && <fieldset className="vt-step-target"><legend className="vt-test-sr">引用细则</legend>
         <ResourceField label="目标细则" value={step.payload?.call_specification_id ?? ''} options={resources.specifications ?? []}
           onChange={call_specification_id => patch({ payload: { ...step.payload, call_specification_id } })}/>
@@ -188,7 +188,7 @@ export function DispatchTimingBar({dispatch, update, ...props}: {
   </InlineTimingBar>;
 }
 
-function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: Dispatch; update(value: Dispatch): void }) {
+function DispatchEditor({ phased, dispatch, update, ...props }: RuleProps & { phased:boolean; dispatch: Dispatch; update(value: Dispatch): void }) {
   const id = useId();
   const timingId = useId();
   const [timingOpen, setTimingOpen] = useState(false);
@@ -211,13 +211,13 @@ function DispatchEditor({ dispatch, update, ...props }: RuleProps & { dispatch: 
         onChange={mode => patch({ mode, anchor: mode === 'DELAY' || mode === 'CONDITION' ? (dispatch.anchor && mode === 'CONDITION' ? dispatch.anchor : 'PREVIOUS_STEP') : 'TEST_STARTED', delay_ms: mode === 'DELAY' ? dispatch.delay_ms ?? 0 : (mode === 'CONDITION' ? dispatch.delay_ms ?? 0 : 0),
           ...(mode === 'CONDITION' ? { timeout_ms: waitLimit } : { criteria_group: undefined, after_condition_delay_ms: undefined, timeout_ms: undefined }) })}/>
       {dispatch.mode === 'DELAY' && <>
-        <SelectField label="时间锚点" value={dispatch.anchor ?? 'TEST_STARTED'} options={ [['TEST_STARTED', '试验开始'], ['PREVIOUS_STEP', '上一步完成'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
+        <SelectField label="时间锚点" value={dispatch.anchor ?? 'TEST_STARTED'} options={ [['TEST_STARTED', '试验开始'], ['PREVIOUS_STEP', '上一步完成'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0'], ...(phased ? [['ANCHOR_PHASE','本阶段进入'] as [string,string]] : [])] } onChange={anchor => patch({ anchor })}/>
         <Timing label={'延时 ' + formatSeconds(dispatch.delay_ms ?? 0) + 's'}>
           <SecondsField label="延时" minimumMs={0} value={dispatch.delay_ms} onChange={delay_ms => patch({ delay_ms })}/>
         </Timing>
       </>}
       {condition && <>
-        <SelectField label="时间锚点" value={dispatch.anchor ?? 'PREVIOUS_STEP'} options={ [['PREVIOUS_STEP', '上一步完成'], ['TEST_STARTED', '试验开始'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0']] } onChange={anchor => patch({ anchor })}/>
+        <SelectField label="时间锚点" value={dispatch.anchor ?? 'PREVIOUS_STEP'} options={ [['PREVIOUS_STEP', '上一步完成'], ['TEST_STARTED', '试验开始'], ['ANCHOR_T0', 'T0'], ['ANCHOR_F0', 'F0'], ...(phased ? [['ANCHOR_PHASE','本阶段进入'] as [string,string]] : [])] } onChange={anchor => patch({ anchor })}/>
         <GroupOptions value={group} update={changeGroup} timing={false}/>
         <TimingPill label={timingSummary} open={timingOpen}
           onToggle={() => setTimingOpen(v => !v)} buttonRef={toggleRef} controlsId={timingId}/>

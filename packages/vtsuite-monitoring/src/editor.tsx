@@ -58,6 +58,7 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false,definiti
 }
 export interface Picker {readonly remote?:boolean;definitions():Json[];browse(max:number,ids:string[],done:(defs:Json[]|null)=>void,title?:string):void;}
 export interface SingleRuleActions {
+  phaseBound?:boolean;
   nameRef?: React.Ref<HTMLInputElement>;
   onSaveDraft():void;
 }
@@ -203,7 +204,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  </section>
  <section className="vtsm-schedule">
   <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
-  <div className="vtsm-interval-line">
+  {!single?.phaseBound&&<><div className="vtsm-interval-line">
    <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>
    <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
   </div>
@@ -215,11 +216,11 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
    {conditionRow('end')}
    </div>
   </div>
-  {conditionSummaryList('end')}
+  {conditionSummaryList('end')}</>}
   <div className="vtsm-time-line">
    <span>时间约束</span>
    <div className="vtsm-time-fields">
-   <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>
+   {!single?.phaseBound&&<Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>}
    {compare&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
    {compare&&<div className="vtsm-extra-time">
    {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}

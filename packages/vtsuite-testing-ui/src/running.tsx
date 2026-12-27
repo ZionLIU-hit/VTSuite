@@ -506,6 +506,10 @@ export function Running({
               </select>}
             </div>
           </div>
+          {Array.isArray(displayed.phases)&&displayed.phases.length>0&&<div className="vt-phase-strip" aria-label="阶段进度">
+            {displayed.phases.map((p:Json,i:number)=><span key={String(p.phase_id)} data-state={String(p.status)} title={String(p.failureReason??p.name)}>
+              {i+1}. {String(p.name)}　{({ACTIVE:'进行中',WAITING_ENTER:'等待进入',COMPLETED:'已结束',PENDING:'待进入',SKIPPED:'已跳过',FAILED:'失败',NOT_RUN:'未进入',STOPPED:'已停止',INCOMPLETE:'未完成'} as Record<string,string>)[String(p.status)]??String(p.status)}
+              {typeof p.durationMs==='number'?' '+(p.durationMs/1000).toFixed(2)+' s':''}</span>)}</div>}
           {archivedOnly && <div className="vt-test-inline-alert" role="status">
             该发布版本已不存在，无法按原版回归或复测。可从运行档案修订细则，重新送审后再执行。
             {!showTriage && canRevise && <button type="button" disabled={busy} onClick={revise}>修订细则</button>}
@@ -1016,7 +1020,7 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
 }
 
 function phaseText(phase?: string) {
-  return ({ WAITING_TRIGGER: '等待触发', WAITING_COMMAND: '等待指令', WAITING_EXPECTATION: '等待预期判据',
+  return ({ WAIT_PHASE: '等待进入阶段', WAITING_TRIGGER: '等待触发', WAITING_COMMAND: '等待指令', WAITING_EXPECTATION: '等待预期判据',
     EXPECTATION: '正在判读', TRIGGER: '触发', COMMAND: '发令', CONFIRMATION: '人工确认',
     EXPECT: '预期判据', DONE: '已结束', DELAY: '计时中', DISPATCH: '等待触发', QUEUED: '排队中',
     WAIT_COMMAND: '等待指令', MANUAL_CONFIRMATION: '人工确认', SENDING: '发送中' } as Record<string, string>)[phase ?? ''] ?? phase ?? '—';

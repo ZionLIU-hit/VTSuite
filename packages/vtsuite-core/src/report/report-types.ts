@@ -21,7 +21,12 @@ export const reportVerdictLabels = {
   PASS: '通过', FAIL: '失败', INCOMPLETE: '未完成', NOT_RUN: '未执行',
   SKIPPED_BY_SELECTION: '未选择', SKIPPED: '已跳过', INFO: '记录',
 } as const;
+export interface ReportPhase {
+  id:string; name:string; status:string; startNs?:string; endNs?:string; durationMs?:number; enteredAtUtc?:string; exitedAtUtc?:string;
+  enter:string; exit:string; reason?:string;
+}
 export interface ReportItem {
+  phaseId?:string; phaseName?:string;
   plotOnly?: boolean; processAlert?: boolean;
   calculations?: ReportCalculation[]; directVariables?: ReportVariable[]; rawVariables?: ReportVariable[];
   id: string; name: string; verdict: keyof typeof reportVerdictLabels;
@@ -34,6 +39,7 @@ export interface ReportItem {
   trigger?: string;
 }
 export interface ReportRun {
+  phases?:ReportPhase[]; initialStateNote?:string; endDescription?:string;
   modelId: string; runId: string; name: string; kind: 'testing'|'monitoring'; status: string;
   startedAtUtc?: string; finishedAtUtc?: string; databasePath?: string;
   version?: string; mode?: string; evidenceSha256?: string; notes?: string;

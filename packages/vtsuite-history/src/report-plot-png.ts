@@ -176,12 +176,21 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   if (levels.length) { line(legend + 675, 24, legend + 702, 24, threshold, [6, 3]); text('阈值', legend + 707, 24); }
   if (problem != null) { line(legend + 765, 24, legend + 792, 24, violation, [3, 2]); text('越界', legend + 797, 24); }
   if (commands.length) { line(legend + 855, 24, legend + 882, 24, '#7352a3', [4, 4]); text('发令', legend + 887, 24); }
+  const markers = (run.phases??[]).filter(p=>p.startNs&&BigInt(p.startNs)>=from&&BigInt(p.startNs)<to);
+  let labelEnd = left - 1;
+  for (const phase of markers) {
+    const pos = x(BigInt(phase.startNs!));
+    if (pos >= labelEnd && pos < right-45) {
+      text(phase.name,pos+3,48,'#116e68',14,'left',Math.min(180,right-pos-3),true);
+      labelEnd=pos+Math.min(180,phase.name.length*16+16);
+    }
+  }
   let commandEnd = left - 1;
   for (const cmd of commands) {
     const anchor = x(BigInt(cmd.timeNs));
     const pos = Math.min(anchor, right - 105);
     if (pos < commandEnd) continue;
-    text(shortReportCommandName(cmd.name, 6), pos, 49, '#694998', 14, 'left', 105);
+    text(shortReportCommandName(cmd.name, 6), pos, markers.length?64:49, '#694998', 14, 'left', 105);
     commandEnd = pos + 111;
   }
   const timeTicks = ticksFor(Number(from - start) / 1e9, Number(to - 1n - start) / 1e9, 7);
@@ -226,7 +235,12 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
     }
     line(left, top, left, bottom, '#91a4b9');
     line(left, bottom, right, bottom, '#91a4b9');
-    for (const level of thresholds) line(left, y(level), right, y(level), threshold, [7, 4]);
+    for (const phase of run.phases??[]) {
+      for (const bound of [phase.startNs,phase.endNs]) if (bound&&BigInt(bound)>=from&&BigInt(bound)<to) {
+        const px=x(BigInt(bound));line(px,top,px,bottom,'#21847b',[3,4]);
+      }
+    }
+    for (const level of thresholds) line(x(start), y(level), x(end), y(level), threshold, [7, 4]);
     for (const cmd of commands) {
       const cx = x(BigInt(cmd.timeNs));
       line(cx, top, cx, bottom, '#7352a3', [4, 4]);

@@ -117,8 +117,10 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
       d.telemetry_id && d.telemetry_id === c.telemetry_id);
     return {...sample, ...d};
   }) : criteria;
-  const variables = variablesFor(plotted);
-  const directVariables = variablesFor(plotted.filter(c => !c.calculation));
+  const context = [rule.judgement_interval?.start,rule.judgement_interval?.end]
+    .flatMap(boundary=>boundary?.type==='CONDITION'?boundary.criteria??[]:[]);
+  const variables = variablesFor([...plotted,...context]);
+  const directVariables = variablesFor([...plotted.filter(c => !c.calculation),...context]);
   const rawVariables = variablesFor(plotted.filter(c => !c.calculation && c.value_source === 'RAW'));
   const calculations: ReportCalculation[] = plotted.flatMap(c => {
     if (!c.calculation || c.value_source === 'RAW') return [];

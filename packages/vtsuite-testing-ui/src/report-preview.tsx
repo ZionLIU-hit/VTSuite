@@ -67,7 +67,7 @@ function figuresFor(run: ReportRun) {
     const key = JSON.stringify([
       item.plotOnly ? ['plot', index] : item.ruleId ? 'rule' : 'step',
       group ? ['group', group] : ['auto', item.ruleId, variables.map(identity), opts.title?.trim()],
-      item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
+      item.phaseId, item.startNs, item.endNs, item.violationNs, opts.beforeSec ?? 5, opts.afterSec ?? 5,
       opts.curveMode ?? 'inputs', item.rawVariables?.map(identity),
       opts.showWindow !== false, opts.showCommands !== false, opts.showThresholds !== false,
       thresholds, thresholds.length && variables.length ? identity(variables[0]) : null,
@@ -483,6 +483,7 @@ export function ReportPreview({runs: initial, rememberDraft, renderPlot, onExpor
                   {!item.plotOnly && <p className="vtr-result">{telemetryLabel(item.actual) || '暂无实测记录'}</p>}
                 </div>
                 <div className="vtr-meta">
+                  {item.phaseName&&<span>所属阶段　{item.phaseName}</span>}
                   {interval && <span title={windowName + '时段　' + interval}>{windowName}时段　{interval}</span>}
                   {info.database && <span title={'遥测记录　'+info.database}>{info.database}</span>}
                   {image?.png && <button type="button" className="vtr-enlarge" {...{popovertarget: id + '-large'}}>放大查看</button>}

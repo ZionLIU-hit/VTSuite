@@ -366,7 +366,7 @@ struct TestingRunner::Impl {
       std::shared_ptr<TestingWindow> window = std::make_shared<TestingWindow>();
       qint64 lastPollNs = 0;
     };
-    QHash<QString, Continuity> continuity;
+    QHash<QString, Continuity> continuity, phaseContinuity;
     QHash<QString, QJsonObject> branchContexts;
     std::optional<qint64> t0Ns, f0Ns;
     QJsonObject confirmation, branch, criterionContext, dispatchContext, expectation, observedBaseline;
@@ -384,6 +384,23 @@ struct TestingRunner::Impl {
     std::optional<qint64> postMonitorEndNs;
     QHash<QString, ActiveMonitor> activeMonitors;
     QHash<QString, QString> wholeRuleActions;
+    struct PhaseRuleRuntime {
+      QString ruleId, startPhaseId, endPhaseId, action;
+    };
+    struct PhaseRuntime {
+      QString id, name, kind, parentId;
+      QJsonObject enter, exit;
+      QString status = QStringLiteral("PENDING");
+      qint64 waitStartedNs = -1, matchedAtNs = -1, exitMatchedAtNs = -1;
+      qint64 enteredAtNs = -1, exitedAtNs = -1;
+      QString enteredAtUtc, exitedAtUtc, failureReason;
+      QJsonObject enterContext, exitContext;
+      int lastSelectedStepIndex = -1;
+    };
+    QVector<PhaseRuntime> phases;
+    QHash<QString, int> phaseIndexById;
+    QVector<PhaseRuleRuntime> phaseRuleBindings;
+    bool phaseFollowActive = false;
     QQueue<ObservedCommand> observations;
     ObservedCommand lastMatch;
     QString mirrorKey;
@@ -398,6 +415,7 @@ struct TestingRunner::Impl {
     void unfreeze() {
       if (pausedAtNs < 0) return;
       for (auto& track : continuity) track.lastPollNs = timeNs();
+      for (auto& track : phaseContinuity) track.lastPollNs = timeNs();
       pausedTotalNs += clock.nsecsElapsed() - pausedAtNs;
       pausedAtNs = -1;
     }
@@ -541,6 +559,27 @@ struct TestingRunner::Impl {
     if (!run.recordingContext.isEmpty()) snapshot["recordingContext"] = run.recordingContext;
     if (run.t0Ns) snapshot["t0ElapsedMs"] = *run.t0Ns / NsPerMs;
     if (run.f0Ns) snapshot["f0ElapsedMs"] = *run.f0Ns / NsPerMs;
+    if (!run.phases.isEmpty()) {
+      QJsonArray phaseRows;
+      for (const auto& ph : run.phases) {
+        QJsonObject pRow{
+          {"phase_id", ph.id}, {"name", ph.name}, {"kind", ph.kind}, {"status", ph.status},
+        };
+        if (!ph.parentId.isEmpty()) pRow["parent_phase_id"] = ph.parentId;
+        if (!ph.enteredAtUtc.isEmpty()) pRow["enteredAtUtc"] = ph.enteredAtUtc;
+        if (!ph.exitedAtUtc.isEmpty()) pRow["exitedAtUtc"] = ph.exitedAtUtc;
+        if (ph.enteredAtNs >= 0) pRow["enteredElapsedMs"] = ph.enteredAtNs / NsPerMs;
+        if (ph.exitedAtNs >= 0) {
+          pRow["exitedElapsedMs"] = ph.exitedAtNs / NsPerMs;
+          if (ph.enteredAtNs >= 0) pRow["durationMs"] = qMax<qint64>(0, (ph.exitedAtNs - ph.enteredAtNs) / NsPerMs);
+        } else if (ph.enteredAtNs >= 0 && ph.status == "ACTIVE") {
+          pRow["durationMs"] = qMax<qint64>(0, (nowNs - ph.enteredAtNs) / NsPerMs);
+        }
+        if (!ph.failureReason.isEmpty()) pRow["failureReason"] = ph.failureReason;
+        phaseRows.append(pRow);
+      }
+      snapshot["phases"] = phaseRows;
+    }
     if (includeEvidence) {
       QJsonArray rows;
       if (forArchive) {
@@ -671,6 +710,16 @@ struct TestingRunner::Impl {
         run.rows.replace(i, row);
       }
     }
+    for (auto& ph : run.phases) {
+      if (ph.status == "ACTIVE") {
+        ph.status = (run.state == "PASS" || run.state == "COMPLETED") ? QStringLiteral("COMPLETED")
+          : run.state == "STOPPED" ? QStringLiteral("STOPPED") : QStringLiteral("INCOMPLETE");
+        ph.exitedAtNs = run.timeNs();
+        ph.exitedAtUtc = run.finishedAtUtc;
+      } else if (ph.status == "WAITING_ENTER" || ph.status == "PENDING") {
+        ph.status = QStringLiteral("NOT_RUN");
+      }
+    }
     if (archive && !run.archived) {
       auto document = json(run, true, true);
       document["abnormalities"] = document.take("abnormals");
@@ -722,6 +771,12 @@ struct TestingRunner::Impl {
       for (const auto& rule : group.toObject().value("rules").toArray()) {
         if (rule.toObject().value("enabled").toBool()) return true;
       }
+    }
+    for (const auto& value : publication.value("specification").toObject().value("phases").toArray()) {
+      const auto ph = value.toObject();
+      const auto em = ph.value("enter").toObject().value("mode").toString();
+      const auto xm = ph.value("exit").toObject().value("mode").toString();
+      if (em == "CONDITION" || xm == "CONDITION" || xm == "DURATION") return true;
     }
     return false;
   }
@@ -1026,6 +1081,36 @@ struct TestingRunner::Impl {
     }
     if (run.item.contains("t0PresetSeconds")) run.t0Ns = -qRound64(run.item.value("t0PresetSeconds").toDouble() * 1000) * NsPerMs;
     run.f0Ns = run.item.contains("f0OffsetSeconds") ? -qRound64(run.item.value("f0OffsetSeconds").toDouble() * 1000) * NsPerMs : 0;
+
+    const auto rawPhases = spec.value("phases").toArray();
+    for (int pi = 0; pi < rawPhases.size(); ++pi) {
+      const auto phObj = rawPhases.at(pi).toObject();
+      const auto pid = phObj.value("phase_id").toString().trimmed();
+      if (pid.isEmpty() || run.phaseIndexById.contains(pid)) continue;
+      Run::PhaseRuntime ph;
+      ph.id = pid;
+      ph.name = phObj.value("name").toString(pid);
+      ph.kind = phObj.value("kind").toString(pid == "__vts_initial_setup__" ? "INITIAL" : "PHASE");
+      ph.parentId = phObj.value("parent_phase_id").toString().trimmed();
+      ph.enter = phObj.value("enter").toObject();
+      ph.exit = phObj.value("exit").toObject();
+      if (!atoms(ph.enter).isEmpty() || !atoms(ph.exit).isEmpty()) run.requiresTelemetry = true;
+      run.phaseIndexById.insert(pid, run.phases.size());
+      run.phases.append(ph);
+    }
+    if (!run.phases.isEmpty()) {
+      for (int si = 0; si < run.plan.size(); ++si) {
+        const auto step = run.plan.at(si).toObject();
+        if (!run.selected.contains(stepId(step))) continue;
+        auto pid = step.value("phase_id").toString().trimmed();
+        int depthGuard = 0;
+        while (!pid.isEmpty() && run.phaseIndexById.contains(pid) && depthGuard++ < 8) {
+          auto& ph = run.phases[run.phaseIndexById.value(pid)];
+          ph.lastSelectedStepIndex = qMax(ph.lastSelectedStepIndex, si);
+          pid = ph.parentId;
+        }
+      }
+    }
   }
   Run& start(const QString& mode, const ResourceScope& scope, const QJsonObject& params, const QJsonObject& item, const QJsonObject& publication) {
     auto run = std::make_unique<Run>(scope, params.value("scope").toObject());
@@ -1044,7 +1129,7 @@ struct TestingRunner::Impl {
     run->observationFloorNs = run->startedAtNs;
     if (item.contains("endStrategy")) run->endStrategy = normalizeEndStrategy(item.value("endStrategy"));
     else if (params.contains("endStrategy")) run->endStrategy = normalizeEndStrategy(params.value("endStrategy"));
-    else run->endStrategy = QJsonObject{{"mode", "IMMEDIATE"}};
+    else run->endStrategy = normalizeEndStrategy(publication.value("specification").toObject().value("end_strategy"));
     if (mode != "EXECUTE") {
       const bool hasMirror = !params.value("mirror").toObject().isEmpty();
       if (params.contains("skipCommandWait")) run->skipCommandWait = params.value("skipCommandWait").toBool();
@@ -1249,8 +1334,11 @@ struct TestingRunner::Impl {
       auto event = value.toObject();
       event["test_monitor_scope"] = monitor.guard.isEmpty() ? "GLOBAL" : "PHASE";
       if (!monitor.guard.isEmpty()) {
-        event["phase_start_step_id"] = monitor.guard.value("start_step_id");
-        event["phase_end_step_id"] = monitor.guard.value("end_step_id");
+        if (monitor.guard.contains("start_step_id")) event["phase_start_step_id"] = monitor.guard.value("start_step_id");
+        if (monitor.guard.contains("end_step_id")) event["phase_end_step_id"] = monitor.guard.value("end_step_id");
+        if (monitor.guard.contains("phase_id")) event["phase_id"] = monitor.guard.value("phase_id");
+        if (monitor.guard.contains("phase_name")) event["phase_name"] = monitor.guard.value("phase_name");
+        if (monitor.guard.contains("until_phase_id")) event["until_phase_id"] = monitor.guard.value("until_phase_id");
       }
       run.monitorEvents.append(event);
       const auto kind = event.value("kind").toString();
@@ -1293,6 +1381,36 @@ struct TestingRunner::Impl {
         scopedIds.insert(ruleId);
         scoped.append(ruleId);
       }
+    }
+    const auto phaseBindings = snap.value("phaseBindings").toObject();
+    QHash<QString, QString> ruleActionMap;
+    QSet<QString> enabledRuleIds;
+    for (const auto& group : profile.value("groups").toArray()) {
+      for (const auto& entry : group.toObject().value("rules").toArray()) {
+        const auto rule = entry.toObject();
+        const auto ruleId = rule.value("rule_id").toString(rule.value("ruleId").toString());
+        if (ruleId.isEmpty()) continue;
+        if (rule.value("enabled").toBool(true)) enabledRuleIds.insert(ruleId);
+        const auto action = rule.value("alarm_action").toString("ALARM").trimmed().toUpper();
+        ruleActionMap.insert(ruleId, action == "ABORT_TEST" ? QStringLiteral("ABORT_TEST") : QStringLiteral("ALARM"));
+      }
+    }
+    run.phaseRuleBindings.clear();
+    for (auto it = phaseBindings.constBegin(); it != phaseBindings.constEnd(); ++it) {
+      const auto ruleId = it.key();
+      const auto b = it.value().toObject();
+      const auto startPid = b.value("phase_id").toString().trimmed();
+      if (ruleId.isEmpty() || startPid.isEmpty() || !run.phaseIndexById.contains(startPid)) continue;
+      if (!scopedIds.contains(ruleId)) {
+        scopedIds.insert(ruleId);
+        scoped.append(ruleId);
+      }
+      if (!enabledRuleIds.contains(ruleId)) continue;
+      const auto endMode = b.value("end_mode").toString("PHASE_END");
+      const QString endPid = endMode == "UNTIL_PHASE_END"
+        ? b.value("until_phase_id").toString(startPid).trimmed()
+        : endMode == "SESSION_END" ? QString{} : startPid;
+      run.phaseRuleBindings.append({ruleId, startPid, endPid, ruleActionMap.value(ruleId, QStringLiteral("ALARM"))});
     }
     run.wholeRuleActions.clear();
     for (const auto& group : profile.value("groups").toArray()) {
@@ -1342,6 +1460,257 @@ struct TestingRunner::Impl {
     for (const auto& key : run.activeMonitors.keys()) if (consumeMonitor(run, key, "poll")) return true;
     return false;
   }
+  static QString phaseRuleMonitorKey(const QString& ruleId) {
+    return QStringLiteral("prule-%1").arg(ruleId);
+  }
+  void startPhaseBoundMonitors(Run& run, const Run::PhaseRuntime& ph) {
+    const auto profile = monitorSnapshot(run).value("profile").toObject();
+    if (profile.isEmpty()) return;
+    for (const auto& binding : run.phaseRuleBindings) {
+      if (binding.startPhaseId != ph.id) continue;
+      const auto key = phaseRuleMonitorKey(binding.ruleId);
+      if (run.activeMonitors.contains(key)) continue;
+      QJsonObject guard{{"phase_id", ph.id}, {"phase_name", ph.name}};
+      if (!binding.endPhaseId.isEmpty() && binding.endPhaseId != ph.id) {
+        guard["until_phase_id"] = binding.endPhaseId;
+      }
+      startMonitor(run, key, profile, QJsonArray{binding.ruleId}, {}, binding.action, guard);
+    }
+  }
+  bool stopPhaseBoundMonitors(Run& run, const QString& exitedPhaseId) {
+    bool abort = false;
+    for (const auto& binding : run.phaseRuleBindings) {
+      if (binding.endPhaseId != exitedPhaseId) continue;
+      const auto key = phaseRuleMonitorKey(binding.ruleId);
+      if (!run.activeMonitors.contains(key)) continue;
+      abort = consumeMonitor(run, key, "finish") || abort;
+      run.activeMonitors.remove(key);
+    }
+    return abort;
+  }
+  bool exitPhaseAt(Run& run, int phaseIdx, qint64 now) {
+    bool abort = false;
+    auto& ph = run.phases[phaseIdx];
+    if (ph.status != "ACTIVE") return false;
+    // Parent-exit hard cutoff: close any active or waiting child subphases first.
+    for (int ci = 0; ci < run.phases.size(); ++ci) {
+      if (run.phases[ci].parentId != ph.id) continue;
+      if (run.phases[ci].status == "ACTIVE") abort = exitPhaseAt(run, ci, now) || abort;
+      else if (run.phases[ci].status == "WAITING_ENTER" || run.phases[ci].status == "PENDING")
+        run.phases[ci].status = QStringLiteral("SKIPPED");
+    }
+    ph.status = QStringLiteral("COMPLETED");
+    ph.exitedAtNs = now;
+    ph.exitedAtUtc = utcNow();
+    run.phaseContinuity.remove(QStringLiteral("phase-exit:") + ph.id);
+    abort = stopPhaseBoundMonitors(run, ph.id) || abort;
+    publishEvent(run, "test.phase.exited", "OK", QStringLiteral("阶段已结束：%1").arg(ph.name),
+      {{"phaseId", ph.id}, {"phaseName", ph.name}});
+    return abort;
+  }
+  void enterPhaseAt(Run& run, int phaseIdx, qint64 now) {
+    auto& ph = run.phases[phaseIdx];
+    ph.status = QStringLiteral("ACTIVE");
+    ph.enteredAtNs = now;
+    ph.enteredAtUtc = utcNow();
+    ph.exitMatchedAtNs = -1;
+    run.phaseContinuity.remove(QStringLiteral("phase-enter:") + ph.id);
+    if (ph.exit.value("mode").toString() == "CONDITION" && !atoms(ph.exit).isEmpty()) {
+      ph.exitContext = captureTrigger(run, ph.exit, QStringLiteral("phase-exit:") + ph.id);
+    }
+    startPhaseBoundMonitors(run, ph);
+    publishEvent(run, "test.phase.entered", "OK", QStringLiteral("进入阶段：%1").arg(ph.name),
+      {{"phaseId", ph.id}, {"phaseName", ph.name}});
+  }
+  bool hasAutonomousPhasesRemaining(const Run& run) const {
+    for (const auto& ph : run.phases) {
+      if (ph.status == "COMPLETED" || ph.status == "FAILED" || ph.status == "SKIPPED") continue;
+      const auto em = ph.enter.value("mode").toString();
+      const auto xm = ph.exit.value("mode").toString();
+      if (ph.status == "WAITING_ENTER" && em == "CONDITION") return true;
+      if (ph.status == "PENDING" && (em == "CONDITION" || xm == "CONDITION" || xm == "DURATION")) return true;
+      if (ph.status == "ACTIVE" && (xm == "CONDITION" || xm == "DURATION")) return true;
+    }
+    return false;
+  }
+  // Returns true if run should terminate immediately (either aborted by monitor or phase transition failed in EXECUTE).
+  bool childrenReady(const Run& run, const QString& parent) const {
+    for (const auto& child : run.phases) {
+      if (child.parentId != parent) continue;
+      if (child.status == "PENDING" || child.status == "WAITING_ENTER") return false;
+      if (child.status != "ACTIVE") continue;
+      const auto mode = child.exit.value("mode").toString("NEXT_PHASE");
+      if ((mode != "NEXT_PHASE" && mode != "PARENT_EXIT") || run.index <= child.lastSelectedStepIndex
+          || !childrenReady(run, child.id)) return false;
+    }
+    return true;
+  }
+  bool tickPhases(Run& run) {
+    if (run.phases.isEmpty()) return false;
+    bool changed = true;
+    int guardLoops = 0;
+    while (changed && guardLoops++ <= 2 * run.phases.size()) {
+      changed = false;
+      const qint64 now = run.timeNs();
+      // Collect distinct parent scopes ("" for root, plus any ACTIVE parent phase IDs).
+      QStringList activeParents{QString{}};
+      for (const auto& ph : run.phases) if (ph.status == "ACTIVE") activeParents.append(ph.id);
+
+      for (const auto& parentId : activeParents) {
+        if (!parentId.isEmpty() && run.phases[run.phaseIndexById.value(parentId)].status != "ACTIVE") continue;
+        QVector<int> siblings;
+        for (int i = 0; i < run.phases.size(); ++i) {
+          if (run.phases[i].parentId == parentId) siblings.append(i);
+        }
+        for (int k = 0; k < siblings.size(); ++k) {
+          const int idx = siblings[k];
+          auto& ph = run.phases[idx];
+          if (ph.status == "COMPLETED" || ph.status == "FAILED" || ph.status == "SKIPPED") continue;
+
+          if (ph.status == "ACTIVE") {
+            const auto exitMode = ph.exit.value("mode").toString(ph.kind == "INITIAL" ? "STEPS_COMPLETED" : "NEXT_PHASE");
+            const auto timeout = ph.exit.value("timeout_ms").toInteger();
+            if (exitMode == "CONDITION" && timeout > 0 && now - ph.enteredAtNs > delayNs(timeout)
+                && (ph.exitMatchedAtNs < 0 || ph.exitMatchedAtNs + delayNs(ph.exit.value("stable_for_ms").toInteger()) > ph.enteredAtNs + delayNs(timeout))) {
+              ph.status = "FAILED";
+              ph.exitedAtNs = now; ph.exitedAtUtc = utcNow();
+              ph.failureReason = QStringLiteral("等待阶段「%1」退出条件超时。").arg(ph.name);
+              finish(run,"FAIL","PHASE_EXIT_TIMEOUT",ph.failureReason);
+              return true;
+            }
+            if (exitMode == "STEPS_COMPLETED") {
+              const bool stepsDone = ph.lastSelectedStepIndex < 0 || run.index > ph.lastSelectedStepIndex;
+              const bool childrenDone = childrenReady(run, ph.id);
+              if (stepsDone && childrenDone) {
+                if (exitPhaseAt(run, idx, now)) {
+                  finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
+                  return true;
+                }
+                changed = true;
+                break;
+              }
+            } else if (exitMode == "DURATION") {
+              const qint64 durNs = delayNs(ph.exit.value("duration_ms").toInteger());
+              if (now - ph.enteredAtNs >= durNs) {
+                if (exitPhaseAt(run, idx, now)) {
+                  finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
+                  return true;
+                }
+                changed = true;
+                break;
+              } else {
+                const qint64 wake = ph.enteredAtNs + durNs;
+                run.wakeAtNs = run.wakeAtNs ? qMin(*run.wakeAtNs, wake) : wake;
+              }
+            } else if (exitMode == "CONDITION" && !atoms(ph.exit).isEmpty()) {
+              QJsonArray diag;
+              const qint64 stableMs = ph.exit.value("stable_for_ms").toInteger();
+              const bool okExit = evaluate(run, ph.exit, ph.exitContext, diag, stableMs, ph.exitMatchedAtNs,
+                                           QStringLiteral("phase-exit:") + ph.id) == "TRUE";
+              if (!okExit) ph.exitMatchedAtNs = -1;
+              else {
+                if (ph.exitMatchedAtNs < 0) ph.exitMatchedAtNs = now;
+                const qint64 stableAt = ph.exitMatchedAtNs + delayNs(stableMs);
+                if (now >= stableAt) {
+                  if (exitPhaseAt(run, idx, now)) {
+                    finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
+                    return true;
+                  }
+                  changed = true;
+                  break;
+                }
+                run.wakeAtNs = run.wakeAtNs ? qMin(*run.wakeAtNs, stableAt) : stableAt;
+              }
+            }
+            // If exitMode == "NEXT_PHASE" and all steps of `ph` are done, allow sibling `k + 1` to listen for its enter condition!
+            const bool canLookAhead = exitMode == "NEXT_PHASE" && childrenReady(run,ph.id) &&
+              (ph.lastSelectedStepIndex < 0 || run.index > ph.lastSelectedStepIndex) && (k + 1 < siblings.size());
+            if (!canLookAhead) break;
+            continue;
+          }
+
+          // `ph` is PENDING or WAITING_ENTER. Check if predecessor allows `ph` to listen.
+          if (k > 0) {
+            const auto& prev = run.phases[siblings[k - 1]];
+            const bool prevFinished = prev.status == "COMPLETED" || prev.status == "FAILED" || prev.status == "SKIPPED";
+            const bool prevHandoverReady = prev.status == "ACTIVE" &&
+              prev.exit.value("mode").toString("NEXT_PHASE") == "NEXT_PHASE" &&
+              (prev.lastSelectedStepIndex < 0 || run.index > prev.lastSelectedStepIndex);
+            if (!prevFinished && !prevHandoverReady) break;
+          }
+
+          if (ph.status == "PENDING") {
+            ph.status = QStringLiteral("WAITING_ENTER");
+            ph.waitStartedNs = now;
+            ph.matchedAtNs = -1;
+            if (ph.enter.value("mode").toString() == "CONDITION" && !atoms(ph.enter).isEmpty()) {
+              ph.enterContext = captureTrigger(run, ph.enter, QStringLiteral("phase-enter:") + ph.id);
+            }
+          }
+
+          const auto enterMode = ph.enter.value("mode").toString(ph.kind == "INITIAL" ? "IMMEDIATE" : "AFTER_PREVIOUS");
+          if (enterMode != "CONDITION" || atoms(ph.enter).isEmpty()) {
+            if (k > 0 && run.phases[siblings[k - 1]].status == "ACTIVE") {
+              if (exitPhaseAt(run, siblings[k - 1], now)) {
+                finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
+                return true;
+              }
+            }
+            enterPhaseAt(run, idx, now);
+            changed = true;
+            break;
+          }
+
+          QJsonArray diag;
+          const qint64 stableMs = ph.enter.value("stable_for_ms").toInteger();
+          const qint64 timeoutMs = ph.enter.value("timeout_ms").toInteger();
+          const bool matched = evaluate(run, ph.enter, ph.enterContext, diag, stableMs, ph.matchedAtNs,
+                                        QStringLiteral("phase-enter:") + ph.id) == "TRUE";
+          const qint64 deadline = ph.waitStartedNs + delayNs(timeoutMs);
+          if (!matched) ph.matchedAtNs = -1;
+          else {
+            if (ph.matchedAtNs < 0) ph.matchedAtNs = now;
+            const qint64 stableAt = ph.matchedAtNs + delayNs(stableMs);
+            if (timeoutMs == 0 || stableAt <= deadline) {
+              if (now >= stableAt) {
+                if (k > 0 && run.phases[siblings[k - 1]].status == "ACTIVE") {
+                  if (exitPhaseAt(run, siblings[k - 1], now)) {
+                    finish(run, "FAIL", "PROCESS_MONITOR_ABORT", "过程准则触发急停。");
+                    return true;
+                  }
+                }
+                enterPhaseAt(run, idx, now);
+                changed = true;
+                break;
+              }
+              run.wakeAtNs = run.wakeAtNs ? qMin(*run.wakeAtNs, stableAt) : stableAt;
+            }
+          }
+          if (timeoutMs > 0) {
+            if (now >= deadline) {
+              ph.status = QStringLiteral("FAILED");
+              ph.failureReason = QStringLiteral("等待阶段「%1」进入条件超时。").arg(ph.name);
+              run.anyFailed = true;
+              const auto eventId = publishVerdict(run, {{"test_monitor_scope", "PHASE"}, {"kind", "STEP_FAILED"},
+                {"rule_id", ph.id}, {"rule_name", ph.name},
+                {"evidence", QJsonObject{{"criteria", diag}, {"reason", "PHASE_TRANSITION_TIMEOUT"}}}}, true);
+              abnormal(run, "PHASE_TRANSITION_TIMEOUT", ph.failureReason, diag, eventId);
+              if (run.execute()) {
+                finish(run, "FAIL", "PHASE_TRANSITION_TIMEOUT", ph.failureReason);
+                return true;
+              }
+              changed = true;
+              break;
+            }
+            run.wakeAtNs = run.wakeAtNs ? qMin(*run.wakeAtNs, deadline) : deadline;
+          }
+          break;
+        }
+        if (changed) break;
+      }
+    }
+    return false;
+  }
   static int nextSelectedStep(const Run& run, int index) {
     while (index < run.plan.size() && !run.selected.contains(stepId(run.plan.at(index).toObject()))) ++index;
     return index;
@@ -1387,6 +1756,12 @@ struct TestingRunner::Impl {
   }
   void evaluatePostMonitor(Run& run) {
     const auto mode = run.endStrategy.value("mode").toString("MANUAL");
+    if (run.phaseFollowActive && mode == "IMMEDIATE") {
+      if (!hasAutonomousPhasesRemaining(run)) {
+        finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
+      }
+      return;
+    }
     const qint64 elapsed = run.timeNs() - run.postMonitorStartedNs;
     if (mode == "FIXED_DURATION") {
       const qint64 required = delayNs(run.endStrategy.value("durationMs").toInteger());
@@ -1435,8 +1810,14 @@ struct TestingRunner::Impl {
   }
   void enterStep(Run& run, qint64 observedCompletionNs = 0) {
     run.index = nextSelectedStep(run, run.index);
+    if (tickPhases(run)) return;
     if (run.index >= run.plan.size()) {
       auto mode = run.endStrategy.value("mode").toString("IMMEDIATE");
+      if (mode == "IMMEDIATE" && hasAutonomousPhasesRemaining(run)) {
+        run.phaseFollowActive = true;
+        enterPostMonitor(run);
+        return;
+      }
       if (run.plan.isEmpty() && mode == "IMMEDIATE") {
         mode = "MANUAL";
         run.endStrategy = QJsonObject{{"mode", "MANUAL"}};
@@ -1447,6 +1828,19 @@ struct TestingRunner::Impl {
       }
       finish(run, run.anyFailed ? QStringLiteral("FAIL") : QStringLiteral("PASS"));
       return;
+    }
+    const auto phaseId = run.current().value("phase_id").toString();
+    if (run.phaseIndexById.contains(phaseId)) {
+      const auto& phase = run.phases[run.phaseIndexById.value(phaseId)];
+      if (phase.status == "PENDING" || phase.status == "WAITING_ENTER") {
+        updatePhase(run, "WAIT_PHASE");
+        replaceCurrent(run, {{"status","WAITING"},{"diagnostics",QJsonArray{QJsonObject{{"reason","WAITING_PHASE_ENTER"},{"phaseName",phase.name}}}}});
+        return;
+      }
+      if (phase.status != "ACTIVE") {
+        finish(run,"FAIL","PHASE_NOT_ACTIVE",QStringLiteral("步骤所属阶段「%1」没有生效。").arg(phase.name));
+        return;
+      }
     }
     run.stepActivationNs = run.activePhase.isEmpty() ? run.startedAtNs
       : observedCompletionNs > 0 ? observedCompletionNs : utcNowNs();
@@ -1522,7 +1916,7 @@ struct TestingRunner::Impl {
     const bool any = group.value("logic").toString().compare("OR", Qt::CaseInsensitive) == 0;
     const auto captured = tmCall(run, "tm.testing.captureBaseline", {{"criteria", criteria}, {"any", any}}, window);
     const bool pending = !captured.value("valid").toBool();
-    if (pending) run.continuity[branch].window = std::move(window);
+    if (pending) (branch.startsWith("phase-") ? run.phaseContinuity : run.continuity)[branch].window = std::move(window);
     const auto baseline = captured.value("baseline").toObject();
     if (!pending && baseline.isEmpty()) return {};
     return {{"baseline", baseline}, {"awaiting_baseline", pending}, {"trigger_generation", captured.value("generation")},
@@ -1564,7 +1958,9 @@ struct TestingRunner::Impl {
     auto context = base;
     context["max_age_ms"] = group.value("max_age_ms").toInt(3000);
     const bool any = group.value("logic").toString().compare("OR", Qt::CaseInsensitive) == 0;
-    auto* track = stableFor > 0 || base.value("awaiting_baseline").toBool() ? &run.continuity[branch] : nullptr;
+    const bool boundary = branch.startsWith("phase-");
+    auto& tracks = boundary ? run.phaseContinuity : run.continuity;
+    auto* track = stableFor > 0 || base.value("awaiting_baseline").toBool() ? &tracks[branch] : nullptr;
     const auto reply = tmCall(run, "tm.testing.evaluate", {{"criteria", criteria}, {"context", context}, {"any", any}},
                               track ? track->window : nullptr);
     appendDiagnostics(criteria, reply.value("results").toArray(), diagnostics);
@@ -1573,7 +1969,7 @@ struct TestingRunner::Impl {
       const auto interruption = reply.value("interruption").toObject();
       if (!interruption.isEmpty()) {
         matchedAt = -1;
-        if (run.activePhase == "EXPECTATION") {
+        if (!boundary && run.activePhase == "EXPECTATION") {
           QJsonArray evidence;
           appendDiagnostics(criteria, interruption.value("results").toArray(), evidence);
           run.judgement.observe(interruption.value("state").toString(), evidence, interruption.value("timeNs").toString());
@@ -1584,7 +1980,7 @@ struct TestingRunner::Impl {
       const auto now = run.timeNs();
       if (state == "TRUE" && matchedAt < 0) {
         matchedAt = qMax(track->lastPollNs, now - integer(reply.value("continuousNs")));
-        if (run.activePhase == "EXPECTATION") {
+        if (!boundary && run.activePhase == "EXPECTATION") {
           auto& timing = run.judgement.timing;
           timing["stableStartNs"] = reply.value("continuousStartNs");
           if (!timing.contains("firstMatchedNs")) timing["firstMatchedNs"] = reply.value("continuousStartNs");
@@ -1613,11 +2009,32 @@ struct TestingRunner::Impl {
     std::optional<qint64> origin = 0;
     if (anchor == "ANCHOR_T0") origin = run.t0Ns;
     else if (anchor == "ANCHOR_F0") origin = run.f0Ns;
+    else if (anchor == "ANCHOR_PHASE") {
+      const auto pid = run.current().value("phase_id").toString().trimmed();
+      if (!pid.isEmpty() && run.phaseIndexById.contains(pid)) {
+        const auto entered = run.phases[run.phaseIndexById.value(pid)].enteredAtNs;
+        origin = entered >= 0 ? std::optional<qint64>(entered) : std::nullopt;
+      } else {
+        origin = std::nullopt;
+      }
+    }
     else if (anchor == "STEP_STARTED" || anchor == "PREVIOUS_STEP") origin = run.phaseStartedNs;
     if (!origin) return std::nullopt;
     return *origin + delayNs(dispatch.value("delay_ms").toInteger());
   }
   bool dispatchReady(Run& run) {
+    const auto stepPid = run.current().value("phase_id").toString().trimmed();
+    if (!stepPid.isEmpty() && run.phaseIndexById.contains(stepPid)) {
+      const auto& ph = run.phases[run.phaseIndexById.value(stepPid)];
+      if (ph.status == "PENDING" || ph.status == "WAITING_ENTER") {
+        replaceCurrent(run, {{"diagnostics", QJsonArray{QJsonObject{{"reason", "WAITING_PHASE_ENTER"}, {"phaseName", ph.name}}}}});
+        return false;
+      }
+      if (ph.status == "FAILED" || ph.status == "SKIPPED") {
+        failStep(run, "PHASE_NOT_ENTERED", QStringLiteral("所属阶段「%1」未成功进入。").arg(ph.name));
+        return false;
+      }
+    }
     const auto dispatch = run.current().value("dispatch").toObject();
     const auto until = dispatchDeadline(run, dispatch);
     if (!until) {
@@ -1957,6 +2374,12 @@ struct TestingRunner::Impl {
     qint64 boundaryNs = run.stepActivationNs;
     if (anchor == "ANCHOR_T0" && run.t0Ns) boundaryNs = qMax(boundaryNs, run.startedAtNs + *run.t0Ns + delay);
     else if (anchor == "ANCHOR_F0" && run.f0Ns) boundaryNs = qMax(boundaryNs, run.startedAtNs + *run.f0Ns + delay);
+    else if (anchor == "ANCHOR_PHASE") {
+      const auto pid = current.value("phase_id").toString().trimmed();
+      const auto entered = (!pid.isEmpty() && run.phaseIndexById.contains(pid))
+        ? run.phases[run.phaseIndexById.value(pid)].enteredAtNs : -1;
+      if (entered >= 0) boundaryNs = qMax(boundaryNs, run.startedAtNs + entered + delay);
+    }
     else if (anchor == "STEP_STARTED" || anchor == "PREVIOUS_STEP") boundaryNs += delay;
     else boundaryNs = qMax(boundaryNs, run.startedAtNs + delay);
     if (!atoms(dispatch.value("criteria_group").toObject()).isEmpty()) {
@@ -2038,7 +2461,15 @@ struct TestingRunner::Impl {
       return;
     }
     if (run.state != "RUNNING") return;
-    if (run.activePhase.isEmpty()) enterStep(run);
+    if (tickPhases(run)) return;
+    if (run.activePhase.isEmpty() || run.activePhase == "WAIT_PHASE") enterStep(run);
+    else {
+      const auto phaseId = run.current().value("phase_id").toString();
+      if (run.phaseIndexById.contains(phaseId) && run.phases[run.phaseIndexById.value(phaseId)].status != "ACTIVE") {
+        finish(run,"FAIL","PHASE_ENDED_EARLY","阶段已结束，未完成的步骤不再继续。");
+        return;
+      }
+    }
     if (!run.active()) return;
     if (run.activePhase == "DISPATCH") dispatchStep(run);
     else if (run.activePhase == "SENDING") executeCommand(run);

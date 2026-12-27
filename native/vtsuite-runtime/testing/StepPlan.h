@@ -8,7 +8,7 @@ namespace vtsuite {
 // Omit command bytes, parameters, file paths and interface snapshots.
 inline QJsonObject monitorStepPlan(const QJsonObject& step, const QJsonArray& compiled) {
   QJsonObject result;
-  for (const auto* key : {"step_id", "step_kind", "dispatch", "expectation", "description",
+  for (const auto* key : {"step_id", "step_kind", "phase_id", "step_group", "dispatch", "expectation", "description",
                           "require_manual_confirm", "establishes_anchor", "target_step_id"})
     if (step.contains(key)) result[key] = step.value(key);
   const auto payload = step.value("payload").toObject();

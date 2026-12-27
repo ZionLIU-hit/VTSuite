@@ -1,3 +1,4 @@
+import {describeWorkflow} from '../../vtsuite-core/src/testing/workflow-text.js';
 import type { TestingController, TestingState } from './controller.js';
 import { asJson, preflightText, summarizeDispatch, summarizeExpectation } from './model.js';
 
@@ -18,6 +19,7 @@ export function testingAgentSummary(state: TestingState) {
     view: release ? '已发布' : phase === 'review' ? '审核固化' : '编制',
     ...(release ? { publicationRevision: release.publication_revision } : { unsaved: dirty, revision: spec.revision }),
     stepCount: steps.length,
+    ...(spec.phases?.length ? {phaseCount:spec.phases.length,workflow:clip(describeWorkflow(spec),1800)} : {}),
     ...(selected && { selectedStep: {
       number: selected.sequence, name: clip(selected.step_name), kind: selected.step_kind,
       trigger: clip(summarizeDispatch(selected.dispatch)), requirement: clip(summarizeExpectation(selected.expectation)),

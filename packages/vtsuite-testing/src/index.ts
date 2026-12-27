@@ -79,10 +79,14 @@ function registerTools(ctx: Context, service: TestingService) {
     expectedRevision: { type: 'string', description: '覆盖现有草稿时必须使用上一次读取的 revision。' },
     inferences: { type: 'array', items: { type: 'object', additionalProperties: true }, description: '项目包含 field、value、basis，询问模式经用户确认后加 confirmed: true。' },
   });
-  register('upsert_draft', 'draft.upsert', '用简洁声明式结构一次创建或更新测试细则草稿（同时支持顺序步骤与内嵌过程监视），保存后自动返回预检结果。只写草稿，不发布、不发令。', {
+  register('preview_draft','draft.preview','将自然语言整理为与 upsert_draft 一致的阶段化 draft，返回中文流程复述和结构化草稿，不写入、不发令。先让用户核对初始状态、时序、并行监视和结束条件。',{
+    draft:{type:'object',additionalProperties:true,required:true,description:'与 vtsuite_test_upsert_draft 的 draft 完全相同，所有时间参数使用秒。'},
+  });
+  register('phase_templates', 'phaseTemplate.list', '列出当前型号的判读模板及阶段结构。将 templateId 放入草稿 templateIds 可插入独立副本，不复制发令步骤。');
+  register('upsert_draft', 'draft.upsert', '按用户描述的先后顺序编制细则，保存后返回预检。先复述初始化、各阶段进入与退出、顺序步骤、并行监视及结束方式。仅写草稿，不发布、不发令。', {
     draft: {
       type: 'object', additionalProperties: true, required: true,
-      description: '简化细则定义：{ name, version?, folder?, specificationId?, steps?: [{ name, kind?, command?, trigger?, triggerTimeoutSeconds?, expect?, delaySeconds?, timeoutSeconds?, stableSeconds?, plot? }], monitors?: [{ name, telemetry, op?, value?, tolerance?, requirement?, onFail?, plot? }] }。triggerTimeoutSeconds 为触发条件等待上限，timeoutSeconds 为结果判读时限。两者按秒独立设置，省略或填 0 表示不限时。',
+      description: '时间均为秒。{name, specificationId?, version?, folder?, initialSetup?:{description,steps}, globalMonitors?, phases?:[{phaseId,name,enter?,exit?,steps?,monitors?,subphases?}],steps?,monitors?,templateIds?,endStrategy?}。无需预先分阶段。steps 按序，格式 {name,kind?,command?,anchor?,delaySeconds?,trigger?,triggerTimeoutSeconds?,expect?,timeoutSeconds?,stableSeconds?,plot?}，触发与结果独立计时，0 不限时。阶段内 anchor 可选 PHASE_ENTERED。enter/exit 条件用 {criteria:[{telemetry,op,value}],logic,withinSeconds,holdSeconds,staleSeconds}，退出也可用 {mode:"DURATION",durationSeconds} 或 STEPS_COMPLETED、NEXT_PHASE。monitors 与步骤并行，格式 {name,telemetry,op,value,requirement?,onFail?,plot?,startDelaySeconds?,durationSeconds?,untilPhase?}，默认随阶段结束，跨段填后续 phaseId。重复阶段分别命名唯一 phaseId。endStrategy.mode 取 IMMEDIATE、FIXED_DURATION、UNTIL_CONDITION 或 MANUAL。缺少遥测标识时先查协议，禁止猜测。',
     },
     expectedRevision: { type: 'string', description: '更新已有草稿时可传入上次读取的 revision。' },
     preflight: { type: 'boolean', description: '保存后是否自动执行预检，默认 true。' },

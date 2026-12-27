@@ -9,6 +9,7 @@ export function changeProcessRules(groups: Json[], rules: MonitorRule[], selecti
   action: RuleAction, snapshot: Json, guards: Json[]) {
   const selected = rules.filter(rule => selection.ids.has(rule.id));
   if (!selected.length) return;
+  const bindings = {...asJson(snapshot.phaseBindings)};
   const sources = { ...asJson(snapshot.sourceByRule) };
   const reports = { ...asJson(snapshot.reportByRule) };
   const rows: Json[][] = groups.map(g => Array.isArray(g.rules) ? g.rules.slice() : []);
@@ -16,14 +17,14 @@ export function changeProcessRules(groups: Json[], rules: MonitorRule[], selecti
   rows.forEach((group, i) => group.forEach(rule => positions.set(String(rule.rule_id), i)));
   const result = (next: StepSelection, nextGuards = guards) => ({
     groups: groups.map((g, i): Json => ({ ...g, rules: rows[i] })),
-    selection: next, guards: nextGuards, sources, reports,
+    selection: next, guards: nextGuards, sources, reports, bindings,
   });
 
   if (action === 'delete') {
     const first = rules.indexOf(selected[0]);
     const kept = rules.filter(rule => !selection.ids.has(rule.id));
     rows.forEach((group, i) => { rows[i] = group.filter(rule => !selection.ids.has(String(rule.rule_id))); });
-    for (const { id } of selected) { delete sources[id]; delete reports[id]; }
+    for (const { id } of selected) { delete sources[id]; delete reports[id]; delete bindings[id]; }
     return result(singleStep(kept[Math.min(first, kept.length - 1)]?.id ?? ''),
       guards.filter(guard => !selection.ids.has(String(guard.rule_id))));
   }
@@ -38,6 +39,7 @@ export function changeProcessRules(groups: Json[], rules: MonitorRule[], selecti
       for (let n = 2; names.has(copy.name); n++) copy.name = base + ' ' + n;
       names.add(copy.name);
       ids.set(rule.id, copy.rule_id);
+      if (bindings[rule.id]) bindings[copy.rule_id] = structuredClone(bindings[rule.id]);
       sources[copy.rule_id] = structuredClone(sources[rule.id] ?? {
         profileId: snapshot.profile_id ?? snapshot.profileId, profileName: rule.sourceName, groupName: rule.groupName,
       });

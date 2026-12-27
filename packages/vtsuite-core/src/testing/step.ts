@@ -55,6 +55,7 @@ export type Payload = Json & {
 export type Branch = Json & { branch_id: string; name?: string; dispatch?: Dispatch; criteria_group?: Expectation; payload?: Payload; expectation?: Expectation };
 export type StepGroup = {id:string; name:string};
 export type Step = Json & {
+  phase_id?: string;
   step_group?: StepGroup;
   step_id: string;
   sequence: number;
@@ -68,3 +69,4 @@ export type Step = Json & {
   payload?: Payload;
   expectation?: Expectation;
 };
+export * from './phases.js';

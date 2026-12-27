@@ -392,6 +392,12 @@ QJsonObject getRecord(const QJsonObject& record, const QJsonArray& dispositions,
   const auto original = publication.value("specification").toObject().value("monitoring_snapshot").toObject();
   const auto profile = frozen.value("profile").toObject(original.value("profile").toObject());
   const auto sources = frozen.value("sourceByRule").toObject(original.value("sourceByRule").toObject());
+  const auto spec = publication.value("specification").toObject();
+  const auto phases = frozen.value("phases").toArray(spec.value("phases").toArray());
+  if (!phases.isEmpty()) result["phasePlan"] = phases;
+  if (spec.contains("initial_state_note")) result["initialStateNote"] = spec.value("initial_state_note");
+  const auto phaseBindings = frozen.value("phaseBindings").toObject(original.value("phaseBindings").toObject());
+  if (!phaseBindings.isEmpty()) result["phaseBindings"] = phaseBindings;
   auto reports = frozen.value("reportByRule").toObject(original.value("reportByRule").toObject());
   QJsonArray rules;
   int ruleCount = 0;

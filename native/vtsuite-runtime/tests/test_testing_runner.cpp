@@ -2089,6 +2089,78 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
     QCOMPARE(fixture.sentCount, 0);
   }
+  void phaseTimelineKeepsOneCrossPhaseCycle() {
+    Fixture f(false,false);
+    QVERIFY(f.setup(false));
+    f.tm.call("tm.protocol.open", f.arguments({{"resourceId", ResourceScope::id("tm-src","")}}));
+    const auto waitFor = [](int value) {
+      auto group = equalsOneGroup();
+      auto atom = group.value("atoms").toArray().first().toObject();
+      atom["value"] = value;
+      group["atoms"] = QJsonArray{atom};
+      group["mode"] = "CONDITION";
+      group["timeout_ms"] = 2500;
+      return group;
+    };
+    QJsonArray phases, steps;
+    for (int n=1;n<=3;++n) {
+      const auto id = QString::number(n);
+      phases.append(QJsonObject{{"phase_id",id},{"name",n==2?"B":"A"},{"enter",waitFor(n)},
+                                {"exit",QJsonObject{{"mode","NEXT_PHASE"}}}});
+      steps.append(QJsonObject{{"step_id",id},{"phase_id",id},{"step_kind","TEXT"},
+        {"dispatch",QJsonObject{{"mode","CONDITION"},{"delay_ms",60},{"anchor","ANCHOR_PHASE"},{"criteria_group",waitFor(n+3)}}}});
+    }
+    f.publication["specification"] = QJsonObject{{"name","Timeline"},{"phases",phases},{"steps",steps}};
+    f.publication["frozen_steps"] = QJsonArray{};
+    f.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile",monitoringProfile(QJsonArray{monitoringRule("across")})},
+      {"phaseBindings",QJsonObject{{"across",QJsonObject{{"phase_id","1"},{"end_mode","UNTIL_PHASE_END"},{"until_phase_id","3"}}}}}};
+    const auto id=f.call("test.judge.start",f.pubArgs({{"sendCommands",false}})).value("run").toObject().value("runId").toString();
+    auto state=[&](int n){return f.state(id).value("phases").toArray().at(n).toObject().value("status").toString();};
+    QTRY_COMPARE_WITH_TIMEOUT(state(0),QString("WAITING_ENTER"),1500);
+    QCOMPARE(f.sample("02"),1);
+    QTest::qWait(30);
+    QCOMPARE(state(1),QString("PENDING"));
+    for(int i=0;i<3;i++){
+      QTRY_COMPARE_WITH_TIMEOUT(state(i),QString("WAITING_ENTER"),1500);
+      QCOMPARE(f.sample(QString("0%1").arg(i+1)),1);
+      QTRY_COMPARE_WITH_TIMEOUT(state(i),QString("ACTIVE"),1000);
+      // A distinct sample releases each step, so a slow test host cannot miss the active state.
+      QCOMPARE(f.sample(QString("0%1").arg(i+4)),1);
+    }
+    const auto run=f.awaitArchive();
+    QCOMPARE(run.value("status").toString(),QString("PASS"));
+    int starts=0, ends=0;
+    for(const auto& row:run.value("monitorEvents").toArray()){
+      const auto e=row.toObject();
+      if(e.value("rule_id")!="across") continue;
+      QCOMPARE(e.value("phase_id").toString(),QString("1"));
+      QCOMPARE(e.value("until_phase_id").toString(),QString("3"));
+      if(e.value("kind")=="JUDGEMENT_CYCLE_STARTED") ++starts;
+      if(e.value("kind")=="JUDGEMENT_CYCLE_ENDED") ++ends;
+    }
+    QCOMPARE(starts,1); QCOMPARE(ends,1); QCOMPARE(f.sentCount,0);
+  }
+  void phaseExitTimeoutAndEarlyCutoff() {
+    for(bool timeout:{false,true}){
+      Fixture f(false,false);
+      QVERIFY(f.setup(false));
+      f.tm.call("tm.protocol.open", f.arguments({{"resourceId", ResourceScope::id("tm-src","")}}));
+      auto exit=equalsOneGroup();
+      exit["mode"]="CONDITION"; exit["timeout_ms"]=90;
+      if(!timeout) exit=QJsonObject{{"mode","DURATION"},{"duration_ms",80}};
+      const QJsonObject ph{{"phase_id","A"},{"name","A"},{"exit",exit}};
+      const QJsonObject step{{"phase_id","A"},{"step_id","s"},{"step_kind","TEXT"},
+        {"dispatch",QJsonObject{{"mode","DELAY"},{"delay_ms",400}}}};
+      f.publication["specification"]=QJsonObject{{"name","Test"},{"phases",QJsonArray{ph}},{"steps",QJsonArray{step}}};
+      f.publication["frozen_steps"]=QJsonArray{};
+      f.call("test.judge.start",f.pubArgs({{"sendCommands",false}}));
+      const auto run=f.awaitArchive();
+      QCOMPARE(run.value("status").toString(),QString("FAIL"));
+      QCOMPARE(run.value("failureCode").toString(),timeout?QString("PHASE_EXIT_TIMEOUT"):QString("PHASE_ENDED_EARLY"));
+      QCOMPARE(f.sentCount,0);
+    }
+  }
   void offlineSamplesFollowPhaseBoundaries() {
     Fixture fixture;
     QVERIFY(fixture.setup());

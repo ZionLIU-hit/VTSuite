@@ -120,7 +120,7 @@ export function summarizeExpectation(group?: Expectation | null) {
 export function summarizeDispatch(dispatch?: Dispatch) {
   const anchor = dispatch?.anchor ?? 'TEST_STARTED';
   const delay = dispatch?.delay_ms ?? 0;
-  const start = anchor === 'ANCHOR_T0' ? 'T0' : anchor === 'ANCHOR_F0' ? 'F0'
+  const start = anchor === 'ANCHOR_T0' ? 'T0' : anchor === 'ANCHOR_F0' ? 'F0' : anchor === 'ANCHOR_PHASE' ? '本阶段进入'
     : anchor === 'PREVIOUS_STEP' ? '上一步结束' : anchor === 'STEP_STARTED' ? '本步开始' : '测试开始';
   const timing = delay ? start + '后 ' + formatDuration(delay) : anchor.startsWith('ANCHOR_') ? start + ' 时刻' : '';
   const condition = dispatch?.mode === 'CONDITION' || atomsOf(dispatch?.criteria_group).length > 0;

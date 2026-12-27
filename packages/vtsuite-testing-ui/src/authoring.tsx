@@ -1,3 +1,7 @@
+import {describeWorkflow} from '../../vtsuite-core/src/testing/workflow-text.js';
+import {Dialog} from './components.js';
+import {PhaseOutline, PhaseEditor, PhaseTemplates, RuleScope, phaseOptions, type TemplateCall} from './phase-outline.js';
+import {applyPhaseRuleBinding, createTestPhase, readPhaseBindings, syncStepsWithPhases, type PhaseRuleBinding} from './model.js';
 import { EndStep } from './end-step.js';
 import { describeEnd, specificationEnd } from './end-strategy.js';
 import React, { useEffect, useRef, useState } from 'react';
@@ -31,7 +35,8 @@ function readDrawerPin() {
   catch { return false; }
 }
 
-export function Authoring({ setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, browseRule, showMonitor: controlledMonitor, onShowMonitor }: {
+export function Authoring({ templateCall, setListHidden, listCollapsed, expandList, specification, published, target, dirty, busy, onUpdate, onSave, onNew, onImport, onReview, onRemove, definitions, resources, browse, selection, select, loadMonitoringProfiles, browseRule, showMonitor: controlledMonitor, onShowMonitor }: {
+  templateCall?: TemplateCall;
   setListHidden?(hidden: boolean): void; listCollapsed?: boolean; expandList?(): void;
   specification?: Specification; published?: boolean; target?: ReviewTarget; dirty: boolean; busy: boolean;
   onUpdate(spec: Specification): void; onSave(): void; onNew(): void; onImport(): void; onReview(): void; onRemove(): void;
@@ -77,6 +82,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const steps = specification?.steps ?? [];
   const requested = selection ?? fallbackId;
   const current = steps.find(step => step.step_id === requested);
+  const [preview,setPreview]=useState(false);
+  const [outline,setOutline]=useState(true);
+  const [phaseId,setPhaseId]=useState('');
+  const [templateScope,setTemplateScope]=useState<string>();
+  useEffect(()=>{setPhaseId('');setTemplateScope(undefined)},[specification?.specification_id,target]);
   const [editingEnd, setEditingEnd] = useState(false);
   const atEnd = editingEnd && !target;
   const matchesEditor = picked && picked.specId === specification?.specification_id &&
@@ -84,6 +94,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const group = atEnd ? singleStep('') : matchesEditor ? picked.value : singleStep((current ?? steps[0])?.step_id ?? '');
   const selecting = !atEnd && matchesEditor && picked.selecting;
   const chooseSteps = (value: StepSelection, multi = value.ids.size > 1) => {
+    setPhaseId(''); setShowMonitor(false);
     setEditingEnd(false);
     setPicked({ specId: specification?.specification_id ?? '', value, selecting: multi });
     (select ?? setFallbackId)(value.active);
@@ -215,6 +226,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     ruleName.current.scrollIntoView({block:'nearest'});
   }, [showMonitor, selectedRuleId, specification]);
   const [rulePickerOpen, setRulePickerOpen] = useState(false);
+  const [referencePhase,setReferencePhase]=useState('');
   const snapshot = asJson(specification?.monitoring_snapshot);
   const loadMonitor = showMonitor || rulePickerOpen || !!(snapshot.profile_id ?? snapshot.profileId);
   useEffect(() => { setMonitorProfiles([]); }, [loadMonitoringProfiles]);
@@ -240,10 +252,25 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     <button className="vt-test-primary" onClick={onNew}>新建细则</button><button onClick={onImport}>导入细则…</button>
   </>}>从资源管理器打开已有细则，或编制一份新细则。</Empty>;
   const spec = specification;
+  const focused=outline&&!target&&spec.phases?.find(p=>p.phase_id===phaseId);
+  const bindings=readPhaseBindings(snapshot);
+  const bindingFor=(ruleId:string)=>bindings[ruleId];
+  const pickPhase=(id:string)=>{setPhaseId(id);setEditingEnd(false);setShowMonitor(false);setStepMenu(undefined)};
+  const pickRule=(id:string)=>{setPhaseId('');setEditingEnd(false);setShowMonitor(true);chooseRules(singleStep(id))};
+  const groupSelection=()=>{
+    const next=createTestPhase(spec.phases??[]);
+    const mapped=steps.map(s=>group.ids.has(s.step_id)?{...s,phase_id:next.phase.phase_id}:s);
+    onUpdate({...spec,phases:next.phases,steps:syncStepsWithPhases(mapped,next.phases)});
+    setOutline(true);setPicked(undefined);pickPhase(next.phase.phase_id);
+  };
+  const addPhaseStep=(id:string,kind:StepKind)=>{
+    const step=makeStep(kind);if(id)step.phase_id=id;
+    onUpdate(withSteps(spec,[...steps,step]));setSelectedId(step.step_id);
+  };
   const selectedIndex = steps.findIndex(step => step.step_id === stepId);
   const canMoveUp = steps.some((step, i) => i > 0 && group.ids.has(step.step_id) && !group.ids.has(steps[i - 1].step_id));
   const canMoveDown = steps.some((step, i) => i + 1 < steps.length && group.ids.has(step.step_id) && !group.ids.has(steps[i + 1].step_id));
-  const selected = steps[selectedIndex];
+  const selected = focused ? undefined : steps[selectedIndex];
   const edit = (step: Step) => {
     onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
   };
@@ -269,6 +296,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   };
   const insert = (kind: StepKind = 'TEXT', at = selectedIndex < 0 ? steps.length : selectedIndex + 1) => {
     const step = makeStep(kind);
+    if (selected?.phase_id) step.phase_id=selected.phase_id;
     onUpdate(withSteps(spec, [...steps.slice(0, at), step, ...steps.slice(at)]));
     setSelectedId(step.step_id);
   };
@@ -278,6 +306,8 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   };
   const commitSteps = (batch: Step[], at: number) => {
     setProblem('');
+    const owner=focused?focused.phase_id:steps[at]?.phase_id??selected?.phase_id;
+    if(owner)batch=batch.map(step=>({...step,phase_id:owner}));
     onUpdate(withSteps(spec, [...steps.slice(0, at), ...batch, ...steps.slice(at)]));
     setSelectedId(batch[0].step_id);
     retainProtocol(batch.find(step => step.payload?.protocol_resource_id)?.payload?.protocol_resource_id);
@@ -356,7 +386,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     const target = event.target as Element;
     const card = target.closest<HTMLElement>('.vt-test-step-config .vt-test-action[data-resource-key="command"]');
     if (card) return { card };
-    if (target.closest('.vt-test-step-rows')) return { at: dropIndex(event) };
+    if (target.closest('.vt-test-step-rows,.vt-phase-tree')) return { at: dropIndex(event) };
     return {};
   };
   const applySteps = (next: { steps: Step[]; selection: StepSelection }, note = '') => {
@@ -387,6 +417,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
   const end = specificationEnd(spec, snapshot.profile ? snapshot : {
     profile: monitorProfiles.find(p => p.profile_id === (snapshot.profile_id ?? snapshot.profileId)),
   });
+  const autonomous = spec.phases?.some(p=>p.enter?.mode==='CONDITION'||p.exit?.mode==='CONDITION'||p.exit?.mode==='DURATION');
   const pure = !steps.length && monitoring.rules.some(rule => rule.enabled);
   const missingEnd = end.mode === 'UNTIL_CONDITION' && !end.criteriaGroup?.atoms?.length;
   const materializeRules = () => {
@@ -408,7 +439,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     };
   };
 
-  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json, nextReports = asJson(snapshot.reportByRule)) => {
+  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json, nextReports = asJson(snapshot.reportByRule), nextBindings:Json=bindings) => {
     const existing = asJson(snapshot.profile);
     const ids = new Set(nextGroups.flatMap(g => Array.isArray(g.rules) ? g.rules.map((r: Json) => r.rule_id) : []));
     if (!snapshot.profile && (snapshot.profile_id || snapshot.profileId)) {
@@ -427,6 +458,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             ...snapshot,
             profile_id: undefined,
             profileId: undefined,
+            phaseBindings: Object.fromEntries(Object.entries(nextBindings).filter(([id])=>ids.has(id))),
             sourceByRule: nextSources,
             reportByRule: reports,
             step_scoped_guards: nextGuards,
@@ -437,26 +469,34 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               profile_id: String(existing.profile_id || ('ref-' + spec.specification_id)),
               name: String(existing.name || (spec.name ? spec.name + ' 过程判读' : '引用过程判读')),
               version: String(existing.version || spec.version || '1.0'),
-              groups: nextGroups,
+              groups: nextGroups.map(g=>({...g,rules:(g.rules as Json[]).map(r=>applyPhaseRuleBinding(r,nextBindings[String(r.rule_id)] as PhaseRuleBinding|undefined))})),
             },
           }
-        : { ...snapshot, profile_id: undefined, profileId: undefined, profile: undefined, sourceByRule: undefined, reportByRule: undefined, step_scoped_guards: [] },
+        : { ...snapshot, profile_id: undefined, profileId: undefined, profile: undefined, phaseBindings: undefined, sourceByRule: undefined, reportByRule: undefined, step_scoped_guards: [] },
     });
   };
 
-  const createRule = (before = false) => {
+  const createRule = (before = false, owner='') => {
     if (busy || adding || latest.current !== spec) return;
     if (missingProfile) {
       setMonitorFeedback(monitorLoading ? '正在读取原判读准则，请稍后重试。' : '未找到原判读准则，请先恢复引用。');
       return;
     }
     const { groups, rule } = insertProcessRule(materializeRules().groups, activeRuleId || monitoring.rules.at(-1)?.id || '', before);
+    if (owner) rule.judgement_interval.requirement = 'HOLD';
     const sources = { ...asJson(snapshot.sourceByRule), [rule.rule_id]: {profileName:'本细则', groupName:'过程判读'} };
     newRuleId.current = rule.rule_id;
-    writeReferencedGroups(groups, monitoring.guardRecords, sources, rule);
-    chooseRules(singleStep(rule.rule_id));
+    const next=owner?{...bindings,[rule.rule_id]:{phase_id:owner,end_mode:'PHASE_END'}}:bindings;
+    writeReferencedGroups(groups,monitoring.guardRecords,sources,rule,undefined,next);
+    pickRule(rule.rule_id);
   };
 
+  const changeScope=(binding?:PhaseRuleBinding)=>{
+    if(!activeRule)return;
+    const next={...bindings};
+    if(binding)next[activeRuleId]=binding;else delete next[activeRuleId];
+    writeReferencedGroups(materializeRules().groups,monitoring.guardRecords.filter(g=>!binding||g.rule_id!==activeRuleId),undefined,undefined,undefined,next);
+  };
   const commitRule = (rule: Json) => {
     if (latest.current !== spec || rule.rule_id !== activeRuleId) return;
     const next = materializeRules().groups.map(group => {
@@ -483,8 +523,11 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       };
     }
     const nextGroups = groups.map(g => g === first ? { ...first, rules: nextRules } : g);
-    writeReferencedGroups(nextGroups, monitoring.guardRecords, nextSources);
-    chooseRules(singleStep(String(picked[0].rule.rule_id)));
+    const mapped:Json={...bindings};
+    if(referencePhase)for(const item of picked)mapped[String(item.rule.rule_id)]={phase_id:referencePhase,end_mode:'PHASE_END'};
+    writeReferencedGroups(nextGroups, monitoring.guardRecords, nextSources,undefined,undefined,mapped);
+    setReferencePhase('');
+    pickRule(String(picked[0].rule.rule_id));
     setShowMonitor(true);
   };
 
@@ -492,7 +535,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     if (busy || adding || missingProfile || latest.current !== spec) return;
     const next = changeProcessRules(materializeRules().groups, monitoring.rules, ruleGroup, action, snapshot, monitoring.guardRecords);
     if (!next) return;
-    writeReferencedGroups(next.groups, next.guards, next.sources, undefined, next.reports);
+    writeReferencedGroups(next.groups, next.guards, next.sources, undefined, next.reports, next.bindings);
     chooseRules(next.selection, action === 'delete' ? false : selectingRules || next.selection.ids.size > 1);
     requestAnimationFrame(() => selectedRuleRow.current?.scrollIntoView({ block: 'nearest' }));
   };
@@ -651,7 +694,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
         <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '编制过程判读规则'}
-          onClick={() => setShowMonitor(!showMonitor)}>过程判读{monitoring.rules.length > 0 ? ' ✓' : ''}</button>
+          onClick={() => {setPhaseId('');setEditingEnd(false);setShowMonitor(!showMonitor)}}>过程判读{monitoring.rules.length > 0 ? ' ✓' : ''}</button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
@@ -666,16 +709,20 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
       <div className="vt-test-actions">
         <button onClick={onSave} disabled={busy || (!dirty && !!spec.revision) || !spec.name.trim()}>保存草稿</button>
         <button className="vt-test-primary" onClick={onReview} title={missingEnd ? '请先配置结束步的遥测条件' : undefined}
-          disabled={busy || !!waiting || !spec.name.trim() || (!steps.length && !pure) || missingEnd}>{published && !dirty ? '查看发布版' : '送审'}</button>
+          disabled={busy || !!waiting || !spec.name.trim() || (!steps.length && !pure && !autonomous) || missingEnd}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
+    {preview&&<Dialog title="流程复述" wide close={()=>setPreview(false)} actions={<button onClick={()=>setPreview(false)}>返回编制</button>}>
+      <div className="vt-phase-narrative"><h3>{spec.name||'未命名细则'}</h3>
+        {describeWorkflow(spec).split('\n').map((line,i)=><p key={i} data-type={line.startsWith('◎')?'watch':/^\d+\./.test(line)?'step':'heading'}>{line}</p>)}</div>
+    </Dialog>}
     {resources.routeError && <p role="alert" className="vt-test-inline-alert">
       指令接口与封装读取失败，{resources.routeError}
       <button type="button" disabled={busy} onClick={() => resources.refreshFiles?.()}>重新加载</button>
     </p>}
     {(problem || referenceWarning) && <p role="alert" className="vt-test-inline-alert">{problem || referenceWarning}</p>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
-    <div className="vt-test-edit-layout" data-has-detail={showMonitor || atEnd || steps.length > 0}
+    <div className="vt-test-edit-layout" data-has-detail={outline || showMonitor || atEnd || steps.length > 0}
       data-dropping={dropAt !== undefined} data-append={dropAt === (showMonitor ? monitoring.rules.length : steps.length)}
       onDragOver={event => {
         if (!hasCommandDrag(event.dataTransfer)) return;
@@ -709,7 +756,15 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
         } else setProblem('请从当前型号的指令库中选择一条有效指令。');
       }}>
       <div className="vt-test-step-column">
-        <div className="vt-author-left-tabs" role="tablist" aria-label="编制视图">
+        <div className="vt-phase-switch"><button aria-pressed={outline} onClick={()=>setOutline(true)}>流程大纲</button>
+          <button aria-pressed={!outline} onClick={()=>{setOutline(false);setPhaseId('')}}>批量列表</button></div>
+        {outline?<fieldset className="vt-phase-nav" disabled={busy||adding}>
+          <PhaseOutline spec={spec} rules={monitoring.rules} focus={phaseId} stepId={!focused&&!atEnd&&!showMonitor?stepId:''}
+            ruleId={showMonitor?activeRuleId:''} end={atEnd&&!showMonitor} endLabel={describeEnd(end)}
+            preview={()=>setPreview(true)} update={onUpdate} pick={pickPhase} selectStep={setSelectedId} selectRule={pickRule} selectEnd={()=>{pickPhase('');setEditingEnd(true);setPicked(undefined)}}
+            addStep={addPhaseStep} addRule={id=>createRule(false,id)} templates={()=>setTemplateScope('')}/>
+        </fieldset>:<>
+        <div className="vt-author-left-tabs"  role="tablist" aria-label="编制视图">
           <button type="button" role="tab" aria-selected={!showMonitor} onClick={() => setShowMonitor(false)}>
             执行步骤 <small>{selecting ? '已选 ' + group.ids.size + ' / ' : ''}{steps.length}</small>
           </button>
@@ -727,6 +782,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               </svg>
             </button>
             {groupButton}
+            <button disabled={busy||adding||!group.ids.size} title="把选中步骤移入新阶段，排在尚未分阶段的步骤前" onClick={groupSelection}>划为阶段</button>
             <button disabled={busy || adding || !selected} onClick={duplicate}>复制</button>
             <button disabled={busy || adding || !selected} onClick={remove}>删除</button>
             <button disabled={busy || adding || !canMoveUp} aria-label="上移步骤" title="上移步骤" onClick={() => reorder(-1)}>↑</button>
@@ -789,10 +845,31 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
             )}
           </fieldset>
         </>}
+        </>}
       </div>
       <AuthoringDivider/>
       <div className="vt-test-editor-pane">
-        {showMonitor && selectingRules ? (
+        {templateScope!==undefined&&templateCall&&<PhaseTemplates spec={snapshot.profile||!snapshot.profile_id?spec:{...spec,monitoring_snapshot:{...snapshot,profile:materializeRules().profile}}} focus={templateScope} call={templateCall}
+          close={()=>setTemplateScope(undefined)} insert={(next,id)=>{onUpdate(next);setTemplateScope(undefined);pickPhase(id);if(!id)setShowMonitor(true)}}/>}
+        {outline&&!focused&&!atEnd&&!showMonitor&&selected&&<div className="vt-phase-fields vt-phase-scope">
+          <label>所属阶段<select disabled={busy} value={selected.phase_id??''} onChange={e=>{
+            const id=e.target.value;
+            edit({...selected,phase_id:id||undefined,step_group:undefined,
+              dispatch:!id&&selected.dispatch?.anchor==='ANCHOR_PHASE'?{...selected.dispatch,anchor:'PREVIOUS_STEP'}:selected.dispatch});
+          }}><option value="">未分阶段</option>{phaseOptions(spec.phases??[])}</select></label>
+          {!selected.phase_id&&<button disabled={busy||adding} title="把当前步骤移入新阶段，排在未分阶段步骤前" onClick={groupSelection}>划为阶段</button>}
+          <button disabled={busy} onClick={()=>insert()}>插入步骤</button><button disabled={busy} onClick={duplicate}>复制</button>
+          <button disabled={busy} onClick={remove}>删除</button></div>}
+        {showMonitor&&activeRule&&!selectingRules&&!!spec.phases?.length&&<fieldset disabled={busy||adding} className="vt-phase-scope-wrap">
+          <RuleScope phases={spec.phases} binding={bindingFor(activeRuleId)} change={changeScope}/></fieldset>}
+        {outline&&showMonitor&&!selectingRules&&activeRule&&<div className="vt-phase-fields vt-phase-buttons">
+          <button disabled={busy||adding||missingProfile} onClick={()=>{setReferencePhase(bindings[activeRuleId]?.phase_id??'');setRulePickerOpen(true)}}>从判读库引用…</button>
+          <button disabled={busy||adding} onClick={copyRules}>复制规则</button><button disabled={busy||adding} onClick={deleteRules}>删除规则</button>
+        </div>}
+        {focused?<fieldset className="vt-test-step-config" disabled={busy||adding}><ResourceFocus.Provider value={spec.model_id}>
+          <PhaseEditor phase={focused} spec={spec} update={onUpdate} select={pickPhase} definitions={definitions} browse={browse}
+            validate={resources.validateCriterion} reference={id=>{setReferencePhase(id);setRulePickerOpen(true)}} addRule={id=>createRule(false,id)} addStep={addPhaseStep} saveTemplate={setTemplateScope}/>
+        </ResourceFocus.Provider></fieldset>:showMonitor && selectingRules ? (
           <div className="vt-test-step-config">
             <section className="vt-test-inspector" aria-label="已选规则">
               <header><strong role="status">已选 {ruleGroup.ids.size} 条规则</strong></header>
@@ -818,7 +895,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
               onClose={() => setShowMonitor(false)}>
               {activeRule && <ProcessRuleEditor
-                key={spec.specification_id + '/' + activeRule.id}
+                phaseBound={!!bindings[activeRuleId]} key={spec.specification_id + '/' + activeRule.id + JSON.stringify(bindings[activeRuleId])}
                 existing={activeRule} definitions={definitions} browseRule={browseRule}
                 nameRef={ruleName} onSaveDraft={onSave} commit={commitRule}/>}
             </GlobalMonitoring>
@@ -848,6 +925,10 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
           </div>
         ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit} resources={{ ...resources, protocols, catalog, commandActions, stepTargets: steps.slice(selectedIndex + 1).map(step => ({ id: step.step_id, label: step.sequence + '. ' + (step.step_name || stepKinds[step.step_kind]) })) }} definitions={definitions}
           browse={browse}/></ResourceFocus.Provider></fieldset>
+          : outline?<div className="vt-phase-start"><strong>从第一步开始</strong><p>先写顺序步骤，或按试验过程划分阶段。全程判读与步骤同时运行。</p>
+            <div><button className="vt-test-primary" onClick={()=>addPhaseStep('','COMMAND')}>添加发令</button>
+            <button onClick={()=>addPhaseStep('','VERDICT')}>添加单步判读</button>
+            <button onClick={()=>createRule()}>添加全程判读</button></div></div>
           : steps.length > 0 && <Empty title="未选中步骤">单击编辑，按住 Ctrl 逐项选择，按住 Shift 选择连续步骤。</Empty>}
       </div>
     </div>
@@ -857,7 +938,7 @@ export function Authoring({ setListHidden, listCollapsed, expandList, specificat
     {rulePickerOpen && !busy && !adding && (
       <MonitorRulePickerDialog profiles={monitorProfiles} existingIds={allRuleIds}
         loading={monitorLoading} feedback={monitorFeedback}
-        onConfirm={addReferencedRules} onClose={() => setRulePickerOpen(false)}/>
+        onConfirm={addReferencedRules} onClose={() => {setRulePickerOpen(false);setReferencePhase('')}}/>
     )}
     {batchOpen && !busy && !adding && (selecting || selected?.step_kind !== 'COMMAND') &&
       <CommandDialog resources={{ ...resources, protocols, catalog, commandActions }} close={commandActions.closeToolbar}/>}

@@ -6,6 +6,7 @@ import { ReviewHex, ReviewLayouts } from './review-hex.js';
 import { reviewFieldLoader, reviewParameters, type ReviewLoader } from './review-fields.js';
 import { specialDetails } from './special-commands.js';
 import {stepGroups} from './step-groups.js';
+import {describePhaseBoundary,describePhaseRuleBinding,phaseDisplayName,readPhaseBindings,type TestPhase} from './model.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Status, frozenInterfaceName } from './components.js';
 import { formatDuration } from './duration.js';
@@ -305,7 +306,7 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
           })() : undefined}
           fallback={conditional ? '未设置触发条件' : undefined}/>
         {!conditional && timed ? <div>{summarizeDispatch(dispatch)}</div> : null}
-        {conditional && dispatch?.anchor?.startsWith('ANCHOR_') && <div className="vt-review-anchor">基于 {dispatch.anchor === 'ANCHOR_T0' ? 'T0' : dispatch.anchor === 'ANCHOR_F0' ? 'F0' : dispatch.anchor}</div>}
+        {conditional && dispatch?.anchor?.startsWith('ANCHOR_') && <div className="vt-review-anchor">基于 {dispatch.anchor === 'ANCHOR_T0' ? 'T0' : dispatch.anchor === 'ANCHOR_F0' ? 'F0' : dispatch.anchor==='ANCHOR_PHASE'?'本阶段进入':dispatch.anchor}</div>}
       </section>}
       <ResultCriteria value={step.expectation}/>
       {command && <Parameters payload={step.payload ?? {}} commands={commands} loader={loader}/>}
@@ -507,6 +508,11 @@ function VersionReview({
     </div>}
     <div className="vt-test-review-content">
       <section className="vt-test-review-section">
+        {!!document.phases?.length&&<details className="vt-phase-review" open><summary>阶段与初始设置（{document.phases.length}）</summary>
+          {document.initial_state_note&&<p>{document.initial_state_note}</p>}
+          {document.phases.map(p=><div key={p.phase_id}><strong>{phaseDisplayName(document.phases!,p.phase_id)}</strong>
+            <span>{describePhaseBoundary(p.enter,'enter',p.kind==='INITIAL')}</span><span>{describePhaseBoundary(p.exit,'exit',p.kind==='INITIAL')}</span></div>)}
+        </details>}
         <div className="vt-test-section-head">
           <div className="vt-author-left-tabs" role="tablist" aria-label="审核视图" onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -576,7 +582,7 @@ function VersionReview({
         </div>
         <div role="tabpanel" id={tabId + '-monitor-panel'} aria-labelledby={tabId + '-monitor'}
           className="vt-test-table-scroll" hidden={!showMonitor} tabIndex={0}>
-          <ReviewMonitoring snapshot={asJson(snapshot)} monRules={monRules} steps={steps}/>
+          <ReviewMonitoring snapshot={{...asJson(snapshot),phases:document.phases}} monRules={monRules} steps={steps}/>
         </div>
       </section>
     </div>
@@ -601,7 +607,9 @@ function ReviewMonitoring({ snapshot, monRules, steps }: {
       const guard = guardMap.get(rule.id);
       const first = guard ? stepIdx.get(String(guard.start_step_id ?? '')) : undefined;
       const last = guard ? stepIdx.get(String(guard.end_step_id ?? '')) : undefined;
-      const scope = guard
+      const binding = readPhaseBindings(snapshot)[rule.id];
+      const phases = (snapshot.phases??[]) as TestPhase[];
+      const scope = binding ? phaseDisplayName(phases,binding.phase_id)+' · '+describePhaseRuleBinding(binding,phases) : guard
         ? (first !== undefined && last !== undefined
           ? (first === last ? `第 ${steps[first].sequence} 步` : `第 ${steps[first].sequence}–${steps[last].sequence} 步`)
           : '待定位阶段')
