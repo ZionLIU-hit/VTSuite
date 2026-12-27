@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { resizeRunColumns } from '../packages/vtsuite-testing-ui/src/run-columns.js';
 import { RunClock, seconds, relativeSeconds } from '../packages/vtsuite-testing-ui/src/run-clock.js';
+import { currentPhaseIndex } from '../packages/vtsuite-testing-ui/src/phase-strip.js';
 import { Running } from '../packages/vtsuite-testing-ui/src/running.js';
 import type { Json, Run } from '../packages/vtsuite-testing-ui/src/model.js';
 import { failedStepIdsOf } from '../packages/vtsuite-testing-ui/src/run-meta.js';
@@ -391,4 +392,30 @@ test('phase headers follow live IDs and frozen step plans without merging names 
   assert.doesNotMatch(visibleText(banner),/操作员停止运行任务|主动执行|细则第/);
   assert.match(banner,/title="测试任务 · 操作员停止运行任务。 · 主动执行 · 细则第 2 版"/);
   assert.deepEqual([...html.matchAll(/vt-run-phase-heading">([^<]+)/g)].map(m=>m[1]),['准备','准备','准备 / 确认','未分阶段的步骤']);
+});
+
+test('phase progress tracks the active child, waiting stage and final stop even with trailing unentered stages',()=>{
+  const phases=Array.from({length:60},(_,i)=>({phase_id:String(i),name:'阶段 '+(i+1),status:'PENDING'}));
+  phases[39].status='ACTIVE';
+  phases[40].status='WAITING_ENTER';
+  assert.equal(currentPhaseIndex(phases),40);
+  phases[40].status='ACTIVE';
+  assert.equal(currentPhaseIndex(phases),40);
+  phases[39].status='STOPPED';
+  phases[40].status='STOPPED';
+  phases.slice(41).forEach(p=>p.status='NOT_RUN');
+  assert.equal(currentPhaseIndex(phases),40);
+  phases[39].status='COMPLETED';
+  phases[40].status='COMPLETED';
+  assert.equal(currentPhaseIndex(phases),40);
+});
+
+test('one visible criterion spans the detail region, several retain the two-table layout',()=>{
+  const row={...missing,criterionIndex:0};
+  const single=timeline({stepId:'one',status:'STOPPED',diagnostics:[row]});
+  const multiple=timeline({stepId:'two',status:'STOPPED',diagnostics:[row,{...row,criterionIndex:1}]});
+  assert.match(single,/vt-reading-grid" data-columns="1"/);
+  assert.equal(single.match(/class="vt-reading-scroll"/g)?.length,1);
+  assert.match(multiple,/vt-reading-grid" data-columns="2"/);
+  assert.equal(multiple.match(/class="vt-reading-scroll"/g)?.length,2);
 });

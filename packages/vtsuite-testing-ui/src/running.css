@@ -3,7 +3,7 @@
   padding: 0 12px 12px; gap: 0; scrollbar-gutter: stable; container: run-list / inline-size;
 }
 .vt-run-summary, .vt-run-columns, .vt-run-row {
-  --step-inset: 12px; --step-number: 28px; --step-tag: 48px; --step-gap: 6px; --run-gap: 12px;
+  --step-inset: 12px; --step-chevron: 10px; --step-number: 28px; --step-tag: 48px; --step-gap: 6px; --run-gap: 12px;
   box-sizing: border-box;
 }
 .vt-run-summary, .vt-run-columns {
@@ -44,7 +44,7 @@
 .vt-run-row[data-unstarted] .vt-run-summary { opacity: .52; }
 .vt-run-summary { min-height: var(--vt-row-h, 32px); white-space: nowrap; }
 .vt-test-runtime .vt-run-summary .vt-run-toggle {
-  display: grid; grid-template-columns: 10px var(--step-number) var(--step-tag) minmax(0, 1fr); align-items: center;
+  display: grid; grid-template-columns: var(--step-chevron) var(--step-number) var(--step-tag) minmax(0, 1fr); align-items: center;
   gap: var(--step-gap); min-width: 0; height: 100%; padding: 0; background: transparent; border: 0; text-align: left;
 }
 .vt-test-runtime .vt-run-toggle:disabled { opacity: 1; }
@@ -97,7 +97,8 @@
 .vt-run-row .vt-step-group-body {
   display: flex; align-items: center; flex-wrap: wrap; gap: 5px 16px;
   box-sizing: border-box; min-width: 0;
-  margin: 0; padding: 8px var(--step-inset) 8px calc(var(--step-inset) + 10px + var(--step-gap) + var(--step-number) + var(--step-gap) + var(--step-tag) + var(--step-gap));
+  /* One level in, aligned with the start of the step number column. */
+  margin: 0; padding: 8px var(--step-inset) 8px calc(var(--step-inset) + var(--step-chevron) + var(--step-gap));
   border: 0; border-top: 1px dashed var(--vt-border, #dcdfe6);
   border-radius: 0;
   background: rgba(245, 247, 250, 0.78); color: var(--vt-text-primary, #1e293b);
@@ -494,3 +495,29 @@ dialog.vt-telemetry-start-alert button {
   font-size: 11.5px; color: var(--vt-test-accent); background: transparent; border: 0;
 }
 .vt-pe-item .vt-lookup-history:hover { text-decoration: underline; }
+
+/* Keep a single line of complete phases above both runtime views. */
+.vt-phase-strip {
+  display:flex; align-items:center; flex:none; gap:8px; min-width:0; height:35px;
+  padding:3px 12px; border-bottom:1px solid var(--vt-test-line); background:var(--vt-test-panel);
+  font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.vt-phase-page { display:flex; align-items:center; gap:7px; flex:1; min-width:0; overflow:hidden; }
+.vt-phase-progress {
+  display:flex; gap:7px; align-items:baseline; min-width:0; padding:3px 6px;
+  color:var(--vt-test-muted); border-bottom:2px solid var(--vt-test-line);
+}
+.vt-phase-strip:has(.vt-phase-pages) .vt-phase-progress { flex:1 1 0; max-width:26em; }
+.vt-phase-progress[data-located] { background:var(--vt-test-selection); }
+.vt-phase-progress > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.vt-phase-progress > b { flex:none; font-weight:inherit; }
+.vt-phase-progress[aria-current=step] { border-color:currentColor; font-weight:600; }
+.vt-phase-progress:is([data-state=ACTIVE],[data-state=WAITING_ENTER]) { color:var(--vt-test-accent); }
+.vt-phase-progress[data-state=FAILED] { color:var(--vt-test-bad); }
+.vt-phase-progress[data-state=COMPLETED] { color:var(--vt-test-good); }
+.vt-phase-pages { display:flex; flex:none; align-items:center; gap:3px; }
+.vt-test-main .vt-phase-pages :is(button,select) {
+  height:26px; min-height:26px; padding:0 4px; font-size:12px; line-height:1; color:var(--vt-test-text);
+}
+.vt-test-main .vt-phase-pages button { width:26px; font-size:18px; }
+.vt-test-main .vt-phase-pages select { width:112px; text-align:center; }

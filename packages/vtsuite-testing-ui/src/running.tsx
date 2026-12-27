@@ -5,6 +5,7 @@ import { ProcessMonitor, type SampleCall } from './process-monitor.js';
 import type { ProcessRow } from './process-runtime.js';
 import { abnormalHistory, eventHistory, readingVariable, stepHistory, stepTimes } from './run-history.js';
 import { planReader, RunPlan } from './run-plan.js';
+import { PhaseStrip, type RunPhase } from './phase-strip.js';
 import { RunColumns, ReadingTable } from './run-columns.js';
 import { displayCommandCode } from '../../vtsuite-telecommand-ui/src/bin-identity.js';
 import { eventStatus } from '../../vtsuite-events/src/presentation.js';
@@ -14,7 +15,7 @@ import {
   CommandBytes, Dialog, Empty, evidenceRows, reasonText, Status, TextField, timestampFromNs,
 } from './components.js';
 import {
-  asJson, phaseDisplayName, type TestPhase, evidenceIdentity, isLive, localTime, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
+  asJson, type TestPhase, evidenceIdentity, isLive, localTime, statusLabels, statusTone, stepKinds, summarizeExpectation, textOf,
   type Abnormal, type Atom, type Call, type Json, type Publication, type QueueItem, type Run, type RunStep,
 } from './model.js';
 import { formatDuration } from './duration.js';
@@ -400,11 +401,13 @@ export function Running({
   };
   const failure = showTriage && displayed ? failureSummary(displayed) : undefined;
   const phaseList = Array.isArray(displayed?.phases) ? displayed.phases as TestPhase[] : section === 'record' ? record?.phasePlan ?? [] : [];
-  const phaseNames = new Map(phaseList.map(p=>[p.phase_id, phaseDisplayName(phaseList,p.phase_id)]));
+  const phaseNames = new Map<string,string>();
   const phaseNumbers = new Map<string,string>();
   const siblings = new Map<string,number>();
   for (const phase of phaseList) {
     const parent = phase.parent_phase_id ?? '';
+    const parentName = phaseNames.get(parent);
+    phaseNames.set(phase.phase_id, parentName ? parentName + ' / ' + phase.name : phase.name);
     const number = (siblings.get(parent) ?? 0) + 1;
     siblings.set(parent, number);
     phaseNumbers.set(phase.phase_id, parent ? phaseNumbers.get(parent) + '.' + number : String(number));
@@ -515,10 +518,8 @@ export function Running({
               </select>}
             </div>
           </div>
-          {Array.isArray(displayed.phases)&&displayed.phases.length>0&&<div className="vt-phase-strip" aria-label="阶段进度">
-            {displayed.phases.map((p:Json)=><span key={String(p.phase_id)} data-state={String(p.status)} title={String(p.failureReason??phaseNames.get(String(p.phase_id))??p.name)}>
-              {phaseNumbers.get(String(p.phase_id))}. {String(p.name)}　{({ACTIVE:'进行中',WAITING_ENTER:'等待进入',COMPLETED:'已结束',PENDING:'待进入',SKIPPED:'已跳过',FAILED:'失败',NOT_RUN:'未进入',STOPPED:'已停止',INCOMPLETE:'未完成'} as Record<string,string>)[String(p.status)]??String(p.status)}
-              {typeof p.durationMs==='number'?' '+(p.durationMs/1000).toFixed(2)+' s':''}</span>)}</div>}
+          {Array.isArray(displayed.phases) && displayed.phases.length > 0 &&
+            <PhaseStrip key={displayed.runId} phases={displayed.phases as RunPhase[]} names={phaseNames} numbers={phaseNumbers}/>}
           {archivedOnly && <div className="vt-test-inline-alert" role="status">
             该发布版本已不存在，无法按原版回归或复测。可从运行档案修订细则，重新送审后再执行。
             {!showTriage && canRevise && <button type="button" disabled={busy} onClick={revise}>修订细则</button>}

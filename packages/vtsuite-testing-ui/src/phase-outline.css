@@ -126,9 +126,6 @@
 .vt-test-editor-pane .vtsm-single-rule .vtsm-time-fields { overflow-x:auto; padding:3px 0; }
 .vt-test-editor-pane .vtsm-single-rule .vtsm-time-fields>:first-child { margin-right:0; }
 
-.vt-phase-strip{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:3px 12px;font-size:13px;background:var(--vt-test-panel);border-bottom:1px solid var(--vt-test-line);flex:none}
-.vt-phase-strip span{white-space:nowrap;padding:3px 6px;color:var(--vt-test-muted);border-bottom:2px solid var(--vt-test-line)}
-.vt-phase-strip [data-state=ACTIVE]{color:var(--vt-test-accent);border-color:currentColor;font-weight:600}.vt-phase-strip [data-state=FAILED]{color:#c54331}.vt-phase-strip [data-state=COMPLETED]{color:#198671}
 .vt-phase-review{flex:none;max-height:30vh;overflow:auto;background:var(--vt-test-panel);padding:8px 12px;margin-bottom:8px}
 .vt-phase-review summary{cursor:pointer;font-weight:600}.vt-phase-review>div{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;padding:5px 0;border-top:1px solid var(--vt-test-line)}
 .vt-test-stage .vt-test-step-column .vt-test-step-tools { flex-wrap:wrap; overflow-x:visible; padding:5px; gap:3px; }
