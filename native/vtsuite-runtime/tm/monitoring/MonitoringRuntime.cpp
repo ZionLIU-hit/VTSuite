@@ -687,6 +687,14 @@ bool MonitoringRuntime::stop(QString* error)
     return closeSession(false, {}, error);
 }
 
+bool MonitoringRuntime::finishTestSession(const QString& reason, QString* error)
+{
+    const bool completed = reason == "PHASE_COMPLETED" || reason == "TEST_COMPLETED";
+    if (!embeddedTestSession_ || (!completed && reason != "OPERATOR_STOPPED" && reason != "TEST_INTERRUPTED"))
+        return fail(error, QStringLiteral("测试监视结束原因无效。"));
+    return closeSession(completed, reason, error);
+}
+
 bool MonitoringRuntime::complete(const QString& reason, QString* error)
 {
     if (completedNormally_) {
@@ -710,11 +718,14 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
     if (sessionState_ == MonitoringSessionState::Stopped)
         return fail(error, QStringLiteral("没有活动的状态监视会话。"));
     timer_.stop();
+    const bool testEnd = reason == "PHASE_COMPLETED" || reason == "TEST_COMPLETED"
+        || reason == "OPERATOR_STOPPED" || reason == "TEST_INTERRUPTED";
+    const QString endReason = testEnd || normalCompletion ? reason : QStringLiteral("SESSION_STOPPED");
     int unresolvedRuleCount = 0;
     for (const MonitoringGroup& group : profile_.groups) {
         for (const MonitoringRule& rule : group.rules) {
             auto it = ruleClocks_.find(rule.ruleId);
-            if (it == ruleClocks_.end() || isTerminalState(it->state)) continue;
+            if (!rule.enabled || it == ruleClocks_.end() || isTerminalState(it->state)) continue;
             if (rule.plotOnly()) {
                 it->assertionTruth = it->abnormalTruth = QStringLiteral("NOT_APPLICABLE");
                 if (it->intervalStarted && !it->intervalEnded) {
@@ -731,6 +742,27 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
             }
             const bool legacyChangeEventRule = isChangeEventRule(rule);
             const bool recordChangesRule = isRecordChangesRule(rule);
+            if (testEnd && !recordChangesRule && !it->intervalEnded && rule.requirement == "HOLD") {
+                // A phase boundary is not a user stop. Only samples evaluated inside
+                // this cycle count, and recovery cannot erase a confirmed alarm.
+                const QString result = normalCompletion ? it->holdResult()
+                    : reason == "OPERATOR_STOPPED" ? QStringLiteral("STOPPED") : QStringLiteral("INTERRUPTED");
+                if (it->intervalStarted) {
+                    auto evidence = it->evidence;
+                    evidence["interval_ended"] = true;
+                    evidence["had_confirmed_alarm"] = it->hadConfirmedAlarm;
+                    evidence["has_valid_judgement"] = it->sawDeterminateAssertion;
+                    finishCycle(rule, &it.value(), result, reason, evidence);
+                } else if (it->cycleIndex == 0) {
+                    // No cycle opened. Do not manufacture a start time or a plot window.
+                    recordEvent("RULE_INCOMPLETE", &rule, &it.value(),
+                        {{"result",result}, {"cycle_end_reason",reason}, {"interval_started",false}});
+                }
+                if (result == "INDETERMINATE" && (it->intervalStarted || it->cycleIndex == 0)) ++unresolvedRuleCount;
+                setRuleState(rule.ruleId, &it.value(), normalCompletion
+                    ? MonitoringRuleState::IntervalEnded : MonitoringRuleState::Stopped);
+                continue;
+            }
             if (!recordChangesRule && !it->intervalEnded) ++unresolvedRuleCount;
             if (it->eventOpen) {
                 const QString recorded = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
@@ -756,7 +788,7 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
                         ? QStringLiteral("RECORDED") : QStringLiteral("NOT_APPLICABLE"));
                     ended.insert(QStringLiteral("interval_started"), it->intervalStarted);
                     ended.insert(QStringLiteral("interval_ended"), true);
-                    ended.insert(QStringLiteral("cycle_end_reason"), QStringLiteral("SESSION_STOPPED"));
+                    ended.insert(QStringLiteral("cycle_end_reason"), endReason);
                     if (it->intervalStarted && !it->cycleStartEventId.isEmpty())
                         recordEvent(QStringLiteral("EVENT_ENDED"), &rule, &it.value(), ended,
                             it->cycleStartEventId, {}, QDateTime::currentDateTimeUtc()
@@ -770,15 +802,17 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
                     QJsonObject ended = it->evidence;
                     ended.insert(QStringLiteral("content_type"), QStringLiteral("CHANGE_EVENT"));
                     ended.insert(QStringLiteral("observation_state"), QStringLiteral("ENDED"));
-                    ended.insert(QStringLiteral("cycle_end_reason"), QStringLiteral("SESSION_STOPPED"));
+                    ended.insert(QStringLiteral("cycle_end_reason"), endReason);
                     recordEvent(QStringLiteral("EVENT_ENDED"), &rule, &it.value(), ended,
                         it->cycleStartEventId, {}, QDateTime::currentDateTimeUtc()
                             .toString(Qt::ISODateWithMs));
                 }
                 it->intervalEnded = true;
             } else if (it->intervalStarted && !it->intervalEnded) {
-                if (!normalCompletion
-                    && embeddedTestSession_
+                // Older embedded callers use stop() as their session-end signal.
+                // The testing runner sends an explicit completion or interruption.
+                const bool evaluateDeadline = testEnd ? normalCompletion : reason.isEmpty();
+                if (evaluateDeadline && embeddedTestSession_
                     && it->sawDeterminateAssertion
                     && rule.requirement == QStringLiteral("REACH")
                     && !rule.legacyReachReenter
@@ -804,8 +838,10 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
                            || rule.requirement == QStringLiteral("CHECK_ONCE")) {
                     it->assertionTruth = QStringLiteral("STOPPED");
                     it->evidence = evidenceFor(rule, "STOPPED", it->startTruth, it->endTruth, true, true,
-                        {{"completion", "USER_ABORTED"}}, {}, it->cycleIndex, it->cycleId);
-                    finishCycle(rule, &it.value(), "STOPPED", "USER_ABORTED", it->evidence);
+                        {{"completion", testEnd ? reason : QStringLiteral("USER_ABORTED")}}, {}, it->cycleIndex, it->cycleId);
+                    finishCycle(rule, &it.value(), testEnd && normalCompletion ? "INDETERMINATE"
+                        : reason == "TEST_INTERRUPTED" ? "INTERRUPTED" : "STOPPED",
+                        testEnd ? reason : QStringLiteral("USER_ABORTED"), it->evidence);
                 } else {
                     it->evidence.insert(QStringLiteral("interval_ended"), true);
                     finishCycle(rule, &it.value(), QStringLiteral("STOPPED"),
@@ -825,7 +861,7 @@ bool MonitoringRuntime::closeSession(bool normalCompletion, const QString& reaso
         completionUnresolvedRuleCount_ = unresolvedRuleCount;
     }
     QJsonObject completionEvidence{{QStringLiteral("active_alarm_count"), activeAlarmCount()}};
-    if (normalCompletion) {
+    if (testEnd || normalCompletion) {
         completionEvidence.insert(QStringLiteral("completion_reason"), reason);
         completionEvidence.insert(QStringLiteral("unresolved_rule_count"), unresolvedRuleCount);
     }
@@ -1478,6 +1514,7 @@ void MonitoringRuntime::beginCycle(const MonitoringRule& rule, RuleClock* clock,
     clock->intervalEnded = false;
     clock->requirementSatisfied = false;
     clock->sawDeterminateAssertion = false;
+    clock->hadConfirmedAlarm = false;
     clock->intervalStartedAtMs = nowMs;
     clock->intervalDurationMs = rule.intervalEndType == QStringLiteral("DURATION")
         ? rule.intervalDurationMs : -1;
@@ -2001,8 +2038,9 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
         clock->abnormalSinceMs = -1;
         clock->recoverySinceMs = -1;
         clock->evidence = endEvidence;
-        finishCycle(rule, clock, clock->alarmOpen ? QStringLiteral("ABNORMAL_ACTIVE")
-                                                  : QStringLiteral("ENDED"),
+        const auto result = embeddedTestSession_ ? clock->holdResult()
+            : clock->alarmOpen ? QStringLiteral("ABNORMAL_ACTIVE") : QStringLiteral("ENDED");
+        finishCycle(rule, clock, result,
             reason, endEvidence,
             conditionEndReached ? intervalEndObservedAt : QString{},
             QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
@@ -2083,6 +2121,7 @@ void MonitoringRuntime::evaluateRule(const MonitoringRule& rule, RuleClock* cloc
                 clock->alarmOpen = true;
                 clock->acknowledged = false;
                 clock->notifyActive = rule.alarmAction == QStringLiteral("ALARM") || rule.alarmAction == QStringLiteral("ABORT_TEST");
+                if (clock->notifyActive) clock->hadConfirmedAlarm = true;
                 QJsonObject eventEvidence = clock->abnormalObservedEvidence;
                 const QString confirmed = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
                 eventEvidence.insert(QStringLiteral("confirmed_at_utc"), confirmed);

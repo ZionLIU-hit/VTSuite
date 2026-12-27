@@ -75,7 +75,13 @@
 .vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body :is(input,textarea,select)[aria-invalid=true] { border-color:var(--vt-test-bad); }
 .vt-test-main .vt-test-editor-pane .vt-phase-add button { white-space:nowrap; }
 .vt-test-editor-pane .vt-phase-editor .vt-phase-boundary { gap:6px; padding:7px 0 0; }
-.vt-test-main .vt-test-editor-pane .vt-test-inspector-body .vt-test-block { border-radius:0; box-shadow:none; border-top:1px solid #e1e6ed; padding:7px 0; }
+.vt-test-main .vt-test-editor-pane .vt-test-inspector-body .vt-test-block { border-radius:3px; padding:0 0 5px;
+  box-shadow:inset 3px 0 var(--vt-block-color); }
+.vt-test-editor-pane .vt-test-inspector-body .vt-test-block>header {
+  background:color-mix(in srgb,var(--vt-block-color) 8%,white); padding:5px 9px 5px 12px;
+  border-left:3px solid var(--vt-block-color); border-radius:3px 3px 0 0;
+}
+.vt-test-editor-pane .vt-test-inspector-body .vt-test-block>.vt-card-content:not(:empty) { padding:5px 9px 0 15px; }
 .vt-test-main .vt-test-editor-pane .vt-test-step-identity,.vt-test-main .vt-test-editor-pane .vt-test-step-options { padding:0; }
 .vt-test-editor-pane .vt-test-inspector-body .vt-test-step-options { padding-top:8px; }
 
@@ -170,11 +176,29 @@
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid .vtsm-modes { gap:6px 18px; }
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid label { column-gap:6px; }
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid .vtsm-modes { display:contents; }
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-rule-form .vt-phase-scope {
-  background:#fff; padding:2px 0; border:0; gap:8px; flex:none; flex-wrap:nowrap;
+/* All phase timing fields use the same tracks as their optional constraints. */
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule {
+  --timing-columns:4;
 }
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vt-phase-time>label:not(.vt-seconds) { flex:1 0 202px; max-width:228px; }
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-rule-form .vt-phase-time select { width:100%; padding-inline:5px; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) {
+  display:grid; grid-template-columns:repeat(var(--timing-columns),minmax(0,1fr));
+  gap:7px 18px; padding:0; background:white; border:none; overflow:visible; width:100%; min-width:0;
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vtsm-time-line { display:block; }
+.vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vtsm-time-line>span {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) label {
+  display:grid; grid-template-columns:84px minmax(0,1fr); align-items:center; gap:6px;
+  width:100%; max-width:none; min-width:0; margin:0;
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) :is(input:not([type=checkbox]),select) {
+  width:100%; min-width:0; max-width:none;
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-time select { padding-inline:5px; }
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vtsm-time-fields .vtsm-seconds>input[type=number] {
+  padding-inline:6px 21px;
+}
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block header select { min-width:154px; width:154px; padding:0 6px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header { gap:6px 9px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header label { display:flex; align-items:center; gap:7px; }
@@ -202,10 +226,11 @@
   }
 }
 
-@container process-editor (max-width:810px) {
-  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-rule-form .vt-phase-scope { gap:4px; }
-  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vt-phase-time>label:not(.vt-seconds) { flex-basis:196px; }
-  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vt-phase-time .vt-seconds { grid-template-columns:84px 52px; }
+@container process-editor (max-width:870px) {
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule { --timing-columns:2; }
+}
+@container process-editor (max-width:430px) {
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule { --timing-columns:1; }
 }
 @container process-editor (max-width:560px) {
   .vt-test-stage .vt-test-editor-pane .vt-process-inspector > header.vt-process-head { gap:4px; padding-inline:6px; }

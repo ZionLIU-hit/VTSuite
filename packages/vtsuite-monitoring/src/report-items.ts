@@ -19,7 +19,9 @@ export function variablesFor(criteria: Json[]): ReportVariable[] {
     for (const telemetryId of ids) {
       const fields = c.telemetry_definition_snapshot?.dependencies?.find((d: Json) => d.telemetry_id === telemetryId)?.fields;
       const binding = fields?.packetBindings?.[0];
-      const sourceId = binding?.sourceId || fields?.sourceIds?.[0] || (!c.calculation && c.source_id) || undefined;
+      // With a frozen protocol, source_id describes sample transport (e.g.
+      // offline), not a protocol source. Unbound IDs must resolve uniquely.
+      const sourceId = binding?.sourceId || fields?.sourceIds?.[0] || (!fields && !c.calculation && c.source_id) || undefined;
       const packetId = binding?.packetId || undefined;
       found.set(JSON.stringify([sourceId, packetId, telemetryId]), {telemetryId,
         name: c.calculation ? telemetryId : c.telemetry_name || telemetryId, sourceId, packetId, unit: fields?.unit});
@@ -42,6 +44,16 @@ export function thresholdsFor(criteria: Json[]): number[] {
 type Cycle = {ruleId: string; started?: Json; ended?: Json; violation?: Json; changes: number};
 const reasons: Json = {USER_ABORTED: '人工停止', SESSION_STOPPED: '监视停止', NO_VALID_JUDGEMENT: '无有效样本',
   SESSION_END_UNSATISFIED: '结束前未达标', DURATION_EXPIRED: '判读时间已到', END_CONDITION_REACHED: '已满足结束条件'};
+
+// The embedded engine owns the verdict. Never infer a pass from the last
+// reading, a recovered alarm, or a missing cycle end in an older archive.
+export function incompleteMonitorReason(evidence:Json):string {
+  if (evidence.result === 'INTERRUPTED') return '异常中断';
+  if (evidence.result === 'STOPPED') return evidence.cycle_end_reason === 'OPERATOR_STOPPED' ||
+    evidence.cycle_end_reason === 'USER_ABORTED' ? '人工停止' : '监视停止';
+  if (evidence.result === 'INDETERMINATE') return evidence.interval_started === false ? '未进入判读区间' : '无有效判读数据';
+  return '';
+}
 
 function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, testing = false): ReportItem {
   const {started, ended, violation} = cycle;
@@ -90,7 +102,7 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
     required > 0 ? '连续满足 ' + required / 1000 + ' s' : '',
     mode === 'HOLD' && (evidence.alarm_direction ?? rule.alarm_direction) === 'WHEN_TRUE' ? '满足时触发' : '']
     .filter(Boolean).join('，') || '未保存判据';
-  const measured = record ? '变化次数=' + cycle.changes : criteria.map(c => {
+  const readings = (values: Json[]) => values.map(c => {
     const sample = c.actual_display ?? c.actual_value;
     const label = c.calculation?.telemetry_ids?.length
       ? (methods.find(([method]) => method === c.calculation.method)?.[1] || c.calculation.method || '计算')
@@ -103,7 +115,13 @@ function cycleItem(id: string, cycle: Cycle, rule: Json, sessionEnd?: string, te
     if (!valid && criteria.length === 1) return '—';
     return label ? (counter ? 'Δ' : '') + label + '=' + value : value;
   }).join('，') || '—';
-  const actual = testing ? measured : [measured,
+  const measured = record ? '变化次数=' + cycle.changes : readings(criteria);
+  const alarmSamples: Json[] = violation?.evidence?.criteria ?? [];
+  const firstAlarm = testing && mode === 'HOLD' && verdict === 'FAIL' && alarmSamples.length
+    ? readings(alarmSamples) : '';
+  const detail = firstAlarm && firstAlarm !== measured ? '首次告警 ' + firstAlarm + '，结束时 ' + measured : measured;
+  const incomplete = testing ? incompleteMonitorReason(evidence) : '';
+  const actual = testing ? [detail === '—' && incomplete ? '' : detail, incomplete].filter(Boolean).join('，') : [measured,
     elapsed != null ? '连续满足 ' + elapsed / 1000 + ' s' : '',
     result === 'ABNORMAL_ACTIVE' ? '结束时仍有异常' : result === 'ENDED' ? '监视区间结束' : '',
     violation && mode === 'HOLD' ? '区间内触发异常' : '',
@@ -167,7 +185,7 @@ class MonitorSummary {
       case 'JUDGEMENT_CYCLE_STARTED': case 'EVENT_STARTED':
         cycle.started ??= event;
         break;
-      case 'JUDGEMENT_CYCLE_ENDED': case 'EVENT_ENDED':
+      case 'JUDGEMENT_CYCLE_ENDED': case 'EVENT_ENDED': case 'RULE_INCOMPLETE':
         cycle.ended = event;
         break;
       case 'ALARM_STARTED': case 'ALARM_OCCURRED': case 'VIOLATION_LOGGED': case 'VIOLATION_STARTED':

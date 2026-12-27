@@ -173,3 +173,9 @@ test('a lost stop response blocks new starts but permits an explicit retry of st
   assert.deepEqual(calls,['test.execute.stop','test.execute.stop']);
   assert.equal(stops.getSnapshot().size,0);
 });
+
+test('a monitor without valid judgement closes the queue item and respects stop-on-fail', () => {
+  const run = {...task, status:'INCOMPLETE'};
+  assert.equal(queueDecision(run, true),'failed');
+  assert.equal(queueDecision(run, false),'advance');
+});

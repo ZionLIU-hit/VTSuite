@@ -2,7 +2,7 @@ import { asJson, isLive, type Call, type Run } from './model.js';
 import { summarizeMonitoringRules, type MonitorRule } from './companion-monitoring.js';
 import type { Json } from '../../vtsuite-monitoring/src/model.js';
 import { sampleText } from '../../vtsuite-monitoring/src/counter.js';
-import { variablesFor, thresholdsFor, monitorReportItems } from '../../vtsuite-monitoring/src/report-items.js';
+import { variablesFor, thresholdsFor, monitorReportItems, incompleteMonitorReason } from '../../vtsuite-monitoring/src/report-items.js';
 import type { ReportVariable, ReportRun, CurveMode } from '../../vtsuite-library-ui/src/report-types.js';
 
 export type Occurrence = {
@@ -89,7 +89,7 @@ export function changeText(e: Json) {
 const openedKinds = new Set(['ALARM_STARTED','PROMPT_STARTED','VIOLATION_STARTED']);
 const closedKinds = new Set(['ALARM_RECOVERED','PROMPT_RECOVERED','VIOLATION_ENDED']);
 const cycleStart = (e:Json) => e.kind === 'JUDGEMENT_CYCLE_STARTED' || e.kind === 'EVENT_STARTED';
-const cycleEnd = (e:Json) => e.kind === 'JUDGEMENT_CYCLE_ENDED' || e.kind === 'EVENT_ENDED';
+const cycleEnd = (e:Json) => e.kind === 'JUDGEMENT_CYCLE_ENDED' || e.kind === 'EVENT_ENDED' || e.kind === 'RULE_INCOMPLETE';
 export const eventTime = (e:Json) => stamp(e.observed_at_utc) ?? stamp(e.occurred_at_utc) ?? stamp(e.recorded_at_utc);
 
 function reading(e:Json) {
@@ -169,7 +169,7 @@ function cycleSummary(events: Json[], plotOnly: boolean, recording: boolean, liv
     }
   }
   const alarm = !plotOnly && (!!occurrences.length || ['FAIL','ABNORMAL_ACTIVE'].includes(evidence.result));
-  const state = last ? plotOnly ? '区间结束' : results[evidence.result] || (recording ? '已记录' : '已结束')
+  const state = last ? plotOnly ? '区间结束' : incompleteMonitorReason(evidence) || results[evidence.result] || (recording ? '已记录' : '已结束')
     : active ? plotOnly ? '绘图中' : recording ? '记录中' : '判读中'
     : alarm ? '已触发异常' : plotOnly ? '区间结束' : '未完成';
   return {events,start,end,active,alarm,measured,occurrences,state,changes:count};

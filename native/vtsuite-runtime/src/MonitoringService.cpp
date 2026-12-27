@@ -301,7 +301,8 @@ QJsonObject MonitoringService::testingCall(const QString& method, const QJsonObj
   if (operation == "finish") {
     QString error;
     if (session.runtime->sessionState() != MonitoringSessionState::Stopped)
-      require(session.runtime->stop(&error), "MONITOR_CONTROL_FAILED", error);
+      require(session.runtime->finishTestSession(params.value("reason").toString("TEST_INTERRUPTED"), &error),
+              "MONITOR_CONTROL_FAILED", error);
   }
   const auto events = std::exchange(session.pendingEvents, {});
   if (operation == "finish") testSessions_.erase(found);

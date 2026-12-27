@@ -34,7 +34,7 @@ type RecordPage = {
 };
 const runName = (run: Run) => readable(run.name) || '测试运行';
 export const modeName = (mode?: string) => mode === 'JUDGE' ? '伴随判读' : mode === 'EXECUTE' ? '主动执行' : '—';
-const interrupted = new Set(['STOPPED', 'ABORTED', 'TIMEOUT', 'FAIL', 'ERROR']);
+const interrupted = new Set(['INCOMPLETE', 'STOPPED', 'ABORTED', 'TIMEOUT', 'FAIL', 'ERROR']);
 export function preferredRun(runs: Run[], selectedRunId: string) {
   return runs.find(run => run.runId === selectedRunId)
     ?? runs.find(run => run.mode === 'EXECUTE' && isLive(run.status))

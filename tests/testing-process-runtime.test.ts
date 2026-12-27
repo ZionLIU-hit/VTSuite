@@ -6,6 +6,7 @@ import {loadRuleSet, processRows} from '../packages/vtsuite-testing-ui/src/proce
 import {CycleHistory, readArchivePlot} from '../packages/vtsuite-testing-ui/src/process-history.js';
 import {SampleWindow, readSamples, selectCurves} from '../packages/vtsuite-testing-ui/src/process-samples.js';
 import {ProcessChart} from '../packages/vtsuite-testing-ui/src/process-chart.js';
+import {monitorReportItems} from '../packages/vtsuite-monitoring/src/report-items.js';
 import {summarizeMonitoringRules} from '../packages/vtsuite-testing-ui/src/companion-monitoring.js';
 import {ReportSettings} from '../packages/vtsuite-library-ui/src/judgement-output.js';
 import type {Call,Run} from '../packages/vtsuite-testing-ui/src/model.js';
@@ -222,4 +223,28 @@ test('historical curves use the selected archive and exact interval without fall
   }},record,row,cycle,'both');
   assert.equal(calls,1);
   assert.equal(result.png,'x');
+});
+
+test('embedded HOLD cycles preserve completion, rejection, interruption and lack of data across both views', () => {
+  const criterion = {telemetry_id:'A',op:'less_equal',value:5,telemetry_definition_snapshot:{dependencies:[{telemetry_id:'A',fields:{unit:'A'}}]}};
+  const rule = rawRule([criterion]);
+  for (const [result,reason,status,label,verdict] of [
+    ['PASS','PHASE_COMPLETED','PASS','通过','PASS'],
+    ['FAIL','PHASE_COMPLETED','FAIL','失败','FAIL'],
+    ['STOPPED','OPERATOR_STOPPED','STOPPED','人工停止','INCOMPLETE'],
+    ['INTERRUPTED','TEST_INTERRUPTED','FAIL','异常中断','INCOMPLETE'],
+    ['INDETERMINATE','TEST_COMPLETED','INCOMPLETE','无有效判读数据','INCOMPLETE'],
+    ['STOPPED','SESSION_STOPPED','STOPPED','监视停止','INCOMPLETE'],
+  ]) {
+    const event = {...start,kind:'JUDGEMENT_CYCLE_ENDED',occurred_at_utc:new Date(t+500).toISOString(),
+      evidence:{result,cycle_end_reason:reason,criteria:[{...criterion,source_id:'offline',actual_value:2,has_valid_sample:result!=='INDETERMINATE'}]}};
+    const events = [start,...(result==='FAIL'?[{...start,kind:'ALARM_STARTED',evidence:{criteria:[{...criterion,actual_value:8}]}}]:[]),event];
+    const [row] = processRows(set(rule),events,status);
+    const [item] = monitorReportItems(events,{rules:[rule]});
+    assert.equal(row.state,label);
+    assert.equal(item.verdict,verdict);
+    assert.equal(item.variables[0].sourceId,undefined);
+    if (verdict==='INCOMPLETE') assert.ok(item.actual.includes(label));
+    if (result==='FAIL') assert.match(item.actual,/首次告警 A=8 A，结束时 A=2 A/);
+  }
 });

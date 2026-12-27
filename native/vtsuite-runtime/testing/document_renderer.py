@@ -922,10 +922,14 @@ def render_report(report, inputs, destination):
         pass_count, fail_count, incomplete_count = counts["PASS"], counts["FAIL"], counts["INCOMPLETE"]
         eval_total = pass_count + fail_count
         pass_rate = f"{pass_count / eval_total:.2%}" if eval_total else "—"
-        if fail_count > 0 or run.get("anomalies") or run.get("status") == "FAIL":
+        if run.get("status") in ("STOPPED", "ABORTED", "ERROR"):
+            stop_reason = "人工停止" if run["status"] == "STOPPED" else "异常中断"
+            conclusion = f"未完成（{stop_reason}，失败 {fail_count} 项，未完成 {incomplete_count} 项）"
+            conclusion_color, conclusion_bold = "915F0B", True
+        elif fail_count > 0 or run.get("anomalies") or run.get("status") == "FAIL":
             conclusion = f"异常（通过 {pass_count}/{eval_total} 项，失败 {fail_count} 项，通过率 {pass_rate}）" if eval_total else "异常"
             conclusion_color, conclusion_bold = "AE2828", True
-        elif incomplete_count > 0 or run.get("status") in ("STOPPED", "ABORTED", "ERROR"):
+        elif incomplete_count > 0 or run.get("status") == "INCOMPLETE":
             conclusion = (f"未完成（通过 {pass_count}/{eval_total} 项，未完成 {incomplete_count} 项，通过率 {pass_rate}）"
                           if eval_total else f"未完成（未完成 {incomplete_count} 项）")
             conclusion_color, conclusion_bold = "915F0B", True

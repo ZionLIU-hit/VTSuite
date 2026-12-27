@@ -138,7 +138,7 @@ test('chapter notes belong to the conclusion and selected steps and process chec
   assert.match(summary, /备注.*80\.00%.*全局第一行\n全局第二行\n第一章补充/s);
   const detail = strFromU8(workbook['xl/worksheets/sheet2.xml']);
   const rows = [...detail.matchAll(/<row [^>]*>([\s\S]*?)<\/row>/g)].map(row => row[1].replace(/<[^>]+>/g, ''));
-  assert.match(rows[0], /类别判读分组$/);
+  assert.match(rows[0], /类别判读分组所属阶段$/);
   assert.match(rows[1], /压力判读.*是过程判读阀门组$/);
   assert.match(rows[2], /第一步.*是测试步骤$/);
   assert.match(rows[3], /旧版判读.*是过程判读$/);
@@ -324,4 +324,20 @@ test('Word report uses landscape test record template with 宋体/Times New Roma
   assert.match(body, /测试结论.*异常（通过 1\/2 项，失败 1 项，通过率 50\.00%）.*测试日期.*测试人员/s);
   assert.match(body, /附图（遥测实测曲线）.*图 1\s+模式切换判读/s);
   assert.ok(parts['word/media/image1.png']);
+});
+
+test('Word keeps manual stop, interrupted execution and missing data separate', {
+  skip: !existsSync(path.join(path.dirname(exe), 'python/python.exe')),
+}, async t => {
+  const f = await fixture(t);
+  const states = ['STOPPED', 'ABORTED', 'INCOMPLETE'];
+  const result = await f.render({runs:states.map(status => ({
+    ...run,runId:status,status,items:[{...run.items[1],verdict:'INCOMPLETE',selected:true,actual:'无有效判读数据'}],
+  }))});
+  const xml = strFromU8(unzipSync(await readFile(result.path))['word/document.xml']);
+  const conclusions = [...xml.matchAll(/<w:tbl>([\s\S]*?)<\/w:tbl>/g)]
+    .map(table => wordRows(table[1]).find(row=>row[0]==='测试结论')?.[1]);
+  assert.match(conclusions[0]!,/^未完成（人工停止/);
+  assert.match(conclusions[1]!,/^未完成（异常中断/);
+  assert.match(conclusions[2]!,/^未完成（未完成 1 项/);
 });

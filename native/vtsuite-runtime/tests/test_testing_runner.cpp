@@ -1405,7 +1405,7 @@ private slots:
       return QJsonObject{{"step_id", id}, {"step_name", id}, {"step_kind", "TEXT"},
         {"dispatch", QJsonObject{{"mode", "DELAY"}, {"anchor", "STEP_STARTED"}, {"delay_ms", delayMs}}}};
     };
-    const QJsonArray steps{step("first", 100), step("first-end", 0), step("gap", 1200), step("second", 100)};
+    const QJsonArray steps{step("first", 100), step("first-end", 0), step("gap", 1200), step("second", 400)};
     const auto guard = [](const QString& start, const QString& end, const QString& rule = "whole") {
       return QJsonObject{{"start_step_id", start}, {"end_step_id", end}, {"rule_id", rule}, {"violation_action", "ALARM"}};
     };
@@ -1444,15 +1444,19 @@ private slots:
       }
       return phases;
     };
+    QCOMPARE(fixture.sample("01"), 1);
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("stepId").toString(), QStringLiteral("gap"), 3000);
-    QCOMPARE(phaseEvents("SESSION_STOPPED"), QStringList{"first"});
+    QCOMPARE(phaseEvents("SESSION_COMPLETED"), QStringList{"first"});
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("stepId").toString(), QStringLiteral("second"), 3000);
+    QCOMPARE(fixture.sample("02"), 1);
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
     const QStringList expectedPhases{"first", "second"};
     QCOMPARE(phaseEvents("SESSION_STARTED"), expectedPhases);
-    QCOMPARE(phaseEvents("SESSION_STOPPED"), expectedPhases);
+    QCOMPARE(phaseEvents("SESSION_COMPLETED"), expectedPhases);
     int globalStarts = 0;
     for (const auto& value : fixture.archives.last().toObject().value("monitorEvents").toArray()) {
       const auto event = value.toObject();
+      QVERIFY(event.value("rule_id") != "disabled");
       if (event.value("kind") == "SESSION_STARTED" && event.value("test_monitor_scope") == "GLOBAL")
         ++globalStarts;
     }
@@ -2137,9 +2141,65 @@ private slots:
       QCOMPARE(e.value("phase_id").toString(),QString("1"));
       QCOMPARE(e.value("until_phase_id").toString(),QString("3"));
       if(e.value("kind")=="JUDGEMENT_CYCLE_STARTED") ++starts;
-      if(e.value("kind")=="JUDGEMENT_CYCLE_ENDED") ++ends;
+      if(e.value("kind")=="JUDGEMENT_CYCLE_ENDED") {
+        ++ends;
+        const auto evidence=e.value("evidence").toObject();
+        QCOMPARE(evidence.value("result").toString(),QString("PASS"));
+        QCOMPARE(evidence.value("cycle_end_reason").toString(),QString("TEST_COMPLETED"));
+      }
     }
     QCOMPARE(starts,1); QCOMPARE(ends,1); QCOMPARE(f.sentCount,0);
+  }
+  void holdCompletion_data() {
+    QTest::addColumn<QString>("scenario");
+    QTest::addColumn<QString>("status");
+    QTest::addColumn<QString>("result");
+    QTest::addColumn<QString>("reason");
+    QTest::newRow("normal") << QString("normal") << QString("PASS") << QString("PASS") << QString("TEST_COMPLETED");
+    QTest::newRow("alarm") << QString("alarm") << QString("FAIL") << QString("FAIL") << QString("TEST_COMPLETED");
+    QTest::newRow("recovered") << QString("recovered") << QString("FAIL") << QString("FAIL") << QString("TEST_COMPLETED");
+    QTest::newRow("empty") << QString("empty") << QString("INCOMPLETE") << QString("INDETERMINATE") << QString("TEST_COMPLETED");
+    QTest::newRow("stop") << QString("stop") << QString("STOPPED") << QString("STOPPED") << QString("OPERATOR_STOPPED");
+    QTest::newRow("timeout") << QString("timeout") << QString("FAIL") << QString("INTERRUPTED") << QString("TEST_INTERRUPTED");
+  }
+  void holdCompletion() {
+    QFETCH(QString,scenario);
+    QFETCH(QString,status);
+    QFETCH(QString,result);
+    QFETCH(QString,reason);
+    Fixture f(false,false);
+    QVERIFY(f.setup(false));
+    f.setOfflineStep({{"step_id","note"},{"step_kind","TEXT"}});
+    f.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile",monitoringProfile(QJsonArray{monitoringRule("watch")})}};
+    const QJsonObject end = scenario == "timeout"
+      ? QJsonObject{{"mode","UNTIL_CONDITION"},{"criteriaGroup",equalsOneGroup()},{"timeoutMs",350}}
+      : QJsonObject{{"mode","MANUAL"}};
+    const auto run = f.call("test.judge.start",f.pubArgs({{"sendCommands",false},{"endStrategy",end}})).value("run").toObject();
+    const auto id = run.value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(f.state(id).value("activePhase").toString(),QString("POST_MONITOR"),1500);
+    if (scenario != "empty") QCOMPARE(f.sample("02"),1);
+    if (scenario == "alarm" || scenario == "recovered") {
+      QCOMPARE(f.sample("20"),1);
+      QTRY_VERIFY_WITH_TIMEOUT(f.state(id).value("monitorFailed").toBool(),1500);
+      if (scenario == "recovered") QCOMPARE(f.sample("02"),1);
+    }
+    if (scenario != "timeout")
+      f.call(scenario == "stop" ? "test.judge.stop" : "test.run.finishMonitoring",{{"runId",id}});
+    const auto archived = f.awaitArchive();
+    QCOMPARE(archived.value("status").toString(),status);
+    QCOMPARE(f.state(id).value("status").toString(),status);
+    int ends = 0;
+    for (const auto& value : archived.value("monitorEvents").toArray()) {
+      const auto event = value.toObject();
+      if (event.value("kind") != "JUDGEMENT_CYCLE_ENDED") continue;
+      const auto evidence = event.value("evidence").toObject();
+      QCOMPARE(evidence.value("result").toString(),result);
+      QCOMPARE(evidence.value("cycle_end_reason").toString(),reason);
+      ++ends;
+    }
+    QCOMPARE(ends,1);
+    QCOMPARE(f.sentCount,0);
   }
   void phaseExitTimeoutAndEarlyCutoff() {
     for(bool timeout:{false,true}){
@@ -2362,6 +2422,7 @@ private slots:
       const auto monRunId = monRun.value("runId").toString();
       QTRY_COMPARE_WITH_TIMEOUT(fixture.state(monRunId).value("activePhase").toString(), QStringLiteral("POST_MONITOR"), 3000);
       QCOMPARE(fixture.state(monRunId).value("status").toString(), QStringLiteral("RUNNING"));
+      QCOMPARE(fixture.sample("01"), 1);
       const auto finished = fixture.call("test.run.finishMonitoring", {{"runId", monRunId}}).value("run").toObject();
       QCOMPARE(finished.value("status").toString(), QStringLiteral("PASS"));
       QCOMPARE(fixture.sentCount, 0);

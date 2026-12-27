@@ -166,7 +166,7 @@ function range(start: string, end: string, day?: string) {
 function runInfo(run: ReportRun) {
   const start = formatDate(new Date(run.startedAtUtc || ''));
   const end = formatDate(new Date(run.finishedAtUtc || ''));
-  const status = ({STOPPED:'已停止', ABORTED:'已中止', COMPLETED:'已完成', ERROR:'出错'} as Record<string,string>)[run.status];
+  const status = ({INCOMPLETE:'未完成',STOPPED:'已停止', ABORTED:'已中止', COMPLETED:'已完成', ERROR:'出错'} as Record<string,string>)[run.status];
   const database = run.databasePath?.split(/[\\/]/).pop();
   return {status, date: start.slice(0,10), period:range(start,end), database:database && displayName(database, '')};
 }

@@ -373,7 +373,7 @@ struct TestingRunner::Impl {
     JudgementEvidence judgement;
     QJsonArray commandSequence;
     int commandIndex = 0;
-    bool confirmed = false, anyFailed = false, monitorFailed = false, requiresTelemetry = false, skipCommandWait = false;
+    bool confirmed = false, anyFailed = false, monitorFailed = false, monitorIncomplete = false, requiresTelemetry = false, skipCommandWait = false;
     bool archived = false, warnOnTelemetryInterruption = false;
     QJsonObject telemetryInterruptions;
     QJsonObject unpersistedEvidence;
@@ -676,7 +676,7 @@ struct TestingRunner::Impl {
     if (run.execute() && dispatchStop) dispatchStop->bind({}, {});
     run.timer.stop();
     run.freeze();
-    run.state = state;
+    run.state = state == "STOPPED" && code != "OPERATOR_STOPPED" ? QStringLiteral("ABORTED") : state;
     run.failureCode = code;
     run.message = message;
     run.finishedAtUtc = utcNow();
@@ -689,15 +689,24 @@ struct TestingRunner::Impl {
     run.executionLock.reset();
     run.controlLease.reset();
     bool monitorAborted = false;
+    const bool completed = state == "PASS" || (state == "FAIL" && code.isEmpty());
+    const QString reason = completed ? "TEST_COMPLETED" : code == "OPERATOR_STOPPED" ? "OPERATOR_STOPPED" : "TEST_INTERRUPTED";
     for (const auto& key : run.activeMonitors.keys()) {
-      try { monitorAborted = consumeMonitor(run, key, "finish") || monitorAborted; }
-      catch (const std::exception& e) { qWarning() << "Testing monitor close:" << e.what(); }
+      try { monitorAborted = consumeMonitor(run, key, "finish", reason) || monitorAborted; }
+      catch (const std::exception& e) {
+        run.monitorIncomplete = true;
+        qWarning() << "Testing monitor close:" << e.what();
+      }
     }
     run.activeMonitors.clear();
-    if ((run.state == "PASS" || (run.state == "FAIL" && run.failureCode.isEmpty())) && (monitorAborted || run.monitorFailed)) {
+    if (completed && (monitorAborted || run.monitorFailed)) {
       run.state = "FAIL";
       run.failureCode = monitorAborted ? QStringLiteral("PROCESS_MONITOR_ABORT") : QStringLiteral("PROCESS_MONITOR_FAILED");
       run.message = monitorAborted ? QStringLiteral("过程监视准则触发急停。") : QStringLiteral("过程监视准则存在失败或告警。");
+    } else if (run.state == "PASS" && run.monitorIncomplete) {
+      run.state = "INCOMPLETE";
+      run.failureCode = "PROCESS_MONITOR_INCOMPLETE";
+      run.message = QStringLiteral("过程监视未完成，缺少有效判读结果。");
     }
     for (int i = 0; i < run.rows.size(); ++i) {
       auto row = run.rows.at(i).toObject();
@@ -712,7 +721,7 @@ struct TestingRunner::Impl {
     }
     for (auto& ph : run.phases) {
       if (ph.status == "ACTIVE") {
-        ph.status = (run.state == "PASS" || run.state == "COMPLETED") ? QStringLiteral("COMPLETED")
+        ph.status = completed ? QStringLiteral("COMPLETED")
           : run.state == "STOPPED" ? QStringLiteral("STOPPED") : QStringLiteral("INCOMPLETE");
         ph.exitedAtNs = run.timeNs();
         ph.exitedAtUtc = run.finishedAtUtc;
@@ -1177,7 +1186,7 @@ struct TestingRunner::Impl {
     } catch (...) {
       closeMirror(active);
       for (const auto& key : active.activeMonitors.keys()) {
-        try { consumeMonitor(active, key, "finish"); } catch (...) {}
+        try { consumeMonitor(active, key, "finish", "TEST_INTERRUPTED"); } catch (...) {}
       }
       throw;
     }
@@ -1326,8 +1335,10 @@ struct TestingRunner::Impl {
     const auto result = tmCall(run, "tm.testing.monitor.start", {{"monitorId", monitorId}, {"profile", profile}, {"ruleIds", ids}, {"excludedRuleIds", excludes}});
     if (result.value("started").toBool()) run.activeMonitors.insert(key, ActiveMonitor{action, guard});
   }
-  bool consumeMonitor(Run& run, const QString& key, const QString& operation) {
-    const auto reply = tmCall(run, "tm.testing.monitor." + operation, {{"monitorId", run.id + '/' + key}});
+  bool consumeMonitor(Run& run, const QString& key, const QString& operation, const QString& reason = {}) {
+    QJsonObject params{{"monitorId", run.id + '/' + key}};
+    if (!reason.isEmpty()) params["reason"] = reason;
+    const auto reply = tmCall(run, "tm.testing.monitor." + operation, params);
     const auto monitor = run.activeMonitors.value(key);
     bool abort = false;
     for (const auto& value : reply.value("events").toArray()) {
@@ -1342,6 +1353,11 @@ struct TestingRunner::Impl {
       }
       run.monitorEvents.append(event);
       const auto kind = event.value("kind").toString();
+      if (kind == "JUDGEMENT_CYCLE_ENDED" || kind == "RULE_INCOMPLETE") {
+        const auto result = event.value("evidence").toObject().value("result").toString();
+        if (result == "INDETERMINATE") run.monitorIncomplete = true;
+        if (result == "FAIL") run.anyFailed = run.monitorFailed = true;
+      }
       const auto related = event.value("related_event_id").toString();
       const bool isLoss = kind == "RULE_FAILED" && !run.monitorAlarmIds.contains(related);
       const bool alarm = monitoringEventIsNewAlarm(event) || isLoss;
@@ -1450,7 +1466,7 @@ struct TestingRunner::Impl {
       const auto key = phaseMonitorKey(i);
       const auto last = run.stepIndices.value(guard.value("end_step_id").toString(), -1);
       if (run.index <= last && last <= through && run.activeMonitors.contains(key)) {
-        abort = consumeMonitor(run, key, "finish") || abort;
+        abort = consumeMonitor(run, key, "finish", "PHASE_COMPLETED") || abort;
         run.activeMonitors.remove(key);
       }
     }
@@ -1477,13 +1493,14 @@ struct TestingRunner::Impl {
       startMonitor(run, key, profile, QJsonArray{binding.ruleId}, {}, binding.action, guard);
     }
   }
-  bool stopPhaseBoundMonitors(Run& run, const QString& exitedPhaseId) {
+  bool stopPhaseBoundMonitors(Run& run, const Run::PhaseRuntime& phase) {
     bool abort = false;
     for (const auto& binding : run.phaseRuleBindings) {
-      if (binding.endPhaseId != exitedPhaseId) continue;
+      if (binding.endPhaseId != phase.id) continue;
       const auto key = phaseRuleMonitorKey(binding.ruleId);
       if (!run.activeMonitors.contains(key)) continue;
-      abort = consumeMonitor(run, key, "finish") || abort;
+      const bool early = phase.lastSelectedStepIndex >= run.index;
+      abort = consumeMonitor(run, key, "finish", early ? "TEST_INTERRUPTED" : "PHASE_COMPLETED") || abort;
       run.activeMonitors.remove(key);
     }
     return abort;
@@ -1503,7 +1520,7 @@ struct TestingRunner::Impl {
     ph.exitedAtNs = now;
     ph.exitedAtUtc = utcNow();
     run.phaseContinuity.remove(QStringLiteral("phase-exit:") + ph.id);
-    abort = stopPhaseBoundMonitors(run, ph.id) || abort;
+    abort = stopPhaseBoundMonitors(run, ph) || abort;
     publishEvent(run, "test.phase.exited", "OK", QStringLiteral("阶段已结束：%1").arg(ph.name),
       {{"phaseId", ph.id}, {"phaseName", ph.name}});
     return abort;

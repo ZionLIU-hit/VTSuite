@@ -54,6 +54,7 @@ public:
     bool pause(QString* error = nullptr);
     bool resume(QString* error = nullptr);
     bool stop(QString* error = nullptr);
+    bool finishTestSession(const QString& reason, QString* error);
     bool complete(const QString& reason, QString* error = nullptr);
     bool completedNormally() const { return completedNormally_; }
     QString completionReason() const { return completionReason_; }
@@ -80,6 +81,11 @@ private:
         bool intervalEnded = false;
         bool requirementSatisfied = false;
         bool sawDeterminateAssertion = false;
+        bool hadConfirmedAlarm = false;
+        QString holdResult() const {
+            if (hadConfirmedAlarm) return QStringLiteral("FAIL");
+            return sawDeterminateAssertion ? QStringLiteral("PASS") : QStringLiteral("INDETERMINATE");
+        }
         bool waitingForRearm = false;
         bool alarmOpen = false;
         bool notifyActive = false;

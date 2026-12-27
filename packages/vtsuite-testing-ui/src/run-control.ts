@@ -1,6 +1,6 @@
 import { isLive, type Run, type Call } from './model.js';
 
-const terminal = new Set(['PASS', 'FAIL', 'STOPPED', 'ABORTED', 'COMPLETED', 'TIMEOUT', 'ERROR']);
+const terminal = new Set(['PASS', 'FAIL', 'INCOMPLETE', 'STOPPED', 'ABORTED', 'COMPLETED', 'TIMEOUT', 'ERROR']);
 export const isTerminal = (status: string) => terminal.has(status);
 
 export function queueDecision(run: Run | undefined, stopOnFail: boolean) {
