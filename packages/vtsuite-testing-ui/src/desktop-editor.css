@@ -182,7 +182,7 @@
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) {
   display:grid; grid-template-columns:repeat(var(--timing-columns),minmax(0,1fr));
-  gap:7px 18px; padding:0; background:white; border:none; overflow:visible; width:100%; min-width:0;
+  gap:7px var(--timing-gap,18px); padding:0; background:white; border:none; overflow:visible; width:100%; min-width:0;
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vtsm-time-line { display:block; }
 .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vtsm-time-line>span {
@@ -194,6 +194,10 @@
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) :is(input:not([type=checkbox]),select) {
   width:100%; min-width:0; max-width:none;
+}
+/* Keep short labels close to their controls without shifting either row's columns. */
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-scope>label>span:first-child {
+  text-align:right;
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-time select { padding-inline:5px; }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vtsm-time-fields .vtsm-seconds>input[type=number] {
@@ -233,6 +237,8 @@
   .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule { --timing-columns:1; }
 }
 @container process-editor (max-width:560px) {
+  .vt-test-stage .vt-process-inspector .vtsm-schedule { --timing-gap:10px; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-time select { padding-inline:2px; }
   .vt-test-stage .vt-test-editor-pane .vt-process-inspector > header.vt-process-head { gap:4px; padding-inline:6px; }
   .vt-test-stage .vt-test-editor-pane .vt-process-head .vt-process-actions { gap:2px; }
   .vt-test-stage .vt-test-editor-pane .vt-process-head .vt-process-actions button { padding-inline:3px; }
