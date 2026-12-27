@@ -527,9 +527,8 @@ export function mountTesting(ctx: Context) {
         c.patch({ error: '请先在遥测显示中加载协议。' });
         return;
       }
-      const request = authoringSelection(state, () => c.getSnapshot(), complete, () => {
-        c.patch({ phase: 'author' }); select();
-      }, limit, title);
+      // Switching back to the current editor must preserve its phase, end condition and active row.
+      const request = authoringSelection(state, c.getSnapshot, complete, select, limit, title);
       const error = telemetry.browse(request);
       if (error) c.patch({ error });
     };

@@ -36,7 +36,7 @@ test('主动离开遥测面板不抢焦点，取消和超限均不改稿', () =>
 });
 
 test('切换型号、步骤、编辑阶段或重新打开草稿后忽略迟到的选取结果', () => {
-  for (const change of [{modelId:'N'},{authorStepId:'S2'},{phase:'review'},{draft:makeSpecification('M')}]) {
+  for (const change of [{modelId:'N'},{authorEntry:2},{authorStepId:'S2'},{phase:'review'},{draft:makeSpecification('M')}]) {
     const {req,actions,live}=setup();
     Object.assign(live,change);
     req.completed([{id:'A'}]);

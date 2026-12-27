@@ -14,7 +14,7 @@ export function authoringSelection(origin: Target, current: () => Target, apply:
     closed = true;
     const live = current();
     if (live.modelId !== origin.modelId || live.phase !== origin.phase || live.draft !== origin.draft ||
-        live.authorStepId !== origin.authorStepId) return;
+        live.authorEntry !== origin.authorEntry || live.authorStepId !== origin.authorStepId) return;
     try {
       if (rows?.length && (!max || rows.length <= max)) apply(rows);
     } finally {
