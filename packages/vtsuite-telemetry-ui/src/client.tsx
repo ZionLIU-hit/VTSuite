@@ -128,6 +128,9 @@ export function mountTelemetry(root: Context) {
   controller.historySelection = () => links.history;
   ctx.effect(() => { const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/telemetry-ui'; style.textContent = styles + reviewStyles + importPlanStyles + setSourceStyles; document.head.append(style);
     const standalone = isStandaloneWindow();
+    const desktop = window as Window & { vtsuiteQuit?: ReturnType<TelemetryController['desktopQuit']> };
+    const quit = !standalone && window.location?.protocol === 'dsh-app:' ? controller.desktopQuit() : undefined;
+    if (quit) desktop.vtsuiteQuit = quit;
     const stopGuard = library.registerPanelGuard(PANEL, () => controller.windowGuard());
     const stopTransfer = library.beforePanelTransfer(PANEL, () => controller.flushPreferences());
     const stopRecovery = standalone ? () => {} : watchRecordingRecovery(library, call);
@@ -145,7 +148,12 @@ export function mountTelemetry(root: Context) {
     const before = (e: BeforeUnloadEvent) => { if (controller.isPanelOwner() && controller.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; } };
     const keys = (e: KeyboardEvent) => { if (!controller.getSnapshot().editor && controller.isPanelOwner() && ctx.layout.panelInfo.getSnapshot().activePanelId === PANEL && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void controller.save(); } };
     window.addEventListener('beforeunload', before); window.addEventListener('keydown', keys);
-    return () => { stopGuard(); stopTransfer(); stopRecovery(); clearInterval(timer); style.remove(); window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys); controller.dispose(); };
+    return () => {
+      if (quit && desktop.vtsuiteQuit === quit) delete desktop.vtsuiteQuit;
+      stopGuard(); stopTransfer(); stopRecovery(); clearInterval(timer); style.remove();
+      window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', keys);
+      controller.dispose();
+    };
   });
   function Agent(props: PropsRuntime<'vtsuite.tm-agent'> & PropsRenderFactories) { return <div className="vt-native-agent">{props.renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false })}</div>; }
   function Workspace(props: PropsRuntime<'main'> & PropsRenderSlots<'vtsuite.tm-agent'> & PropsRenderFactories) {

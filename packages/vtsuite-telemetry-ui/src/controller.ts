@@ -1944,6 +1944,43 @@ export class TelemetryController {
     }
     await this.addPlotPage(type, selected);
   }
+  desktopQuit() {
+    type Pending = Pick<Page, 'id' | 'name' | 'revision'> & { modelId: string };
+    let decision: Pending[] | undefined;
+    const pending = async (): Promise<Pending[]> => {
+      await this.flushPreferences();
+      const result = await this.call('pending_pages', {});
+      if (result.status !== 'OK' || !Array.isArray(result.pages))
+        throw new Error(result.message || '无法读取未保存的遥测页面。');
+      return result.pages;
+    };
+    return {
+      inspect: async () => {
+        decision = undefined;
+        if ([...this.states.values()].some(s => s.busy || s.editor?.dirty || s.editor?.importDraft || s.dirty))
+          throw new Error('请先完成遥测操作，保存或放弃协议草稿后再退出。');
+        decision = await pending();
+        const models = this.library.getSnapshot().models;
+        return decision.map(page => (models.find(m => m.id === page.modelId)?.name ?? page.modelId) + ' · ' + page.name);
+      },
+      finish: async (action: 'save' | 'discard') => {
+        const pages = decision;
+        decision = undefined;
+        if (!pages || (action !== 'save' && action !== 'discard')) throw new Error('请重新确认退出。');
+        for (const page of pages) {
+          await this.request('tm.page.' + action, { pageId: page.id, expectedRevision: page.revision }, page.modelId);
+        }
+        // Refresh from the Host. Updating the saved-page list can itself enqueue a dock write.
+        for (const modelId of new Set(pages.map(page => page.modelId))) {
+          if (!this.states.has(modelId)) continue;
+          const result = await this.request('tm.page.list', {}, modelId);
+          this.patch({ pages: result.pages }, modelId);
+        }
+        if ((await pending()).length) throw new Error('另有遥测页面已修改，请重新确认退出。');
+        await this.flushPreferences();
+      },
+    };
+  }
   hasUnsavedChanges() { return this.preferenceWrites.size > 0 || [...this.states.values()].some(s => s.editor?.dirty || s.editor?.importDraft || s.dirty || s.pages.some(page=>!page.saved||page.dirty)); }
   dispose() { this.cancelSelection(false); this.disposed = true; this.detachedRead?.abort(); for (const controller of this.valueAbort.values()) controller.abort(); this.off(); this.listeners.clear(); }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  WindowManager, type WindowHost, type WindowWebServer,
+  ALLOWED_PLUGIN_LABELS, WindowManager, type WindowHost, type WindowWebServer,
   allocateInstanceNumber,
   clampWindowBounds,
   decodeWindowHash,
@@ -307,7 +307,7 @@ describe('VTSuite multi-window single-backend architecture', () => {
     const hash = encodeWindowHash({
       windowId: 'vt-win-1234',
       pluginId: 'vtsuite-monitoring',
-      label: '状态监视',
+      label: ALLOWED_PLUGIN_LABELS['vtsuite-monitoring'],
       instanceNumber: 2,
       modelId: 'sat-01',
       backendInstanceId: 'backend-1',
@@ -317,7 +317,7 @@ describe('VTSuite multi-window single-backend architecture', () => {
     assert.deepEqual(decodedClient, decodedHost);
     assert.equal(formatWindowTitle('遥测', 1, '测试型号'), '遥测 — 测试型号');
     assert.equal(formatWindowTitle('遥测', 2, '测试型号'), '遥测 (2) — 测试型号');
-    assert.equal(formatStandaloneTitle('状态监视', 1, '测试型号'), '状态监视 — 测试型号');
+    assert.equal(formatStandaloneTitle(decodedClient!.label, 1, '测试型号'), '判读 — 测试型号');
     assert.equal(allocateInstanceNumber([], 'vtsuite-telemetry'), 1);
   });
 

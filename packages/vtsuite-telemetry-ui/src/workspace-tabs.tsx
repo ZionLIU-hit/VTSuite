@@ -77,7 +77,8 @@ export function TelemetryDock({ controller, state, renderPage }: { controller: T
   useEffect(() => { controller.setActivePlotPages(state.modelId,viewIds.filter(id=>state.pages.some(page=>page.id===id&&page.layout?.kind==='plot'))); },[controller,state.modelId,state.pages,viewIds.join('|')]);
   const savedPageSignature=state.pages.filter(page=>page.saved&&!page.dirty).map(page=>page.id).sort().join('|');
   const lastSavedPageSignature=useRef(savedPageSignature);
-  useEffect(()=>{
+  // Register the preference write before Desktop checks the unload guard.
+  useLayoutEffect(()=>{
     if(!state.workspaceDockLoaded||lastSavedPageSignature.current===savedPageSignature)return;
     lastSavedPageSignature.current=savedPageSignature;
     controller.saveWorkspaceDock(serializedDock(dock));

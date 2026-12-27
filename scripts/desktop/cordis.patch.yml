@@ -1,0 +1,8 @@
+- id: session-telemetry-otel
+  disabled: true
+- id: desktop-product-telemetry
+  disabled: true
+- id: vtsuite-library
+  config:
+    tcEnabled: false
+    tmEnabled: false

@@ -54,6 +54,7 @@ export class TelemetryGateway extends TypertRemoteService {
       const service = this.ctx.get('vtsuiteTelemetry') as TelemetryService | undefined;
       if (!service) throw new RuntimeFailure('CAPABILITY_UNAVAILABLE', '遥测服务未启用，请检查工作台配置。');
       if (operation === 'status') return JSON.parse(JSON.stringify(await service.status()));
+      if (operation === 'pending_pages') return { status: 'OK', pages: await service.pendingPages() };
       if (operation === 'restart') return JSON.parse(JSON.stringify(await service.restartForOperator()));
       if (operation === 'recover_recordings') return await service.recoverRecordings(args.modelId, signal);
       if (operation === 'synchronize') return JSON.parse(JSON.stringify(await service.synchronize(args, signal)));

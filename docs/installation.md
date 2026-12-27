@@ -2,6 +2,18 @@
 
 Windows 安装包支持 DSH **0.2.1-rc.3** 和 **0.2.2-rc.5**。安装包包含 VTSuite Native Runtime、依赖和 DSH 插件，目标机需要已安装的 DSH。
 
+## 独立便携版（Windows x64）
+
+将便携 ZIP 完整解压到可写的短路径，双击 VT/VTSuite.exe。便携版自带 DSH Desktop 0.2.1-rc.3，使用独立的 data 目录和空白型号库，不接管日用 DSH 的桌面协议。独立窗口使用系统 WebView2 Runtime。首次启动默认关闭遥测接收与遥控发送。
+
+从“应用 → 退出”或托盘退出时，便携宿主先处理尚未保存的遥测页面，再关闭工作台和后台服务。可选择保存、放弃或取消。请先处理其他编辑草稿。此退出顺序依赖随包的宿主，下面的插件更新入口不会替换日用 DSH 的宿主。
+
+开发机离线构建使用已有的 DSH 0.2.1-rc.3 文件和 Python 3.12 以上版本。先按本文的构建说明生成 Release Bundle，再指定尚未创建的输出目录。
+
+~~~powershell
+python -B scripts/desktop/portable.py 'D:\DSH' artifacts/vtsuite-all-0.6.2.tgz release/VT --zip release/VTSuite-portable.zip
+~~~
+
 ## 更新现有 Desktop
 
 1. 完整解压 `VTSuite-Desktop-<提交号>.zip`。退出 DeepSeek Harness、VTSuite 独立窗口及后台 Runtime。

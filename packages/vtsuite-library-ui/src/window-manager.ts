@@ -126,7 +126,7 @@ const RELOAD_TIMEOUT_MS = 3_000;
 export const ALLOWED_PLUGIN_LABELS: Record<string, string> = {
   'vtsuite-telemetry': '遥测',
   'vtsuite-telecommand': '遥控',
-  'vtsuite-monitoring': '状态监视',
+  'vtsuite-monitoring': '判读',
   'vtsuite-history': '历史查询',
   'vtsuite-testing': '测试细则',
   'vtsuite-testing-run': '运行监视',

@@ -64,6 +64,13 @@ export class TelemetryService {
     const health = await this.runtime.call('runtime.health');
     return { status: (health.capabilities as Json)?.tm?.loaded ? 'OK' : 'CAPABILITY_UNAVAILABLE', runtime, health };
   }
+  // The Host also owns pages edited by detached panels and by the Agent.
+  async pendingPages() {
+    await Promise.allSettled(this.locks.values());
+    return [...this.state].flatMap(([modelId, { value }]) => value.pages
+      .filter(page => !page.saved || page.dirty)
+      .map(({ id, name, revision }) => ({ modelId, id, name, revision })));
+  }
   async restartForOperator() { await this.runtime.restart(); return this.status(); }
   private changed(modelId: string) { this.revisions.set(modelId, (this.revisions.get(modelId) ?? 0) + 1); }
   private checkedArguments(scope: NativeModelScope, args: Json) {
