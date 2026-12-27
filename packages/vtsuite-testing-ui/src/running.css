@@ -1,4 +1,6 @@
 /* Monitor uses the same evidence line for a live step and its archived copy. */
+/* Only scroll the timeline when locating a step. The console must keep its header in view. */
+.vt-test-shell[data-testid="testing-monitor-workbench"] { overflow:clip; }
 .vt-test-runtime .vt-run-timeline {
   padding: 0 12px 12px; gap: 0; scrollbar-gutter: stable; container: run-list / inline-size;
 }
@@ -146,7 +148,7 @@
 .vt-reading :is(th,td) + :is(th,td) { border-left: 1px solid #f1f5f9; }
 .vt-reading td { height: 29px; }
 .vt-reading :is(th,td):first-child { padding-inline: 2px; text-align: center; white-space: nowrap; background: #f8fafc; }
-.vt-reading :is(th,td).vt-reading-status { text-align: center; }
+.vt-reading :is(th,td).vt-reading-status { text-align: center; padding-inline: 2px; }
 .vt-reading th {
   position: sticky; top: 0; z-index: 1; height: 27px; padding-block: 0; background: #eef2f7;
   color: #334155; font-size: 11.5px; font-weight: 700; border-bottom: 1px solid #cbd5e1;
@@ -195,7 +197,7 @@
 .vt-reading td .vt-run-result[data-match=TRUE] { color: #15803d; background: transparent; border: 0; padding: 0; }
 .vt-reading td .vt-run-result[data-match=FALSE] {
   display: inline-block; background: #fef2f2; color: #dc2626; border: 1px solid #fecaca;
-  border-radius: 999px; padding: 1px 8px; text-align: center;
+  border-radius: 999px; padding: 1px 4px; text-align: center;
 }
 .vt-reading-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .vt-run-timing { flex:1 1 100%; min-width:0; font-variant-numeric:tabular-nums; }
