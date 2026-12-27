@@ -34,7 +34,7 @@ test('initial setup, local time, cross-phase scope and readable draft share one 
   assert.equal(bindings.local.duration_ms,10000);
   assert.equal(bindings.cross.until_phase_id,'b');
   const summary=describeWorkflow(spec);
-  for(const term of ['初始设置','待机','持续 10s','直到「检查」结束','本阶段进入','结束条件']) assert.ok(summary.includes(term),summary);
+  for(const term of ['初始设置','待机','持续 10 秒','直到「检查」结束','本阶段进入','结束条件']) assert.ok(summary.includes(term),summary);
   assert.doesNotMatch(summary,/请核对判读方式/);
   assert.throws(()=>buildSpecificationFromSimpleDraft('m',{...example,phases:[example.phases[0],example.phases[0]]}),/phaseId/);
   assert.throws(()=>buildSpecificationFromSimpleDraft('m',{...example,phases:[...example.phases].reverse()}),/后续阶段/);
@@ -92,4 +92,28 @@ test('archived report includes stage boundaries and condition signals on a commo
   assert.equal(report.phases?.[0].durationMs,750);
   assert.equal(report.items[0].phaseName,'自检');
   assert.deepEqual(report.items[0].variables.map(v=>v.telemetryId),['current','mode','done']);
+});
+
+test('workflow reading distinguishes priority constraints from sequential actions without rewriting a legacy draft',()=>{
+  const draft=buildSpecificationFromSimpleDraft('m',{
+    name:'无阶段检查',steps:[{name:'记录基准'},{name:'信号稳定',expect:{telemetry:'A',op:'==',value:2},timeoutSeconds:3}],
+    monitors:[{name:'电流上限',telemetry:'I',op:'<=',value:4.2}],
+    endStrategy:{mode:'FIXED_DURATION',durationSeconds:1},
+  });
+  const before=structuredClone(draft);
+  const text=describeWorkflow(draft);
+  assert.ok(text.indexOf('重点判读')<text.indexOf('执行步骤'));
+  assert.ok(text.includes('I不得超过 4.2') && text.includes('继续监视 1 秒'));
+  assert.equal(text.match(/电流上限/g)?.length,1);
+  assert.doesNotMatch(text,/未命名阶段|下一阶段进入|初始化步骤/);
+  assert.deepEqual(draft,before);
+});
+
+test('workflow reading prioritizes stage windows, names the end phase, and describes the actual transition',()=>{
+  const text=describeWorkflow(buildSpecificationFromSimpleDraft('m',example));
+  assert.match(text,/从「待机」开始，直到「检查」结束/);
+  assert.match(text,/持续 10 秒/);
+  assert.match(text,/mode = 1 连续满足 0.2 秒/);
+  assert.ok(text.indexOf('重点判读')<text.indexOf('初始设置\n'));
+  assert.equal(text.match(/持续检查：/g)?.length,1);
 });

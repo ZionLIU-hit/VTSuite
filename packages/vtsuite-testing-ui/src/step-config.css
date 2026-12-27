@@ -211,7 +211,6 @@
 }
 
 
-/* Unified 2-column card grid for process rule start/end conditions matching CriteriaTable. */
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table {
   width: 100%;
   border: 1px solid var(--vt-test-line);
@@ -225,29 +224,15 @@
   color: var(--vt-test-muted);
   font-size: .94em;
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-grid {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px;
-}
+.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table { overflow-x:auto; }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
-  padding: 5px 8px; border: 1px solid var(--vt-test-line); border-radius: 5px;
-  background: var(--vt-test-panel);
+  display:grid; align-items:center; grid-template-columns:24px minmax(100px,1fr) 84px 92px minmax(84px,.7fr) auto;
+  padding:3px 6px; min-width:560px; gap:6px; font-size:14px;
 }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card:hover {
-  background: color-mix(in srgb, var(--vt-test-accent) 6%, var(--vt-test-panel));
-  border-color: color-mix(in srgb, var(--vt-test-accent) 35%, var(--vt-test-line));
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card-main {
-  display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-name {
-  flex: 0 1 46%; min-width: 0; font-weight: 500;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-summary {
-  flex: 1 1 54%; min-width: 0; color: var(--vt-test-text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.vt-test-inspector-body .vtsm-boundary-card>span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.vt-test-inspector-body .vtsm-boundary-card>span:nth-child(4) { color:var(--vt-test-accent); }
+.vt-test-inspector-body .vtsm-boundary-card .vt-special-expression { grid-column:4/6; }
+.vt-test-inspector-body .vtsm-boundary-card:hover { background:var(--vt-test-selection); }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions {
   flex: none; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap;
 }
@@ -263,11 +248,6 @@
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button:last-child:hover:not(:disabled) {
   background: color-mix(in srgb, var(--vt-test-bad, #b42318) 10%, transparent);
-}
-@container (max-width: 640px) {
-  .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 @container (max-width: 720px) {
   .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid,

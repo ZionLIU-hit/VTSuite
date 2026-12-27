@@ -204,11 +204,6 @@ function counterFields(input: CounterInput & { value?: SimpleCriterionInput['val
   const mode = input.incrementMode ?? input.increment_mode ?? 'exact';
   if (mode !== 'any' && mode !== 'none' && mode !== 'exact') throw new Error('请选择有效的计数判断方式。');
   const fields: Json = { op: 'counter_increment', value_source: 'RAW', increment_mode: mode };
-  if (input.increment === 0 || input.counterIncrement === 0 || input.value === 0) {
-    if (!input.incrementMode && !input.increment_mode) {
-      return { op: 'counter_increment', value_source: 'RAW', increment_mode: 'none' };
-    }
-  }
   if (mode === 'exact') {
     const count = input.increment ?? input.counterIncrement ?? input.value ?? 1;
     const n = typeof count === 'string' ? Number(count) : count;

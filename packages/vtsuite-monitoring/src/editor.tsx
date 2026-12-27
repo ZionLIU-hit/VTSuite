@@ -9,7 +9,7 @@ import { criterionTelemetryOptions, telemetryOptionId, telemetryOptionText } fro
 import { ReportSettings } from '../../vtsuite-library-ui/src/judgement-output.js';
 import React,{useEffect,useRef,useState,useContext} from 'react';
 import { MonitorController,type MonitorState } from './controller.js';
-import {copy,uid,newRule,newCriterion,independent,modes,methods,operations,intervalSummary,changeMode,normalizeCriterion,switchOperand,isDiscrete,selectionBasket,type Json} from './model.js';
+import {comparisonParts,copy,uid,newRule,newCriterion,independent,modes,methods,operations,intervalSummary,changeMode,normalizeCriterion,switchOperand,isDiscrete,selectionBasket,type Json} from './model.js';
 export const DialogErrorContext=React.createContext('');
 export function Modal({title,headerAction,children,footer,onClose,wide=false,variant=''}:{title:string;headerAction?:React.ReactNode;children:React.ReactNode;footer?:React.ReactNode;onClose():void;wide?:boolean;variant?:'criterion'|'rule-dialog'|'profile-dialog'|''}){
  const error=useContext(DialogErrorContext);const ref=useRef<HTMLDialogElement>(null);useEffect(()=>{ref.current?.showModal();return()=>ref.current?.close();},[]);
@@ -20,7 +20,20 @@ function Seconds({label,value,onChange,optional=false}:{label:string;value?:numb
  const [enabled,setEnabled]=useState(value!==undefined&&value>0),remembered=useRef(value??1000);
  return <label className="vtsm-seconds">{optional&&<input type="checkbox" aria-label={'启用'+label} checked={enabled} onChange={e=>{if(!e.target.checked&&value!==undefined)remembered.current=value;setEnabled(e.target.checked);onChange(e.target.checked?remembered.current:undefined);}}/>}<span>{label}</span><input type="number" aria-label={label} min={label==='时长'||label==='数据有效期'?0.001:0} step={0.001} required disabled={optional&&!enabled} value={Number.isFinite(value??0)?(value??0)/1000:''} onChange={e=>{const n=e.target.value===''?NaN:Number(e.target.value)*1000;remembered.current=n;onChange(n);}}/><span>s</span></label>;
 }
-export function CriteriaTable({title,value,onChange,onEdit,record=false,definitions=[]}:{title:string;value:Json;onChange(v:Json):void;onEdit(index:number):void;record?:boolean;definitions?:Json[]}){
+function InlineExpression({row, definitions, index}: {row:Json;definitions:Json[];index:number}) {
+ const {name,detail,summary}=criterionView(row,definitions);
+ const raw=row.value_source==='RAW'||row.op==='counter_increment';
+ const subject=row.calculation?(methods.find(m=>m[0]===row.calculation.method)?.[1]??row.calculation.method)+'('+name+')':name;
+ const {operator,threshold}=comparisonParts(row);
+ const special=row.content_type==='CHANGE_EVENT'||row.op==='counter_increment'||row.op==='counter_delta'||!operator;
+ return <>
+  <span>{index+1}</span><span title={detail?subject+' · '+detail:subject}>{subject}</span>
+  <span>{raw?'原码':row.op?.startsWith('enum_')?'对查':'工程值'}</span>
+  {special?<span className="vt-special-expression" title={summary}>{summary.startsWith(subject+' ')?summary.slice(subject.length+1):summary}</span>
+   :<><span>{operator}</span><span title={threshold}>{threshold}</span></>}
+ </>;
+}
+export function CriteriaTable({title,value,onChange,onEdit,record=false,definitions=[],inline=false}:{inline?:boolean;title:string;value:Json;onChange(v:Json):void;onEdit(index:number):void;record?:boolean;definitions?:Json[]}){
  const [selected,setSelected]=useState(-1);useEffect(()=>{if(selected>=value.criteria.length)setSelected(-1);},[value.criteria.length,selected]);
  const move=(delta:number)=>{const list=[...value.criteria];if(selected+delta<0||selected+delta>=list.length)return;[list[selected],list[selected+delta]]=[list[selected+delta],list[selected]];onChange({...value,criteria:list});setSelected(selected+delta);};
  return <section className="vtsm-criteria-block">
@@ -39,10 +52,19 @@ export function CriteriaTable({title,value,onChange,onEdit,record=false,definiti
   </header>
   <div className="vtsm-criteria-scroll">
    {!value.criteria.length ? <div className="vtsm-criteria-empty-box" data-label="遥测变量">暂无判据，点击右上角「+ 新增判据」添加</div> : <>
-    <div className="vtsm-criteria-grid-head" aria-hidden="true"><span>遥测变量</span><span>{record?'变化记录':'判据'}</span></div>
+    {!inline&&<div className="vtsm-criteria-grid-head" aria-hidden="true"><span>遥测变量</span><span>{record?'变化记录':'判据'}</span></div>}
     <div className="vtsm-criteria-grid" role="listbox" aria-label={title+'列表'}>
      {value.criteria.map((c:Json,index:number)=>{
       const {name,detail,summary}=criterionView(c,definitions);
+      if(inline) {
+        return <div key={c.criterion_id} role="option" aria-selected={selected===index} className="vt-inline-condition"
+          onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)} title={summary}>
+          <InlineExpression row={c} definitions={definitions} index={index}/>
+          <button type="button" aria-label={'删除第 '+(index+1)+' 条判据'} onClick={e=>{
+            e.stopPropagation();onChange({...value,criteria:value.criteria.filter((_:Json,i:number)=>i!==index)});setSelected(-1);
+          }}>×</button>
+        </div>;
+      }
       return <div key={c.criterion_id} role="option" aria-selected={selected===index}
        className={'vtsm-criteria-card'+(selected===index?' selected':'')}
        onClick={()=>setSelected(index)} onDoubleClick={()=>onEdit(index)}>
@@ -163,15 +185,10 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   return <div className="vtsm-boundary-table" role="region" aria-label={label+'列表'}>
    {!field.criteria.length ? <div className="vtsm-boundary-empty">尚未配置条件，点击「+ 新增条件」添加</div> : <div className="vtsm-boundary-grid">
     {field.criteria.map((value:Json,index:number)=>{
-     const {name,detail,summary}=criterionView(value,picker.definitions());
      const title=label+' '+(index+1);
      const move=(delta:number)=>editRows(rows=>rows.splice(index+delta,0,...rows.splice(index,1)));
      return <div key={value.criterion_id??index} className="vtsm-boundary-card" onDoubleClick={()=>openEdit(index)}>
-      <div className="vtsm-boundary-card-main">
-       <span className="vtsm-criteria-card-idx">{index+1}</span>
-       <span className="vtsm-boundary-name" title={detail?name+' · '+detail:name}><WithId text={name} detail={detail}/></span>
-       <span className="vtsm-boundary-summary" title={summary}>{summary}</span>
-      </div>
+      <InlineExpression row={value} definitions={picker.definitions()} index={index}/>
       <div className="vtsm-boundary-actions">
        <button type="button" aria-label={'编辑'+title} onClick={()=>openEdit(index)}>编辑</button>
        <button type="button" aria-label={'复制'+title} onClick={()=>editRows(rows=>rows.splice(index+1,0,independent(value)))}>复制</button>
@@ -229,7 +246,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   </div>
  </section>
  {plot ? <PlotEditor rule={rule} update={updateRule} browse={browsePlots}/> : <>
- <CriteriaTable definitions={picker.definitions()} title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
+ <CriteriaTable inline={!!single} definitions={picker.definitions()} title="判读内容" value={rule.assertion} record={rule.judgement_interval.requirement==='RECORD_CHANGES'} onChange={v=>updateRule(r=>r.assertion=v)} onEdit={index=>criterion(index)}/>
  <ReportSettings processRule={!!single && rule.judgement_interval.requirement !== 'RECORD_CHANGES'} scope={rule.rule_id} value={rule.report}
    calculated={rule.assertion.criteria.some((item:Json)=>item.calculation?.telemetry_ids?.length)} onChange={value=>updateRule(r=>r.report=value)}
    browse={select=>{

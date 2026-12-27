@@ -29,7 +29,7 @@ function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional, 
   };
   const invalid = draft != null && !(optional && draft === '') && parse(draft) == null;
   const messageId = React.useId();
-  return <label className="vt-test-field"><span>{label}{!unitAfter && '（s）'}</span>
+  return <label className="vt-test-field vt-seconds"><span>{label}{!unitAfter && <span className="vt-seconds-inline">（s）</span>}</span>
     <input inputMode="decimal" value={draft ?? value} aria-invalid={invalid}
       aria-describedby={invalid ? messageId : undefined}
       onChange={event => {
@@ -40,7 +40,7 @@ function SecondsInput({ label, value, minimumMs, maximumMs, onChange, optional, 
       }}
       onBlur={() => setDraft(undefined)}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
-    {unitAfter && <span>s</span>}
+    {unitAfter && <span className="vt-seconds-inline">s</span>}
     {invalid && <small id={messageId} style={{ color: 'var(--vt-test-bad)' }}>
       请输入 {formatSeconds(minimumMs)} 至 {formatSeconds(maximumMs)} 秒，最多三位小数
     </small>}

@@ -129,6 +129,11 @@ export function shortReportCommandName(name?: string, maxChars = 6): string {
   return chars.length > maxChars ? chars.slice(0, maxChars).join('') + '…' : clean;
 }
 
+// Round only the extrema in the figure header. Threshold and axis precision are independent.
+export function reportExtremum(value:number) {
+  return String(Number(value.toFixed(3)));
+}
+
 export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   const {window: {from, to, start, end}} = data;
   const axes = reportAxes(data,item);
@@ -139,7 +144,13 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   const fontScale = width >= 1500 ? 1.28 : width >= 1200 ? 1.15 : 1;
   const left = Math.round(115 * fontScale), right = width - 32, plotWidth = right - left;
   const rowHeight = axes.length === 1 ? 325 : axes.length === 2 ? 232 : 186;
-  const height = 127 + axes.reduce((size, rows) => size + rowHeight + (rows.length - 1) * 22, 0);
+  const commands = item.options?.showCommands === false ? [] : run.commands
+    .filter(c => /^\d+$/.test(c.timeNs) && BigInt(c.timeNs) >= from && BigInt(c.timeNs) < to)
+    .sort((a, b) => Number(BigInt(a.timeNs) - BigInt(b.timeNs)));
+  const markers = (run.phases??[]).filter(p=>p.startNs&&BigInt(p.startNs)>=from&&BigInt(p.startNs)<to);
+  const annotations = markers.length || commands.length ? Math.ceil(20*fontScale)*2+5 : 0;
+  const firstTop = 69 + annotations;
+  const height = firstTop + 34 + axes.reduce((size, rows) => size + rowHeight + (rows.length - 1) * 22, 0);
   const scale = Math.min(2, 8192 / height);
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
@@ -164,9 +175,6 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   const options = item.options ?? {};
   const levels = item.plotOnly || options.showThresholds === false ? [] : [...new Set(item.thresholds?.filter(Number.isFinite) ?? [])];
   const problem = !item.plotOnly && item.violationNs && /^\d+$/.test(item.violationNs) ? BigInt(item.violationNs) : undefined;
-  const commands = options.showCommands === false ? [] : run.commands
-    .filter(c => /^\d+$/.test(c.timeNs) && BigInt(c.timeNs) >= from && BigInt(c.timeNs) < to)
-    .sort((a, b) => Number(BigInt(a.timeNs) - BigInt(b.timeNs)));
   const legend = width - 978;
   text(options.title || item.name, 18, 24, ink, 21, 'left', 535 + legend, true);
   if (options.showWindow !== false) {
@@ -176,39 +184,44 @@ export function paintReportPng(data: Data, run: ReportRun, item: ReportItem) {
   if (levels.length) { line(legend + 675, 24, legend + 702, 24, threshold, [6, 3]); text('阈值', legend + 707, 24); }
   if (problem != null) { line(legend + 765, 24, legend + 792, 24, violation, [3, 2]); text('越界', legend + 797, 24); }
   if (commands.length) { line(legend + 855, 24, legend + 882, 24, '#7352a3', [4, 4]); text('发令', legend + 887, 24); }
-  const markers = (run.phases??[]).filter(p=>p.startNs&&BigInt(p.startNs)>=from&&BigInt(p.startNs)<to);
-  let labelEnd = left - 1;
-  for (const phase of markers) {
-    const pos = x(BigInt(phase.startNs!));
-    if (pos >= labelEnd && pos < right-45) {
-      text(phase.name,pos+3,48,'#116e68',14,'left',Math.min(180,right-pos-3),true);
-      labelEnd=pos+Math.min(180,phase.name.length*16+16);
+  // Reserve space below the variable legend. Use a separate baseline when labels coincide.
+  const markerHeight=Math.ceil(20*fontScale);
+  const annotate = (top:number) => {
+    const labels=[
+      ...markers.map(p=>({at:x(BigInt(p.startNs!)),name:p.name,phase:true})),
+      ...commands.map(c=>({at:x(BigInt(c.timeNs)),name:shortReportCommandName(c.name,6),phase:false})),
+    ].sort((a,b)=>a.at-b.at);
+    const ends=[-Infinity,-Infinity];
+    for(const marker of labels){
+      ctx.font=(marker.phase?'600 ':'')+Math.round(fontScale*14)+'px "Microsoft YaHei", "Segoe UI", sans-serif';
+      const span=Math.min(180*fontScale,Math.ceil(ctx.measureText(marker.name).width)+2);
+      const pos=Math.min(marker.at+3,right-span);
+      const lane=ends.findIndex(last=>pos>=last+6);
+      if(lane<0)continue;
+      const color=marker.phase?'#116e68':'#694998';
+      const y=top-3-markerHeight*(lane+.5);
+      text(marker.name,pos,y,color,14,'left',span,marker.phase);
+      if(lane===0)line(marker.at,top-5,marker.at,top,color);
+      ends[lane]=pos+span;
     }
-  }
-  let commandEnd = left - 1;
-  for (const cmd of commands) {
-    const anchor = x(BigInt(cmd.timeNs));
-    const pos = Math.min(anchor, right - 105);
-    if (pos < commandEnd) continue;
-    text(shortReportCommandName(cmd.name, 6), pos, markers.length?64:49, '#694998', 14, 'left', 105);
-    commandEnd = pos + 111;
   }
   const timeTicks = ticksFor(Number(from - start) / 1e9, Number(to - 1n - start) / 1e9, 7);
   const tickX = (seconds: number) => x(start + BigInt(Math.round(seconds * 1e9)));
-  let nextTop = 93;
+  let nextTop = firstTop;
   axes.forEach((rows, i) => {
     const top = nextTop + (rows.length - 1) * 22, bottom = top + rowHeight - 49;
     nextTop = top + rowHeight;
     const thresholds = i === 0 ? levels : [];
     rows.forEach(({series:s, low, high, points, color}, j) => {
-      const y = top - 19 - (rows.length - 1 - j) * 22;
+      const y = top - (i===0?annotations:0) - 19 - (rows.length - 1 - j) * 22;
       const name = (s.contextIncomplete ? '仅供显示 · ' : '') + s.name + (s.unit ? ' (' + s.unit + ')' : '');
       line(left, y, left + 20, y, color);
       text(name, left + 28, y, color, 17, 'left', plotWidth * .50 - 32, true);
-      const rangeText = points.length ? '窗内最小 ' + label(low) + '    最大 ' + label(high) : '无有效样本';
+      const rangeText = points.length ? '窗内最小 ' + reportExtremum(low) + '    最大 ' + reportExtremum(high) : '无有效样本';
       text(rangeText + (j === 0 && thresholds.length ? '     阈值 ' + thresholds.map(label).join(' / ') : ''),
         right, y, muted, 15, 'right', plotWidth * .49);
     });
+    if(i===0 && annotations) annotate(top);
     const low = Math.min(...rows.map(r => r.low)), high = Math.max(...rows.map(r => r.high));
     if (!Number.isFinite(low)) return;
     const states = rows[0].states;

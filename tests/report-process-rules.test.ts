@@ -174,3 +174,9 @@ test('report command markers prefer human-readable command name and truncate to 
   assert.equal(shortReportCommandName('主控开机',6),'主控开机');
   assert.equal(shortReportCommandName('',6),'发令');
 });
+
+test('report extrema use at most three decimal places without padding or negative zero',async()=>{
+  const {reportExtremum}=await import('../packages/vtsuite-history/src/report-plot-png.js');
+  assert.deepEqual([2.4600023,3.6598027,0.12037,1,-0.00001,4.7659].map(reportExtremum),
+    ['2.46','3.66','0.12','1','0','4.766']);
+});

@@ -1,4 +1,4 @@
-import {describeWorkflow} from '../../vtsuite-core/src/testing/workflow-text.js';
+import {WorkflowPreview} from './workflow-preview.js';
 import {Dialog} from './components.js';
 import {PhaseOutline, PhaseEditor, PhaseTemplates, RuleScope, phaseOptions, type TemplateCall} from './phase-outline.js';
 import {applyPhaseRuleBinding, createTestPhase, readPhaseBindings, syncStepsWithPhases, type PhaseRuleBinding} from './model.js';
@@ -83,7 +83,9 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
   const requested = selection ?? fallbackId;
   const current = steps.find(step => step.step_id === requested);
   const [preview,setPreview]=useState(false);
-  const [outline,setOutline]=useState(true);
+  // Presentation only: opening an older draft must not synthesize phases or step groups.
+  const [outline,setOutline]=useState(()=>!!specification?.phases?.length ||
+    !(specification?.revision || specification?.steps.length || specification?.monitoring_snapshot));
   const [phaseId,setPhaseId]=useState('');
   const [templateScope,setTemplateScope]=useState<string>();
   useEffect(()=>{setPhaseId('');setTemplateScope(undefined)},[specification?.specification_id,target]);
@@ -693,8 +695,8 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
           title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
-        <button aria-expanded={showMonitor} disabled={busy} title={monitoring.profileLabel || '编制过程判读规则'}
-          onClick={() => {setPhaseId('');setEditingEnd(false);setShowMonitor(!showMonitor)}}>过程判读{monitoring.rules.length > 0 ? ' ✓' : ''}</button>
+        <button aria-haspopup="dialog" disabled={busy} title="用中文核对当前草稿的试验顺序、重点判据和结束方式"
+          onClick={()=>setPreview(true)}>流程说明</button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>
@@ -712,9 +714,9 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
           disabled={busy || !!waiting || !spec.name.trim() || (!steps.length && !pure && !autonomous) || missingEnd}>{published && !dirty ? '查看发布版' : '送审'}</button>
       </div>
     </div>
-    {preview&&<Dialog title="流程复述" wide close={()=>setPreview(false)} actions={<button onClick={()=>setPreview(false)}>返回编制</button>}>
-      <div className="vt-phase-narrative"><h3>{spec.name||'未命名细则'}</h3>
-        {describeWorkflow(spec).split('\n').map((line,i)=><p key={i} data-type={line.startsWith('◎')?'watch':/^\d+\./.test(line)?'step':'heading'}>{line}</p>)}</div>
+    {preview&&<Dialog title="流程说明" wide className="vt-workflow-dialog" close={()=>setPreview(false)} actions={<button onClick={()=>setPreview(false)}>返回编制</button>}>
+      <WorkflowPreview spec={!snapshot.profile && (snapshot.profile_id||snapshot.profileId) && !missingProfile
+        ? {...spec,monitoring_snapshot:{...snapshot,profile:materializeRules().profile}}:spec}/>
     </Dialog>}
     {resources.routeError && <p role="alert" className="vt-test-inline-alert">
       指令接口与封装读取失败，{resources.routeError}
@@ -756,22 +758,20 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
         } else setProblem('请从当前型号的指令库中选择一条有效指令。');
       }}>
       <div className="vt-test-step-column">
-        <div className="vt-phase-switch"><button aria-pressed={outline} onClick={()=>setOutline(true)}>流程大纲</button>
-          <button aria-pressed={!outline} onClick={()=>{setOutline(false);setPhaseId('')}}>批量列表</button></div>
+        <div className="vt-phase-switch" role="group" aria-label="编制视图">
+          <button type="button" aria-pressed={outline} title="按阶段同时查看顺序步骤和监视规则，切换视图不会更改细则"
+            onClick={()=>setOutline(true)}>按阶段</button>
+          <button type="button" aria-pressed={!outline&&!showMonitor} title="单独编排发令、单步判读和说明，支持多选及拖动排序"
+            onClick={()=>{setOutline(false);setPhaseId('');setShowMonitor(false);setEditingEnd(false)}}>执行步骤</button>
+          <button type="button" aria-pressed={!outline&&showMonitor} title="单独编辑持续监视、限时达标等过程判读规则"
+            onClick={()=>{setOutline(false);setPhaseId('');setShowMonitor(true);setEditingEnd(false)}}>过程判读</button>
+        </div>
         {outline?<fieldset className="vt-phase-nav" disabled={busy||adding}>
           <PhaseOutline spec={spec} rules={monitoring.rules} focus={phaseId} stepId={!focused&&!atEnd&&!showMonitor?stepId:''}
             ruleId={showMonitor?activeRuleId:''} end={atEnd&&!showMonitor} endLabel={describeEnd(end)}
-            preview={()=>setPreview(true)} update={onUpdate} pick={pickPhase} selectStep={setSelectedId} selectRule={pickRule} selectEnd={()=>{pickPhase('');setEditingEnd(true);setPicked(undefined)}}
+            update={onUpdate} pick={pickPhase} selectStep={setSelectedId} selectRule={pickRule} selectEnd={()=>{pickPhase('');setEditingEnd(true);setPicked(undefined)}}
             addStep={addPhaseStep} addRule={id=>createRule(false,id)} templates={()=>setTemplateScope('')}/>
         </fieldset>:<>
-        <div className="vt-author-left-tabs"  role="tablist" aria-label="编制视图">
-          <button type="button" role="tab" aria-selected={!showMonitor} onClick={() => setShowMonitor(false)}>
-            执行步骤 <small>{selecting ? '已选 ' + group.ids.size + ' / ' : ''}{steps.length}</small>
-          </button>
-          <button type="button" role="tab" aria-selected={showMonitor} onClick={() => setShowMonitor(true)}>
-            过程判读 <small>{selectingRules ? '已选 ' + ruleGroup.ids.size + ' / ' : ''}{monitoring.rules.length}</small>
-          </button>
-        </div>
         {!showMonitor ? <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑步骤">
             <button disabled={busy || adding} aria-label="插入步骤" onClick={() => insert()}>插入<span className="vt-tool-detail">步骤</span></button>
@@ -791,8 +791,8 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
           <fieldset {...listProps}>
             {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => groupedRow(step.step_id, index,
                 <button type="button" className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
-                  {...rowProps(step.step_id)}>
-                <span className="vt-test-step-index">{step.sequence}</span><span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
+                  {...rowProps(step.step_id)} title={'第 '+step.sequence+' 步 · '+(step.step_name||'未命名步骤')+' · Ctrl 多选，Shift 连选'}>
+                <span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
                   {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
                     <span key={n} className="vt-bin-issue" data-tone={issue.kind === 'changed' ? 'warn' : 'bad'}
                       title={issue.label + ' · ' + issue.message}> · {issue.kind === 'changed' ? '内容变化' : issue.kind === 'missing' ? '文件缺失' : '引用异常'}</span>)}
@@ -828,11 +828,11 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
                   return groupedRow(rule.id, index,
                     <button type="button" className="vt-test-step-select"
                       ref={rule.id === activeRuleId ? selectedRuleRow : undefined} data-rule-id={rule.id}
-                      data-selected={ruleGroup.ids.has(rule.id)} {...rowProps(rule.id)}>
-                      <span className="vt-test-step-index">{index + 1}</span>
+                      data-selected={ruleGroup.ids.has(rule.id)} {...rowProps(rule.id)}
+                      title={[rule.name,rule.summary,hasVerdict(rule.requirement)?ACTION_LABELS[rule.action]??rule.action:'','Ctrl 多选，Shift 连选'].filter(Boolean).join(' · ')}>
                       <span>
                         <strong>{rule.name || '未命名规则'}</strong>
-                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}{hasVerdict(rule.requirement) ? ` · ${ACTION_LABELS[rule.action] ?? rule.action}` : ''}</small>
+                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
                       </span>
                     </button>
                   );
@@ -852,7 +852,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
         {templateScope!==undefined&&templateCall&&<PhaseTemplates spec={snapshot.profile||!snapshot.profile_id?spec:{...spec,monitoring_snapshot:{...snapshot,profile:materializeRules().profile}}} focus={templateScope} call={templateCall}
           close={()=>setTemplateScope(undefined)} insert={(next,id)=>{onUpdate(next);setTemplateScope(undefined);pickPhase(id);if(!id)setShowMonitor(true)}}/>}
         {outline&&!focused&&!atEnd&&!showMonitor&&selected&&<div className="vt-phase-fields vt-phase-scope">
-          <label>所属阶段<select disabled={busy} value={selected.phase_id??''} onChange={e=>{
+          <label><span>所属阶段</span><select disabled={busy} value={selected.phase_id??''} onChange={e=>{
             const id=e.target.value;
             edit({...selected,phase_id:id||undefined,step_group:undefined,
               dispatch:!id&&selected.dispatch?.anchor==='ANCHOR_PHASE'?{...selected.dispatch,anchor:'PREVIOUS_STEP'}:selected.dispatch});
