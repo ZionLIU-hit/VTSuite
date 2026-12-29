@@ -154,49 +154,43 @@
 .vtm-plot-canvas .vtm-crosshair{color:var(--tm-text,#1f2937);font-size:15px}
 .vtm-plot-canvas .vtm-plot-time{color:var(--tm-muted,#667085)}
 .vtm-plot-empty{position:absolute;top:48%;left:50%;transform:translateX(-50%);color:var(--tm-muted);pointer-events:none}
+/* The swatch, name and ID share tracks across curve buttons and XYZ axes. */
 .vtm-plot .vtm-legend{
-  grid-template-columns:minmax(0,1fr);align-content:start;
+  grid-template-columns:14px minmax(0,1fr) fit-content(52%);align-content:start;
   position:absolute;z-index:3;display:grid;justify-items:stretch;width:max-content;
-  gap:2px;padding:4px 7px;overflow:auto;resize:both;box-sizing:border-box;
+  gap:1px 5px;padding:2px 5px;overflow:auto;resize:both;box-sizing:border-box;
+  font:500 14px/1.3 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif);
+  background:color-mix(in srgb,var(--tm-bg,#fff) 80%,transparent);
+  border:1px solid var(--tm-border);border-radius:5px;user-select:none
+}
+.vtm-plot .vtm-legend:is(:hover,:focus-within){
   background:color-mix(in srgb,var(--tm-bg,#fff) 95%,transparent);
-  border:1px solid var(--tm-border);border-radius:5px;box-shadow:var(--dsw-elevation-subtle,0 3px 10px #00000018);user-select:none}
-.vtm-plot .vtm-legend .vtm-legend-grip{justify-self:start}
-.vtm-plot .vtm-legend .vtm-legend-entry{
-  display:grid;grid-template-columns:18px minmax(0,1fr);grid-auto-flow:column;
-  align-items:center;gap:7px;min-height:27px;padding:2px 6px;border:0;border-radius:3px;background:transparent;
-  text-align:left;color:var(--tm-text);font:500 16px/1.35 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)}
-.vtm-plot .vtm-legend .vtm-legend-entry:hover{background:color-mix(in srgb,var(--tm-border) 28%,transparent)}
-.vtm-plot .vtm-legend .vtm-legend-entry-xyz{grid-template-columns:18px minmax(0,1fr) auto}
-.vtm-legend-entry>.vtm-trajectory-names{display:grid;grid-column:2/-1}
-.vtm-trajectory-names>span{display:flex;align-items:center;gap:7px;min-width:0}
-.vtm-trajectory-names>span>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.vtm-trajectory-names small{margin-left:auto;font:inherit;font-variant-numeric:tabular-nums}
-.vtm-legend-entry>span{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vtm-plot-swatch{display:block}
-.vtm-legend-entry>small{font-size:16px;font-variant-numeric:tabular-nums;color:var(--tm-text);min-width:0;overflow:hidden;text-overflow:ellipsis}
-.vtm-legend-entry[aria-pressed=false]{opacity:.55}
-/* Shared tracks keep the label and ID aligned across curve buttons and XYZ axes.
-   Reserve the reading's intrinsic width independently of the current sample. */
+  box-shadow:var(--dsw-elevation-subtle,0 3px 10px #00000018)
+}
 .vtm-plot .vtm-legend[data-readings]{
-  grid-template-columns:14px minmax(0,max-content) minmax(0,max-content) minmax(min(25%,7ch),1fr);
-  gap:1px 5px;padding:2px 5px;
-  font:500 14px/1.3 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)
+  grid-template-columns:14px minmax(0,max-content) minmax(0,max-content) minmax(min(25%,7ch),1fr)
 }
-.vtm-plot .vtm-legend[data-readings]:not(:hover):not(:focus-within){
-  background:color-mix(in srgb,var(--tm-bg,#fff) 80%,transparent);box-shadow:none
+.vtm-plot .vtm-legend .vtm-legend-entry,
+.vtm-legend .vtm-trajectory-names,
+.vtm-legend .vtm-trajectory-names>span{
+  display:grid;grid-template-columns:subgrid;column-gap:inherit;grid-column:1/-1;min-width:0;align-items:center
 }
-.vtm-plot .vtm-legend[data-readings] .vtm-legend-entry{padding:1px 2px;min-height:22px;font:inherit}
-.vtm-legend[data-readings] .vtm-plot-swatch{width:14px}
-.vtm-plot .vtm-legend[data-readings] .vtm-legend-entry,
-.vtm-legend[data-readings] .vtm-trajectory-names,
-.vtm-legend[data-readings] .vtm-trajectory-names>span{
-  display:grid;grid-template-columns:subgrid;column-gap:inherit;grid-column:1/-1;min-width:0
+.vtm-plot .vtm-legend .vtm-legend-entry{
+  min-height:22px;padding:1px 2px;border:0;border-radius:3px;background:transparent;
+  text-align:left;color:var(--tm-text);font:inherit
 }
-.vtm-legend[data-readings] .vtm-trajectory-names{grid-column:2/-1;row-gap:2px}
-.vtm-legend[data-readings] .vtm-legend-id{color:var(--tm-muted);font-size:13px;font-variant-numeric:tabular-nums}
-.vtm-legend[data-readings] .vtm-legend-value{
-  contain:inline-size;contain-intrinsic-inline-size:7ch;min-width:0;margin:0;text-align:right;
-  font:inherit;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+.vtm-plot .vtm-legend .vtm-legend-entry:hover{background:color-mix(in srgb,var(--tm-border) 28%,transparent)}
+.vtm-legend-entry[aria-pressed=false]{opacity:.55}
+.vtm-legend .vtm-plot-swatch{display:block;width:14px}
+.vtm-legend .vtm-trajectory-names{grid-column:2/-1;row-gap:2px}
+.vtm-legend :is(.vtm-legend-name,.vtm-legend-id,.vtm-legend-value){
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+.vtm-legend .vtm-legend-id{color:var(--tm-muted);font-size:13px;font-variant-numeric:tabular-nums}
+/* Reserve width for readings only on saved plots, independently of the current sample. */
+.vtm-legend .vtm-legend-value{
+  contain:inline-size;contain-intrinsic-inline-size:7ch;text-align:right;
+  font:inherit;font-variant-numeric:tabular-nums
 }
 dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){display:none}
 .vtm-plot-settings{width:min(760px,calc(100% - 28px));margin:auto;padding:0}

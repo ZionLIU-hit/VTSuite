@@ -121,7 +121,8 @@ test('temporary legends show only series labels and IDs, with readings reserved 
     };
     for (const saved of [false, undefined]) {
       const html = legend(saved);
-      assert.match(html, saved === false ? /当前模式 · TM002/ : /模式 · TM002/);
+      assert.match(html, saved === false ? /vtm-legend-name">当前模式</ : /vtm-legend-name">模式</);
+      assert.match(html, /vtm-legend-id">TM002</);
       assert.match(html, /aria-pressed="true"/);
       assert.doesNotMatch(html, /<small>|点火中|12345|18446744073709551615|—/);
     }
@@ -150,17 +151,15 @@ test('temporary and saved plots omit source and packet text for identical teleme
       const legend = html.split('aria-label="图例"')[1].split('vtm-legend-resizer')[0];
       assert.doesNotMatch(html, /遥测协议|电源分包|bus_[0-2]/);
       assert.doesNotMatch(legend,/\(V\)|三维轨迹/);
+      const labels = [...legend.matchAll(/class="vtm-legend-name">([^<]+)<\/span><span class="vtm-legend-id">([^<]+)<\/span>/g)];
+      assert.deepEqual(labels.map(m=>[m[1],m[2]]),(type==='xy'?refs.slice(1):refs).map(r=>['母线电压',r.telemetryId]));
       if (saved) {
-        const cells = [...legend.matchAll(/class="vtm-legend-name">([^<]+)<\/span><span class="vtm-legend-id">([^<]+)<\/span><small class="vtm-legend-value">([^<]+)<\/small>/g)];
-        assert.deepEqual(cells.map(m=>m[1]),Array(cells.length).fill('母线电压'));
-        assert.deepEqual(cells.map(m=>m[2]),(type==='xy'?refs.slice(1):refs).map(r=>r.telemetryId));
-        const values = cells.map(m=>m[3]);
+        const values = [...legend.matchAll(/class="vtm-legend-value">([^<]+)<\/small>/g)].map(m=>m[1]);
         assert.deepEqual(values, type==='xy' ? ['24','37'] : ['0','24','37']);
         assert.match(legend,/title="母线电压 · TM001 · 37"/);
       } else {
-        assert.doesNotMatch(legend,/<small|vtm-legend-value/);
-        assert.match(legend,/母线电压 · TM002/);
-        assert.equal(legend.match(/>母线电压 · TM001</g)?.length, type==='xy'?1:2);
+        assert.doesNotMatch(legend,/<small|vtm-legend-value|data-readings/);
+        assert.match(legend,/title="母线电压 · TM002"/);
       }
       if (type!=='xyz') {
         assert.equal(html.match(/data-series-reference=/g)?.length,3);
@@ -168,4 +167,18 @@ test('temporary and saved plots omit source and packet text for identical teleme
       }
     }
   }
+});
+
+test('a custom trajectory name keeps the three temporary axis names paired with their own IDs', () => {
+  const refs = ['X','Y','Z'].map(telemetryId=>({sourceId:'s',packetId:'p',telemetryId}));
+  const plotSettings = defaultPlotSettings('xyz',refs);
+  plotSettings.series[0].label = '着陆轨迹';
+  const state = {modelId:'m', definitions:refs.map(r=>({...r,name:r.telemetryId+' 位置'})),plotStreams:{},values:{}} as unknown as TmState;
+  const page = {id:'p',name:'图',revision:'1',saved:false,references:refs,layout:{kind:'plot',plotSettings}};
+  const html = renderToStaticMarkup(React.createElement(LivePlot,{state,page,controller:{} as TelemetryController}));
+  const legend = html.split('aria-label="图例"')[1].split('vtm-legend-resizer')[0];
+  assert.match(legend,/title="着陆轨迹"/);
+  assert.deepEqual([...legend.matchAll(/vtm-legend-name">([^<]+)<\/span><span class="vtm-legend-id">([^<]+)/g)].map(m=>m.slice(1)),
+    [['X 位置','X'],['Y 位置','Y'],['Z 位置','Z']]);
+  assert.doesNotMatch(legend,/vtm-legend-value|data-readings/);
 });

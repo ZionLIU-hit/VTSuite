@@ -987,20 +987,19 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     const id = series.reference.telemetryId;
     const caption = labelWithId(name, series.reference);
     const value = legendValue(series, definition);
-    if (value === undefined) return { title: caption, cells: <span>{caption}</span> };
     return {
-      title: caption + ' · ' + value,
+      title: value === undefined ? caption : caption + ' · ' + value,
       cells: <>
         <span className="vtm-legend-name">{name && name !== id ? name : '—'}</span>
         <span className="vtm-legend-id">{id}</span>
-        <small className="vtm-legend-value">{value}</small>
+        {value !== undefined && <small className="vtm-legend-value">{value}</small>}
       </>,
     };
   };
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
   const { x, y, width, height } = settings.legend;
-  const autoWidth = page?.saved ? `clamp(208px, ${width}%, 250px)` : `max(240px, ${width}%)`;
+  const autoWidth = page?.saved ? `clamp(208px, ${width}%, 250px)` : `clamp(160px, ${width}%, 200px)`;
   const rightAligned = settings.legend.positionMode === 'right';
   const legendStyle: React.CSSProperties = {
     left: rightAligned ? 'auto' : `${x}%`, right: rightAligned ? '4%' : 'auto', top: `${y}%`, resize: 'none',
@@ -1191,13 +1190,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
         title={settings.series[0]?.label?.trim() || undefined}
         onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}>
         <LivePlotSwatch color={settings.series[0]?.color ?? PLOT_COLORS[0]} width={settings.series[0]?.lineWidth ?? 1.8} pattern={settings.series[0]?.linePattern}/>
-        {!page?.saved && settings.series[0]?.label?.trim()
-          ? <><span>{trajectoryName}</span><small>{references.map(r => r.telemetryId).join(' / ')}</small></>
-          : <span className="vtm-trajectory-names">{axisSeries.map(series => {
-              if (!series) return null;
-              const { cells, title } = legendEntry(series);
-              return <span key={refKey(series.reference)} title={title}>{cells}</span>;
-            })}</span>}
+        <span className="vtm-trajectory-names">{axisSeries.map(series => {
+          if (!series) return null;
+          const { cells, title } = legendEntry(series);
+          return <span key={refKey(series.reference)} title={title}>{cells}</span>;
+        })}</span>
       </button>
       <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"
         onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/>
