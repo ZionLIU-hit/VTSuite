@@ -1000,7 +1000,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
   const { x, y, width, height } = settings.legend;
-  const autoWidth = `max(${page?.saved ? 350 : 240}px, ${width}%)`;
+  const autoWidth = page?.saved ? `clamp(208px, ${width}%, 250px)` : `max(240px, ${width}%)`;
   const rightAligned = settings.legend.positionMode === 'right';
   const legendStyle: React.CSSProperties = {
     left: rightAligned ? 'auto' : `${x}%`, right: rightAligned ? '4%' : 'auto', top: `${y}%`, resize: 'none',

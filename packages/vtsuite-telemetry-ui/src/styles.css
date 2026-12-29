@@ -178,18 +178,24 @@
 /* Shared tracks keep the label and ID aligned across curve buttons and XYZ axes.
    Reserve the reading's intrinsic width independently of the current sample. */
 .vtm-plot .vtm-legend[data-readings]{
-  grid-template-columns:18px minmax(0,max-content) minmax(0,max-content) minmax(min(27%,9ch),1fr);
-  column-gap:12px;font:500 16px/1.35 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)
+  grid-template-columns:14px minmax(0,max-content) minmax(0,max-content) minmax(min(25%,7ch),1fr);
+  gap:1px 5px;padding:2px 5px;
+  font:500 14px/1.3 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)
 }
+.vtm-plot .vtm-legend[data-readings]:not(:hover):not(:focus-within){
+  background:color-mix(in srgb,var(--tm-bg,#fff) 80%,transparent);box-shadow:none
+}
+.vtm-plot .vtm-legend[data-readings] .vtm-legend-entry{padding:1px 2px;min-height:22px;font:inherit}
+.vtm-legend[data-readings] .vtm-plot-swatch{width:14px}
 .vtm-plot .vtm-legend[data-readings] .vtm-legend-entry,
 .vtm-legend[data-readings] .vtm-trajectory-names,
 .vtm-legend[data-readings] .vtm-trajectory-names>span{
   display:grid;grid-template-columns:subgrid;column-gap:inherit;grid-column:1/-1;min-width:0
 }
 .vtm-legend[data-readings] .vtm-trajectory-names{grid-column:2/-1;row-gap:2px}
-.vtm-legend[data-readings] .vtm-legend-id{color:var(--tm-muted);font-variant-numeric:tabular-nums}
+.vtm-legend[data-readings] .vtm-legend-id{color:var(--tm-muted);font-size:13px;font-variant-numeric:tabular-nums}
 .vtm-legend[data-readings] .vtm-legend-value{
-  contain:inline-size;contain-intrinsic-inline-size:12ch;min-width:0;margin:0;text-align:right;
+  contain:inline-size;contain-intrinsic-inline-size:7ch;min-width:0;margin:0;text-align:right;
   font:inherit;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 }
 dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){display:none}
