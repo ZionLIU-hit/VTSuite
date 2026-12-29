@@ -129,24 +129,32 @@ test('temporary legends show only series labels and IDs, with readings reserved 
   }
 });
 
-test('temporary plots omit source and packet text for identical telemetry names without merging references', () => {
+test('temporary and saved plots omit source and packet text for identical telemetry names without merging references', () => {
   const refs = ['A','B','C'].map((key,i) => ({
     sourceId:'src-'+key, packetId:'pkt-'+key, telemetryId:i===2?'TM001':'TM00'+(i+1),
   }));
-  const definitions = refs.map((ref,i)=>({...ref, name:'母线电压', subsystem:'电源分包'+i, variableName:'bus_'+i}));
+  const definitions = refs.map((ref,i)=>({...ref, name:'母线电压', unit:'V', subsystem:'电源分包'+i, variableName:'bus_'+i}));
   const protocol = {setMetadata:{sources:refs.map((r,i)=>({sourceId:r.sourceId,groupName:'遥测协议'+i}))}};
   for (const type of ['time','step','xy','xyz'] as const) {
-    const state = { modelId:'m', definitions, protocol, values:{}, plotStreams:{}, plotType:type, plotReferences:refs,
+    const [a,b,c] = refs.map(refKey);
+    const samples = [{...sample, values:{[a]:12,[b]:24,[c]:36}}, {...sample, values:{[a]:0,[c]:37}}];
+    const state = { modelId:'m', definitions, protocol, values:{}, plotStreams:{p:{samples}}, plotType:type, plotReferences:refs,
       plotSamples:[] } as unknown as TmState;
     const renderPlot = (saved?: boolean) => renderToStaticMarkup(React.createElement(LivePlot, {
       state, controller:{} as TelemetryController, page:saved == null ? undefined : {
         id:'p', name:'图', revision:'1', saved, references:refs, layout:{kind:'plot', plotSettings:defaultPlotSettings(type,refs)},
       },
     }));
-    for (const saved of [false,undefined]) {
+    for (const saved of [false,undefined,true]) {
       const html = renderPlot(saved);
       const legend = html.split('aria-label="图例"')[1].split('vtm-legend-resizer')[0];
       assert.doesNotMatch(html, /遥测协议|电源分包|bus_[0-2]/);
+      assert.doesNotMatch(legend,/\(V\)|三维轨迹/);
+      if (saved) {
+        const values = [...legend.matchAll(/<small>([^<]+)<\/small>/g)].map(m=>m[1]);
+        assert.deepEqual(values, type==='xy' ? ['24','37'] : ['0','24','37']);
+        assert.match(legend,/title="母线电压 · TM001 · 37"/);
+      } else assert.doesNotMatch(legend,/<small>/);
       assert.match(legend,/母线电压 · TM001/);
       assert.match(legend,/母线电压 · TM002/);
       assert.equal(legend.match(/>母线电压 · TM001</g)?.length, type==='xy'?1:2);
@@ -155,6 +163,5 @@ test('temporary plots omit source and packet text for identical telemetry names 
         assert.match(html,/class="vtm-plot-series-name">母线电压 · TM002</);
       }
     }
-    assert.match(renderPlot(true),/遥测协议1 · 电源分包1 · 母线电压/);
   }
 });
