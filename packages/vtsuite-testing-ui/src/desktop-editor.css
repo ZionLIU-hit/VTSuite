@@ -267,7 +267,7 @@
 /* AI Provenance visual markers — refined Indigo/Violet palette */
 .vt-ai-sparkle { flex:none; vertical-align:-0.12em; }
 .vt-ai-badge {
-  display:inline-flex; align-items:center; gap:3px; margin-left:5px; padding:1px 6px;
+  display:inline-flex; flex:none !important; align-items:center; gap:3px; margin-left:5px; padding:1px 6px;
   border-radius:999px; font-size:11px; font-weight:600; line-height:1.45; white-space:nowrap;
   background:linear-gradient(135deg,#f2f0ff,#ebe7ff); color:#4f46e5; border:1px solid #d4ccff;
   vertical-align:middle;
