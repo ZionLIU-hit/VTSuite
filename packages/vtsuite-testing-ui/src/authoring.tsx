@@ -26,7 +26,8 @@ import { canGroupSteps, createStepGroup, dissolveStepGroup, moveStepGroup, moveT
 import { isStepGesture, pickAuthorRow, removeSteps, singleStep, stepReferenceWarning, type StepSelection } from './step-selection.js';
 import { StepContextMenu, type StepMenuTarget } from './step-context-menu.js';
 import { StepEditor, type EditorResources, type TelemetryPicker } from './step-editor.js';
-import { asJson, makeStep, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
+import { AiBadge, AiEvidenceCard, AiSummaryPill } from './ai-provenance-ui.js';
+import { aiItemOf, asJson, makeStep, markAiItemReviewed, markAllAiReviewed, stepKinds, withSteps, type Json, type Payload, type Specification, type Step, type StepKind } from './model.js';
 
 const pinKey = 'vtsuite.testing.command-drawer.pinned';
 function readDrawerPin() {
@@ -86,7 +87,8 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
     !(specification?.revision || specification?.steps.length || specification?.monitoring_snapshot));
   const [phaseId,setPhaseId]=useState('');
   const [templateScope,setTemplateScope]=useState<string>();
-  useEffect(()=>{setPhaseId('');setTemplateScope(undefined)},[specification?.specification_id,target]);
+  const [onlyAi, setOnlyAi] = useState(false);
+  useEffect(()=>{setPhaseId('');setTemplateScope(undefined);setOnlyAi(false)},[specification?.specification_id,target]);
   const [editingEnd, setEditingEnd] = useState(false);
   const atEnd = editingEnd && !target;
   const matchesEditor = picked && picked.specId === specification?.specification_id &&
@@ -272,7 +274,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
   const canMoveDown = steps.some((step, i) => i + 1 < steps.length && group.ids.has(step.step_id) && !group.ids.has(steps[i + 1].step_id));
   const selected = focused ? undefined : steps[selectedIndex];
   const edit = (step: Step) => {
-    onUpdate(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)));
+    onUpdate(markAiItemReviewed(withSteps(spec, steps.map(item => item.step_id === step.step_id ? step : item)), step.step_id, true));
   };
   const showBlankMenu = (trigger: HTMLElement, x: number, y: number) => {
     if (busy || adding || draggedRowId) return;
@@ -439,7 +441,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
     };
   };
 
-  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json, nextReports = asJson(snapshot.reportByRule), nextBindings:Json=bindings) => {
+  const writeReferencedGroups = (nextGroups: Json[], nextGuards = monitoring.guardRecords, nextSources = asJson(snapshot.sourceByRule), updatedRule?: Json, nextReports = asJson(snapshot.reportByRule), nextBindings:Json=bindings, reviewedRuleId?: string) => {
     const existing = asJson(snapshot.profile);
     const ids = new Set(nextGroups.flatMap(g => Array.isArray(g.rules) ? g.rules.map((r: Json) => r.rule_id) : []));
     if (!snapshot.profile && (snapshot.profile_id || snapshot.profileId)) {
@@ -452,7 +454,8 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
     const reports = Object.fromEntries(Object.entries(nextReports).filter(([id]) => ids.has(id)));
     if (updatedRule) reports[String(updatedRule.rule_id)] = updatedRule.report ?? {};
     const remaining = nextGroups.some(g => Array.isArray(g.rules) && g.rules.length > 0);
-    patch({
+    const nextSpec: Specification = {
+      ...spec,
       monitoring_snapshot: remaining
         ? {
             ...snapshot,
@@ -473,7 +476,8 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
             },
           }
         : { ...snapshot, profile_id: undefined, profileId: undefined, profile: undefined, phaseBindings: undefined, sourceByRule: undefined, reportByRule: undefined, step_scoped_guards: [] },
-    });
+    };
+    onUpdate(reviewedRuleId ? markAiItemReviewed(nextSpec, reviewedRuleId, true) : nextSpec);
   };
 
   const createRule = (before = false, owner='') => {
@@ -495,7 +499,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
     if(!activeRule)return;
     const next={...bindings};
     if(binding)next[activeRuleId]=binding;else delete next[activeRuleId];
-    writeReferencedGroups(materializeRules().groups,monitoring.guardRecords.filter(g=>!binding||g.rule_id!==activeRuleId),undefined,undefined,undefined,next);
+    writeReferencedGroups(materializeRules().groups,monitoring.guardRecords.filter(g=>!binding||g.rule_id!==activeRuleId),undefined,undefined,undefined,next,activeRuleId);
   };
   const commitRule = (rule: Json) => {
     if (latest.current !== spec || rule.rule_id !== activeRuleId) return;
@@ -503,7 +507,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       const rules: Json[] = Array.isArray(group.rules) ? group.rules : [];
       return {...group, rules: rules.map(r => r.rule_id === rule.rule_id ? rule : r)};
     });
-    writeReferencedGroups(next, monitoring.guardRecords, asJson(snapshot.sourceByRule), rule);
+    writeReferencedGroups(next, monitoring.guardRecords, asJson(snapshot.sourceByRule), rule, undefined, bindings, String(rule.rule_id));
   };
 
   const addReferencedRules = (picked: PickedMonitorRule[]) => {
@@ -689,6 +693,8 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
         </button>
         <input aria-label="细则名称" placeholder="输入细则名称" value={spec.name} disabled={busy} onChange={event => patch({ name: event.target.value })}/>
         <span title={dirty ? '有未保存的修改' : undefined}><Status value={dirty ? 'DRAFT' : published ? 'APPROVED' : spec.review_status}/>{dirty && ' *'}</span>
+        <AiSummaryPill spec={spec} onlyAi={onlyAi} onToggleOnlyAi={() => setOnlyAi(value => !value)}
+          onReviewAll={() => onUpdate(markAllAiReviewed(spec))} busy={busy}/>
       </div>
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
@@ -719,6 +725,10 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       <button type="button" disabled={busy} onClick={() => resources.refreshFiles?.()}>重新加载</button>
     </p>}
     {(problem || referenceWarning) && <p role="alert" className="vt-test-inline-alert">{problem || referenceWarning}</p>}
+    {aiItemOf(spec, '$') && !aiItemOf(spec, '$')?.reviewed && <div className="vt-ai-doc-banner">
+      <AiEvidenceCard spec={spec} itemKey="$" subject="细则总览" busy={busy}
+        onToggleReviewed={reviewed => onUpdate(markAiItemReviewed(spec, '$', reviewed))}/>
+    </div>}
     <div className="vt-test-author-workspace" onDragEnd={() => markDrop()}>
     <div className="vt-test-edit-layout" data-has-detail={outline || showMonitor || atEnd || steps.length > 0}
       data-dropping={dropAt !== undefined} data-append={dropAt === (showMonitor ? monitoring.rules.length : steps.length)}
@@ -764,7 +774,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
         </div>
         {outline?<fieldset className="vt-phase-nav" disabled={busy||adding}>
           <PhaseOutline spec={spec} rules={monitoring.rules} focus={phaseId} stepId={!focused&&!atEnd&&!showMonitor?stepId:''}
-            ruleId={showMonitor?activeRuleId:''} end={atEnd&&!showMonitor} endLabel={describeEnd(end)}
+            ruleId={showMonitor?activeRuleId:''} end={atEnd&&!showMonitor} endLabel={describeEnd(end)} onlyAi={onlyAi}
             update={onUpdate} pick={pickPhase} selectStep={setSelectedId} selectRule={pickRule} selectEnd={()=>{pickPhase('');setEditingEnd(true);setPicked(undefined)}}
             addRule={id=>createRule(false,id)} templates={()=>setTemplateScope('')}/>
         </fieldset>:<>
@@ -785,19 +795,24 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
             <button disabled={busy || adding || !canMoveDown} aria-label="下移步骤" title="下移步骤" onClick={() => reorder(1)}>↓</button>
           </div>
           <fieldset {...listProps}>
-            {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => groupedRow(step.step_id, index,
+            {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => {
+                const ai = aiItemOf(spec, step.step_id);
+                if (onlyAi && !ai) return null;
+                return groupedRow(step.step_id, index,
                 <button type="button" className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
+                  data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
                   {...rowProps(step.step_id)} title={'第 '+step.sequence+' 步 · '+(step.step_name||'未命名步骤')+' · Ctrl 多选，Shift 连选'}>
-                <span><strong>{step.step_name || '未命名步骤'}</strong><small>{stepKinds[step.step_kind]}
+                <span><strong>{step.step_name || '未命名步骤'}<AiBadge item={ai} compact/></strong><small>{stepKinds[step.step_kind]}
                   {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
                     <span key={n} className="vt-bin-issue" data-tone={issue.kind === 'changed' ? 'warn' : 'bad'}
                       title={issue.label + ' · ' + issue.message}> · {issue.kind === 'changed' ? '内容变化' : issue.kind === 'missing' ? '文件缺失' : '引用异常'}</span>)}
                 </small></span>
               </button>
-            ))}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
+            );})}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
           </fieldset>
           <button type="button" className="vt-end-row" aria-current={atEnd ? 'step' : undefined} disabled={busy || adding}
             data-incomplete={missingEnd} title={describeEnd(end)}
+            data-ai-row={aiItemOf(spec, 'end_strategy') ? (aiItemOf(spec, 'end_strategy')?.reviewed ? 'reviewed' : aiItemOf(spec, 'end_strategy')?.blocking ? 'blocking' : 'unreviewed') : undefined}
             onClick={() => {
               (select ?? setFallbackId)('');
               setEditingEnd(true); setStepMenu(undefined); setCopyNote(''); setPicked(undefined);
@@ -805,7 +820,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
               <path d="M3 15V2c3-3 6 3 10 0v7c-4 3-7-3-10 0"/>
             </svg>
-            <strong>结束步</strong><span>{describeEnd(end)}</span>
+            <strong>结束步</strong><AiBadge item={aiItemOf(spec, 'end_strategy')} compact/><span>{describeEnd(end)}</span>
           </button>
         </> : <>
           <div className="vt-test-step-tools" role="group" aria-label="编辑过程判读">
@@ -821,13 +836,17 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
             {monitoring.rules.length ? (
               <ol className="vt-test-step-list" aria-label="过程判读规则列表" {...blankMenuProps}>
                 {monitoring.rules.map((rule, index) => {
+                  const ai = aiItemOf(spec, rule.id);
+                  if (onlyAi && !ai) return null;
                   return groupedRow(rule.id, index,
                     <button type="button" className="vt-test-step-select"
                       ref={rule.id === activeRuleId ? selectedRuleRow : undefined} data-rule-id={rule.id}
-                      data-selected={ruleGroup.ids.has(rule.id)} {...rowProps(rule.id)}
+                      data-selected={ruleGroup.ids.has(rule.id)}
+                      data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
+                      {...rowProps(rule.id)}
                       title={[rule.name,rule.summary,hasVerdict(rule.requirement)?ACTION_LABELS[rule.action]??rule.action:'','Ctrl 多选，Shift 连选'].filter(Boolean).join(' · ')}>
                       <span>
-                        <strong>{rule.name || '未命名规则'}</strong>
+                        <strong>{rule.name || '未命名规则'}<AiBadge item={ai} compact/></strong>
                         <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
                       </span>
                     </button>
@@ -877,19 +896,29 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
               onRemoveRule={deleteRules}
               updateWarning={telemetry_interruption_warning => patch({ telemetry_interruption_warning })}
               onClose={() => setShowMonitor(false)}>
-              {activeRule && <ProcessRuleEditor
+              {activeRule && <>
+                <div className="vt-ai-pane-card">
+                  <AiEvidenceCard spec={spec} itemKey={activeRule.id} subject="过程判读" busy={busy}
+                    onToggleReviewed={reviewed => onUpdate(markAiItemReviewed(spec, activeRule.id, reviewed))}/>
+                </div>
+                <ProcessRuleEditor
                 schedule={!!spec.phases?.length && <RuleScope phases={spec.phases} binding={bindingFor(activeRuleId)} change={changeScope}/>}
                 phaseBound={!!bindings[activeRuleId]} key={spec.specification_id + '/' + activeRule.id + JSON.stringify(bindings[activeRuleId])}
                 existing={activeRule} definitions={definitions} browseRule={browseRule}
-                nameRef={ruleName} onSaveDraft={onSave} commit={commitRule}/>}
+                nameRef={ruleName} onSaveDraft={onSave} commit={commitRule}/>
+              </>}
             </GlobalMonitoring>
             </ResourceFocus.Provider>
           </fieldset>
         ) : atEnd ? (
           <fieldset className="vt-test-step-config" disabled={busy || adding}>
             <ResourceFocus.Provider value={spec.model_id}>
+              <div className="vt-ai-pane-card">
+                <AiEvidenceCard spec={spec} itemKey="end_strategy" subject="结束策略" busy={busy}
+                  onToggleReviewed={reviewed => onUpdate(markAiItemReviewed(spec, 'end_strategy', reviewed))}/>
+              </div>
               <EndStep key={spec.specification_id} value={end} pure={pure} definitions={definitions} browse={browse}
-                validate={resources.validateCriterion} update={end_strategy => patch({end_strategy, endStrategy:undefined})}/>
+                validate={resources.validateCriterion} update={end_strategy => onUpdate(markAiItemReviewed({...spec, end_strategy, endStrategy:undefined}, 'end_strategy', true))}/>
             </ResourceFocus.Provider>
           </fieldset>
         ) : selecting && selected ? (
@@ -907,7 +936,12 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
               </div>
             </section>
           </div>
-        ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}><StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit}
+        ) : selected ? <fieldset className="vt-test-step-config" disabled={busy || adding}><ResourceFocus.Provider value={spec.model_id}>
+          <div className="vt-ai-pane-card">
+            <AiEvidenceCard spec={spec} itemKey={selected.step_id} subject={`第 ${selected.sequence} 步`} busy={busy}
+              onToggleReviewed={reviewed => onUpdate(markAiItemReviewed(spec, selected.step_id, reviewed))}/>
+          </div>
+          <StepEditor key={JSON.stringify([spec.specification_id, selected.step_id])} step={selected} update={edit}
           tools={outline&&<div className="vt-phase-fields vt-phase-scope vt-step-tools">
           <label><span>所属阶段</span><select disabled={busy} value={selected.phase_id??''} onChange={e=>{
             const id=e.target.value;

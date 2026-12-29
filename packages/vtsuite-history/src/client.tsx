@@ -3,6 +3,7 @@ import { retainedPanel } from '../../vtsuite-library-ui/src/retained-panel.js';
 import { useSearchHighlight, ClearSearch } from '../../vtsuite-library-ui/src/search-highlight.js';
 import { ownedPanel } from '../../vtsuite-library-ui/src/panel-ownership.js';
 import { historyRawText } from './history-raw.js';
+import { historyDecodedText } from './history-readings.js';
 import { useHistoryTableWidths } from './history-table-widths.js';
 import { createSearchMatcher } from '../../vtsuite-library/src/search/matcher.js';
 import { HistoryVariablePicker } from './history-variable-picker.js';
@@ -1569,8 +1570,7 @@ export function mountHistory(root: Context) {
     const formatValue = (cell: Json | undefined, column: ValueColumn) => {
       if (!cell) return '';
       if (column.field === 'raw') return historyRawText(cell, column.source);
-      const value = cell.engineering ?? cell.display ?? cell.engineering_value ?? cell.display_value;
-      return value == null ? '' : String(value);
+      return historyDecodedText(cell);
     };
     const groupHeader = tab.columns.map((column, i) => <th key={column.id} colSpan={tab.valueMode === 'both' ? 2 : 1}
       title={column.telemetryId ?? column.id} className="vh-table-group-header">

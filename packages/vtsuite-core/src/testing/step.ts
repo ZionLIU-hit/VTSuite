@@ -70,3 +70,4 @@ export type Step = Json & {
   expectation?: Expectation;
 };
 export * from './phases.js';
+export * from './ai-provenance.js';

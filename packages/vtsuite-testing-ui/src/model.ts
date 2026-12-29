@@ -1,7 +1,7 @@
 import type { ReportOptions } from '../../vtsuite-library-ui/src/report-types.js';
 import type { IncrementMode } from '../../vtsuite-monitoring/src/counter.js';
 
-import { syncStepsWithPhases, type Json, type StepKind, type Atom, type Expectation, type Dispatch, type Payload, type Branch, type StepGroup, type Step, type TestPhase } from '../../vtsuite-core/src/testing/step.js';
+import { syncStepsWithPhases, type Json, type StepKind, type Atom, type Expectation, type Dispatch, type Payload, type Branch, type StepGroup, type Step, type TestPhase, type AiProvenance } from '../../vtsuite-core/src/testing/step.js';
 export * from '../../vtsuite-core/src/testing/step.js';
 export type Phase = 'author' | 'review' | 'run';
 
@@ -21,6 +21,7 @@ export type Specification = Json & {
   endStrategy?: EndStrategy;
   monitoring_snapshot?: Json;
   telemetry_interruption_warning?: { enabled: boolean; timeout_ms: number };
+  ai_provenance?: AiProvenance;
 };
 export type FrozenCommand = Json & {
   physical_step_id?: string;

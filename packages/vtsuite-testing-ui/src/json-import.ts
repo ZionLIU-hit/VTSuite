@@ -1,4 +1,7 @@
-import { asJson, newId, stepKinds, withSteps, type Json, type Specification, type Step, type StepKind } from './model.js';
+import {
+  asJson, extractAiProvenanceFromImport, newId, stepKinds, summarizeAiProvenance, withSteps,
+  type Json, type Specification, type Step, type StepKind,
+} from './model.js';
 
 export type JsonSpecRow = {
   sequence: number;
@@ -138,6 +141,10 @@ export function parseJsonSpecification(
   delete draftBase.updated_at_utc;
   delete draftBase.folder;
 
+  const provenance = extractAiProvenanceFromImport(root, source, idMap);
+  if (provenance) draftBase.ai_provenance = provenance;
+  else delete draftBase.ai_provenance;
+
   const draft = withSteps({
     ...draftBase,
     schema_version: '2.0',
@@ -150,8 +157,12 @@ export function parseJsonSpecification(
   } as Specification, steps);
 
   const notes: string[] = ['将创建为新的草稿，不会覆盖已有细则。'];
-  if (fromPublication) notes.push('已从发布快照还原为可编辑草稿。');
+  if (fromPublication) notes.push(root.review ? '已导入离线审阅稿并保留全部 AI 生成依据与待核对项。' : '已从发布快照还原为可编辑草稿。');
   if (originalModel && originalModel !== modelId) notes.push('来源型号与当前型号不同，送审前请核对指令与遥测绑定。');
+  const aiSummary = summarizeAiProvenance(draft);
+  if (aiSummary.total > 0) {
+    notes.push(`含 ${aiSummary.total} 项 AI 生成标注（待复核 ${aiSummary.unreviewed} 项${aiSummary.blockingUnreviewed ? `，其中阻断 ${aiSummary.blockingUnreviewed} 项` : ''}）。`);
+  }
 
   const rows: JsonSpecRow[] = draft.steps.map(step => ({
     sequence: step.sequence,

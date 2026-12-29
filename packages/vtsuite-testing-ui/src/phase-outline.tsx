@@ -3,10 +3,13 @@ import {Dialog} from './components.js';
 import {ExpectationEditor, RowEditor, useCriterionRowEditor, type TelemetryPicker, type CriterionValidator} from './step-editor.js';
 import {SecondsField} from './seconds-field.js';
 import {GroupOptions, MaxAgeField} from './editor-card.js';
-import {boundaryToExpectation, buildPhaseMonitoringTemplate, createTestPhase, describePhaseBoundary,
+import {
+  aiItemOf, boundaryToExpectation, buildPhaseMonitoringTemplate, createTestPhase, describePhaseBoundary,
   describePhaseRuleBinding, duplicatePhaseSubtree, insertTemplateIntoSpecification,
-  isInitialPhase, laterPhasesFor, normalizePhases, phaseDisplayName, readPhaseBindings, stepKinds,
-  syncStepsWithPhases, type Json, type PhaseBoundary, type PhaseRuleBinding, type Specification, type StepKind, type TestPhase} from './model.js';
+  isInitialPhase, laterPhasesFor, markAiItemReviewed, normalizePhases, phaseDisplayName, readPhaseBindings, stepKinds,
+  syncStepsWithPhases, type Json, type PhaseBoundary, type PhaseRuleBinding, type Specification, type StepKind, type TestPhase,
+} from './model.js';
+import { AiBadge, AiEvidenceCard } from './ai-provenance-ui.js';
 import type {MonitorRule} from './companion-monitoring.js';
 
 export type TemplateCall = (method: string, args?: Json) => Promise<Json>;
@@ -89,7 +92,7 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
   const index=peers.findIndex(p=>p.phase_id===id);
   const patch=(delta:Partial<TestPhase>)=>{
     const next=phases.map(p=>p.phase_id===id?{...p,...delta}:p);
-    update({...spec,phases:next,steps:syncStepsWithPhases(spec.steps,next),...(initial && 'description' in delta ? {initial_state_note:delta.description} : {})});
+    update(markAiItemReviewed({...spec,phases:next,steps:syncStepsWithPhases(spec.steps,next),...(initial && 'description' in delta ? {initial_state_note:delta.description} : {})}, id, true));
   };
   const inUse=spec.steps.some(s=>s.phase_id===id)||phases.some(p=>p.parent_phase_id===id)||
     Object.values(readPhaseBindings(spec.monitoring_snapshot)).some(b=>b.phase_id===id||b.until_phase_id===id);
@@ -103,6 +106,7 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
         <button title={inUse?'先移走步骤、监视和子阶段，解除跨阶段引用':'删除空阶段'} disabled={inUse} onClick={()=>{update({...spec,phases:phases.filter(p=>p.phase_id!==id),...(initial?{initial_state_note:undefined}:{})});select('')}}>删除</button>
     </header>
     <div className="vt-test-inspector-body">
+      <AiEvidenceCard spec={spec} itemKey={id} subject="阶段" onToggleReviewed={reviewed => update(markAiItemReviewed(spec, id, reviewed))}/>
       <label className="vt-phase-name"><span>阶段名称</span><input value={phase.name} onChange={e=>patch({name:e.target.value})}/></label>
       <label className="vt-phase-name"><span>阶段说明</span>
         <input type="text" title={phase.description??(initial?spec.initial_state_note:'')} value={phase.description??(initial?spec.initial_state_note:'')??''}
@@ -124,8 +128,8 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
   </section>;
 }
 
-export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel, pick, selectStep, selectRule, selectEnd, update, addRule, templates}:{
-  spec:Specification;rules:MonitorRule[];focus:string;stepId:string;ruleId:string;end:boolean;endLabel:string;
+export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel, onlyAi, pick, selectStep, selectRule, selectEnd, update, addRule, templates}:{
+  spec:Specification;rules:MonitorRule[];focus:string;stepId:string;ruleId:string;end:boolean;endLabel:string;onlyAi?:boolean;
   pick(id:string):void;selectStep(id:string):void;selectRule(id:string):void;selectEnd():void;update(s:Specification):void;
   addRule(id:string):void;templates():void;
 }) {
@@ -140,9 +144,14 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
     active?.scrollIntoView({block:'nearest'});
   },[focus,stepId,ruleId]);
   const block=(id:string,title:string,subtitle:string,number:string,kind='phase'):React.ReactNode=>{
-    const rows=spec.steps.filter(s=>kind!=='global'&&(s.phase_id??'')===id);
-    const watches=rules.filter(r=>kind==='global'?!bindings[r.id]:!!id&&bindings[r.id]?.phase_id===id);
+    const allRows=spec.steps.filter(s=>kind!=='global'&&(s.phase_id??'')===id);
+    const allWatches=rules.filter(r=>kind==='global'?!bindings[r.id]:!!id&&bindings[r.id]?.phase_id===id);
+    const rows=onlyAi?allRows.filter(s=>!!aiItemOf(spec,s.step_id)):allRows;
+    const watches=onlyAi?allWatches.filter(r=>!!aiItemOf(spec,r.id)):allWatches;
     const children=phases.filter(p=>p.parent_phase_id===id);
+    const phaseAi=kind==='phase'&&id?aiItemOf(spec,id):undefined;
+    const childNodes=children.map((p,i)=>phaseBlock(p,number+'.'+(i+1))).filter(Boolean);
+    if (onlyAi && !phaseAi && !rows.length && !watches.length && !childNodes.length) return null;
     const key=kind+'/'+id;
     const toggle=()=>setFold(old=>{const n=new Set(old);if(n.has(key))n.delete(key);else n.add(key);return n});
     const open=()=>{
@@ -152,21 +161,23 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
     };
     const hint=[title,subtitle,rows.length?rows.length+' 个步骤':'',watches.length?watches.length+' 条监视':''].filter(Boolean).join(' · ');
     return <div key={key} className="vt-phase-block" data-kind={kind}>
-      <div className="vt-phase-head" data-current={!!id&&id===focus} title={hint}>
+      <div className="vt-phase-head" data-current={!!id&&id===focus} data-ai-row={phaseAi ? (phaseAi.reviewed ? 'reviewed' : phaseAi.blocking ? 'blocking' : 'unreviewed') : undefined} title={hint}>
         <button className="vt-fold-slot" aria-label={(fold.has(key)?'展开':'折叠')+title} aria-expanded={!fold.has(key)} onClick={toggle}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg>
         </button>
-        <button className="vt-phase-title" onClick={open} title={hint}>{number&&<b>{number}</b>}<strong>{title}</strong></button>
+        <button className="vt-phase-title" onClick={open} title={hint}>{number&&<b>{number}</b>}<strong>{title}</strong><AiBadge item={phaseAi} compact/></button>
         {kind==='global'&&<button className="vt-watch-add" title="新增全程判读规则" aria-label="新增全程监视" onClick={()=>{if(fold.has(key))toggle();addRule('')}}>＋</button>}
       </div>
       {!fold.has(key)&&<div className="vt-phase-lines">
-        {rows.map(s=><button key={s.step_id} data-insert-index={s.sequence-1} className="vt-phase-row" aria-current={s.step_id===stepId?'step':undefined}
+        {rows.map(s=>{const ai=aiItemOf(spec,s.step_id); return <button key={s.step_id} data-insert-index={s.sequence-1} className="vt-phase-row" aria-current={s.step_id===stepId?'step':undefined}
+          data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
           title={['第 '+s.sequence+' 步',s.step_name||'未命名步骤',s.description].filter(Boolean).join(' · ')}
-          onClick={()=>selectStep(s.step_id)}><span>{s.step_name||'未命名步骤'}</span><small>{s.step_kind==='VERDICT'?'单步判读':stepKinds[s.step_kind]}</small></button>)}
-        {watches.map(r=><button key={r.id} className="vt-phase-row vt-phase-watch" aria-current={r.id===ruleId?'true':undefined}
+          onClick={()=>selectStep(s.step_id)}><span>{s.step_name||'未命名步骤'}</span><AiBadge item={ai} compact/><small>{s.step_kind==='VERDICT'?'单步判读':stepKinds[s.step_kind]}</small></button>;})}
+        {watches.map(r=>{const ai=aiItemOf(spec,r.id); return <button key={r.id} className="vt-phase-row vt-phase-watch" aria-current={r.id===ruleId?'true':undefined}
+          data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
           onClick={()=>selectRule(r.id)} title={[r.name,describePhaseRuleBinding(bindings[r.id],phases),r.summary].filter(Boolean).join(' · ')}>
-          <span>{r.name||'未命名监视'}</span><small>{r.enabled?'监视':'已停用'}</small></button>)}
-        {children.map((p,i)=>phaseBlock(p,number+'.'+(i+1)))}
+          <span>{r.name||'未命名监视'}</span><AiBadge item={ai} compact/><small>{r.enabled?'监视':'已停用'}</small></button>;})}
+        {childNodes}
       </div>}
     </div>
   };
@@ -185,7 +196,9 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
       {roots.map((p,i)=>phaseBlock(p,String(i+1)))}
       {showFree&&block('',roots.length?'未分阶段的步骤':'顺序步骤','可先编写，再移入阶段','','free')}
     </div>
-    <button type="button" className="vt-end-row" aria-current={end?'step':undefined} onClick={selectEnd} title={endLabel}><strong>结束条件</strong></button>
+    <button type="button" className="vt-end-row" aria-current={end?'step':undefined}
+      data-ai-row={aiItemOf(spec,'end_strategy') ? (aiItemOf(spec,'end_strategy')?.reviewed ? 'reviewed' : aiItemOf(spec,'end_strategy')?.blocking ? 'blocking' : 'unreviewed') : undefined}
+      onClick={selectEnd} title={endLabel}><strong>结束条件</strong><AiBadge item={aiItemOf(spec,'end_strategy')} compact/></button>
   </>;
 }
 

@@ -1,7 +1,7 @@
 import { RunStops, needsStopReview } from './run-control.js';
 import { specificationEnd, validateEnd } from './end-strategy.js';
 import { bulkLabels, type LibraryAction } from './spec-selection.js';
-import { makeSpecification, makeStep, normalizeDraftTolerances, publicRef, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
+import { makeSpecification, makeStep, markAllAiReviewed, normalizeDraftTolerances, publicRef, summarizeAiProvenance, telemetryAtom, withSteps, type Call, type EndStrategy, type Json, type Payload, type Phase, type Preflight, type Publication, type VersionNote, type QueueItem, type Run, type Specification, type Step } from './model.js';
 import { checkSpecialCommands, fromSpecialSnapshot } from './special-commands.js';
 import type { Diff, ReviewTarget } from './review.js';
 
@@ -589,21 +589,39 @@ export class TestingController {
     if (!draft?.revision || dirty || draft.review_status !== 'PENDING_REVIEW' ||
         !preflight?.hash || preflight.errors.length || isPublished(draft, this.snapshot.publications)) return;
     return this.act(async (id, call) => {
+      const aiSummary = summarizeAiProvenance(draft);
+      if (aiSummary.blockingUnreviewed > 0) {
+        throw new Error(`存在 ${aiSummary.blockingUnreviewed} 项未复核的 AI 阻断项，请先逐项确认复核后再批准发布。`);
+      }
       const end = specificationEnd(draft);
       if (end.mode === 'UNTIL_CONDITION') {
         await validateEnd(end, call);
         if (this.snapshot.modelId !== id || this.snapshot.draft !== draft || this.snapshot.phase !== 'review') return;
       }
-      const approval = await call<Approval>('test.publish.review', this.idArgs(draft));
-      if (this.snapshot.modelId !== id || this.snapshot.draft !== draft || this.snapshot.phase !== 'review') return;
+      let targetDraft = draft;
+      let expectedHash = preflight.hash;
+      if (aiSummary.unreviewed > 0) {
+        const reviewed = markAllAiReviewed(draft);
+        const saved = await call<{ specification: Specification }>('test.spec.saveDraft', {
+          specificationId: draft.specification_id,
+          expectedRevision: draft.revision,
+          specification: reviewed,
+        });
+        const submitted = await call<{ specification: Specification }>('test.spec.submitReview', this.idArgs(saved.specification));
+        targetDraft = submitted.specification;
+        this.patch({ draft: targetDraft, dirty: false }, id);
+        expectedHash = '';
+      }
+      const approval = await call<Approval>('test.publish.review', this.idArgs(targetDraft));
+      if (this.snapshot.modelId !== id || this.snapshot.draft !== targetDraft || this.snapshot.phase !== 'review') return;
       this.patch({ preflight: approval.preflight, diff: undefined }, id);
       if (approval.preflight.errors.length || !approval.bindingMessage) throw new Error('请先处理预检中列出的问题。');
-      if (approval.preflight.hash !== preflight.hash) {
+      if (expectedHash && approval.preflight.hash !== expectedHash) {
         this.patch({ diff: undefined, notice: '预检结果已变化，请核对后重新批准。' }, id);
         return;
       }
       const { publication } = await this.ui(id, 'approvePublication', {
-        ...this.idArgs(draft), bindingMessage: approval.bindingMessage,
+        ...this.idArgs(targetDraft), bindingMessage: approval.bindingMessage,
       }) as { publication: Publication };
       const merge = (items: Publication[]) => [publication, ...items.filter(item =>
         item.specification_id !== publication.specification_id || item.publication_revision !== publication.publication_revision)];

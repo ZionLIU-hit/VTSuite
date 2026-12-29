@@ -11,10 +11,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Status, frozenInterfaceName } from './components.js';
 import { formatDuration } from './duration.js';
 import {
-  asJson, describeExpectation, preflightIssue, publicationCommands, stepKinds, summarizeDispatch,
+  aiItemOf, asJson, describeExpectation, preflightIssue, publicationCommands, stepKinds, summarizeAiProvenance, summarizeDispatch,
   summarizeExpectation, textOf, type Branch, type Expectation, type FrozenCommand, type Json, type Payload,
   type Preflight, type Publication, type Specification, type Step, type VersionNote,
 } from './model.js';
+import { AiBadge, AiEvidenceCard, AiSummaryPill } from './ai-provenance-ui.js';
 import type { EditorResources, ResourceChoice } from './step-editor.js';
 import { ClockIcon } from './editor-card.js';
 import { hasVerdict, ACTION_LABELS, REQ_LABELS, summarizeCriteriaGroup, summarizeMonitoringRules } from './companion-monitoring.js';
@@ -277,9 +278,11 @@ function ActionLabel({ name, payload }: { name: string; payload?: Payload }) {
 type RowProps = {
   step: Step; index: number; name: string; frozen?: Json; resources?: EditorResources; loader?: ReviewLoader;
   issues: Issue[]; checked: boolean; showTargets: boolean; onLocate?: ReviewProps['onLocate']; busy?: boolean;
+  document?: Specification;
 };
 
-export function ReviewDetails({ step, name, frozen, resources, showTargets, loader }: RowProps) {
+export function ReviewDetails(props: RowProps) {
+  const { step, index, name, frozen, resources, showTargets, loader } = props;
   const dispatch = step.dispatch;
   const branches = branchesOf(step);
   const command = step.step_kind === 'COMMAND' && !branches.length;
@@ -288,6 +291,7 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
   const commands = !branches.length && frozen ? publicationCommands([frozen]) : [];
   const masterTrace = !!step.description && /^主控 #\d+\s*·/.test(step.description.trim());
   return <div className="vt-review-detail">
+    <AiEvidenceCard spec={props.document} itemKey={step.step_id} subject={`第 ${index + 1} 步`} readOnly/>
     {step.description && step.description !== name && !masterTrace && <p>{step.description}</p>}
     <div className="vt-review-rows">
       {(conditional || timed) && <section>
@@ -330,15 +334,19 @@ export function ReviewDetails({ step, name, frozen, resources, showTargets, load
 }
 
 function ReviewRow(props: RowProps & { expanded: boolean; toggle(): void }) {
-  const { step, index, name, issues, checked, expanded, toggle } = props;
+  const { step, index, name, issues, checked, expanded, toggle, document } = props;
   const first = issues[0];
   const kind = step.expanded_call ? 'CALL' : step.step_kind;
+  const ai = aiItemOf(document, step.step_id);
   return <>
-    <tr className="vt-review-summary" data-grouped={!!step.step_group || undefined} onClick={toggle} data-open={expanded}>
+    <tr className="vt-review-summary" data-grouped={!!step.step_group || undefined}
+      data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
+      onClick={toggle} data-open={expanded}>
       <td><button type="button" aria-expanded={expanded} aria-label={(expanded ? '收起' : '展开') + '第 ' + (index + 1) + ' 步'}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>{index + 1}</button></td>
       <td><strong>{step.step_name || '未命名步骤'}</strong>
         <span className="vt-review-kind" data-kind={kind}>{stepKinds[kind]}</span>
+        <AiBadge item={ai} compact/>
         {(step.require_manual_confirm || step.establishes_anchor) && <small>
           {[step.require_manual_confirm && '需人工确认', step.establishes_anchor && '建立 ' + step.establishes_anchor].filter(Boolean).join(' · ')}
         </small>}
@@ -453,9 +461,35 @@ function VersionReview({
       issues.set(index, rows);
     }
   });
+  const aiSummary = summarizeAiProvenance(document);
+  if (!release && aiSummary.blockingUnreviewed > 0) {
+    const stepIndexById = new Map(steps.map((s, i) => [s.step_id, i]));
+    for (const key of aiSummary.blockingKeys) {
+      const item = aiItemOf(document, key);
+      if (!item) continue;
+      const stepIdx = stepIndexById.get(key);
+      const bucket = stepIdx !== undefined ? stepIdx : -1;
+      const rows = issues.get(bucket) ?? [];
+      const subject = stepIdx !== undefined
+        ? `AI 阻断 · 第 ${steps[stepIdx].sequence} 步`
+        : key === '$' ? 'AI 阻断 · 细则总览'
+        : key === 'end_strategy' ? 'AI 阻断 · 结束策略'
+        : document.phases?.some(p => p.phase_id === key) ? `AI 阻断 · 阶段 ${phaseDisplayName(document.phases, key)}`
+        : `AI 阻断 · ${key}`;
+      rows.push({
+        tone: 'bad',
+        subject,
+        problem: item.pending || item.reason || '需人工复核确认后方可批准发布。',
+        nested: false,
+        target: { stepId: stepIdx !== undefined ? steps[stepIdx].step_id : '' },
+      });
+      issues.set(bucket, rows);
+    }
+  }
   const affected = [...issues.keys()].filter(index => index >= 0).length;
-  const blocked = !!release?.read_only_snapshot || !!invalidFiles;
-  const hasStatus = !!check || !!byStep?.size;
+  const aiBlocked = !release && aiSummary.blockingUnreviewed > 0;
+  const blocked = !!release?.read_only_snapshot || !!invalidFiles || aiBlocked;
+  const hasStatus = !!check || !!byStep?.size || aiBlocked;
   const visibleStep = (index: number) => !affected || !onlyProblems || issues.has(index);
   // Filtering to problematic steps may hide a group's first step.
   const headings = new Map<number,string>();
@@ -479,6 +513,7 @@ function VersionReview({
       <div className="vt-test-document-title">
         <h2 title={document.name}>{document.name || '未命名细则'}</h2>
         <Status value={release || alreadyPublished ? 'APPROVED' : dirty ? 'DRAFT' : document.review_status}/>
+        <AiSummaryPill spec={document}/>
         {browsing && <span className="vt-test-muted">{dirty && !release ? '只读 · 有未保存修改' : '只读'}</span>}
         {publications.length > 0 && <VersionPicker name={document.name} rows={publications} selected={release?.publication_revision}
           busy={busy} draft={!!specification} published={alreadyPublished} save={onSaveNote} remove={onDeleteVersion} error={noteError} choose={value => {
@@ -502,6 +537,7 @@ function VersionReview({
         </> : !browsing && <>
           <button onClick={onCheck} disabled={busy || dirty || !document.revision}>重新预检</button>
           {!alreadyPublished && <button className="vt-test-primary" onClick={onApprove}
+            title={aiBlocked ? `存在 ${aiSummary.blockingUnreviewed} 项未复核的 AI 阻断项，请返回编制页逐项复核后再发布` : undefined}
             disabled={busy || dirty || document.review_status !== 'PENDING_REVIEW' || !check || errors.length > 0 || blocked || !!changedFiles}>
             批准并固化发布
           </button>}
@@ -520,7 +556,7 @@ function VersionReview({
       <section className="vt-test-review-section">
         {!!document.phases?.length&&<details className="vt-phase-review"><summary>阶段（{document.phases.length}）</summary>
           {document.initial_state_note && !document.phases.some(isInitialPhase) && <p>{document.initial_state_note}</p>}
-          {document.phases.map(p=><div key={p.phase_id}><div><strong>{phaseDisplayName(document.phases!,p.phase_id)}</strong>
+          {document.phases.map(p=><div key={p.phase_id}><div><strong>{phaseDisplayName(document.phases!,p.phase_id)} <AiBadge item={aiItemOf(document, p.phase_id)} compact/></strong>
               <div>{p.description || (isInitialPhase(p) && document.initial_state_note)}</div></div>
             <span>{describePhaseBoundary(p.enter,'enter',isInitialPhase(p))}</span><span>{describePhaseBoundary(p.exit,'exit',isInitialPhase(p))}</span></div>)}
         </details>}
@@ -571,7 +607,7 @@ function VersionReview({
               <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
                 visibleStep(index) && <React.Fragment key={step.step_id || index}>
                 {headings.has(index) && <tr className="vt-review-group"><td colSpan={hasStatus ? 6 : 5}>{headings.get(index)}</td></tr>}
-                <ReviewRow step={step} index={index} name={action(step, steps, resources)}
+                <ReviewRow step={step} index={index} name={action(step, steps, resources)} document={document}
                   expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
                     const next = new Set(previous);
                     if (next.has(step.step_id)) next.delete(step.step_id); else next.add(step.step_id);
@@ -584,7 +620,7 @@ function VersionReview({
               </ReviewLayouts.Provider>
             </table>}
           {!onlyProblems && <div className="vt-end-review">
-            <strong>结束步</strong>
+            <strong>结束步 <AiBadge item={aiItemOf(document, 'end_strategy')} compact/></strong>
             {end.mode === 'UNTIL_CONDITION' ? <>
               <div><Criteria value={end.criteriaGroup}/></div>
               <span>{endTimingText(end)}</span>
@@ -593,15 +629,15 @@ function VersionReview({
         </div>
         <div role="tabpanel" id={tabId + '-monitor-panel'} aria-labelledby={tabId + '-monitor'}
           className="vt-test-table-scroll" hidden={!showMonitor} tabIndex={0}>
-          <ReviewMonitoring snapshot={{...asJson(snapshot),phases:document.phases}} monRules={monRules} steps={steps}/>
+          <ReviewMonitoring snapshot={{...asJson(snapshot),phases:document.phases}} monRules={monRules} steps={steps} document={document}/>
         </div>
       </section>
     </div>
   </section>;
 }
 
-function ReviewMonitoring({ snapshot, monRules, steps }: {
-  snapshot: Json; monRules: ReturnType<typeof summarizeMonitoringRules>; steps: Step[];
+function ReviewMonitoring({ snapshot, monRules, steps, document }: {
+  snapshot: Json; monRules: ReturnType<typeof summarizeMonitoringRules>; steps: Step[]; document?: Specification;
 }) {
   if (!monRules.length) return <p className="vt-test-muted">当前细则未配置过程判读规则。</p>;
   const guardMap = new Map<string, Json>();
@@ -629,9 +665,10 @@ function ReviewMonitoring({ snapshot, monRules, steps }: {
         rule.requirement === 'CHECK_ONCE' ? '单次判读' : REQ_LABELS[rule.requirement] ?? rule.requirement,
         !hasVerdict(rule.requirement) ? '' : (ACTION_LABELS[rule.action] ?? rule.action),
       ].filter(Boolean).join(' · ');
-      return <tr key={rule.id || index}>
+      const ai = aiItemOf(document, rule.id);
+      return <tr key={rule.id || index} data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}>
         <td>{index + 1}</td>
-        <td><strong>{rule.name}</strong>{!rule.enabled && '（已禁用）'}
+        <td><strong>{rule.name}</strong> <AiBadge item={ai} compact/>{!rule.enabled && '（已禁用）'}
           {rule.sourceName && <small>{rule.sourceName}</small>}</td>
         <td>{modeAction}</td>
         <td>{scope}

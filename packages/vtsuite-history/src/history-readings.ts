@@ -1,16 +1,42 @@
 import { formatPlotState } from '../../vtsuite-telemetry-ui/src/plot-callout.js';
 
-type Reading = { raw?: unknown; engineering?: unknown; display?: unknown; enumText?: unknown };
+type Reading = {
+  raw?: unknown;
+  raw_value?: unknown;
+  engineering?: unknown;
+  engineering_value?: unknown;
+  display?: unknown;
+  display_value?: unknown;
+  enumText?: unknown;
+  enum_text?: unknown;
+};
 
 export function historyEnum(sample: Reading) {
-  const display = String(sample.display ?? '').trim();
-  const state = String(sample.enumText ?? '').trim() ||
-    (display !== String(sample.engineering ?? '').trim() && display !== String(sample.raw ?? '').trim() ? display : '');
+  const display = String(sample.display ?? sample.display_value ?? '').trim();
+  const engineering = String(sample.engineering ?? sample.engineering_value ?? '').trim();
+  const raw = String(sample.raw ?? sample.raw_value ?? '').trim();
+  const state = String(sample.enumText ?? sample.enum_text ?? '').trim() ||
+    (display && display !== engineering && display !== raw ? display : '');
   return state || undefined;
 }
 
 export function historyStateText(sample: Reading) {
-  return formatPlotState(sample.raw, sample.engineering, historyEnum(sample));
+  const raw = sample.raw ?? sample.raw_value;
+  const engineering = sample.engineering ?? sample.engineering_value;
+  const state = historyEnum(sample);
+  if (!state) return undefined;
+  const code = String(engineering ?? '').trim() || String(raw ?? '').trim();
+  if (code && (state.startsWith(`${code}（`) || state.startsWith(`${code} (`) || state.startsWith(`${code}(`))) {
+    return state;
+  }
+  return formatPlotState(raw, engineering, state);
+}
+
+export function historyDecodedText(sample: Reading) {
+  const state = historyStateText(sample);
+  if (state) return state;
+  const value = sample.engineering ?? sample.display ?? sample.engineering_value ?? sample.display_value;
+  return value == null ? '' : String(value);
 }
 
 export function historyReading(sample: Reading, mode: 'raw' | 'engineering' | 'both' | 'decoded') {
