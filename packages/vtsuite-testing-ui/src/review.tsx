@@ -464,6 +464,7 @@ function VersionReview({
   const aiSummary = summarizeAiProvenance(document);
   if (!release && aiSummary.blockingUnreviewed > 0) {
     const stepIndexById = new Map(steps.map((s, i) => [s.step_id, i]));
+    const ruleNameById = new Map(monRules.map(r => [r.id, r.name || r.id]));
     for (const key of aiSummary.blockingKeys) {
       const item = aiItemOf(document, key);
       if (!item) continue;
@@ -471,11 +472,12 @@ function VersionReview({
       const bucket = stepIdx !== undefined ? stepIdx : -1;
       const rows = issues.get(bucket) ?? [];
       const subject = stepIdx !== undefined
-        ? `AI 阻断 · 第 ${steps[stepIdx].sequence} 步`
-        : key === '$' ? 'AI 阻断 · 细则总览'
-        : key === 'end_strategy' ? 'AI 阻断 · 结束策略'
-        : document.phases?.some(p => p.phase_id === key) ? `AI 阻断 · 阶段 ${phaseDisplayName(document.phases, key)}`
-        : `AI 阻断 · ${key}`;
+        ? `AI 待复核 · 第 ${steps[stepIdx].sequence} 步`
+        : key === '$' ? 'AI 待复核 · 细则总览'
+        : key === 'end_strategy' ? 'AI 待复核 · 结束策略'
+        : document.phases?.some(p => p.phase_id === key) ? `AI 待复核 · 阶段「${phaseDisplayName(document.phases, key)}」`
+        : ruleNameById.has(key) ? `AI 待复核 · 过程判读「${ruleNameById.get(key)}」`
+        : `AI 待复核 · ${key}`;
       rows.push({
         tone: 'bad',
         subject,
@@ -606,7 +608,7 @@ function VersionReview({
               <ReviewLayouts.Provider value={(release ?? check)?.review_layouts}>
               <tbody key={release?.publication_revision ?? 'draft'}>{steps.map((step, index) =>
                 visibleStep(index) && <React.Fragment key={step.step_id || index}>
-                {headings.has(index) && <tr className="vt-review-group"><td colSpan={hasStatus ? 6 : 5}>{headings.get(index)}</td></tr>}
+                {headings.has(index) && <tr className="vt-review-group"><td colSpan={hasStatus ? 6 : 5}><span className="vt-review-group-tag">阶段</span><strong>{headings.get(index)}</strong></td></tr>}
                 <ReviewRow step={step} index={index} name={action(step, steps, resources)} document={document}
                   expanded={expanded.has(step.step_id)} toggle={() => setExpanded(previous => {
                     const next = new Set(previous);
@@ -620,11 +622,14 @@ function VersionReview({
               </ReviewLayouts.Provider>
             </table>}
           {!onlyProblems && <div className="vt-end-review">
-            <strong>结束步 <AiBadge item={aiItemOf(document, 'end_strategy')} compact/></strong>
-            {end.mode === 'UNTIL_CONDITION' ? <>
-              <div><Criteria value={end.criteriaGroup}/></div>
-              <span>{endTimingText(end)}</span>
-            </> : <span>{describeEnd(end)}</span>}
+            <div className="vt-end-review-head">
+              <strong>结束步</strong>
+              <AiBadge item={aiItemOf(document, 'end_strategy')} compact/>
+              {end.mode === 'UNTIL_CONDITION' && <span className="vt-end-review-timing">{endTimingText(end)}</span>}
+            </div>
+            <div className="vt-end-review-body">
+              {end.mode === 'UNTIL_CONDITION' ? <Criteria value={end.criteriaGroup}/> : <span>{describeEnd(end)}</span>}
+            </div>
           </div>}
         </div>
         <div role="tabpanel" id={tabId + '-monitor-panel'} aria-labelledby={tabId + '-monitor'}

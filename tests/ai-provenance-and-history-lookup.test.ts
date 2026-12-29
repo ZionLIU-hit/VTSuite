@@ -79,9 +79,9 @@ test('parseJsonSpecification folds v5 review.notes into ai_provenance without lo
 });
 
 test('historyDecodedText shows enum lookup meaning alongside decoded value without double-wrapping', () => {
-  assert.equal(historyDecodedText({ raw: '1', engineering: '1', display: '开机' }), '1（开机）');
-  assert.equal(historyDecodedText({ raw_value: '2', engineering_value: '2', enum_text: '待机' }), '2（待机）');
-  assert.equal(historyDecodedText({ raw: '1', engineering: '1', display: '1（开机）' }), '1（开机）');
+  assert.equal(historyDecodedText({ raw: '1', engineering: '1', display: '开机' }), '开机（1）');
+  assert.equal(historyDecodedText({ raw_value: '2', engineering_value: '2', enum_text: '待机' }), '待机（2）');
+  assert.equal(historyDecodedText({ raw: '1', engineering: '1', display: '开机（1）' }), '开机（1）');
   assert.equal(historyDecodedText({ raw: '100', engineering: '12.5', display: '12.5' }), '12.5');
   assert.equal(historyDecodedText({ raw: '0', engineering: '0', display: '' }), '0');
 });

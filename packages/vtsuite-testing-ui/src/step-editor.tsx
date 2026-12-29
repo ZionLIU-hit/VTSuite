@@ -421,13 +421,26 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     </>}
     {['firmware_memory', 'memory_write'].includes(source) && <>
       <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
-      <div className="vt-test-full vt-test-nested">
-        {(payload.memory_writes ?? []).map((write, index, writes) => <div key={index} className="vt-test-parameter-row">
-          <TextField label="符号名" value={String(write.qualifiedName ?? write.symbolId ?? '')} onChange={qualifiedName => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, qualifiedName } : item) })}/>
-          <TextField label="写入值" value={String(write.value ?? '')} onChange={value => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, value } : item) })}/>
-          <button className="vt-test-icon" aria-label="移除此内存写" onClick={() => patch({ memory_writes: writes.filter((_, n) => n !== index) })}>×</button>
-        </div>)}
-        <button onClick={() => patch({ memory_writes: [...payload.memory_writes ?? [], { qualifiedName: '', value: '' }] })}>添加符号写入</button>
+      <div className="vt-test-full vt-special-section">
+        <div className="vt-special-bar">
+          <strong>内存修改 · {(payload.memory_writes ?? []).length} 项</strong>
+          <button type="button" onClick={() => patch({ memory_writes: [...payload.memory_writes ?? [], { qualifiedName: '', value: '' }] })}>＋ 添加符号写入</button>
+        </div>
+        {(payload.memory_writes ?? []).length > 0 ? (
+          <table className="vt-special-table" aria-label="内存修改列表">
+            <thead><tr><th>#</th><th>固件符号名 / 变量路径</th><th>写入值</th><th>操作</th></tr></thead>
+            <tbody>
+              {(payload.memory_writes ?? []).map((write, index, writes) => (
+                <tr key={index}>
+                  <td className="vt-special-seq">{index + 1}</td>
+                  <td><input aria-label={`符号名 ${index + 1}`} placeholder="如 g_gnc.engine_enable" value={String(write.qualifiedName ?? write.symbolId ?? '')} onChange={e => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, qualifiedName: e.target.value } : item) })}/></td>
+                  <td><input aria-label={`写入值 ${index + 1}`} placeholder="数值或十六进制" value={String(write.value ?? '')} onChange={e => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, value: e.target.value } : item) })}/></td>
+                  <td className="vt-special-op"><button type="button" className="vt-test-icon" aria-label="移除此内存写" onClick={() => patch({ memory_writes: writes.filter((_, n) => n !== index) })}>×</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <div className="vt-special-empty">尚未添加符号写入项，点击右上角「＋ 添加符号写入」添加。</div>}
       </div>
     </>}
     </div>

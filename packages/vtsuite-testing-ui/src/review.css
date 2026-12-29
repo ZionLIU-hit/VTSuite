@@ -117,3 +117,65 @@
   outline-offset: 2px;
   background-color: color-mix(in srgb, var(--vt-test-warn) 8%, var(--vt-test-bg));
 }
+
+/* Clear visual hierarchy for phase groups, step kind pills, and end-strategy card */
+.vt-test-review .vt-review-group td {
+  background: #f1f5fb;
+  border-top: 2px solid #d6e1f0;
+  border-bottom: 1px solid #d6e1f0;
+  padding: 7px 12px;
+  color: #1f3b64;
+  font-size: 13px;
+}
+.vt-review-group-tag {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #dde8f8;
+  color: #2c5794;
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+.vt-review-summary td:nth-child(2) strong {
+  margin-right: 6px;
+}
+.vt-review-kind {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  background: #eff3f8;
+  color: #425670;
+  border: 1px solid #dde4ee;
+  vertical-align: middle;
+}
+.vt-end-review {
+  margin-top: 12px;
+  border: 1px solid #dfe5ec;
+  border-radius: 5px;
+  background: #fafbfd;
+  overflow: hidden;
+}
+.vt-end-review-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #f2f5f9;
+  border-bottom: 1px solid #dfe5ec;
+  font-size: 13px;
+  color: #1f3b64;
+}
+.vt-end-review-timing {
+  margin-left: auto;
+  font-size: 12px;
+  color: #5c6c82;
+}
+.vt-end-review-body {
+  padding: 9px 12px;
+  font-size: 13px;
+  color: #23354a;
+}

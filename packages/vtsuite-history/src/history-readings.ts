@@ -33,9 +33,17 @@ export function historyStateText(sample: Reading) {
 }
 
 export function historyDecodedText(sample: Reading) {
-  const state = historyStateText(sample);
-  if (state) return state;
-  const value = sample.engineering ?? sample.display ?? sample.engineering_value ?? sample.display_value;
+  const raw = sample.raw ?? sample.raw_value;
+  const engineering = sample.engineering ?? sample.engineering_value;
+  const state = historyEnum(sample);
+  if (state) {
+    const code = String(engineering ?? '').trim() || String(raw ?? '').trim();
+    if (!code || state === code || state.includes(`（${code}）`) || state.includes(`(${code})`)) {
+      return state;
+    }
+    return `${state}（${code}）`;
+  }
+  const value = engineering ?? sample.display ?? sample.display_value;
   return value == null ? '' : String(value);
 }
 
