@@ -90,12 +90,12 @@ export function RowActions<T>({rows,index,change,remove}:{
 
 export type FirmwareProps = { binding?:React.ReactNode; read?:TcRead; firmware?:ResourceChoice[] };
 export function FirmwareField({id,choices,change}:{id:string;choices?:ResourceChoice[];change(id:string):void}) {
-  return <label className="vt-draft-ref"><span>固件</span>{choices?.length ?
-    <select aria-label="固件" value={id} title={choices.find(o=>o.id===id)?.label||id} onChange={e=>change(e.target.value)}>
+  return choices?.length ?
+    <select className="vt-draft-firmware" aria-label="固件" value={id} title={choices.find(o=>o.id===id)?.label||id} onChange={e=>change(e.target.value)}>
       <option value="">选择 ELF / OUT</option>
       {id&&!choices.some(o=>o.id===id)&&<option value={id}>{id}（未登记）</option>}
       {choices.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}
-    </select> : <input aria-label="固件标识" placeholder="固件资源 ID" value={id} title={id} onChange={e=>change(e.target.value)}/>}</label>;
+    </select> : <input className="vt-draft-firmware" aria-label="固件标识" placeholder="固件资源 ID" value={id} title={id} onChange={e=>change(e.target.value)}/>;
 }
 
 export function SymbolPicker({read,firmwareId,version,issue,add,prefix,actions,available,keepResults}:{

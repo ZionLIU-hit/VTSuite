@@ -31,23 +31,23 @@
 .vt-test-stage .vt-test-editor-pane .vt-draft-tools .vt-command-picker>span:first-child{width:auto;white-space:nowrap}
 .vt-draft-tools .vt-command-combo{min-width:0}
 .vt-draft-tools .vt-command-combo>input{width:100%;min-width:0}
-.vt-draft-tools>.vt-draft-ref{flex:1 1 145px;min-width:134px;gap:5px}
-.vt-draft-tools>.vt-draft-ref>span{font-size:13px}
+.vt-draft-body .vt-draft-tools>.vt-draft-firmware{flex:1 1 145px;min-width:134px;width:0;text-overflow:ellipsis}
 .vt-command-strip .vt-draft-tools{gap:5px;align-items:center}
 .vt-command-strip .vt-draft-tools>input[type=search]{width:0;min-width:102px;flex:1.2 1 115px}
 .vt-test-main .vt-command-strip .vt-draft-tools button{height:28px;min-height:28px;flex:none}
-.vt-command-strip .vt-draft-tools select.vt-draft-pages{width:64px;flex:none;font-size:12px;padding-inline:3px}
+.vt-command-strip .vt-injection-summary{justify-content:space-between}
+.vt-injection-summary>[role=group]{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.vt-injection-summary small{color:#637389;font-size:12px;font-variant-numeric:tabular-nums}
 .vt-draft-tools>.vt-command-picker:not(:has(~input[type=search])){margin-right:auto}
 @container command-body (min-width:620px){
   .vt-command-strip>.vt-draft-tools:first-child,.vt-command-strip>.vt-draft-symbols>.vt-draft-tools:first-child{flex-wrap:nowrap}
 }
 @container command-body (max-width:800px){
   .vt-test-stage .vt-test-editor-pane .vt-draft-tools .vt-command-picker{flex-basis:192px;min-width:158px;grid-template-columns:minmax(0,1fr) auto}
-  .vt-draft-tools .vt-command-picker>span:first-child,.vt-command-strip .vt-draft-tools>.vt-command-picker~.vt-draft-ref>span{display:none}
-  .vt-command-strip .vt-draft-tools>.vt-command-picker~.vt-draft-ref{grid-template-columns:minmax(0,1fr);min-width:106px;flex-basis:118px}
+  .vt-draft-tools .vt-command-picker>span:first-child{display:none}
+  .vt-command-strip .vt-draft-tools>.vt-command-picker~.vt-draft-firmware{min-width:106px;flex-basis:118px}
   .vt-command-strip .vt-draft-tools{gap:4px}
-  .vt-command-strip .vt-draft-tools:has(.vt-draft-pages)>input[type=search]{min-width:84px}
-  .vt-command-strip .vt-draft-tools:has(.vt-draft-pages) button{padding-inline:4px}
+  .vt-command-strip .vt-draft-tools button{padding-inline:4px}
 }
 @container command-body (max-width:619px){
   .vt-command-strip>.vt-draft-symbols>.vt-draft-tools:first-child>.vt-command-picker{flex:1 1 53%}

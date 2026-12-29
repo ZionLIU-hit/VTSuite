@@ -39,12 +39,6 @@ function ParameterCatalog({read,data,change,tools,header,binding}:Props & {data:
   return <>
     <div className="vt-draft-tools">{binding}
       <input type="search" aria-label="搜索参数总表" title={table.info?.filename||'参数总表'} placeholder="搜索参数总表" value={table.query} onChange={e=>table.search(e.target.value)}/>
-      {table.total>60 && <select className="vt-draft-pages" aria-label="参数总表页码"
-        title={`${table.offset+1}–${table.offset+table.rows.length} / ${table.total}`}
-        disabled={table.pending} value={table.offset} onChange={e=>table.setOffset(Number(e.target.value))}>
-        {Array.from({length:Math.ceil(table.total/60)},(_,i)=>
-          <option key={i} value={60*i}>{i+1}/{Math.ceil(table.total/60)}</option>)}
-      </select>}
       <button type="button" disabled={table.pending} onClick={reload}>刷新</button>
       <button type="button" disabled={!picked.size||different||table.pending} onClick={()=>add(picked)}>加入所选{picked.size>0?'（'+picked.size+'）':''}</button>
       {tools}
@@ -52,7 +46,7 @@ function ParameterCatalog({read,data,change,tools,header,binding}:Props & {data:
     {header}
     {different&&<p role="status">已保留原总表版本的注入项。清空后可从当前总表重新选择。</p>}
     {table.error?<p role="alert">{table.error}</p>:!table.info?<p className="vt-draft-empty">{table.pending?'正在读取参数总表…':'请先在指令生成页加载参数总表。'}</p>:
-      <div className="vt-draft-scroll vt-parameter-catalog"><table aria-label="参数总表">
+      <div className="vt-draft-scroll vt-parameter-catalog" key={table.offset}><table aria-label="参数总表">
         <thead><tr><th>选择</th><th>编码</th><th>参数名称</th><th>变量符号</th><th>类型</th><th>操作</th></tr></thead>
         <tbody>{table.rows.map(f=>{
           const present=selected.has(f.row),disabled=present||different||table.pending;
@@ -72,6 +66,14 @@ function ParameterCatalog({read,data,change,tools,header,binding}:Props & {data:
           </tr>;
         })}</tbody>
       </table>{!table.rows.length&&<p>未找到匹配的参数</p>}</div>}
+    {(data.items.length>0||table.total>60)&&<div className="vt-draft-tools vt-injection-summary">
+      <strong>本次注入 <small>{data.items.length} 项</small></strong>
+      {table.total>60&&<div role="group" aria-label="参数总表翻页">
+        <button type="button" disabled={table.pending||!table.offset} onClick={()=>table.setOffset(table.offset-60)}>上一页</button>
+        <small aria-live="polite">{table.pending?'加载中…':`${table.offset+1}–${table.offset+table.rows.length} / ${table.total}`}</small>
+        <button type="button" disabled={table.pending||table.offset+60>=table.total} onClick={()=>table.setOffset(table.offset+60)}>下一页</button>
+      </div>}
+    </div>}
   </>;
 }
 

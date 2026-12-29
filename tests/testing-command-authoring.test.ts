@@ -70,9 +70,9 @@ test('special command bars keep binding and search together without an extra fir
     const html=renderToStaticMarkup(createElement(StepEditor,{
       step:{...makeStep('COMMAND'),payload},definitions:[],update(){},resources:{...files,readCommand,firmware:[{id:'a',label:'test.elf'}]}
     }));
-    assert.doesNotMatch(html,/所属协议|从固件选择|收起变量/);
+    assert.doesNotMatch(html,/所属协议|从固件选择|收起变量|>固件</);
     assert.equal(html.match(/role="combobox"/g)?.length,1);
     assert.match(html,/vt-command-strip.*vt-draft-tools.*vt-command-picker.*type="search"/s);
-    if(kind!=='parameter_injection')assert.match(html,/选择 ELF \/ OUT.*搜索固件变量.*检索符号/s);
+    if(kind!=='parameter_injection')assert.match(html,/aria-label="固件".*选择 ELF \/ OUT.*搜索固件变量.*检索符号/s);
   }
 });
