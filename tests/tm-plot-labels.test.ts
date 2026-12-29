@@ -91,12 +91,16 @@ test('live XY and XYZ labels and clipboard include each telemetry ID and its own
   }
 });
 
-test('temporary legends show only series labels and IDs, with readings reserved for saved pages', () => {
+function loadPlot() {
   const entry = buildSync({ entryPoints:['packages/vtsuite-telemetry-ui/src/plot.tsx'], bundle:true,
     format:'cjs', platform:'node', write:false, loader:{'.css':'text'}, external:['react','react-dom'] });
   const mod = { exports:{} };
   new Function('module','exports','require',entry.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url));
-  const { LivePlot } = mod.exports as typeof import('../packages/vtsuite-telemetry-ui/src/plot.js');
+  return (mod.exports as typeof import('../packages/vtsuite-telemetry-ui/src/plot.js')).LivePlot;
+}
+const LivePlot = loadPlot();
+
+test('temporary legends show only series labels and IDs, with readings reserved for saved pages', () => {
   const refs = ['TM001', 'TM002'].map(telemetryId => ({ sourceId:'source', packetId:'packet', telemetryId }));
   const [x, y] = refs.map(refKey);
   const definitions = [{...refs[0], name:'时间'}, {...refs[1], name:'模式', enumMapping:{ 5:'点火中' }}];
@@ -122,5 +126,35 @@ test('temporary legends show only series labels and IDs, with readings reserved 
       assert.doesNotMatch(html, /<small>|点火中|12345|18446744073709551615|—/);
     }
     assert.match(legend(true), /<small>5（点火中）<\/small>/);
+  }
+});
+
+test('temporary plots omit source and packet text for identical telemetry names without merging references', () => {
+  const refs = ['A','B','C'].map((key,i) => ({
+    sourceId:'src-'+key, packetId:'pkt-'+key, telemetryId:i===2?'TM001':'TM00'+(i+1),
+  }));
+  const definitions = refs.map((ref,i)=>({...ref, name:'母线电压', subsystem:'电源分包'+i, variableName:'bus_'+i}));
+  const protocol = {setMetadata:{sources:refs.map((r,i)=>({sourceId:r.sourceId,groupName:'遥测协议'+i}))}};
+  for (const type of ['time','step','xy','xyz'] as const) {
+    const state = { modelId:'m', definitions, protocol, values:{}, plotStreams:{}, plotType:type, plotReferences:refs,
+      plotSamples:[] } as unknown as TmState;
+    const renderPlot = (saved?: boolean) => renderToStaticMarkup(React.createElement(LivePlot, {
+      state, controller:{} as TelemetryController, page:saved == null ? undefined : {
+        id:'p', name:'图', revision:'1', saved, references:refs, layout:{kind:'plot', plotSettings:defaultPlotSettings(type,refs)},
+      },
+    }));
+    for (const saved of [false,undefined]) {
+      const html = renderPlot(saved);
+      const legend = html.split('aria-label="图例"')[1].split('vtm-legend-resizer')[0];
+      assert.doesNotMatch(html, /遥测协议|电源分包|bus_[0-2]/);
+      assert.match(legend,/母线电压 · TM001/);
+      assert.match(legend,/母线电压 · TM002/);
+      assert.equal(legend.match(/>母线电压 · TM001</g)?.length, type==='xy'?1:2);
+      if (type!=='xyz') {
+        assert.equal(html.match(/data-series-reference=/g)?.length,3);
+        assert.match(html,/class="vtm-plot-series-name">母线电压 · TM002</);
+      }
+    }
+    assert.match(renderPlot(true),/遥测协议1 · 电源分包1 · 母线电压/);
   }
 });

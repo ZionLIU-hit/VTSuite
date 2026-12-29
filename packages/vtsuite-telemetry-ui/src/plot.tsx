@@ -47,6 +47,10 @@ function definitionName(value?: Definition, reference?: Reference) {
   return String(value?.name ?? value?.displayName ?? reference?.telemetryId ?? '遥测');
 }
 
+function labelWithId(name: string, reference: Reference) {
+  return !name || name === reference.telemetryId ? reference.telemetryId : name + ' · ' + reference.telemetryId;
+}
+
 function plotSettingsForType(current: PlotSettings, type: PlotType): PlotSettings {
   const next = defaultPlotSettings(type, current.references);
   next.axes = structuredClone(current.axes);
@@ -565,10 +569,13 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     const matches = telemetrySearch(manualQuery);
     return definitions.filter(item => matches(item.definition));
   }, [curveSelectionOpen, definitions, manualQuery]);
-  const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
-  const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
-    [source.sourceId, source.groupName || source.displayName || source.sourceId]));
-  const duplicateNames = useMemo(() => {
+  // Only saved plots qualify duplicate names. Sample lookups always retain
+  // the full protocol, packet and telemetry identity.
+  const savedLabels = useMemo(() => {
+    if (!page?.saved) return;
+    const sources = state.protocol?.setMetadata?.sources ?? state.protocol?.protocol?.sources ?? [];
+    const sourceNames = new Map<string, string>(sources.map((source: Definition) =>
+      [source.sourceId, source.groupName || source.displayName || source.sourceId]));
     const seen = new Set<string>();
     const duplicates = new Set<string>();
     for (const item of definitions) {
@@ -576,14 +583,20 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       if (seen.has(name)) duplicates.add(name);
       seen.add(name);
     }
-    return duplicates;
-  }, [definitions]);
-  const seriesLabel = (definition: Definition | undefined, reference: Reference, series?:PlotSettings['series'][number]) => {
-    const name = definitionName(definition, reference);
+    return { sourceNames, duplicates };
+  }, [page?.saved, definitions, state.protocol]);
+  const seriesLabel = (definition: Definition | undefined, reference: Reference, series?: PlotSettings['series'][number]) => {
     if (series?.label?.trim()) return series.label.trim();
-    const label = name;
-    if (!duplicateNames.has(name)) return label;
-    return [sourceNames.get(reference.sourceId) ?? reference.sourceId, definition?.subsystem || reference.packetId, label].filter(Boolean).join(' · ');
+    const name = definitionName(definition, reference);
+    if (!savedLabels?.duplicates.has(name)) return name;
+    return [savedLabels.sourceNames.get(reference.sourceId) ?? reference.sourceId, definition?.subsystem || reference.packetId, name].filter(Boolean).join(' · ');
+  };
+  const variableLabel = (reference: Reference) =>
+    labelWithId(seriesLabel(definitionByKey.get(refKey(reference)), reference), reference);
+  const firstOption = manualOptions[0];
+  const optionLabel = (item: typeof definitions[number]) => {
+    const name = labelWithId(seriesLabel(item.definition, item.reference), item.reference);
+    return savedLabels ? name + ' [' + (item.definition.subsystem ?? item.reference.packetId) + ']' : name;
   };
   // Live samples change every frame. Reuse the option nodes until the search,
   // protocol or selection changes instead of rebuilding thousands per sample.
@@ -594,9 +607,9 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       setManualSelection(previous => retainPlotSelectionOrder(previous, selected, visible));
     }}>
     {manualOptions.map(item => <option key={`${refKey(item.reference)}:${item.index}`} value={refKey(item.reference)}>
-      {seriesLabel(item.definition, item.reference)} · {item.reference.telemetryId} [{item.definition.subsystem ?? item.reference.packetId}]
+      {optionLabel(item)}
     </option>)}
-  </select>, [manualOptions, manualSelection, state.protocol, duplicateNames]);
+  </select>, [manualOptions, manualSelection, savedLabels]);
   const manualDefinitionsByKey=useMemo(()=>new Map(definitions.map(item=>[refKey(item.reference),item])),[definitions]);
   const selectedDefinitions = manualSelection.flatMap(key=>{const item=manualDefinitionsByKey.get(key);return item?[item]:[];});
   const containsUnsafeInteger = page?.saved && references.some(reference => unsafeIntegerRaw(state.values[refKey(reference)]));
@@ -999,7 +1012,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     <label>线型<select aria-label="三维轨迹线型" value={settings.series[0]?.linePattern??'solid'} onChange={event=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{linePattern:event.target.value as PlotSettings['series'][number]['linePattern']});}}><option value="solid">实线</option><option value="dash">虚线</option><option value="dash-dot">点划线</option><option value="dot">点线</option></select></label>
     <label>线宽<input type="number" aria-label="三维轨迹线宽" min="0.1" max="30" step="0.1" value={settings.series[0]?.lineWidth??1.8} onChange={event=>{const first=settings.series[0];if(first)patchSeries(plotReferenceKey(first.reference),{lineWidth:Math.min(30,Math.max(.1,Number(event.target.value)||.1))});}}/></label>
     <strong>各轴显示值</strong>
-    {references.map((reference,index)=>{const series=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));return <label key={plotReferenceKey(reference)}>{['X','Y','Z'][index]} · {seriesLabel(definitionByKey.get(refKey(reference)),reference,series)}<select aria-label={`${['X','Y','Z'][index]} 轴显示值`} value={series?.valueMode??'decoded'} onChange={event=>patchSeries(plotReferenceKey(reference),{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></label>;})}
+    {references.map((reference,index)=>{const series=settings.series.find(item=>plotReferenceKey(item.reference)===plotReferenceKey(reference));return <label key={plotReferenceKey(reference)}>{['X','Y','Z'][index]} · {savedLabels ? seriesLabel(definitionByKey.get(refKey(reference)),reference,series) : variableLabel(reference)}<select aria-label={`${['X','Y','Z'][index]} 轴显示值`} value={series?.valueMode??'decoded'} onChange={event=>patchSeries(plotReferenceKey(reference),{valueMode:event.target.value as 'decoded'|'raw'})}><option value="decoded">解码值</option><option value="raw">源码</option></select></label>;})}
   </section> : <div className="vtm-plot-series-table" role="table" aria-label="当前图曲线">
     <div className="vtm-plot-series-header" style={seriesLayout} role="row">
       {seriesColumns.map(({label},i)=><strong role="columnheader" key={label}>{label}{seriesSizing.grip(i)}</strong>)}
@@ -1007,13 +1020,14 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     {settings.series.map(series => {
     const key = plotReferenceKey(series.reference);
     const label = seriesLabel(definitionByKey.get(refKey(series.reference)), series.reference);
+    const name = labelWithId(label, series.reference);
     const isX=type==='xy'&&plotReferenceKey(references[0]!)===key;
     const canMove=!isX&&(type!=='xy'||references.length>2);
     const targets=panelOptions.filter(target=>target.id!==panelId&&!target.references.some(reference=>plotReferenceKey(reference)===key)
       &&target.type!=='xyz'&&(target.type!=='xy'||target.references.length>=2));
     return <div className="vtm-plot-series-row" style={seriesLayout} role="row" aria-label={`${label} ${series.reference.telemetryId} 曲线`} data-series-reference={key} key={key}>
       <span role="cell"><input type="checkbox" aria-label={`${label} 启用`} checked={series.visible} onChange={event=>patchSeries(key,{visible:event.target.checked})}/></span>
-      <span role="cell" title={`${label} · ${series.reference.telemetryId}`} className="vtm-plot-series-name">{label} · {series.reference.telemetryId}</span>
+      <span role="cell" title={name} className="vtm-plot-series-name">{name}</span>
       <span role="cell"><select aria-label={`${label} 子图`} disabled={!panelId||!onMoveSeries||!canMove||!targets.length}
         value={panelId??''} onChange={event=>{if(panelId&&event.target.value)onMoveSeries?.(panelId,series.reference,event.target.value);}}>
         {!panelId&&<option value="">当前图</option>}{panelOptions.filter(target=>target.id===panelId||targets.some(option=>option.id===target.id)).map(target=><option key={target.id} value={target.id}>{target.label}</option>)}
@@ -1058,7 +1072,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       <div className="vtm-plot-controls-grid">
         {settingsTab === 'curves' && <section aria-label="曲线和图例">
           {settings.series.length ? curveControls : <p className="vtm-muted">尚未添加绘图变量。</p>}
-          {type==='xy'&&<label>X 变量<select aria-label="XY X 变量" value={plotReferenceKey(references[0]!)} onChange={event=>selectXyVariable(event.target.value)}>{references.map(reference=><option key={plotReferenceKey(reference)} value={plotReferenceKey(reference)}>{seriesLabel(definitionByKey.get(refKey(reference)),reference)} · {reference.telemetryId}</option>)}</select></label>}
+          {type==='xy'&&<label>X 变量<select aria-label="XY X 变量" value={plotReferenceKey(references[0]!)} onChange={event=>selectXyVariable(event.target.value)}>{references.map(reference=><option key={plotReferenceKey(reference)} value={plotReferenceKey(reference)}>{variableLabel(reference)}</option>)}</select></label>}
           {type==='xy'&&<button aria-label="交换 X/Y" onClick={swapXyVariables}>交换 X / Y</button>}
           <label><input type="checkbox" aria-label="显示图例" checked={settings.showLegend} onChange={event => updateSettings(current => { current.showLegend = event.target.checked; return current; })}/>显示图例</label>
           <div className="vtm-toolbar"><button onClick={()=>updateSettings(current=>{current.legend={...current.legend,sizeMode:'auto'};return current;})}>图例适应内容</button><button onClick={()=>updateSettings(current=>{current.legend=defaultPlotSettings(current.type,current.references).legend;return current;})}>图例恢复默认位置与大小</button></div>
@@ -1081,7 +1095,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       <header><strong>当前图曲线 · {manualSelection.length} 项</strong><button aria-label="关闭当前图曲线" onClick={()=>curveSelectionDialog.current?.close()}>×</button></header>
       <div className="vtm-plot-tool-body">
         <OptionSearch label="搜索绘图遥测" value={manualQuery} onChange={setManualQuery}
-          placeholder="ID、名称、变量名、分包" count={manualOptions.length} first={manualOptions[0]?.definition}/>
+          placeholder={savedLabels ? 'ID、名称、变量名、分包' : '名称、遥测 ID'} count={manualOptions.length}
+          first={savedLabels ? firstOption?.definition : firstOption && {name: optionLabel(firstOption)}}/>
         {curveOptions}
         {!!selectedDefinitions.length&&<small>当前顺序：{selectedDefinitions.map(item=>item.reference.telemetryId).join(' → ')}</small>}
         <small>XY 按选择顺序使用第 1 项作为 X，后续项作为 Y。XYZ 依次使用 X、Y、Z。</small>
@@ -1158,7 +1173,7 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       {visibleLegendSeries.map(series => {
         const definition = definitionByKey.get(refKey(series.reference));
         const label = seriesLabel(definition, series.reference, series);
-        const name = label === series.reference.telemetryId ? label : label + ' · ' + series.reference.telemetryId;
+        const name = labelWithId(label, series.reference);
         const unit = definition?.unit && String(definition.unit).toLowerCase() !== 'code' ? ' (' + definition.unit + ')' : '';
         const value = legendValue(series, definition);
         return <button key={refKey(series.reference)} type="button" className="vtm-legend-entry"
@@ -1171,8 +1186,11 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"
         onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/>
     </div>}
-    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button className="vtm-legend-entry vtm-legend-entry-xyz" aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><LivePlotSwatch color={settings.series[0]?.color ?? PLOT_COLORS[0]} width={settings.series[0]?.lineWidth ?? 1.8} pattern={settings.series[0]?.linePattern}/><span title={`${trajectoryName} · ${settings.view3d.azimuth.toFixed(0)}° / ${settings.view3d.elevation.toFixed(0)}° · 缩放 ${settings.view3d.zoom.toFixed(2)}x`}>{trajectoryName}</span>
-      <small>{references.map(r => r.telemetryId).join(' / ')}</small></button><button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小" onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/></div>}
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}><button className="vtm-legend-entry vtm-legend-entry-xyz" aria-pressed={settings.series[0]?.visible ?? true} onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}><LivePlotSwatch color={settings.series[0]?.color ?? PLOT_COLORS[0]} width={settings.series[0]?.lineWidth ?? 1.8} pattern={settings.series[0]?.linePattern}/>
+      {!page?.saved && !settings.series[0]?.label?.trim()
+        ? <span className="vtm-trajectory-names">{references.map(ref => <span key={refKey(ref)} title={variableLabel(ref)}>{variableLabel(ref)}</span>)}</span>
+        : <><span title={`${trajectoryName} · ${settings.view3d.azimuth.toFixed(0)}° / ${settings.view3d.elevation.toFixed(0)}° · 缩放 ${settings.view3d.zoom.toFixed(2)}x`}>{trajectoryName}</span>
+      <small>{references.map(r => r.telemetryId).join(' / ')}</small></>}</button><button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小" onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/></div>}
     <LivePlotLabels key={labelScope} samples={samples} hover={hoverHit} selected={selectedHit}
       width={canvas.width} height={canvas.height} resolve={resolveReading} menu={labelMenu} setMenu={setLabelMenu}
       clearSelection={() => setSelectedHit(undefined)} error={setError}/>

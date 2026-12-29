@@ -167,6 +167,8 @@
   text-align:left;color:var(--tm-text);font:500 16px/1.35 "Microsoft YaHei UI",var(--dsw-font-sans,"Segoe UI",sans-serif)}
 .vtm-plot .vtm-legend .vtm-legend-entry:hover{background:color-mix(in srgb,var(--tm-border) 28%,transparent)}
 .vtm-plot .vtm-legend .vtm-legend-entry-xyz{grid-template-columns:18px minmax(0,1fr) auto}
+.vtm-legend-entry>.vtm-trajectory-names{display:grid;grid-column:2/-1}
+.vtm-trajectory-names>span{overflow:hidden;text-overflow:ellipsis}
 .vtm-legend-entry>span{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vtm-plot-swatch{display:block}
 .vtm-legend-entry>small{font-size:16px;font-variant-numeric:tabular-nums;color:var(--tm-text);min-width:0;overflow:hidden;text-overflow:ellipsis}
