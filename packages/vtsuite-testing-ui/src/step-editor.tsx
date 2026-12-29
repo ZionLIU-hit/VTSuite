@@ -335,16 +335,19 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     <ParameterPages key={currentKey} className="vt-param-grid" fields={Object.keys(parameters).map(name => ({ name }))}>
       {row => {
         const field = String(row.name), value = parameters[field];
-        return <div key={field} className="vt-param-pair">
-          <input className="vt-param-key" aria-label={'参数名 ' + field} readOnly={!memory} defaultValue={field} onBlur={event => {
-            rename(field, event.target.value.trim());
-            event.currentTarget.value = field;
-          }}/>
-          <span className="vt-param-eq">=</span>
+        return <div key={field} className="vt-param-chip">
+          {memory ? (
+            <input className="vt-param-key" aria-label={'参数名 ' + field} defaultValue={field} onBlur={event => {
+              rename(field, event.target.value.trim());
+              event.currentTarget.value = field;
+            }}/>
+          ) : (
+            <span className="vt-param-key" title={field}>{field}</span>
+          )}
           <input className="vt-param-val" aria-label={'本步取值 ' + field} value={typeof value === 'string' ? value : textOfParameter(value)}
             placeholder="取值"
             onChange={e => assignParameters({ ...parameters, [field]: typeof value === 'boolean' ? e.target.value === 'true' : e.target.value })}/>
-          <button type="button" className="vt-test-icon" aria-label={'移除字段 ' + field} onClick={() =>
+          <button type="button" className="vt-param-del" aria-label={'移除字段 ' + field} onClick={() =>
             assignParameters(Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== field)))}>×</button>
         </div>;
       }}
@@ -386,15 +389,15 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     </div>
     </>}>
     <div className="vt-test-step-row vt-test-payload">
-    {source === 'protocol_command' && <>
+    {source === 'protocol_command' && <div className="vt-test-full vt-protocol-picker-row">
       <CommandPicker label="协议指令" value={currentKey} fallback={fallback} reference={payload.command_id}
         rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>
       {specialKind && !filteredCommands.length && !commands?.loading && !commands?.error && !currentKey &&
         <p className="vt-test-full vt-test-inline-alert">请在遥控中加载包含{specialKind === 'parameter_injection' ? '参数注入' : '遥测替换'}指令的协议。</p>}
       {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={() => resources.refreshFiles?.()}>重试</button>}</p>}
-    </>}
+    </div>}
     {memory && <div className="vt-test-full vt-memory-top-bar">
-      <CommandPicker label="封装指令" value={currentKey} fallback={fallback} reference={payload.command_id}
+      <CommandPicker label="" value={currentKey} fallback={fallback} reference={payload.command_id}
         rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>
       <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
       <button type="button" onClick={addHeaderParam}>＋ 指令头</button>
