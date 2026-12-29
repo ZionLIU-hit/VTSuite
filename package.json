@@ -12,7 +12,8 @@
     "typecheck": "tsc -p packages/vtsuite-library/tsconfig.build.json && tsc --noEmit",
     "test": "node scripts/build.mjs && node --import tsx --test --test-concurrency=4 tests/*.test.ts",
     "test:workbench": "node scripts/build.mjs && node --import tsx --test --test-concurrency=2 tests/workbench-*.test.ts tests/shared-catalog-path.test.ts tests/report-plot.test.ts tests/multi-window.test.ts tests/window-bridge.test.ts tests/panel-ownership.test.ts tests/panel-rail-drag.test.ts tests/tc-window-owner.test.ts tests/testing-run-navigation.test.ts",
-    "pack:bundle": "node scripts/package.mjs"
+    "pack:bundle": "node scripts/package.mjs",
+    "pack:offline-authoring": "node scripts/build-offline-authoring.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.0.5",

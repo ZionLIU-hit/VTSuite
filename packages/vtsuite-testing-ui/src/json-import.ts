@@ -48,7 +48,10 @@ function summarizeNote(step: Step) {
   if (step.step_kind === 'COMMAND') {
     const source = String(payload.command_source ?? 'protocol_command');
     if (source === 'bin' || source === 'bin_artifact') return payload.bin_resource_id ? 'BIN 引用' : '待绑定 BIN';
-    if (source === 'memory_write' || source === 'firmware_memory') return '固件内存写';
+    if (source === 'memory_write' || source === 'firmware_memory') return '内存修改';
+    const kind=asJson(payload.special_command).kind;
+    if (kind==='parameter_injection') return '参数注入';
+    if (kind==='telemetry_replacement') return '遥测替换';
     return payload.command_id ? String(payload.command_id) : '待绑定指令';
   }
   if (step.step_kind === 'CONDITIONAL_SINGLE') {

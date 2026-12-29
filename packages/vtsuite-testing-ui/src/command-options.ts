@@ -14,7 +14,7 @@ const lists = {
 type ListMethod = keyof typeof lists;
 export type CommandRead = (method: ListMethod, args: Json, signal?: AbortSignal) => Promise<Json>;
 export type CommandOption = { payloadSemantics?: string; hasControl?: boolean; defaultInterfaceId?: string; id: string; label: string; vtcNode?: string; targetType?: string; path?: string; displayFolder?: string;
-  code?: string; originalLabel?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
+  memoryWrite?:boolean; code?: string; originalLabel?: string; category?: string; specialKind?: 'parameter_injection' | 'telemetry_replacement' };
 
 // Picker labels may include a code and a disambiguating path. Neither belongs
 // in a new step title. Match only the catalog's actual code, never arbitrary digits.
@@ -155,6 +155,7 @@ async function readList(read: CommandRead, method: ListMethod, args: Json, signa
         ...(bin && typeof row.payloadSemantics === 'string' && { payloadSemantics: row.payloadSemantics }),
         ...((row.hasControl === true || row.vtcControl || row.vtcControlOverride) ? { hasControl: true } : {}),
         ...(typeof row.vtcNode === 'string' && row.vtcNode ? { vtcNode: row.vtcNode } : {}),
+        ...(row.generator_type === 'memory_write' ? {memoryWrite:true} : {}),
         ...(row.specialKind === 'parameter_injection' || row.specialKind === 'telemetry_replacement' ? { specialKind: row.specialKind } : {}),
         ...(typeof target === 'string' && target ? { targetType: target } : {}) });
     }

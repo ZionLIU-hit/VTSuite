@@ -51,6 +51,7 @@ import rulePickerStyles from './monitor-rule-picker.css';
 import { Running } from './running.js';
 import phaseStyles from './phase-outline.css';
 import desktopEditor from './desktop-editor.css';
+import commandAuthoring from './command-authoring.css';
 import styles from './styles.css';
 import editorStyles from './focus-editor.css';
 import stepConfigStyles from './step-config.css';
@@ -173,7 +174,7 @@ export function mountTesting(ctx: Context) {
     if (alert) void library.call('system_alert', alert).catch(() => {});
   };
   ctx.effect(() => {
-    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + phaseStyles + '\n' + desktopEditor;
+    const style = document.createElement('style'); style.dataset.pluginCss = '@vtsuite/testing-ui'; style.textContent = workbenchStyles + '\n' + styles + '\n' + reviewStyles + '\n' + reviewCompact + '\n' + rulePickerStyles + '\n' + reportStyles + '\n' + runningStyles + '\n' + groupStyles + '\n' + processStyles + '\n' + launchStyles + '\n' + editorStyles + '\n' + stepConfigStyles + '\n' + stepMenuStyles + '\n' + resourceStyles + '\n' + drawerStyles + '\n' + comboStyles + '\n' + phaseStyles + '\n' + desktopEditor + '\n' + commandAuthoring;
     document.head.append(style);
     const guard = () => {
       if (!library.isPanelOwner(PANEL)) return;

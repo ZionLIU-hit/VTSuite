@@ -180,8 +180,10 @@ test('preview, preflight and publication render one heading per run without addi
       dirty:false,busy:false,publications:[],onAuthor(){},onCheck(){},onApprove(){},onSelectPublication(){},onLaunch(){},
       ...variant,
     }));
-    assert.equal(html.match(/class="vt-review-group"/g)?.length,2);
-    assert.equal(html.match(/class="vt-review-summary"/g)?.length,7);
+    assert.equal(html.match(/class="vt-review-group-tag">阶段</g)?.length,2);
+    assert.equal(html.match(/class="vt-review-group-tag">结束</g)?.length,1);
+    assert.equal(html.match(/aria-label="展开第 \d+ 步"/g)?.length,7);
+    assert.equal(html.match(/<strong>结束条件<\/strong>/g)?.length,1);
     assert.match(html,/<strong>A<\/strong>.*电源.*<strong>B<\/strong>.*姿态.*<strong>D<\/strong>.*<strong>G<\/strong>/s);
     assert.doesNotMatch(html,/step-group-[0-9a-f]{20}/);
   }

@@ -117,9 +117,10 @@ function stepForResource(file: CommandOption, command: CommandOption | undefined
     payload.command_source = 'bin';
     payload.bin_resource_id = file.id;
   } else {
-    payload.command_source = 'protocol_command';
+    payload.command_source = command?.memoryWrite ? 'memory_write' : 'protocol_command';
     payload.protocol_resource_id = file.id;
-    payload.parameters = {};
+    if (command?.memoryWrite) payload.memory_writes=[];
+    else payload.parameters = {};
     if (command) payload.command_id = command.id;
     if (command?.specialKind) payload.special_command = emptySpecial(command.specialKind);
   }
@@ -221,22 +222,22 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
   </Dialog>;
 }
 
-export function CommandPicker({ label, resources, rows, bin, value, fallback, reference, onChange, onBrowse }: {
-  label: string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
+export function CommandPicker({ label, compactLabel, resources, rows, bin, value, fallback, reference, onChange, onBrowse }: {
+  label: string; compactLabel?:string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
   fallback?: string; reference?: string; onChange(item: PickerItem): void; onBrowse(): void;
 }) {
   const items = choices(bin ? resources.bins : rows ?? []);
   const current = useMemo(() => value ? items.find(item => (bin ? item.row.id : item.key) === value) : undefined,
     [items, value, bin]);
   const full = current?.row.label || fallback || (value ? '已引用的文件' : '请选择');
-  const short = bin ? displayBinName(full) : full;
+  const short = bin ? displayBinName(full) : current?.row.originalLabel || current?.row.label || compactLabel || full;
   const selected = short.replace(/\bSW_([0-9a-f]{16,64})\b/gi, (_, hash: string) => 'SW_' + hash.slice(0, 4) + '…' + hash.slice(-4));
   const title = reference && !full.includes(reference) ? full + ' · ' + reference : full;
   return <div className="vt-test-field vt-command-picker">
     <span>{label}</span>
     <CommandCombo label={label} selected={value ? selected : ''} title={title} items={items}
       loading={bin ? resources.loadingBins : resources.catalog?.loading} onSelect={onChange}/>
-    <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + selected}
+    <button type="button" aria-haspopup="dialog" aria-label={'浏览' + label + '，' + (bin ? selected : full)}
       onClick={onBrowse}>浏览…</button>
   </div>;
 }

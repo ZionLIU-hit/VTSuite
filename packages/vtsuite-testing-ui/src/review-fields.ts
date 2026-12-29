@@ -77,7 +77,10 @@ export function reviewParameters(payload: Payload, commands: FrozenCommand[], fi
   }
   for (const [key, value] of Object.entries(values))
     if (key !== skip && !seen.has(key)) rows.push(parameter(key, value));
-  if (memory) for (const write of payload.memory_writes ?? [])
-    rows.push(parameter(textOf(write.qualifiedName), write.value));
+  if (memory) for (const input of (Array.isArray(payload.addresses) ? payload.addresses : payload.memory_writes ?? [])) {
+    const write=asJson(input.manualBlock ?? input);
+    rows.push(parameter(textOf(write.qualifiedName || write.address || write.symbolId),
+      Array.isArray(write.values)?write.values.join(', '):write.value));
+  }
   return { rows, notes: [...notes] };
 }

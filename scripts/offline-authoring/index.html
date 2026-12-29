@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>VTSuite 阶段细则与判读离线编审台 · v6.1</title>
+<style>
+:root{
+  --vt-bg:#fff;--vt-panel:#f7f8fa;--vt-text:#23354a;--vt-muted:#607086;--vt-line:#dfe5ec;
+  --vt-accent:#376ed0;--vt-selection:#edf4ff;--vt-watch:#078476;
+  --vt-good:#197753;--vt-bad:#bf3946;--vt-warn:#966420;
+  --vt-ai:#4f46e5;--vt-ai-bar:#6366f1;--vt-ai-bg:#f5f3ff;--vt-ai-line:#d7d0ff;
+  --vt-ai-block:#be123c;--vt-ai-block-bg:#fdf2f8;--vt-ai-block-line:#f2bfd5;
+  --vt-code:ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--vt-bg);color:var(--vt-text);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:27px;height:27px;padding:0 9px;border:1px solid #d9dee5;border-radius:4px;background:#fff;color:var(--vt-text);cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){border-color:#9bb6e4;background:var(--vt-selection)}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--vt-accent);border-color:var(--vt-accent);color:#fff}
+button.primary:hover:not(:disabled){background:#2c5cb3}
+button.danger{color:var(--vt-bad);border-color:#ecc8cc}
+button.danger:hover:not(:disabled){background:#fff3f4}
+input:not([type=checkbox]),select,textarea{border:1px solid #d9dee5;border-radius:4px;background:#fff;color:var(--vt-text);min-width:0;padding:4px 8px}
+input:not([type=checkbox]),select{height:30px}
+textarea{min-height:64px;resize:vertical}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid var(--vt-accent);outline-offset:1px}
+input[type=checkbox]{width:15px;height:15px;accent-color:var(--vt-accent);margin:0;flex:none}
+code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radius:3px}
+
+/* Shell */
+.shell{display:flex;flex-direction:column;height:100%;min-height:0}
+.ws-header{display:flex;align-items:center;gap:8px;height:38px;min-height:38px;padding:0 12px;border-bottom:1px solid var(--vt-line);background:#fff;flex:none}
+.ws-brand{display:flex;align-items:center;gap:7px;font-weight:650;font-size:14px;color:#1e3044}
+.ws-mark{width:22px;height:22px;border-radius:5px;background:linear-gradient(135deg,#376ed0,#2555ad);display:grid;place-items:center;color:#fff;flex:none}
+.ws-sub{color:var(--vt-muted);font-size:12px;padding-left:8px;border-left:1px solid var(--vt-line)}
+.ws-tabs{display:flex;align-items:center;height:37px;margin-left:8px;padding-left:10px;border-left:1px solid var(--vt-line);gap:2px}
+.ws-tabs button{height:37px;border:0;border-radius:0;border-bottom:2px solid transparent;background:transparent;color:#44546a;padding:0 10px;font-weight:500}
+.ws-tabs button[aria-current=page]{color:var(--vt-accent);border-bottom-color:var(--vt-accent);font-weight:650}
+.spacer{flex:1}
+.ws-actions{display:flex;align-items:center;gap:5px}
+
+/* Author bar */
+.author-bar{display:flex;align-items:center;gap:6px;height:40px;min-height:40px;padding:0 12px;border-bottom:1px solid var(--vt-line);background:#fff;flex:none;overflow-x:auto}
+.author-bar .spec-name{flex:1 1 220px;min-width:160px;max-width:420px;font-weight:600}
+.author-bar .spec-ver{width:68px;flex:none;text-align:center}
+.status-pill{display:inline-flex;align-items:center;height:22px;padding:0 7px;border-radius:4px;font-size:11.5px;font-weight:600;background:#eef2f7;color:#44546a;flex:none}
+.status-pill.draft{background:#fff6e5;color:var(--vt-warn)}
+
+/* AI Provenance — calm, restrained Indigo palette (synced 1:1 with VTSuite) */
+.vt-ai-sparkle{flex:none;vertical-align:-.12em}
+.vt-ai-badge{display:inline-flex;flex:none;align-items:center;gap:3px;margin-left:5px;padding:0 4px;border-radius:3px;font-size:10.5px;font-weight:500;line-height:1.4;white-space:nowrap;background:#f4f5fc;color:#4f56b8;border:1px solid #dfe2f6}
+.vt-ai-badge[data-ai-state=blocking]{background:#fdf4f5;color:#a63446;border-color:#eed3d8;font-weight:600}
+.vt-ai-badge[data-ai-state=reviewed]{background:#f6f7fa;color:#7a8194;border-color:#e4e7ef}
+.vt-ai-summary-group{display:inline-flex;align-items:center;gap:5px;flex:none}
+.vt-ai-summary-pill{display:inline-flex;align-items:center;gap:4px;height:24px;min-height:24px;padding:0 8px;border-radius:4px;font-size:11.5px;font-weight:500;white-space:nowrap;background:#f4f5fc;color:#464da8;border:1px solid #dce0f5}
+.vt-ai-summary-pill[data-ai-state=blocking]{background:#fdf4f5;color:#a63446;border-color:#eccfd5;font-weight:600}
+.vt-ai-summary-pill[data-ai-state=reviewed]{background:#f6f7fa;color:#6d7487;border-color:#e2e5ee}
+.vt-ai-summary-pill[aria-pressed=true]{background:#4f56b8;color:#fff;border-color:#4f56b8}
+.vt-ai-pill-btn{height:24px;min-height:24px;padding:0 7px;font-size:11.5px;border-radius:4px;color:#464da8;border-color:#dfe3f2;background:#fff}
+.vt-ai-pill-btn:hover:not(:disabled){background:#f4f5fc}
+[data-ai-row=unreviewed],[data-ai-row=blocking],[data-ai-row=reviewed]{box-shadow:none;background-color:transparent}
+
+/* Two-column VTSuite workbench */
+.workbench{display:grid;grid-template-columns:305px 6px minmax(0,1fr);flex:1;min-height:0;overflow:hidden}
+.nav-col{display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;border-right:1px solid var(--vt-line)}
+.nav-switch{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--vt-line);background:var(--vt-panel);flex:none}
+.nav-switch button{height:34px;border:0;border-radius:0;background:transparent;color:var(--vt-muted);font-size:13px;padding:0}
+.nav-switch button[aria-pressed=true]{color:var(--vt-accent);font-weight:650;box-shadow:inset 0 -2px var(--vt-accent);background:#fff}
+.nav-tools{display:flex;align-items:center;gap:5px;padding:6px 8px;border-bottom:1px solid var(--vt-line);flex:none}
+.nav-tools input{flex:1;height:26px;font-size:12px;padding:2px 7px}
+.nav-tools button{height:26px;min-height:26px;font-size:12px;padding:0 7px}
+.nav-tree{flex:1;min-height:0;overflow:auto;padding:5px 6px}
+.phase-block{margin-bottom:2px}
+.phase-head,.phase-row,.end-row{display:flex;align-items:center;width:100%;min-height:31px;border:0;border-radius:3px;background:transparent;text-align:left;padding:0 4px;gap:4px;font-size:13px;color:var(--vt-text)}
+.phase-head:hover,.phase-row:hover,.end-row:hover{background:var(--vt-panel)}
+.phase-head[data-current=true],.phase-row[aria-current],.end-row[aria-current]{background:var(--vt-selection);color:var(--vt-accent)}
+.phase-head .fold{width:18px;height:24px;min-height:24px;padding:0;border:0;background:transparent;color:var(--vt-muted);flex:none}
+.phase-head .fold[aria-expanded=false] svg{transform:rotate(-90deg)}
+.phase-title{flex:1;display:flex;align-items:center;gap:5px;min-width:0;height:28px;border:0;background:transparent;padding:0;text-align:left;justify-content:flex-start}
+.phase-title b{color:var(--vt-muted);font-weight:500;font-variant-numeric:tabular-nums}
+.phase-title strong,.phase-row .row-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.phase-row .row-label{flex:1}
+.phase-lines{padding-left:16px}
+.phase-row{padding-left:8px}
+.kind-tag{flex:none;font-size:11px;line-height:17px;padding:0 5px;border-radius:3px;background:rgba(55,110,208,.09);color:#2c5cb3}
+.kind-tag.watch{background:rgba(7,132,118,.1);color:var(--vt-watch)}
+.end-row{border-top:1px solid var(--vt-line);border-radius:0;padding:0 10px;height:34px;min-height:34px;flex:none;justify-content:flex-start}
+.end-row span{color:var(--vt-muted);font-size:12px;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.divider{background:linear-gradient(var(--vt-line) 0 0) center/1px 100% no-repeat var(--vt-panel);cursor:col-resize;display:grid;place-items:center}
+.divider::before{content:"";width:3px;height:34px;border-radius:99px;background:#b9c7dc}
+
+/* Right inspector */
+.inspector{display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;overflow:hidden}
+.inspector-head{display:flex;align-items:center;gap:8px;height:38px;min-height:38px;padding:0 14px;border-bottom:1px solid var(--vt-line);background:#fff;flex:none}
+.inspector-head strong{font-size:14px}
+.inspector-head .id-chip{font:11.5px/1.3 var(--vt-code);color:var(--vt-muted);background:#f3f6fa;padding:2px 6px;border-radius:3px}
+.inspector-body{flex:1;min-height:0;overflow:auto;padding:12px 16px 24px}
+
+/* AI Evidence Bar (compact 1-line strip, expands on demand) */
+.vt-ai-evidence-bar{border:1px solid #e2e5f3;border-left:2px solid #5b62c8;border-radius:4px;background:#f9fafe;margin-bottom:10px;font-size:12px;color:#2b364a}
+.vt-ai-evidence-bar[data-ai-state=blocking]{border-color:#edd8dc;border-left-color:#b84252;background:#fdf9fa}
+.vt-ai-evidence-bar[data-ai-state=reviewed]{border-color:#e5e8ef;border-left-color:#aeb4c6;background:#f8f9fb;color:#5e677a}
+.vt-ai-evidence-strip{display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 10px}
+.vt-ai-evidence-tag{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:11.5px;color:#464da8;font-weight:600;white-space:nowrap}
+.vt-ai-evidence-bar[data-ai-state=blocking] .vt-ai-evidence-tag{color:#a63446}
+.vt-ai-evidence-bar[data-ai-state=reviewed] .vt-ai-evidence-tag{color:#6c7386}
+.vt-ai-evidence-brief{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3b485e}
+.vt-ai-evidence-actions{display:inline-flex;align-items:center;gap:6px;flex:none}
+.vt-ai-link-btn{height:22px;min-height:22px;padding:0 6px;font-size:11.5px;border:0;background:transparent;color:#4f56b8}
+.vt-ai-link-btn:hover{text-decoration:underline;background:transparent}
+.vt-ai-review-btn{height:22px;min-height:22px;padding:0 8px;font-size:11.5px;border-radius:3px;background:#fff;border-color:#d5daf0;color:#3e45a0}
+.vt-ai-review-btn:hover:not(:disabled){background:#f2f4fc}
+.vt-ai-evidence-body{display:grid;gap:6px;padding:8px 10px;border-top:1px solid #e7eaf5;background:#fff}
+.vt-ai-evidence-row{display:grid;grid-template-columns:56px 1fr;gap:8px;align-items:center}
+.vt-ai-evidence-row>span{color:#6a748a;font-weight:600;font-size:12px}
+.vt-ai-evidence-row.is-pending>span{color:#a63446}
+
+/* VTSuite colored blocks: 指令=蓝, 步骤触发=琥珀, 结果判读=绿 (1:1 synced with VTSuite) */
+.vt-block{border:1px solid var(--vt-line);border-radius:4px;margin-bottom:10px;box-shadow:inset 3px 0 var(--blk,#376ed0);overflow:hidden;background:#fff}
+.vt-block>header{display:flex;align-items:center;justify-content:space-between;padding:5px 10px 5px 13px;background:color-mix(in srgb,var(--blk,#376ed0) 8%,#fff);border-bottom:1px solid var(--vt-line);font-weight:600;font-size:13px;color:#1e3044}
+.vt-block.is-cmd{--blk:#376ed0}
+.vt-block.is-trigger{--blk:#c77d1a}
+.vt-block.is-judge{--blk:#197753}
+.vt-block.is-watch{--blk:#078476}
+.vt-step-top{display:grid;grid-template-columns:1fr 220px;gap:10px 14px;margin-bottom:10px}
+.vt-block-body{padding:10px 12px 12px 14px;display:grid;gap:10px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}
+.field{display:grid;grid-template-columns:86px minmax(0,1fr);align-items:center;gap:6px;min-width:0}
+.field.full{grid-column:1/-1}
+.field>span{font-size:12.5px;color:#44546a;text-align:left}
+.field.check{display:flex;align-items:center;gap:7px}
+.field.check>span{width:auto}
+.sec-wrap{position:relative;display:flex;align-items:center}
+.sec-wrap input{width:100%;padding-right:22px;text-align:right;font-variant-numeric:tabular-nums}
+.sec-wrap::after{content:"s";position:absolute;right:8px;color:var(--vt-muted);font-size:12px;pointer-events:none}
+.atom-list{display:grid;gap:7px}
+.atom-card{border:1px solid #e3e8ef;border-radius:4px;background:#fafbfd;padding:8px 10px;display:grid;gap:7px}
+.atom-card-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--vt-muted)}
+.summary-strip{padding:6px 10px;border-radius:4px;background:#f4f7fb;border:1px solid #e1e8f2;font-size:12.5px;color:#2c425c}
+
+/* Review table view (mirrors VTSuite Review page) */
+.review-view{flex:1;min-height:0;overflow:auto;padding:12px 16px 24px;background:#fff}
+.review-banner{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:5px;margin-bottom:12px;font-size:12.5px;border:1px solid #f2bfd5;background:#fdf2f8;color:#9d174d}
+.review-banner.ok{border-color:#c6e6d8;background:#f0faf5;color:#146344}
+.vt-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:16px}
+.vt-table th,.vt-table td{border-bottom:1px solid var(--vt-line);padding:8px 10px;text-align:left;vertical-align:top}
+.vt-table th{background:#f5f7fa;color:#44546a;font-weight:600;position:sticky;top:0;z-index:1}
+.vt-table tbody tr{cursor:pointer}
+.vt-table tbody tr:hover td{background:#f5f9ff}
+.vt-table tr.grp td{background:#eef3fa;font-weight:650;color:#24436b;padding:6px 10px;cursor:default}
+
+/* Footer & Dialog */
+.foot{display:flex;align-items:center;gap:12px;height:28px;min-height:28px;padding:0 12px;border-top:1px solid var(--vt-line);background:var(--vt-panel);color:var(--vt-muted);font-size:12px;flex:none}
+dialog{padding:0;border:1px solid var(--vt-line);border-radius:8px;width:min(760px,94vw);max-height:88vh;box-shadow:0 20px 60px rgba(16,32,56,.22)}
+dialog::backdrop{background:rgba(15,28,46,.45)}
+dialog[open]{display:flex;flex-direction:column}
+dialog header,dialog footer{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--vt-line);flex:none}
+dialog footer{border-top:1px solid var(--vt-line);border-bottom:0;justify-content:flex-end}
+dialog .dlg-body{padding:12px 14px;overflow:auto;flex:1}
+textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);background:#f7f9fc;white-space:pre;tab-size:2}
+#toast{position:fixed;bottom:38px;left:50%;transform:translateX(-50%);background:#1e3044;color:#fff;padding:7px 14px;border-radius:6px;font-size:12.5px;z-index:50;display:none}
+#toast.show{display:block}
+[hidden]{display:none!important}
+</style>
+<style>
+/* STEP_STYLES */
+#inspectorBody.has-step{padding:0;display:flex;flex-direction:column;overflow:hidden}
+#stepMount,#stepMount .vt-test-editor-pane{flex:1;min-height:0}
+#stepMount .vt-test-step-config,#stepMount .vt-test-inspector{height:100%;min-height:0}
+#offlineEvidence:empty{display:none}
+#offlineEvidence .vt-ai-evidence-bar{margin:6px 12px 0}
+#stepMount .vt-test-action .vt-card-tools>.vt-draft-ref{width:100%;min-width:0}
+#stepMount .vt-draft-binding output{min-width:0}
+#stepMount .vt-draft-binding:has(> :nth-child(3)){grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+
+#stepMount .vt-draft-ref input{text-overflow:ellipsis;width:100%}
+#stepMount .vt-draft-ref input:focus{text-overflow:clip}
+#stepMount .vt-test-command-route{max-width:36vw}
+#stepMount .vt-test-inspector-body{flex:1}
+#stepMount .vt-test-stage .vt-test-inspector header{flex-shrink:0}
+#stepMount .vt-test-inspector-body .vt-card-tools{flex-wrap:wrap}
+#stepMount .vt-test-inspector-body .vt-test-block>header{flex-wrap:wrap}
+#stepMount .vt-timing-bar{background:white}
+#stepMount .vt-test-inspector-body input:focus-visible{outline-offset:0}
+@media(max-width:1120px){
+  .ws-sub,.foot>span:last-child,.ws-actions .file-suffix{display:none}
+  .ws-brand{white-space:nowrap}.ws-header{gap:4px}.ws-actions button,.ws-tabs button{padding-inline:6px}
+  .workbench{grid-template-columns:245px 6px minmax(0,1fr)}
+}
+@media(max-width:830px){.ws-header{height:auto;flex-wrap:wrap}.ws-actions{flex-wrap:wrap;padding-bottom:4px}}
+
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="ws-header">
+    <div class="ws-brand">
+      <div class="ws-mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l7 13L20 5M5 12h4l2-4 3 7 2-3h4"/></svg></div>
+      <span>VTSuite 测试细则</span>
+    </div>
+    <span class="ws-sub">离线编审台 · v6.1</span>
+    <nav class="ws-tabs" aria-label="主视图">
+      <button type="button" id="tabAuthor" aria-current="page">1 编制</button>
+      <button type="button" id="tabReview">2 审核总览</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="ws-actions">
+      <button type="button" id="btnOpen">打开 JSON…</button>
+      <button type="button" id="btnPaste">粘贴 JSON</button>
+      <button type="button" id="btnDemo">加载示例</button>
+      <button type="button" id="btnRaw">整份 JSON</button>
+      <button type="button" id="btnSaveReview">保存副本<span class="file-suffix">(.review.json)</span></button>
+      <button type="button" id="btnExportNative" class="primary">导出原生细则<span class="file-suffix">(.vtspec.json)</span></button>
+      <input type="file" id="fileInput" hidden accept=".json,.txt">
+    </div>
+  </header>
+
+  <div class="author-bar">
+    <input id="specName" class="spec-name" aria-label="细则名称" placeholder="输入细则名称">
+    <input id="specVer" class="spec-ver" aria-label="版本" placeholder="版本">
+    <span class="status-pill draft">草稿</span>
+    <span id="aiSummaryMount" class="vt-ai-summary-group"></span>
+    <div class="spacer"></div>
+    <button type="button" id="btnUndo">撤销</button>
+    <button type="button" id="btnRedo">重做</button>
+  </div>
+
+  <main id="authorView" class="workbench">
+    <aside class="nav-col">
+      <div class="nav-switch" role="group" aria-label="编制视图">
+        <button type="button" data-nav="phase" aria-pressed="true">按阶段</button>
+        <button type="button" data-nav="steps" aria-pressed="false">执行步骤</button>
+        <button type="button" data-nav="rules" aria-pressed="false">过程判读</button>
+      </div>
+      <div class="nav-tools">
+        <input id="searchBox" type="search" placeholder="搜索步骤、阶段、判读或 ID">
+        <button type="button" id="btnAddItem" class="primary">＋ 新增</button>
+      </div>
+      <div id="navTree" class="nav-tree"></div>
+      <button type="button" id="btnEndRow" class="end-row"><strong>结束条件</strong><span id="endSummary"></span></button>
+    </aside>
+    <div class="divider" id="splitter" title="拖动调整导航宽度"></div>
+    <section class="inspector">
+      <div class="inspector-head" id="inspectorHead"></div>
+      <div class="inspector-body" id="inspectorBody"></div>
+    </section>
+  </main>
+
+  <section id="reviewView" class="review-view" hidden></section>
+
+  <footer class="foot">
+    <span id="footCounts"></span>
+    <span id="footAi"></span>
+    <div class="spacer"></div>
+    <span>支持直接导入 v5 .review.json 与原生 .vtspec.json；导出的 .vtspec.json 完整保留 AI 生成溯源与待核对项。</span>
+  </footer>
+</div>
+
+<dialog id="dlg">
+  <header><strong id="dlgTitle"></strong><div class="spacer"></div><button type="button" id="dlgClose">关闭</button></header>
+  <div class="dlg-body" id="dlgBody"></div>
+  <footer id="dlgFooter"></footer>
+</dialog>
+<div id="toast" role="status"></div>
+
+<script>/* STEP_SCRIPT */</script>
+<script>
+'use strict';
+
+const SPARKLE = '<svg class="vt-ai-sparkle" width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.2l1.65 4.15L13.8 7l-4.15 1.65L8 12.8l-1.65-4.15L2.2 7l4.15-1.65L8 1.2zm4.6 8.8l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7.7-1.7z"/></svg>';
+const STEP_KINDS = { COMMAND:'发令', VERDICT:'单步判读', TEXT:'说明', CONDITIONAL_SINGLE:'单选分支', CALL:'引用细则', JUMP:'跳转' };
+const REQ_LABELS = { HOLD:'持续监视', REACH:'区间达标', CHECK_ONCE:'单次判读', RECORD_CHANGES:'仅记录变化', PLOT_ONLY:'仅绘图' };
+const ACTION_LABELS = { ALARM:'告警', ABORT_TEST:'急停', PROMPT:'提示', LOG:'仅记录' };
+const OPS = { equal:'＝', not_equal:'≠', greater:'>', greater_equal:'≥', less:'<', less_equal:'≤', between:'∈', outside:'∉', approximately_equal:'≈', approximately_not_equal:'≉', enum_equal:'＝(枚举)', enum_not_equal:'≠(枚举)', counter_increment:'计数增加', counter_delta:'相邻差分' };
+
+const DEMO_SPEC = {
+  schema_version: '2.0',
+  specification_id: 'ai-landing-fault-001',
+  name: '着陆动力下降段 · 主发动机推力置零故障分支（AI 辅助草案）',
+  model_id: 'LANDER-GNC-V2',
+  version: '0.2',
+  review_status: 'DRAFT',
+  phases: [
+    { phase_id: '__vts_initial_setup__', name: '初始设置', kind: 'INITIAL', description: '确认动力下降前初始工况与遥控通道就绪', enter: { mode: 'IMMEDIATE' }, exit: { mode: 'STEPS_COMPLETED' } },
+    { phase_id: 'phase-powered-descent', name: '动力下降与故障注入', kind: 'PHASE', description: '进入动力下降段后注入主发动机推力为 0 故障，验证应急切换', enter: { mode: 'CONDITION', timeout_ms: 15000, stable_for_ms: 500, max_age_ms: 2000, logic: 'AND', atoms: [{ kind: 'STRUCTURED', telemetry_ref: { sourceId: 'TM_GNC', packetId: 'PKT_MODE', telemetryId: 'GNC_FLIGHT_PHASE' }, op: 'enum_equal', value_source: 'ENGINEERING', value: 4, enum_label: '动力下降段' }] }, exit: { mode: 'STEPS_COMPLETED' } },
+    { phase_id: 'phase-contingency-hover', name: '应急悬停与安全着陆', kind: 'PHASE', description: '主发动机失效后验证备份推力器接管与姿态收敛', enter: { mode: 'AFTER_PREVIOUS' }, exit: { mode: 'SESSION_END' } }
+  ],
+  steps: [
+    {
+      step_id: 'step-init-check', sequence: 1, step_kind: 'VERDICT', step_name: '确认初始姿态与主发动机就绪',
+      description: '复用正常着陆细则基线前置检查。', require_manual_confirm: false,
+      dispatch: { mode: 'IMMEDIATE', anchor: 'TEST_STARTED', delay_ms: 0 },
+      expectation: { logic: 'AND', timeout_ms: 5000, stable_for_ms: 500, start_delay_ms: 0, after_condition_delay_ms: 0, atoms: [{ kind: 'STRUCTURED', telemetry_ref: { sourceId: 'TM_GNC', packetId: 'PKT_ENG', telemetryId: 'ENG_MAIN_READY' }, op: 'enum_equal', value_source: 'ENGINEERING', value: 1, enum_label: '就绪' }] },
+      phase_id: '__vts_initial_setup__', step_group: { id: '__vts_initial_setup__', name: '初始设置' }
+    },
+    {
+      step_id: 'step-dyn-thrust-zero', sequence: 2, step_kind: 'COMMAND', step_name: '动力学注入：主发动机推力置零',
+      description: '进入动力下降段后延迟 2s，向动力学接口发送主发动机推力置零故障指令，并检查推力回读跌落至 0。', require_manual_confirm: true,
+      dispatch: { mode: 'DELAY', anchor: 'ANCHOR_PHASE', delay_ms: 2000 },
+      payload: { command_source: 'protocol_command', protocol_resource_id: 'DYN_FAULT_PROTO_V2', command_id: 'DYN_SET_MAIN_THRUST', interface_id: 'IF_DYNAMICS_UDP', parameters: { engine_id: 1, fault_mode: 'FORCE_ZERO', thrust_n: 0 } },
+      expectation: { logic: 'AND', timeout_ms: 4000, stable_for_ms: 400, start_delay_ms: 200, after_condition_delay_ms: 0, atoms: [{ kind: 'STRUCTURED', telemetry_ref: { sourceId: 'TM_DYN', packetId: 'PKT_ACT', telemetryId: 'DYN_MAIN_THRUST_N' }, op: 'approximately_equal', value_source: 'ENGINEERING', value: 0, tolerance_mode: 'absolute', absolute_tolerance: 5 }] },
+      phase_id: 'phase-powered-descent', step_group: { id: 'phase-powered-descent', name: '动力下降与故障注入' }
+    },
+    {
+      step_id: 'step-verify-backup-switch', sequence: 3, step_kind: 'VERDICT', step_name: '判读 GNC 自动切入备份推力模式',
+      description: '推力失效后 3s 内 GNC 应识别推力异常并切入备份控制支路。', require_manual_confirm: false,
+      dispatch: { mode: 'IMMEDIATE', anchor: 'PREVIOUS_STEP', delay_ms: 0 },
+      expectation: { logic: 'AND', timeout_ms: 6000, stable_for_ms: 1000, start_delay_ms: 0, after_condition_delay_ms: 0, atoms: [{ kind: 'STRUCTURED', telemetry_ref: { sourceId: 'TM_GNC', packetId: 'PKT_MODE', telemetryId: 'GNC_FAULT_BRANCH' }, op: 'enum_equal', value_source: 'ENGINEERING', value: 2, enum_label: '备份推力接管' }] },
+      phase_id: 'phase-contingency-hover', step_group: { id: 'phase-contingency-hover', name: '应急悬停与安全着陆' }
+    }
+  ],
+  end_strategy: {
+    mode: 'UNTIL_CONDITION', timeoutMs: 30000, startDelayMs: 0, stableForMs: 2000, afterConditionDelayMs: 500,
+    criteriaGroup: { logic: 'AND', atoms: [{ kind: 'STRUCTURED', telemetry_ref: { sourceId: 'TM_GNC', packetId: 'PKT_MODE', telemetryId: 'GNC_TOUCHDOWN_FLAG' }, op: 'enum_equal', value_source: 'ENGINEERING', value: 1, enum_label: '已触地关机' }] }
+  },
+  monitoring_snapshot: {
+    profile: {
+      document_type: 'vtm.monitoring-profile', schema_version: '1.0', profile_id: 'prof-landing-fault-001',
+      name: '着陆故障分支过程判读', version: '1.0',
+      groups: [
+        {
+          group_id: '__vts_global_monitors__', name: '全程基础判读',
+          rules: [{
+            rule_id: 'RULE_GLOBAL_ATT_LIMIT', name: '全程姿态角偏差不超限', description: '全过程俯仰/偏航角偏差保持在 ±5° 以内',
+            enabled: true, severity: 'CRITICAL', alarm_action: 'ALARM', alarm_direction: 'WHEN_FALSE',
+            judgement_interval: { start: { type: 'IMMEDIATE', entry_window_ms: 0, logic: 'AND', criteria: [] }, end: { type: 'SESSION_END', logic: 'AND', criteria: [] }, requirement: 'HOLD' },
+            assertion: { logic: 'AND', criteria: [{ criterion_id: 'c-att-1', content_type: 'STANDARD', telemetry_id: 'TM_GNC/PKT_ATT/PITCH_ERR_DEG', telemetry_name: '俯仰角偏差', value_source: 'ENGINEERING', op: 'between', lower: -5, upper: 5 }] },
+            timing: { start_delay_ms: 0, continuous_satisfaction_ms: 0, abnormal_confirm_ms: 200, recovery_confirm_ms: 200 }
+          }]
+        },
+        {
+          group_id: 'phase-group-phase-contingency-hover', name: '应急悬停与安全着陆',
+          rules: [{
+            rule_id: 'RULE_BACKUP_RATE_HOLD', name: '应急段下降速度收敛监视', description: '进入应急段 1s 后持续监视垂直下降速度 ≤ 2.0 m/s',
+            enabled: true, severity: 'WARNING', alarm_action: 'ALARM', alarm_direction: 'WHEN_FALSE',
+            judgement_interval: { start: { type: 'IMMEDIATE', entry_window_ms: 0, logic: 'AND', criteria: [] }, end: { type: 'SESSION_END', logic: 'AND', criteria: [] }, requirement: 'HOLD' },
+            assertion: { logic: 'AND', criteria: [{ criterion_id: 'c-vz-1', content_type: 'STANDARD', telemetry_id: 'TM_GNC/PKT_NAV/VZ_MPS', telemetry_name: '垂直下降速度', value_source: 'ENGINEERING', op: 'less_equal', value: 2.0 }] },
+            timing: { start_delay_ms: 1000, continuous_satisfaction_ms: 0, abnormal_confirm_ms: 300, recovery_confirm_ms: 300 }
+          }]
+        }
+      ]
+    },
+    phaseBindings: {
+      RULE_BACKUP_RATE_HOLD: { phase_id: 'phase-contingency-hover', start_delay_ms: 1000, end_mode: 'PHASE_END' }
+    }
+  },
+  ai_provenance: {
+    generator: 'local-deepseek-v6',
+    generated_at: '2026-12-29T14:10:00Z',
+    items: {
+      '$': { status: 'generated', reviewed: false, source: '正常着陆测试细则v2.vtspec.json', location: '文档总览', reason: '在正常着陆基线细则上新增主发动机推力置零故障分支及应急段过程判读。', pending: '请核对动力学故障协议接口 ID 与应急段下降速度阈值。', blocking: false },
+      'phase-powered-descent': { status: 'modified', reviewed: false, source: 'GNC_Descent.c', location: 'L210-L265', reason: '在原动力下降阶段内插入主发动机推力置零故障激励。', pending: '', blocking: false },
+      'step-dyn-thrust-zero': { status: 'generated', reviewed: false, source: 'Dynamics_Fault_ICD.docx / GNC_Fault.c', location: '第 4.2 节 / L142', reason: '按动力学故障协议构造主发动机推力强制置零指令，验证故障检测与支路切换。', pending: '需在 VTSuite 型号库核对真实 protocol_resource_id 与 interface_id 绑定。', blocking: true },
+      'step-verify-backup-switch': { status: 'generated', reviewed: false, source: 'GNC_Fault.c', location: 'L188-L204', reason: '依据源码中推力异常确认窗口 1.0s，设置 6s 等待上限与 1s 连续满足判读。', pending: '', blocking: false },
+      'RULE_BACKUP_RATE_HOLD': { status: 'generated', reviewed: false, source: '着陆判读准则表.docx', location: '表 3 第 8 行', reason: '应急着陆阶段新增垂直下降速度 ≤ 2.0 m/s 持续过程监视。', pending: '确认应急段开始后 1.0s 延迟是否覆盖推力切换瞬态。', blocking: true },
+      'RULE_GLOBAL_ATT_LIMIT': { status: 'modified', reviewed: true, source: '正常着陆测试细则v2.vtspec.json', location: '全程监视 #1', reason: '沿用基线姿态偏差 ±5° 监视规则。', pending: '', blocking: false }
+    }
+  }
+};
+
+let state = {
+  spec: structuredClone(DEMO_SPEC),
+  resources: {},
+  mainTab: 'author', // 'author' | 'review'
+  navMode: 'phase',  // 'phase' | 'steps' | 'rules'
+  sel: { kind: 'step', id: 'step-dyn-thrust-zero' }, // { kind: 'phase'|'step'|'rule'|'end'|'doc', id }
+  onlyAi: false,
+  search: '',
+  folded: new Set(),
+  undo: [],
+  redo: []
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clone = x => structuredClone(x);
+const toast = msg => { const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove('show'),2600); };
+
+function allRules(spec) {
+  const groups = spec.monitoring_snapshot?.profile?.groups || [];
+  const out = [];
+  for (const g of groups) for (const r of (g.rules || [])) out.push({ group: g, rule: r });
+  return out;
+}
+
+function ensureProv(spec) {
+  if (!spec.ai_provenance || typeof spec.ai_provenance !== 'object') spec.ai_provenance = { generator: 'offline-ai', items: {} };
+  if (!spec.ai_provenance.items || typeof spec.ai_provenance.items !== 'object') spec.ai_provenance.items = {};
+  return spec.ai_provenance;
+}
+
+function aiOf(key) {
+  return state.spec.ai_provenance?.items?.[key];
+}
+
+function aiStats(spec) {
+  const items = spec.ai_provenance?.items || {};
+  const valid = new Set(['$', 'end_strategy', ...(spec.phases||[]).map(p=>p.phase_id), ...(spec.steps||[]).map(s=>s.step_id), ...allRules(spec).map(x=>x.rule.rule_id)]);
+  let total = 0, unreviewed = 0, blocking = 0;
+  for (const [k, v] of Object.entries(items)) {
+    if (!valid.has(k) || !v) continue;
+    total++;
+    if (!v.reviewed) { unreviewed++; if (v.blocking) blocking++; }
+  }
+  return { total, unreviewed, blocking };
+}
+
+function badgeHtml(item) {
+  if (!item) return '';
+  const st = item.reviewed ? 'reviewed' : item.blocking ? 'blocking' : (item.status || 'generated');
+  const txt = item.reviewed ? 'AI·已核' : item.blocking ? 'AI·待核' : item.status === 'modified' ? 'AI改' : 'AI';
+  return `<span class="vt-ai-badge" data-ai-state="${st}">${SPARKLE}<span>${txt}</span></span>`;
+}
+
+function rowAiAttr(item) {
+  if (!item) return '';
+  return ` data-ai-row="${item.reviewed ? 'reviewed' : item.blocking ? 'blocking' : 'unreviewed'}"`;
+}
+
+function pushHistory() {
+  state.undo.push(JSON.stringify(state.spec));
+  if (state.undo.length > 40) state.undo.shift();
+  state.redo = [];
+}
+
+function markReviewed(key, reviewed = true) {
+  const item = state.spec.ai_provenance?.items?.[key];
+  if (!item || !!item.reviewed === reviewed) return;
+  item.reviewed = reviewed;
+}
+
+function mutate(fn, autoReviewKey) {
+  pushHistory();
+  fn(state.spec);
+  if (autoReviewKey) markReviewed(autoReviewKey, true);
+  syncSequences(state.spec);
+  render();
+}
+
+function syncSequences(spec) {
+  const phases = spec.phases || [];
+  const pMap = new Map(phases.map(p => [p.phase_id, p]));
+  (spec.steps || []).forEach((s, i) => {
+    s.sequence = i + 1;
+    if (s.phase_id && pMap.has(s.phase_id)) s.step_group = { id: s.phase_id, name: pMap.get(s.phase_id).name };
+  });
+}
+
+function describeTelemetry(ref) {
+  if (!ref) return '未绑定遥测';
+  if (typeof ref === 'string') return state.resources[ref]?.name || ref.split('/').pop() || ref;
+  const full = [ref.sourceId, ref.packetId, ref.telemetryId].filter(Boolean).join('/');
+  return state.resources[full]?.name || ref.telemetryId || full || '未绑定遥测';
+}
+
+function describeAtom(a) {
+  if (!a) return '';
+  if (a.kind === 'FORMULA') return `公式: ${a.expression || ''}`;
+  const tm = a.telemetry_name || describeTelemetry(a.telemetry_ref || a.telemetry_id);
+  const op = OPS[a.op] || a.op || '?';
+  if (a.op === 'between' || a.op === 'outside') return `${tm} ${op} [${a.lower ?? a.raw_lower ?? '?'}, ${a.upper ?? a.raw_upper ?? '?'}]`;
+  if (a.op === 'approximately_equal' || a.op === 'approximately_not_equal') {
+    const tol = a.tolerance_mode === 'percentage' ? `±${(a.relative_tolerance||0)*100}%` : `±${a.absolute_tolerance ?? 0}`;
+    return `${tm} ${op} ${a.value ?? '?'} (${tol})`;
+  }
+  const v = a.value_source === 'RAW' ? (a.raw_target ?? a.value ?? '?') : (a.value ?? '?');
+  return `${tm} ${op} ${v}${a.enum_label ? ' · ' + a.enum_label : ''}`;
+}
+
+function describeGroup(g) {
+  const arr = g?.atoms || g?.criteria || [];
+  if (!arr.length) return '未配置判据';
+  return arr.map(describeAtom).join(g.logic === 'OR' ? ' 或 ' : ' 且 ');
+}
+
+function describeEnd(end) {
+  if (!end) return '立即结束';
+  if (end.mode === 'MANUAL') return '人工结束';
+  if (end.mode === 'FIXED_DURATION') return `再监视 ${end.durationSeconds ?? ((end.durationMs||0)/1000)} s`;
+  if (end.mode === 'UNTIL_CONDITION') return `满足条件：${describeGroup(end.criteriaGroup)}`;
+  return '立即结束';
+}
+
+function describeDispatch(d) {
+  if (!d || d.mode === 'IMMEDIATE') return '立即执行';
+  if (d.mode === 'DELAY') return `延时 ${(d.delay_ms||0)/1000}s`;
+  if (d.mode === 'CONDITION') return `条件触发：${describeGroup(d.criteria_group)}`;
+  return d.mode;
+}
+
+function loadJsonObject(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('JSON 根节点必须是对象');
+  const spec = raw.specification && typeof raw.specification === 'object' ? clone(raw.specification) : clone(raw);
+  if (!Array.isArray(spec.steps)) throw new Error('缺少 steps 数组，不是有效的 VTSuite 测试细则');
+  // Fold v5 review.notes into spec.ai_provenance losslessly
+  if (raw.review?.notes && typeof raw.review.notes === 'object') {
+    const prov = ensureProv(spec);
+    for (const [k, v] of Object.entries(raw.review.notes)) {
+      if (!v || typeof v !== 'object') continue;
+      if (!prov.items[k]) {
+        prov.items[k] = {
+          status: v.status === 'modified' ? 'modified' : 'generated',
+          reviewed: v.reviewed === true,
+          source: v.source || '', location: v.location || '', reason: v.reason || '',
+          pending: v.pending || '', blocking: v.blocking === true
+        };
+      }
+    }
+  }
+  state.resources = raw.review?.resources || {};
+  state.spec = spec;
+  state.undo = []; state.redo = [];
+  state.sel = spec.steps[0] ? { kind: 'step', id: spec.steps[0].step_id } : { kind: 'end', id: 'end_strategy' };
+  render();
+  toast('已载入测试细则（AI 溯源与依据已完整保留）');
+}
+
+function renderSummary() {
+  const s = aiStats(state.spec);
+  const el = $('aiSummaryMount');
+  if (!s.total) { el.innerHTML = ''; $('footAi').textContent = ''; return; }
+  const st = s.unreviewed === 0 ? 'reviewed' : s.blocking > 0 ? 'blocking' : 'generated';
+  const lbl = s.unreviewed === 0 ? `AI 已核 ${s.total}` : s.blocking > 0 ? `AI 待核 ${s.unreviewed}/${s.total}（阻断 ${s.blocking}）` : `AI 待核 ${s.unreviewed}/${s.total}`;
+  el.innerHTML = `<button type="button" class="vt-ai-summary-pill" id="btnOnlyAi" data-ai-state="${st}" aria-pressed="${state.onlyAi}">${SPARKLE}<span>${state.onlyAi ? '仅看 AI · ' + lbl : lbl}</span></button>`
+    + (s.unreviewed > 0 ? `<button type="button" class="vt-ai-pill-btn" id="btnReviewAll">全部已核</button>` : '');
+  $('btnOnlyAi').onclick = () => { state.onlyAi = !state.onlyAi; render(); };
+  const ra = $('btnReviewAll');
+  if (ra) ra.onclick = () => mutate(sp => { for (const v of Object.values(sp.ai_provenance?.items || {})) v.reviewed = true; });
+  $('footAi').textContent = `AI 标注 ${s.total} 项（待复核 ${s.unreviewed} · 阻断 ${s.blocking}）`;
+}
+
+function renderNav() {
+  const spec = state.spec;
+  const q = state.search.trim().toLowerCase();
+  const match = txt => !q || String(txt || '').toLowerCase().includes(q);
+  const tree = $('navTree');
+  const rules = allRules(spec).map(x => x.rule);
+  const bindings = spec.monitoring_snapshot?.phaseBindings || {};
+
+  if (state.navMode === 'phase') {
+    const phases = spec.phases || [];
+    let html = '';
+    const renderBlock = (id, title, num, kind) => {
+      const pAi = kind === 'phase' ? aiOf(id) : undefined;
+      const rows = (spec.steps || []).filter(s => kind !== 'global' && (s.phase_id || '') === id)
+        .filter(s => (!state.onlyAi || !!aiOf(s.step_id)) && match(`${s.step_name} ${s.step_id} ${s.payload?.command_id || ''}`));
+      const watches = rules.filter(r => kind === 'global' ? !bindings[r.rule_id] : (id && bindings[r.rule_id]?.phase_id === id))
+        .filter(r => (!state.onlyAi || !!aiOf(r.rule_id)) && match(`${r.name} ${r.rule_id}`));
+      const children = kind === 'phase' ? phases.filter(p => p.parent_phase_id === id) : [];
+      if (state.onlyAi && !pAi && !rows.length && !watches.length && !children.length) return '';
+      const key = `${kind}/${id}`;
+      const open = !state.folded.has(key);
+      const cur = kind === 'phase' && state.sel.kind === 'phase' && state.sel.id === id;
+      let inner = '';
+      if (open) {
+        inner = `<div class="phase-lines">`
+          + rows.map(s => {
+              const ai = aiOf(s.step_id);
+              const isCur = state.sel.kind === 'step' && state.sel.id === s.step_id;
+              return `<button type="button" class="phase-row" data-pick="step:${esc(s.step_id)}" ${isCur ? 'aria-current="step"' : ''}${rowAiAttr(ai)}><span class="row-label">${esc(s.step_name || '未命名步骤')}</span>${badgeHtml(ai)}<span class="kind-tag">${esc(STEP_KINDS[s.step_kind] || s.step_kind)}</span></button>`;
+            }).join('')
+          + watches.map(r => {
+              const ai = aiOf(r.rule_id);
+              const isCur = state.sel.kind === 'rule' && state.sel.id === r.rule_id;
+              return `<button type="button" class="phase-row" data-pick="rule:${esc(r.rule_id)}" ${isCur ? 'aria-current="true"' : ''}${rowAiAttr(ai)}><span class="row-label">${esc(r.name || '未命名规则')}</span>${badgeHtml(ai)}<span class="kind-tag watch">${r.enabled === false ? '停用' : '监视'}</span></button>`;
+            }).join('')
+          + children.map((c, idx) => renderBlock(c.phase_id, c.name, `${num}.${idx+1}`, 'phase')).join('')
+          + `</div>`;
+      }
+      return `<div class="phase-block"><div class="phase-head" data-current="${cur}"${rowAiAttr(pAi)}>
+        <button type="button" class="fold" data-fold="${esc(key)}" aria-expanded="${open}"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        <button type="button" class="phase-title" data-pick="${kind === 'phase' ? 'phase:' + esc(id) : 'fold:' + esc(key)}">${num ? `<b>${num}</b>` : ''}<strong>${esc(title)}</strong>${badgeHtml(pAi)}</button>
+      </div>${inner}</div>`;
+    };
+    html += renderBlock('', '全程判读', '', 'global');
+    phases.filter(p => !p.parent_phase_id).forEach((p, i) => { html += renderBlock(p.phase_id, p.name, String(i + 1), 'phase'); });
+    if ((spec.steps || []).some(s => !s.phase_id)) html += renderBlock('', '未分阶段的步骤', '', 'free');
+    tree.innerHTML = html;
+  } else if (state.navMode === 'steps') {
+    tree.innerHTML = (spec.steps || [])
+      .filter(s => (!state.onlyAi || !!aiOf(s.step_id)) && match(`${s.step_name} ${s.step_id} ${s.payload?.command_id || ''}`))
+      .map(s => {
+        const ai = aiOf(s.step_id);
+        const cur = state.sel.kind === 'step' && state.sel.id === s.step_id;
+        return `<button type="button" class="phase-row" data-pick="step:${esc(s.step_id)}" ${cur ? 'aria-current="step"' : ''}${rowAiAttr(ai)}><b style="color:var(--vt-muted);margin-right:4px">${s.sequence}</b><span class="row-label">${esc(s.step_name || '未命名步骤')}</span>${badgeHtml(ai)}<span class="kind-tag">${esc(STEP_KINDS[s.step_kind] || s.step_kind)}</span></button>`;
+      }).join('') || '<div style="padding:18px;color:var(--vt-muted);text-align:center">无匹配步骤</div>';
+  } else {
+    tree.innerHTML = rules
+      .filter(r => (!state.onlyAi || !!aiOf(r.rule_id)) && match(`${r.name} ${r.rule_id}`))
+      .map((r, i) => {
+        const ai = aiOf(r.rule_id);
+        const cur = state.sel.kind === 'rule' && state.sel.id === r.rule_id;
+        return `<button type="button" class="phase-row" data-pick="rule:${esc(r.rule_id)}" ${cur ? 'aria-current="true"' : ''}${rowAiAttr(ai)}><b style="color:var(--vt-muted);margin-right:4px">${i+1}</b><span class="row-label">${esc(r.name || '未命名规则')}</span>${badgeHtml(ai)}<span class="kind-tag watch">${esc(REQ_LABELS[r.judgement_interval?.requirement] || '监视')}</span></button>`;
+      }).join('') || '<div style="padding:18px;color:var(--vt-muted);text-align:center">无匹配过程判读规则</div>';
+  }
+
+  tree.querySelectorAll('[data-fold]').forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const k = btn.dataset.fold;
+    if (state.folded.has(k)) state.folded.delete(k); else state.folded.add(k);
+    renderNav();
+  });
+  tree.querySelectorAll('[data-pick]').forEach(btn => btn.onclick = () => {
+    const [kind, ...rest] = btn.dataset.pick.split(':');
+    const id = rest.join(':');
+    if (kind === 'fold') { if (state.folded.has(id)) state.folded.delete(id); else state.folded.add(id); renderNav(); return; }
+    state.sel = { kind, id };
+    render();
+  });
+
+  const endAi = aiOf('end_strategy');
+  const endBtn = $('btnEndRow');
+  endBtn.toggleAttribute('aria-current', state.sel.kind === 'end');
+  if (endAi) endBtn.dataset.aiRow = endAi.reviewed ? 'reviewed' : endAi.blocking ? 'blocking' : 'unreviewed';
+  else delete endBtn.dataset.aiRow;
+  $('endSummary').innerHTML = `${badgeHtml(endAi)} ${esc(describeEnd(spec.end_strategy))}`;
+}
+
+let aiDetailOpen = false;
+function aiCardHtml(key, subject) {
+  const item = aiOf(key);
+  if (!item) return '';
+  const st = item.reviewed ? 'reviewed' : item.blocking ? 'blocking' : (item.status || 'generated');
+  const tagText = item.reviewed ? 'AI·已核' : item.blocking ? 'AI·待核(阻断)' : item.status === 'modified' ? 'AI·修改' : 'AI·生成';
+  const brief = item.pending || item.reason || [item.source, item.location].filter(Boolean).join(' · ') || '已附 AI 生成依据';
+  return `<section class="vt-ai-evidence-bar" data-ai-state="${st}">
+    <div class="vt-ai-evidence-strip">
+      <span class="vt-ai-evidence-tag">${SPARKLE}<span>${tagText}</span></span>
+      <span class="vt-ai-evidence-brief" title="${esc(brief)}">${esc(subject)}：${esc(brief)}</span>
+      <span class="vt-ai-evidence-actions">
+        <button type="button" class="vt-ai-link-btn" id="aiToggleDetail">${aiDetailOpen ? '收起依据' : '查看依据'}</button>
+        <button type="button" class="vt-ai-review-btn" id="aiReviewBtn">${item.reviewed ? '撤回复核' : '标记已复核'}</button>
+      </span>
+    </div>
+    ${aiDetailOpen ? `<div class="vt-ai-evidence-body">
+      <div class="vt-ai-evidence-row"><span>出处</span><input id="aiSourceIn" value="${esc(item.source || '')}" placeholder="资料文件名"></div>
+      <div class="vt-ai-evidence-row"><span>定位</span><input id="aiLocIn" value="${esc(item.location || '')}" placeholder="函数、行号或表格位置"></div>
+      <div class="vt-ai-evidence-row"><span>依据</span><input id="aiReasonIn" value="${esc(item.reason || '')}" placeholder="保留、变更或新增依据"></div>
+      <div class="vt-ai-evidence-row ${item.pending ? 'is-pending' : ''}"><span>待核对</span><input id="aiPendingIn" value="${esc(item.pending || '')}" placeholder="无待核对项可留空"></div>
+      <div class="vt-ai-evidence-row"><span>阻断</span><label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="aiBlockingChk" ${item.blocking ? 'checked' : ''}> 未复核时阻断导出/发布</label></div>
+    </div>` : ''}
+  </section>`;
+}
+
+function bindAiCard(key) {
+  const rb = $('aiReviewBtn');
+  if (!rb) return;
+  rb.onclick = () => mutate(sp => { const it = ensureProv(sp).items[key]; if (it) it.reviewed = !it.reviewed; });
+  const td = $('aiToggleDetail');
+  if (td) td.onclick = () => { aiDetailOpen = !aiDetailOpen; renderInspector(); };
+  if ($('aiBlockingChk')) $('aiBlockingChk').onchange = e => mutate(sp => { const it = ensureProv(sp).items[key]; if (it) it.blocking = e.target.checked; });
+  if ($('aiSourceIn')) $('aiSourceIn').onchange = e => mutate(sp => { ensureProv(sp).items[key].source = e.target.value; });
+  if ($('aiLocIn')) $('aiLocIn').onchange = e => mutate(sp => { ensureProv(sp).items[key].location = e.target.value; });
+  if ($('aiReasonIn')) $('aiReasonIn').onchange = e => mutate(sp => { ensureProv(sp).items[key].reason = e.target.value; });
+  if ($('aiPendingIn')) $('aiPendingIn').onchange = e => mutate(sp => { ensureProv(sp).items[key].pending = e.target.value; });
+}
+
+function renderInspector() {
+  const spec = state.spec;
+  const head = $('inspectorHead');
+  const body = $('inspectorBody');
+  OfflineStep.unmount();
+  body.classList.toggle('has-step',state.sel.kind==='step');
+  head.hidden=state.sel.kind==='step';
+  const docBanner = aiOf('$') && !aiOf('$').reviewed ? aiCardHtml('$', '细则总览') : '';
+
+  if (state.sel.kind === 'phase') {
+    const p = (spec.phases || []).find(x => x.phase_id === state.sel.id);
+    if (!p) { head.innerHTML = '<strong>未选中阶段</strong>'; body.innerHTML = ''; return; }
+    head.innerHTML = `<strong>阶段设置</strong><span class="id-chip">${esc(p.phase_id)}</span>${badgeHtml(aiOf(p.phase_id))}<div class="spacer"></div><button type="button" class="danger" id="btnDelPhase">删除阶段</button>`;
+    body.innerHTML = aiCardHtml(p.phase_id, '阶段') + `
+      <div class="vt-block"><header><span>基本信息</span></header><div class="vt-block-body grid2">
+        <label class="field full"><span>阶段名称</span><input id="pName" value="${esc(p.name)}"></label>
+        <label class="field full"><span>阶段说明</span><textarea id="pDesc">${esc(p.description || '')}</textarea></label>
+      </div></div>
+      <div class="vt-block is-judge"><header><span>进入与退出边界</span></header><div class="vt-block-body grid2">
+        <label class="field"><span>进入方式</span><select id="pEnter"><option value="IMMEDIATE">立即进入</option><option value="AFTER_PREVIOUS">上一阶段结束后</option><option value="CONDITION">满足遥测条件</option></select></label>
+        <label class="field"><span>退出方式</span><select id="pExit"><option value="STEPS_COMPLETED">步骤及子阶段完成</option><option value="NEXT_PHASE">下一阶段进入</option><option value="CONDITION">满足遥测条件</option><option value="DURATION">持续指定时长</option><option value="SESSION_END">测试结束</option></select></label>
+        ${p.enter?.mode === 'CONDITION' ? `<div class="summary-strip full"><strong>进入条件：</strong>${esc(describeGroup(p.enter))}（连续满足 ${(p.enter.stable_for_ms||0)/1000}s · 上限 ${(p.enter.timeout_ms||0)/1000}s）</div>` : ''}
+      </div></div>`;
+    $('pEnter').value = p.enter?.mode || 'AFTER_PREVIOUS';
+    $('pExit').value = p.exit?.mode || 'STEPS_COMPLETED';
+    $('pName').onchange = e => mutate(sp => { sp.phases.find(x=>x.phase_id===p.phase_id).name = e.target.value; }, p.phase_id);
+    $('pDesc').onchange = e => mutate(sp => { sp.phases.find(x=>x.phase_id===p.phase_id).description = e.target.value; }, p.phase_id);
+    $('pEnter').onchange = e => mutate(sp => { const x = sp.phases.find(k=>k.phase_id===p.phase_id); x.enter = { ...(x.enter||{}), mode: e.target.value }; }, p.phase_id);
+    $('pExit').onchange = e => mutate(sp => { const x = sp.phases.find(k=>k.phase_id===p.phase_id); x.exit = { ...(x.exit||{}), mode: e.target.value }; }, p.phase_id);
+    $('btnDelPhase').onclick = () => mutate(sp => { sp.phases = sp.phases.filter(x=>x.phase_id!==p.phase_id); state.sel = { kind:'end', id:'end_strategy' }; });
+    bindAiCard(p.phase_id);
+    return;
+  }
+
+  if (state.sel.kind === 'step') {
+    const s = (spec.steps || []).find(x => x.step_id === state.sel.id);
+    if (!s) { head.innerHTML = '<strong>未选中步骤</strong>'; body.innerHTML = ''; return; }
+    head.replaceChildren();
+    body.innerHTML = '<div id="offlineEvidence"></div><div id="stepMount"></div>';
+    const evidence = () => {
+      $('offlineEvidence').innerHTML = aiCardHtml(s.step_id, '第 '+s.sequence+' 步');
+      bindAiCard(s.step_id);
+    };
+    evidence();
+    OfflineStep.mount($('stepMount'),{
+      initial:s,spec,
+      write(next) {
+        const i=spec.steps.findIndex(x=>x.step_id===s.step_id);
+        const moved=spec.steps[i].phase_id!==next.phase_id;
+        pushHistory();
+        spec.steps[i]=next;
+        if(moved)OfflineStep.order(spec);
+        const ai=aiOf(s.step_id);
+        if(ai&&!ai.reviewed){markReviewed(s.step_id);evidence()}
+        renderSummary();renderNav();
+        $('btnUndo').disabled=false;$('btnRedo').disabled=true;
+        if(moved)renderInspector();
+      },
+      insert(next) {
+        mutate(sp=>{
+          sp.steps.splice(sp.steps.findIndex(x=>x.step_id===s.step_id)+1,0,next);
+          OfflineStep.order(sp);
+          state.sel={kind:'step',id:next.step_id};
+        });
+      },
+      remove() {
+        mutate(sp=>{
+          sp.steps=sp.steps.filter(x=>x.step_id!==s.step_id);
+          state.sel=sp.steps.length?{kind:'step',id:sp.steps[0].step_id}:{kind:'end',id:'end_strategy'};
+        });
+      }
+    });
+    return;
+  }
+
+  if (state.sel.kind === 'rule') {
+    const found = allRules(spec).find(x => x.rule.rule_id === state.sel.id);
+    if (!found) { head.innerHTML = '<strong>未选中规则</strong>'; body.innerHTML = ''; return; }
+    const r = found.rule;
+    const binding = spec.monitoring_snapshot?.phaseBindings?.[r.rule_id];
+    head.innerHTML = `<strong>过程判读规则</strong><span class="id-chip">${esc(r.rule_id)}</span>${badgeHtml(aiOf(r.rule_id))}<div class="spacer"></div><button type="button" class="danger" id="btnDelRule">删除规则</button>`;
+    const phaseOpts = '<option value="">全程 / 自定义区间</option>' + (spec.phases||[]).map(p=>`<option value="${esc(p.phase_id)}" ${binding?.phase_id===p.phase_id?'selected':''}>${esc(p.name)}</option>`).join('');
+    body.innerHTML = aiCardHtml(r.rule_id, '过程判读') + `
+      <div class="vt-block is-watch"><header><span>规则与监视范围</span></header><div class="vt-block-body grid2">
+        <label class="field full"><span>规则名称</span><input id="rName" value="${esc(r.name || '')}"></label>
+        <label class="field"><span>判读方式</span><select id="rReq">${Object.entries(REQ_LABELS).map(([k,v])=>`<option value="${k}" ${r.judgement_interval?.requirement===k?'selected':''}>${v}</option>`).join('')}</select></label>
+        <label class="field"><span>异常动作</span><select id="rAct">${Object.entries(ACTION_LABELS).map(([k,v])=>`<option value="${k}" ${r.alarm_action===k?'selected':''}>${v}</option>`).join('')}</select></label>
+        <label class="field"><span>绑定阶段</span><select id="rPhase">${phaseOpts}</select></label>
+        <label class="field"><span>开始延时</span><div class="sec-wrap"><input id="rDelay" type="number" step="0.1" value="${(r.timing?.start_delay_ms||0)/1000}"></div></label>
+        <label class="field check full"><input type="checkbox" id="rEnabled" ${r.enabled!==false?'checked':''}><span>启用本规则</span></label>
+        <label class="field full"><span>规则说明</span><textarea id="rDesc">${esc(r.description || '')}</textarea></label>
+      </div></div>
+      <div class="vt-block is-judge"><header><span>判读内容</span></header><div class="vt-block-body">
+        <div class="summary-strip">${esc(describeGroup(r.assertion))}</div>
+      </div></div>`;
+    const patchRule = fn => mutate(sp => { const hit = allRules(sp).find(x=>x.rule.rule_id===r.rule_id); if (hit) fn(hit.rule, sp); }, r.rule_id);
+    $('rName').onchange = e => patchRule(x => x.name = e.target.value);
+    $('rReq').onchange = e => patchRule(x => { x.judgement_interval = { ...(x.judgement_interval||{}), requirement: e.target.value }; });
+    $('rAct').onchange = e => patchRule(x => x.alarm_action = e.target.value);
+    $('rEnabled').onchange = e => patchRule(x => x.enabled = e.target.checked);
+    $('rDesc').onchange = e => patchRule(x => x.description = e.target.value);
+    $('rDelay').onchange = e => patchRule((x, sp) => { const ms = Math.max(0, Math.round(Number(e.target.value||0)*1000)); x.timing = { ...(x.timing||{}), start_delay_ms: ms }; if (sp.monitoring_snapshot?.phaseBindings?.[x.rule_id]) sp.monitoring_snapshot.phaseBindings[x.rule_id].start_delay_ms = ms; });
+    $('rPhase').onchange = e => patchRule((x, sp) => { sp.monitoring_snapshot.phaseBindings = sp.monitoring_snapshot.phaseBindings || {}; if (e.target.value) sp.monitoring_snapshot.phaseBindings[x.rule_id] = { phase_id: e.target.value, start_delay_ms: x.timing?.start_delay_ms || 0, end_mode: 'PHASE_END' }; else delete sp.monitoring_snapshot.phaseBindings[x.rule_id]; });
+    $('btnDelRule').onclick = () => mutate(sp => { for (const g of (sp.monitoring_snapshot?.profile?.groups||[])) g.rules = (g.rules||[]).filter(x=>x.rule_id!==r.rule_id); delete sp.monitoring_snapshot?.phaseBindings?.[r.rule_id]; state.sel = { kind:'end', id:'end_strategy' }; });
+    bindAiCard(r.rule_id);
+    return;
+  }
+
+  // End strategy
+  const end = spec.end_strategy || { mode: 'IMMEDIATE' };
+  head.innerHTML = `<strong>结束条件</strong><span class="id-chip">end_strategy</span>${badgeHtml(aiOf('end_strategy'))}`;
+  body.innerHTML = docBanner + aiCardHtml('end_strategy', '结束条件') + `
+    <div class="vt-block is-judge"><header><span>全部步骤完成后的结束策略</span></header><div class="vt-block-body grid2">
+      <label class="field"><span>结束方式</span><select id="eMode"><option value="IMMEDIATE">立即结束</option><option value="MANUAL">人工结束</option><option value="FIXED_DURATION">再监视指定时长</option><option value="UNTIL_CONDITION">满足遥测条件后结束</option></select></label>
+      ${end.mode === 'FIXED_DURATION' ? `<label class="field"><span>监视时长</span><div class="sec-wrap"><input id="eDur" type="number" step="1" value="${end.durationSeconds ?? ((end.durationMs||0)/1000)}"></div></label>` : ''}
+      ${end.mode === 'UNTIL_CONDITION' ? `<div class="summary-strip full"><strong>结束判据：</strong>${esc(describeGroup(end.criteriaGroup))}</div>` : ''}
+    </div></div>`;
+  $('eMode').value = end.mode || 'IMMEDIATE';
+  $('eMode').onchange = e => mutate(sp => { sp.end_strategy = { ...(sp.end_strategy||{}), mode: e.target.value }; }, 'end_strategy');
+  if ($('eDur')) $('eDur').onchange = e => mutate(sp => { sp.end_strategy.durationSeconds = Number(e.target.value||0); }, 'end_strategy');
+  bindAiCard(aiOf('end_strategy') ? 'end_strategy' : '$');
+}
+
+function renderReview() {
+  const spec = state.spec;
+  const s = aiStats(spec);
+  const rules = allRules(spec).map(x => x.rule);
+  const pMap = new Map((spec.phases||[]).map(p => [p.phase_id, p.name]));
+  const bindings = spec.monitoring_snapshot?.phaseBindings || {};
+  let prevPhase = null;
+  let stepRows = '';
+  for (const st of (spec.steps || [])) {
+    if (state.onlyAi && !aiOf(st.step_id)) continue;
+    const pName = st.phase_id ? (pMap.get(st.phase_id) || st.phase_id) : '未分阶段';
+    if (pName !== prevPhase) { stepRows += `<tr class="grp"><td colspan="6">${esc(pName)} ${badgeHtml(aiOf(st.phase_id))}</td></tr>`; prevPhase = pName; }
+    const ai = aiOf(st.step_id);
+    stepRows += `<tr data-jump="step:${esc(st.step_id)}"${rowAiAttr(ai)}>
+      <td>${st.sequence}</td>
+      <td><strong>${esc(st.step_name || '未命名步骤')}</strong> ${badgeHtml(ai)}</td>
+      <td><span class="kind-tag">${esc(STEP_KINDS[st.step_kind] || st.step_kind)}</span></td>
+      <td>${esc(describeDispatch(st.dispatch))}</td>
+      <td style="white-space:pre-line;overflow-wrap:anywhere">${esc(OfflineStep.summary(st))}</td>
+      <td>${esc(describeGroup(st.expectation))}${ai?.pending ? `<div style="color:#9d174d;margin-top:3px">待核对：${esc(ai.pending)}</div>` : ''}</td>
+    </tr>`;
+  }
+  const ruleRows = rules.filter(r => !state.onlyAi || !!aiOf(r.rule_id)).map((r, i) => {
+    const ai = aiOf(r.rule_id);
+    const b = bindings[r.rule_id];
+    const scope = b ? `阶段：${pMap.get(b.phase_id) || b.phase_id}` : '全程 / 自定义';
+    return `<tr data-jump="rule:${esc(r.rule_id)}"${rowAiAttr(ai)}>
+      <td>${i+1}</td>
+      <td><strong>${esc(r.name)}</strong> ${badgeHtml(ai)}</td>
+      <td><span class="kind-tag watch">${esc(REQ_LABELS[r.judgement_interval?.requirement] || '监视')} · ${esc(ACTION_LABELS[r.alarm_action] || r.alarm_action)}</span></td>
+      <td>${esc(scope)}</td>
+      <td>${esc(describeGroup(r.assertion))}${ai?.pending ? `<div style="color:#9d174d;margin-top:3px">待核对：${esc(ai.pending)}</div>` : ''}</td>
+    </tr>`;
+  }).join('');
+
+  stepRows += `<tr class="grp"><td colspan="6"><span style="display:inline-block;margin-right:7px;padding:1px 6px;border-radius:3px;background:#376ed0;color:#fff;font-size:11px">结束</span>结束步 ${badgeHtml(aiOf('end_strategy'))}</td></tr>
+    <tr data-jump="end:end_strategy"><td>—</td><td><strong>结束条件</strong></td><td><span class="kind-tag">结束</span></td><td>${esc(describeEnd(spec.end_strategy))}</td><td>—</td><td>${esc(spec.end_strategy?.mode === 'UNTIL_CONDITION' ? describeGroup(spec.end_strategy.criteriaGroup) : '—')}</td></tr>`;
+  $('reviewView').innerHTML = `
+    <h3 style="margin:0 0 8px">执行步骤（${(spec.steps||[]).length}）</h3>
+    <table class="vt-table"><thead><tr><th style="width:44px">#</th><th>步骤名称</th><th style="width:84px">步型</th><th>触发时机</th><th>指令 / 资源</th><th>结果判据与待核对</th></tr></thead><tbody>${stepRows}</tbody></table>
+    <h3 style="margin:12px 0 8px">过程判读规则（${rules.length}）</h3>
+    <table class="vt-table"><thead><tr><th style="width:44px">#</th><th>规则名称</th><th style="width:130px">模式与动作</th><th style="width:160px">生效区间</th><th>判读内容与待核对</th></tr></thead><tbody>${ruleRows || '<tr><td colspan="5" style="color:var(--vt-muted)">无过程判读规则</td></tr>'}</tbody></table>`;
+  $('reviewView').querySelectorAll('[data-jump]').forEach(tr => tr.onclick = () => {
+    const [kind, ...rest] = tr.dataset.jump.split(':');
+    state.sel = { kind, id: rest.join(':') };
+    state.mainTab = 'author';
+    render();
+  });
+}
+
+function render() {
+  $('specName').value = state.spec.name || '';
+  $('specVer').value = state.spec.version || '1.0';
+  $('tabAuthor').setAttribute('aria-current', state.mainTab === 'author' ? 'page' : 'false');
+  $('tabReview').setAttribute('aria-current', state.mainTab === 'review' ? 'page' : 'false');
+  $('authorView').hidden = state.mainTab !== 'author';
+  $('reviewView').hidden = state.mainTab !== 'review';
+  document.querySelectorAll('[data-nav]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.nav === state.navMode)));
+  $('btnUndo').disabled = !state.undo.length;
+  $('btnRedo').disabled = !state.redo.length;
+  renderSummary();
+  if (state.mainTab === 'author') { renderNav(); renderInspector(); } else { OfflineStep.unmount(); renderReview(); }
+  $('footCounts').textContent = `${(state.spec.phases||[]).length} 个阶段 · ${(state.spec.steps||[]).length} 个步骤 · ${allRules(state.spec).length} 条过程判读`;
+}
+
+function downloadFile(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Wire top controls
+$('tabAuthor').onclick = () => { state.mainTab = 'author'; render(); };
+$('tabReview').onclick = () => { state.mainTab = 'review'; render(); };
+document.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => { state.navMode = b.dataset.nav; render(); });
+$('searchBox').oninput = e => { state.search = e.target.value; renderNav(); };
+$('specName').onchange = e => mutate(sp => sp.name = e.target.value);
+$('specVer').onchange = e => mutate(sp => sp.version = e.target.value);
+$('btnEndRow').onclick = () => { state.sel = { kind: 'end', id: 'end_strategy' }; render(); };
+$('btnUndo').onclick = () => { if (!state.undo.length) return; state.redo.push(JSON.stringify(state.spec)); state.spec = JSON.parse(state.undo.pop()); render(); };
+$('btnRedo').onclick = () => { if (!state.redo.length) return; state.undo.push(JSON.stringify(state.spec)); state.spec = JSON.parse(state.redo.pop()); render(); };
+$('btnDemo').onclick = () => { loadJsonObject(DEMO_SPEC); };
+$('btnOpen').onclick = () => $('fileInput').click();
+$('fileInput').onchange = async e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  try { loadJsonObject(JSON.parse((await f.text()).replace(/^\uFEFF/, ''))); }
+  catch (err) { toast('读取失败：' + err.message); }
+};
+$('btnAddItem').onclick = () => {
+  if (state.navMode === 'phase') {
+    const id = 'phase-' + Date.now().toString(36);
+    mutate(sp => { (sp.phases = sp.phases || []).push({ phase_id: id, name: '新阶段', kind: 'PHASE', enter: { mode: 'AFTER_PREVIOUS' }, exit: { mode: 'STEPS_COMPLETED' } }); state.sel = { kind: 'phase', id }; });
+  } else if (state.navMode === 'rules') {
+    const id = 'rule-' + Date.now().toString(36);
+    mutate(sp => {
+      sp.monitoring_snapshot = sp.monitoring_snapshot || { profile: { document_type: 'vtm.monitoring-profile', schema_version: '1.0', profile_id: 'prof-' + sp.specification_id, name: '过程判读', version: '1.0', groups: [] } };
+      const groups = sp.monitoring_snapshot.profile.groups;
+      if (!groups.length) groups.push({ group_id: '__vts_global_monitors__', name: '全程基础判读', rules: [] });
+      groups[0].rules.push({ rule_id: id, name: '新过程判读', enabled: true, severity: 'WARNING', alarm_action: 'ALARM', alarm_direction: 'WHEN_FALSE', judgement_interval: { start: { type: 'IMMEDIATE', entry_window_ms: 0, logic: 'AND', criteria: [] }, end: { type: 'SESSION_END', logic: 'AND', criteria: [] }, requirement: 'HOLD' }, assertion: { logic: 'AND', criteria: [] }, timing: { start_delay_ms: 0, continuous_satisfaction_ms: 0, abnormal_confirm_ms: 0, recovery_confirm_ms: 0 } });
+      state.sel = { kind: 'rule', id };
+    });
+  } else {
+    const id = 'step-' + Date.now().toString(36);
+    mutate(sp => { sp.steps.push({ step_id: id, sequence: sp.steps.length + 1, step_kind: 'COMMAND', step_name: '新步骤', description: '', require_manual_confirm: false, dispatch: { mode: 'IMMEDIATE' }, payload: { command_source: 'protocol_command', parameters: {} } }); state.sel = { kind: 'step', id }; });
+  }
+};
+
+function openDialog(title, bodyHtml, footerBtns) {
+  $('dlgTitle').textContent = title;
+  $('dlgBody').innerHTML = bodyHtml;
+  const f = $('dlgFooter'); f.innerHTML = '';
+  for (const b of footerBtns) {
+    const el = document.createElement('button'); el.type = 'button'; el.textContent = b.label;
+    if (b.primary) el.className = 'primary';
+    el.onclick = () => b.onClick();
+    f.append(el);
+  }
+  $('dlg').showModal();
+}
+$('dlgClose').onclick = () => $('dlg').close();
+$('btnPaste').onclick = () => openDialog('粘贴 JSON（支持 .vtspec.json 或 v5 .review.json）', '<textarea id="pasteArea" class="code" placeholder="粘贴本地大模型输出的完整 JSON…"></textarea>', [
+  { label: '取消', onClick: () => $('dlg').close() },
+  { label: '载入', primary: true, onClick: () => { try { loadJsonObject(JSON.parse($('pasteArea').value.trim())); $('dlg').close(); } catch (e) { toast('JSON 无效：' + e.message); } } }
+]);
+$('btnRaw').onclick = () => openDialog('整份原生 JSON（含 ai_provenance）', `<textarea id="rawArea" class="code">${esc(JSON.stringify(state.spec, null, 2))}</textarea>`, [
+  { label: '关闭', onClick: () => $('dlg').close() },
+  { label: '应用修改', primary: true, onClick: () => { try { loadJsonObject(JSON.parse($('rawArea').value)); $('dlg').close(); } catch (e) { toast('JSON 无效：' + e.message); } } }
+]);
+$('btnSaveReview').onclick = () => {
+  const base = (state.spec.specification_id || 'spec').replace(/[^a-zA-Z0-9_-]/g, '_');
+  downloadFile(base + '.review.json', JSON.stringify({ specification: state.spec, review: { resources: state.resources, notes: state.spec.ai_provenance?.items || {} } }, null, 2));
+  toast('已导出可编辑审阅副本 (.review.json)');
+};
+$('btnExportNative').onclick = () => {
+  const s = aiStats(state.spec);
+  if (s.blocking > 0 && !confirm(`当前仍有 ${s.blocking} 项未复核的 AI 阻断项。\n导入 VTSuite 后也会在审核页强制阻断发布，是否仍导出草稿供 VTSuite 内继续核对？`)) return;
+  const base = (state.spec.specification_id || 'spec').replace(/[^a-zA-Z0-9_-]/g, '_');
+  downloadFile(base + '.vtspec.json', JSON.stringify(state.spec, null, 2));
+  toast('已导出原生 .vtspec.json（含完整 AI 生成溯源，可直接导入 VTSuite）');
+};
+
+render();
+</script>
+</body>
+</html>

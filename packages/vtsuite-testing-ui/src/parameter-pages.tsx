@@ -21,8 +21,8 @@ export function parameterPage({ rows, groups }: ReturnType<typeof parameterIndex
   return { rows: matches.slice(page * pageSize, (page + 1) * pageSize), total: matches.length, pages, page };
 }
 
-export function ParameterPages({ fields, control = false, className, children, onNavigate }: {
-  fields: Json[]; control?: boolean; className: string;
+export function ParameterPages({ fields, control = false, className, children, onNavigate, append }: {
+  fields: Json[]; control?: boolean; className: string; append?:React.ReactNode;
   children(field: Json, index: number, highlight: ReturnType<typeof useSearchHighlight>): React.ReactNode; onNavigate?(): void;
 }) {
   const index = useMemo(() => parameterIndex(fields, control), [fields, control]);
@@ -30,6 +30,14 @@ export function ParameterPages({ fields, control = false, className, children, o
   const [query, setQuery] = useState('');
   const highlight = useSearchHighlight(query);
   const [requested, setPage] = useState(0);
+  const previousLength=React.useRef(fields.length);
+  React.useEffect(()=>{
+    if(append && fields.length>previousLength.current){
+      setQuery('');setPage(Math.floor((fields.length-1)/pageSize));
+    }
+    if(fields.length<=pageSize)setQuery('');
+    previousLength.current=fields.length;
+  },[fields.length,!!append]);
   const { groups } = index;
   const { rows, total, pages, page } = useMemo(() => parameterPage(index, group, query, requested),
     [index, group, query, requested]);
@@ -53,8 +61,8 @@ export function ParameterPages({ fields, control = false, className, children, o
           <button type="button" aria-label="下一页参数" disabled={page + 1 === pages} onClick={() => navigate(page + 1)}>›</button>
         </span>}
       </div>}
-    {rows.length ? <div className={className}>{rows.map(({ field, index }) => children(field, index, highlight))}</div>
-      : !!fields.length && <small className="vt-test-muted">没有匹配的参数</small>}
+    {!rows.length && !!fields.length && <small className="vt-test-muted">没有匹配的参数</small>}
+    {(rows.length>0 || append) && <div className={className}>{rows.map(({ field, index }) => children(field, index, highlight))}{append}</div>}
   </>;
 }
 
