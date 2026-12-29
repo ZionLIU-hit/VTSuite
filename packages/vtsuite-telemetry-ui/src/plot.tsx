@@ -983,14 +983,31 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
     const definition = definitionByKey.get(refKey(series.reference));
     // The XYZ label belongs to the trajectory, not to its first telemetry axis.
     const label = type === 'xyz' ? undefined : series.label?.trim();
-    const name = labelWithId(label || definitionName(definition, series.reference), series.reference);
+    const name = label || definitionName(definition, series.reference);
+    const id = series.reference.telemetryId;
+    const caption = labelWithId(name, series.reference);
     const value = legendValue(series, definition);
-    return { name, value, title: value === undefined ? name : name + ' · ' + value };
+    if (value === undefined) return { title: caption, cells: <span>{caption}</span> };
+    return {
+      title: caption + ' · ' + value,
+      cells: <>
+        <span className="vtm-legend-name">{name && name !== id ? name : '—'}</span>
+        <span className="vtm-legend-id">{id}</span>
+        <small className="vtm-legend-value">{value}</small>
+      </>,
+    };
   };
   const visibleLegendSeries = settings.series.filter(series =>
     type !== 'xy' || plotReferenceKey(series.reference) !== plotReferenceKey(references[0]!));
   const { x, y, width, height } = settings.legend;
-  const legendStyle:React.CSSProperties = { ...(settings.legend.positionMode==='right'?{left:'auto',right:'4%'}:{left:`${x}%`,right:'auto'}),top:`${y}%`,resize:'none',...(settings.legend.sizeMode==='manual'?{width:`${width}%`,height:`${height}%`}:{maxWidth:settings.legend.positionMode==='right'?`min(86%, max(240px, ${width}%))`:`min(${100-x}%, max(240px, ${width}%))`,maxHeight:`${height}%`}) };
+  const autoWidth = `max(${page?.saved ? 350 : 240}px, ${width}%)`;
+  const rightAligned = settings.legend.positionMode === 'right';
+  const legendStyle: React.CSSProperties = {
+    left: rightAligned ? 'auto' : `${x}%`, right: rightAligned ? '4%' : 'auto', top: `${y}%`, resize: 'none',
+    ...(settings.legend.sizeMode === 'manual'
+      ? { width: `${width}%`, height: `${height}%` }
+      : { maxWidth: `min(${rightAligned ? 86 : 100-x}%, ${autoWidth})`, maxHeight: `${height}%` }),
+  };
   const curveControls = type==='xyz' ? <section className="vtm-plot-xyz-controls" aria-label="三维轨迹设置">
     <label><input type="checkbox" aria-label="三维轨迹启用" checked={settings.series.every(series=>series.visible)} onChange={event=>updateSettings(current=>{current.series.forEach(series=>{series.visible=event.target.checked;});return current;})}/>启用三维轨迹</label>
     <label>标签<input aria-label="当前轨迹标签" value={settings.series[0]?.label ?? ''}
@@ -1156,20 +1173,20 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
       </>}
     </svg>
 
-    {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}>
+    {settings.showLegend && visibleLegendSeries.length > 0 && type !== 'xyz' && <div className="vtm-legend" aria-label="图例" data-readings={page?.saved || undefined} style={legendStyle} {...legendGestures}>
       {visibleLegendSeries.map(series => {
-        const { name, value, title } = legendEntry(series);
+        const { cells, title } = legendEntry(series);
         return <button key={refKey(series.reference)} type="button" className="vtm-legend-entry"
           aria-pressed={series.visible} title={title}
           onClick={() => toggleSeries(plotReferenceKey(series.reference))}>
           <LivePlotSwatch color={series.color} width={series.lineWidth} pattern={series.linePattern}/>
-          <span>{name}</span>{value !== undefined && <small>{value}</small>}
+          {cells}
         </button>;
       })}
       <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"
         onPointerDown={beginLegendResize} onPointerMove={moveLegendResize} onPointerUp={()=>{legendResize.current=undefined;}} onPointerCancel={()=>{legendResize.current=undefined;}}/>
     </div>}
-    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" style={legendStyle} {...legendGestures}>
+    {settings.showLegend && type === 'xyz' && <div className="vtm-legend" aria-label="图例" data-readings={page?.saved || undefined} style={legendStyle} {...legendGestures}>
       <button className="vtm-legend-entry vtm-legend-entry-xyz" aria-pressed={settings.series[0]?.visible ?? true}
         title={settings.series[0]?.label?.trim() || undefined}
         onClick={() => { const first = settings.series[0]; if (first) toggleSeries(plotReferenceKey(first.reference)); }}>
@@ -1178,10 +1195,8 @@ function LivePlotPanel({ state, controller, page, panelId, panelIndex, panelOpti
           ? <><span>{trajectoryName}</span><small>{references.map(r => r.telemetryId).join(' / ')}</small></>
           : <span className="vtm-trajectory-names">{axisSeries.map(series => {
               if (!series) return null;
-              const { name, value, title } = legendEntry(series);
-              return <span key={refKey(series.reference)} title={title}>
-                <span>{name}</span>{value !== undefined && <small>{value}</small>}
-              </span>;
+              const { cells, title } = legendEntry(series);
+              return <span key={refKey(series.reference)} title={title}>{cells}</span>;
             })}</span>}
       </button>
       <button type="button" className="vtm-legend-resizer" aria-label="调整图例大小" title="拖动调整图例大小"
