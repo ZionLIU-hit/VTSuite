@@ -462,36 +462,10 @@ function VersionReview({
     }
   });
   const aiSummary = summarizeAiProvenance(document);
-  if (!release && aiSummary.blockingUnreviewed > 0) {
-    const stepIndexById = new Map(steps.map((s, i) => [s.step_id, i]));
-    const ruleNameById = new Map(monRules.map(r => [r.id, r.name || r.id]));
-    for (const key of aiSummary.blockingKeys) {
-      const item = aiItemOf(document, key);
-      if (!item) continue;
-      const stepIdx = stepIndexById.get(key);
-      const bucket = stepIdx !== undefined ? stepIdx : -1;
-      const rows = issues.get(bucket) ?? [];
-      const subject = stepIdx !== undefined
-        ? `AI 待复核 · 第 ${steps[stepIdx].sequence} 步`
-        : key === '$' ? 'AI 待复核 · 细则总览'
-        : key === 'end_strategy' ? 'AI 待复核 · 结束策略'
-        : document.phases?.some(p => p.phase_id === key) ? `AI 待复核 · 阶段「${phaseDisplayName(document.phases, key)}」`
-        : ruleNameById.has(key) ? `AI 待复核 · 过程判读「${ruleNameById.get(key)}」`
-        : `AI 待复核 · ${key}`;
-      rows.push({
-        tone: 'bad',
-        subject,
-        problem: item.pending || item.reason || '需人工复核确认后方可批准发布。',
-        nested: false,
-        target: { stepId: stepIdx !== undefined ? steps[stepIdx].step_id : '' },
-      });
-      issues.set(bucket, rows);
-    }
-  }
   const affected = [...issues.keys()].filter(index => index >= 0).length;
   const aiBlocked = !release && aiSummary.blockingUnreviewed > 0;
   const blocked = !!release?.read_only_snapshot || !!invalidFiles || aiBlocked;
-  const hasStatus = !!check || !!byStep?.size || aiBlocked;
+  const hasStatus = !!check || !!byStep?.size;
   const visibleStep = (index: number) => !affected || !onlyProblems || issues.has(index);
   // Filtering to problematic steps may hide a group's first step.
   const headings = new Map<number,string>();
@@ -618,19 +592,21 @@ function VersionReview({
                   resources={resources} loader={loader} frozen={frozenByStep.get(step.step_id)} issues={issues.get(index) ?? []}
                   checked={hasStatus} showTargets={true} onLocate={release && !matchesDraft ? undefined : onLocate} busy={busy}/>
                 </React.Fragment>
-              )}</tbody>
+              )}
+              {!onlyProblems && <>
+                <tr className="vt-review-group"><td colSpan={hasStatus ? 6 : 5}><span className="vt-review-group-tag">结束</span><strong>结束步</strong><AiBadge item={aiItemOf(document, 'end_strategy')} compact/></td></tr>
+                <tr className="vt-review-summary">
+                  <td>—</td>
+                  <td><strong>结束条件</strong><span className="vt-review-kind">{end.mode === 'UNTIL_CONDITION' ? '条件结束' : end.mode === 'FIXED_DURATION' ? '定时结束' : end.mode === 'MANUAL' ? '人工结束' : '立即结束'}</span></td>
+                  <td>{end.mode === 'UNTIL_CONDITION' ? endTimingText(end) : describeEnd(end)}</td>
+                  <td><span className="vt-review-na">—</span></td>
+                  <td>{end.mode === 'UNTIL_CONDITION' ? <CriterionSummary group={end.criteriaGroup}/> : <span className="vt-review-na">—</span>}</td>
+                  {hasStatus && <td><span data-tone="good">就绪</span></td>}
+                </tr>
+              </>}
+              </tbody>
               </ReviewLayouts.Provider>
             </table>}
-          {!onlyProblems && <div className="vt-end-review">
-            <div className="vt-end-review-head">
-              <strong>结束步</strong>
-              <AiBadge item={aiItemOf(document, 'end_strategy')} compact/>
-              {end.mode === 'UNTIL_CONDITION' && <span className="vt-end-review-timing">{endTimingText(end)}</span>}
-            </div>
-            <div className="vt-end-review-body">
-              {end.mode === 'UNTIL_CONDITION' ? <Criteria value={end.criteriaGroup}/> : <span>{describeEnd(end)}</span>}
-            </div>
-          </div>}
         </div>
         <div role="tabpanel" id={tabId + '-monitor-panel'} aria-labelledby={tabId + '-monitor'}
           className="vt-test-table-scroll" hidden={!showMonitor} tabIndex={0}>

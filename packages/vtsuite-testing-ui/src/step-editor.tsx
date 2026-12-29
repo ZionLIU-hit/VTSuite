@@ -326,29 +326,30 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     if (!value || Object.prototype.hasOwnProperty.call(parameters, value) || old === value) return;
     assignParameters(Object.fromEntries(Object.entries(parameters).map(([field, stored]) => [field === old ? value : field, stored])));
   };
-  const manualFields = <div className="vt-test-nested">
-    {memory && <strong>指令头字段</strong>}
-    <ParameterPages key={currentKey} className="vt-test-nested" fields={Object.keys(parameters).map(name => ({ name }))}>
+  const addHeaderParam = () => {
+    let index = 1;
+    while (Object.prototype.hasOwnProperty.call(parameters, '字段' + index)) index++;
+    assignParameters({ ...parameters, ['字段' + index]: '' });
+  };
+  const manualFields = Object.keys(parameters).length > 0 ? <div className="vt-test-nested">
+    <ParameterPages key={currentKey} className="vt-param-grid" fields={Object.keys(parameters).map(name => ({ name }))}>
       {row => {
         const field = String(row.name), value = parameters[field];
-        return <div key={field} className="vt-test-parameter-row">
-          <label className="vt-test-field"><span>参数名</span><input readOnly={!memory} defaultValue={field} onBlur={event => {
+        return <div key={field} className="vt-param-pair">
+          <input className="vt-param-key" aria-label={'参数名 ' + field} readOnly={!memory} defaultValue={field} onBlur={event => {
             rename(field, event.target.value.trim());
             event.currentTarget.value = field;
-          }}/></label>
-          <TextField label="本步取值" value={typeof value === 'string' ? value : textOfParameter(value)}
-            onChange={newValue => assignParameters({ ...parameters, [field]: typeof value === 'boolean' ? newValue === 'true' : newValue })}/>
-          <button className="vt-test-icon" aria-label={'移除字段 ' + field} onClick={() =>
+          }}/>
+          <span className="vt-param-eq">=</span>
+          <input className="vt-param-val" aria-label={'本步取值 ' + field} value={typeof value === 'string' ? value : textOfParameter(value)}
+            placeholder="取值"
+            onChange={e => assignParameters({ ...parameters, [field]: typeof value === 'boolean' ? e.target.value === 'true' : e.target.value })}/>
+          <button type="button" className="vt-test-icon" aria-label={'移除字段 ' + field} onClick={() =>
             assignParameters(Object.fromEntries(Object.entries(parameters).filter(([key]) => key !== field)))}>×</button>
         </div>;
       }}
     </ParameterPages>
-    {memory && <button onClick={() => {
-      let index = 1;
-      while (Object.prototype.hasOwnProperty.call(parameters, '字段' + index)) index++;
-      assignParameters({ ...parameters, ['字段' + index]: '' });
-    }}>添加指令头参数</button>}
-  </div>;
+  </div> : null;
   const node = prior?.vtcNode ?? (source !== 'bin' ? described?.vtcNode : undefined);
   const semantics = source === 'bin'
     ? (payload.scene_frame ? 'full_datagram' : selectedBin?.payloadSemantics ?? 'command_payload')
@@ -385,13 +386,20 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     </div>
     </>}>
     <div className="vt-test-step-row vt-test-payload">
-    {(source === 'protocol_command' || memory) && <>
-      <CommandPicker label={memory ? '封装指令' : '协议指令'} value={currentKey} fallback={fallback} reference={payload.command_id}
+    {source === 'protocol_command' && <>
+      <CommandPicker label="协议指令" value={currentKey} fallback={fallback} reference={payload.command_id}
         rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>
       {specialKind && !filteredCommands.length && !commands?.loading && !commands?.error && !currentKey &&
         <p className="vt-test-full vt-test-inline-alert">请在遥控中加载包含{specialKind === 'parameter_injection' ? '参数注入' : '遥测替换'}指令的协议。</p>}
       {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={() => resources.refreshFiles?.()}>重试</button>}</p>}
     </>}
+    {memory && <div className="vt-test-full vt-memory-top-bar">
+      <CommandPicker label="封装指令" value={currentKey} fallback={fallback} reference={payload.command_id}
+        rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>
+      <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
+      <button type="button" onClick={addHeaderParam}>＋ 指令头</button>
+      <button type="button" onClick={() => patch({ memory_writes: [...payload.memory_writes ?? [], { qualifiedName: '', address: '', size: '', type: '', value: '' }] })}>＋ 写入项</button>
+    </div>}
     {(source === 'protocol_command' || memory) && <div className="vt-test-full">
       {source === 'protocol_command' && resources.readCommand ? <CommandFields key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
         read={resources.readCommand} protocolResourceId={payload.protocol_resource_id ?? ''} commandId={payload.command_id ?? ''}
@@ -419,30 +427,23 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
           {resources.refreshFiles && <button type="button" onClick={() => resources.refreshFiles?.()}>刷新</button>}</p>}
       {payload.scene_frame && <span title={payload.scene_frame.sha256}>场景帧 {payload.scene_frame.number}/{payload.scene_frame.total} · 完整报文 · <code>{payload.scene_frame.sha256.slice(0, 8)}</code></span>}
     </>}
-    {['firmware_memory', 'memory_write'].includes(source) && <>
-      <ResourceField label="固件" value={payload.firmware_resource_id ?? ''} options={resources.firmware} onChange={firmware_resource_id => patch({ firmware_resource_id })}/>
-      <div className="vt-test-full vt-special-section">
-        <div className="vt-special-bar">
-          <strong>内存修改 · {(payload.memory_writes ?? []).length} 项</strong>
-          <button type="button" onClick={() => patch({ memory_writes: [...payload.memory_writes ?? [], { qualifiedName: '', value: '' }] })}>＋ 添加符号写入</button>
-        </div>
-        {(payload.memory_writes ?? []).length > 0 ? (
-          <table className="vt-special-table" aria-label="内存修改列表">
-            <thead><tr><th>#</th><th>固件符号名 / 变量路径</th><th>写入值</th><th>操作</th></tr></thead>
-            <tbody>
-              {(payload.memory_writes ?? []).map((write, index, writes) => (
-                <tr key={index}>
-                  <td className="vt-special-seq">{index + 1}</td>
-                  <td><input aria-label={`符号名 ${index + 1}`} placeholder="如 g_gnc.engine_enable" value={String(write.qualifiedName ?? write.symbolId ?? '')} onChange={e => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, qualifiedName: e.target.value } : item) })}/></td>
-                  <td><input aria-label={`写入值 ${index + 1}`} placeholder="数值或十六进制" value={String(write.value ?? '')} onChange={e => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, value: e.target.value } : item) })}/></td>
-                  <td className="vt-special-op"><button type="button" className="vt-test-icon" aria-label="移除此内存写" onClick={() => patch({ memory_writes: writes.filter((_, n) => n !== index) })}>×</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : <div className="vt-special-empty">尚未添加符号写入项，点击右上角「＋ 添加符号写入」添加。</div>}
+    {['firmware_memory', 'memory_write'].includes(source) && (
+      <div className="vt-test-full vt-memory-list" aria-label="内存修改列表">
+        {(payload.memory_writes ?? []).length > 0 ? (payload.memory_writes ?? []).map((write, index, writes) => {
+          const updateRow = (delta: Json) => patch({ memory_writes: writes.map((item, n) => n === index ? { ...item, ...delta } : item) });
+          return (
+            <div key={index} className="vt-memory-row">
+              <input aria-label={`变量名 ${index + 1}`} placeholder="变量名（如 g_gnc.engine_enable）" value={String(write.qualifiedName ?? write.symbolId ?? '')} onChange={e => updateRow({ qualifiedName: e.target.value })}/>
+              <input aria-label={`地址 ${index + 1}`} placeholder="地址 HEX" value={String(write.address ?? '')} onChange={e => updateRow({ address: e.target.value })}/>
+              <input aria-label={`长度 ${index + 1}`} placeholder="长度" value={String(write.size ?? write.length ?? '')} onChange={e => updateRow({ size: e.target.value })}/>
+              <input aria-label={`类型 ${index + 1}`} placeholder="类型" value={String(write.type ?? write.dataType ?? '')} onChange={e => updateRow({ type: e.target.value })}/>
+              <input aria-label={`写入值 ${index + 1}`} placeholder="写入值" value={String(write.value ?? '')} onChange={e => updateRow({ value: e.target.value })}/>
+              <button type="button" className="vt-test-icon" aria-label="移除此内存写" onClick={() => patch({ memory_writes: writes.filter((_, n) => n !== index) })}>×</button>
+            </div>
+          );
+        }) : <div className="vt-special-empty">点击上方「＋ 写入项」添加固件变量修改。</div>}
       </div>
-    </>}
+    )}
     </div>
   </EditorCard></>;
 }
