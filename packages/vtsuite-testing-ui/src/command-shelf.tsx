@@ -222,8 +222,8 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
   </Dialog>;
 }
 
-export function CommandPicker({ label, compactLabel, resources, rows, bin, value, fallback, reference, onChange, onBrowse }: {
-  label: string; compactLabel?:string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
+export function CommandPicker({ label, compactLabel, protocolLabel, resources, rows, bin, value, fallback, reference, onChange, onBrowse }: {
+  label: string; compactLabel?:string; protocolLabel?:string; resources: EditorResources; rows?: CatalogCommand[]; bin?: boolean; value: string;
   fallback?: string; reference?: string; onChange(item: PickerItem): void; onBrowse(): void;
 }) {
   const items = choices(bin ? resources.bins : rows ?? []);
@@ -232,7 +232,8 @@ export function CommandPicker({ label, compactLabel, resources, rows, bin, value
   const full = current?.row.label || fallback || (value ? '已引用的文件' : '请选择');
   const short = bin ? displayBinName(full) : current?.row.originalLabel || current?.row.label || compactLabel || full;
   const selected = short.replace(/\bSW_([0-9a-f]{16,64})\b/gi, (_, hash: string) => 'SW_' + hash.slice(0, 4) + '…' + hash.slice(-4));
-  const title = reference && !full.includes(reference) ? full + ' · ' + reference : full;
+  const title = [full, reference && !full.includes(reference) && reference,
+    protocolLabel && !full.includes(protocolLabel) && protocolLabel].filter(Boolean).join(' · ');
   return <div className="vt-test-field vt-command-picker">
     <span>{label}</span>
     <CommandCombo label={label} selected={value ? selected : ''} title={title} items={items}

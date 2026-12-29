@@ -88,7 +88,7 @@ export function RowActions<T>({rows,index,change,remove}:{
   </div>;
 }
 
-export type FirmwareProps = { read?:TcRead; firmware?:ResourceChoice[] };
+export type FirmwareProps = { binding?:React.ReactNode; read?:TcRead; firmware?:ResourceChoice[] };
 export function FirmwareField({id,choices,change}:{id:string;choices?:ResourceChoice[];change(id:string):void}) {
   return <label className="vt-draft-ref"><span>固件</span>{choices?.length ?
     <select aria-label="固件" value={id} title={choices.find(o=>o.id===id)?.label||id} onChange={e=>change(e.target.value)}>
@@ -98,8 +98,8 @@ export function FirmwareField({id,choices,change}:{id:string;choices?:ResourceCh
     </select> : <input aria-label="固件标识" placeholder="固件资源 ID" value={id} title={id} onChange={e=>change(e.target.value)}/>}</label>;
 }
 
-export function SymbolPicker({read,firmwareId,version,issue,add,prefix,actions,available}:{
-  prefix?:React.ReactNode;actions?:React.ReactNode;available?:number;
+export function SymbolPicker({read,firmwareId,version,issue,add,prefix,actions,available,keepResults}:{
+  prefix?:React.ReactNode;actions?:React.ReactNode;available?:number;keepResults?:boolean;
   read:TcRead; firmwareId:string; version?:string; issue(row:Json):string; add(rows:Json[],version:string):void;
 }) {
   const [query,setQuery]=useState('');
@@ -126,21 +126,26 @@ export function SymbolPicker({read,firmwareId,version,issue,add,prefix,actions,a
   }
   const append=(rows:Json[])=>{
     if(available!=null && rows.length>available){setError('最多还能加入 '+available+' 项。');return}
-    if(page){add(rows,page.version);setSelected([]);setPage(undefined);setQuery('')}};
+    if(!page)return;
+    add(rows,page.version);
+    setSelected([]);setError('');
+    if(!keepResults){setPage(undefined);setQuery('')}
+  };
   return <div className="vt-draft-symbols">
     <div className="vt-draft-tools">
       {prefix}
       <input type="search" aria-label="搜索固件变量" value={query} disabled={!firmwareId}
-        placeholder={firmwareId?'输入变量名，按 Enter 检索':'选择固件后可检索变量'}
+        placeholder={firmwareId?'搜索变量名':'请先选固件'}
         onChange={e=>{request.current?.abort();setPending(false);setPage(undefined);setSelected([]);setError('');setQuery(e.target.value)}}
         onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();void search()}}}/>
-      <button type="button" disabled={!firmwareId||pending} onClick={()=>void search()}>{pending?'检索中…':'检索符号'}</button>
+      <button type="button" disabled={!firmwareId||pending} aria-label="检索符号" title="检索符号（Enter）"
+        onClick={()=>void search()}>{pending?'检索中…':'检索'}</button>
       {actions}
     </div>
     {page&&<div className="vt-draft-tools"><small>{page.rows.length} / {page.total} 项</small>
         {page.next!=null&&<button type="button" disabled={pending} onClick={()=>void search(page.next)}>加载更多</button>}
         <button type="button" disabled={!selected.length||pending} onClick={()=>append(page.rows.filter((_,i)=>selected.includes(i)))}>加入所选（{selected.length}）</button>
-        <button type="button" onClick={()=>{request.current?.abort();setPending(false);setPage(undefined)}}>收起</button></div>}
+        <button type="button" onClick={()=>{request.current?.abort();setPending(false);setPage(undefined)}}>收起结果</button></div>}
     {error&&<p role="alert">{error}</p>}
     {page&&(!page.rows.length?<p>未找到匹配变量。</p>:<div className="vt-draft-scroll"><table>
       <thead><tr><th>选择</th><th>固件变量</th><th>地址</th><th>类型</th><th>字节</th><th>操作</th></tr></thead>
@@ -171,7 +176,7 @@ function WriteValue({row,index,change}:{row:Json;index:number;change(row:Json):v
     }}/>;
 }
 
-export function MemoryWrites({payload,patch,read,header}:FirmwareProps & {
+export function MemoryWrites({payload,patch,read,header,binding}:FirmwareProps & {
   payload:Payload;patch(delta:Partial<Payload>):void;header:React.ReactNode;
 }) {
   const [showHeader,setShowHeader]=useState(false);
@@ -179,7 +184,7 @@ export function MemoryWrites({payload,patch,read,header}:FirmwareProps & {
   const rows=addressMode?payload.addresses as Json[]:payload.memory_writes??[];
   const id=payload.firmware_resource_id??'';
   const change=(next:Json[])=>patch(addressMode?{addresses:next}:{memory_writes:next,...(!next.length?{firmware_version:undefined}:{})});
-  const title=<strong>内存修改（{rows.length}）</strong>;
+  const title=binding ?? <strong>内存修改（{rows.length}）</strong>;
   const showMetadata=!addressMode && rows.some(row=>row.address || row.type || row.dataType || row.size || row.length);
   const actions=<>
     {!rows.length && <button type="button" onClick={()=>patch(addressMode?{addresses:undefined,byte_order:undefined}:{addresses:[],memory_writes:undefined})}>
@@ -188,7 +193,7 @@ export function MemoryWrites({payload,patch,read,header}:FirmwareProps & {
     <button type="button" onClick={()=>change([...rows,addressMode?{address:'',dataType:'uint32',value:''}:{qualifiedName:'',value:''}])}>＋ 写入项</button>
   </>;
   const symbolEditor=read&&!addressMode;
-  return <section className="vt-draft-section">
+  return <section className="vt-draft-section vt-command-strip" aria-label="内存修改">
     {symbolEditor?<SymbolPicker key={id} prefix={title} actions={actions} read={read} firmwareId={id}
       version={payload.firmware_version as string|undefined}
       issue={s=>!s.writable?'不可写':rows.some(r=>r.symbolId!=null && r.symbolId===(s.id??s.symbol_id))?'已加入':''}

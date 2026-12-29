@@ -26,14 +26,15 @@ test('the generator metadata selects the memory editor when a command is dropped
     [{name:'Demo.X',value:'1, 2'}]);
 });
 
-test('duplicate command labels retain a distinct protocol cell and the compact picker text',()=>{
+test('duplicate command labels keep the protocol in the picker tooltip only',()=>{
   const commands=[{id:'C1',label:'设定模式'}];
   const rows=catalogRows([files.protocols[0],{id:'q',label:'另一份协议'}].map(protocol=>({protocol,commands})));
   const html=renderToStaticMarkup(createElement(StepEditor,{
     step:{...makeStep('COMMAND'),payload:{command_source:'protocol_command',protocol_resource_id:'p',command_id:'C1',
       parameters:{engine_id:1,fault_mode:'FORCE_ZERO'}}},definitions:[],update(){},resources:{...files,catalog:{rows}}
   }));
-  assert.match(html,/role="combobox".*?value="设定模式".*?所属协议.*?动力学接口.*?vt-draft-grid.*?engine_id.*?fault_mode/s);
+  assert.match(html,/role="combobox".*?title="[^"]*动力学接口[^"]*".*?value="设定模式".*?vt-draft-grid.*?engine_id.*?fault_mode/s);
+  assert.doesNotMatch(html,/所属协议|<output[^>]*>动力学接口/);
   assert.doesNotMatch(html,/value="设定模式 · |vt-param-chip/);
 });
 
@@ -57,6 +58,21 @@ test('special drafts display structured rows without a protocol lookup and survi
 
 test('offline step fields cover resource references and address-only writes without a firmware selector',()=>{
   const html=show({command_source:'memory_write',addresses:[{address:'0x2000',value:'3',dataType:'uint16'}]},true);
-  assert.match(html,/发令接口.*指令 ID.*所属协议.*写入字节序.*0x2000.*uint16.*写入值 1/s);
+  assert.match(html,/发令接口.*指令 ID.*协议 ID.*写入字节序.*0x2000.*uint16.*写入值 1/s);
   assert.doesNotMatch(html,/固件标识|检索符号/);
+});
+
+test('special command bars keep binding and search together without an extra firmware switch',()=>{
+  const readCommand=async()=>({}); // no service is contacted by server-side rendering
+  for (const kind of ['memory_write','telemetry_replacement','parameter_injection'] as const) {
+    const payload:Payload=kind==='memory_write'?{command_source:kind,memory_writes:[]}:
+      {command_source:'protocol_command',special_command:kind==='parameter_injection'?{kind,revision:'',items:[]}:{kind,rows:[]}};
+    const html=renderToStaticMarkup(createElement(StepEditor,{
+      step:{...makeStep('COMMAND'),payload},definitions:[],update(){},resources:{...files,readCommand,firmware:[{id:'a',label:'test.elf'}]}
+    }));
+    assert.doesNotMatch(html,/所属协议|从固件选择|收起变量/);
+    assert.equal(html.match(/role="combobox"/g)?.length,1);
+    assert.match(html,/vt-command-strip.*vt-draft-tools.*vt-command-picker.*type="search"/s);
+    if(kind!=='parameter_injection')assert.match(html,/选择 ELF \/ OUT.*搜索固件变量.*检索符号/s);
+  }
 });

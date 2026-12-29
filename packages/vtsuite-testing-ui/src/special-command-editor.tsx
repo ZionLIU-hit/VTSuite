@@ -13,7 +13,7 @@ type Props = FirmwareProps & { change(data: SpecialCommand): void; tools?:React.
 type Injection = Extract<SpecialCommand, {kind:'parameter_injection'}>;
 type Replacement = Extract<SpecialCommand, {kind:'telemetry_replacement'}>;
 
-function ParameterCatalog({read,data,change,tools,header}:Props & {data:Injection}) {
+function ParameterCatalog({read,data,change,tools,header,binding}:Props & {data:Injection}) {
   const search = useCallback(async (query:string,offset:number,signal:AbortSignal)=>{
     const result=await read!('parameter_table',{query,offset},signal);
     return {info:result.info as TableInfo|null,rows:result.rows as ParameterDefinition[],total:Number(result.total)};
@@ -37,15 +37,16 @@ function ParameterCatalog({read,data,change,tools,header}:Props & {data:Injectio
   };
   React.useEffect(()=>{setPicked(new Map());anchor.current=undefined},[table.info?.revision,table.query,table.offset]);
   return <>
-    <div className="vt-draft-tools"><strong title={table.info?.filename}>参数总表</strong>
-      <input type="search" aria-label="搜索参数总表" placeholder="名称、编码、变量符号或分组" value={table.query} onChange={e=>table.search(e.target.value)}/>
-      {table.total>60&&<>
-        <button disabled={table.pending||!table.offset} onClick={()=>table.setOffset(table.offset-60)}>上一页</button>
-        <small>{table.offset+1}–{table.offset+table.rows.length} / {table.total}</small>
-        <button disabled={table.pending||table.offset+60>=table.total} onClick={()=>table.setOffset(table.offset+60)}>下一页</button>
-      </>}
+    <div className="vt-draft-tools">{binding}
+      <input type="search" aria-label="搜索参数总表" title={table.info?.filename||'参数总表'} placeholder="搜索参数总表" value={table.query} onChange={e=>table.search(e.target.value)}/>
+      {table.total>60 && <select className="vt-draft-pages" aria-label="参数总表页码"
+        title={`${table.offset+1}–${table.offset+table.rows.length} / ${table.total}`}
+        disabled={table.pending} value={table.offset} onChange={e=>table.setOffset(Number(e.target.value))}>
+        {Array.from({length:Math.ceil(table.total/60)},(_,i)=>
+          <option key={i} value={60*i}>{i+1}/{Math.ceil(table.total/60)}</option>)}
+      </select>}
       <button type="button" disabled={table.pending} onClick={reload}>刷新</button>
-      <button type="button" disabled={!picked.size||different||table.pending} onClick={()=>add(picked)}>加入所选（{picked.size}）</button>
+      <button type="button" disabled={!picked.size||different||table.pending} onClick={()=>add(picked)}>加入所选{picked.size>0?'（'+picked.size+'）':''}</button>
       {tools}
     </div>
     {header}
@@ -75,7 +76,7 @@ function ParameterCatalog({read,data,change,tools,header}:Props & {data:Injectio
 }
 
 const types=['uint8','uint16','uint32','uint64','int8','int16','int32','int64','float32','float64','raw'];
-function InjectionEditor({data,read,change,tools,header}:Props & {data:Injection}) {
+function InjectionEditor({data,read,change,tools,header,binding}:Props & {data:Injection}) {
   const {items}=data;
   const compiled=compileInjection(items);
   const [open,setOpen]=useState(!items.length);
@@ -88,14 +89,13 @@ function InjectionEditor({data,read,change,tools,header}:Props & {data:Injection
   const actions=<>{tools}
     {read?<button type="button" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'收起总表':'从参数总表选择'}</button>:
       <button type="button" onClick={add}>＋ 注入项</button>}
-    {!!items.length&&<button type="button" onClick={()=>{set([]);setOpen(true)}}>清空</button>}
+    {!!items.length&&<button type="button" title={'清空本次注入的 '+items.length+' 项'} onClick={()=>{set([]);setOpen(true)}}>清空</button>}
   </>;
-  return <section className="vt-draft-section" aria-label="参数注入">
-    {read&&open?<ParameterCatalog data={data} read={read} change={change} tools={actions} header={header}/>:<>
-      <div className="vt-draft-tools"><strong>本次注入 <small>{items.length} 项</small></strong>{actions}</div>{header}
+  return <section className="vt-draft-section vt-command-strip" aria-label="参数注入">
+    {read&&open?<ParameterCatalog binding={binding} data={data} read={read} change={change} tools={actions} header={header}/>:<>
+      <div className="vt-draft-tools">{binding}{actions}</div>{header}
     </>}
-    {read&&open&&items.length>0&&<strong>本次注入 <small>{items.length} 项</small></strong>}
-    {!!items.length&&<div className="vt-draft-scroll"><table className="vt-inject-table" aria-label="注入项">
+    {!!items.length&&<div className="vt-draft-scroll"><table className="vt-inject-table" aria-label="本次注入项">
       <thead><tr><th>编码</th><th>参数名称</th><th>类型 / 字节序</th><th>本次值</th><th className="vt-draft-hex">编码及数值 HEX</th><th>操作</th></tr></thead>
       <tbody>{items.map(({field,value},i)=>{
         const patch=(delta:Partial<ParameterDefinition>,next=value)=>set(items.map((item,n)=>n===i?{...item,field:{...item.field,...delta},value:next}:item));
@@ -120,22 +120,20 @@ function InjectionEditor({data,read,change,tools,header}:Props & {data:Injection
   </section>;
 }
 
-function ReplacementEditor({data,firmware,read,change,tools,header}:Props & {data:Replacement}) {
+function ReplacementEditor({data,firmware,read,change,tools,header,binding}:Props & {data:Replacement}) {
   const [id,setId]=useState('');
-  const [browse,setBrowse]=useState(false);
   const {rows}=data;
   const compiled=compileReplacement(rows);
   const set=(value:ReplacementRow[])=>change({...data,rows:value});
   const actions=<>{tools}
-    {read&&<button type="button" aria-expanded={browse} onClick={()=>setBrowse(!browse)}>{browse?'收起变量':'从固件选择'}</button>}
-    <button type="button" disabled={rows.length>=255} onClick={()=>set([...rows,{address:'',length:'6',offset:''}])}>＋ 替换项</button>
+    <button type="button" title={'替换项 '+rows.length+' / 255'} disabled={rows.length>=255} onClick={()=>set([...rows,{address:'',length:'6',offset:''}])}>＋ 替换项</button>
     {!!rows.length&&<button type="button" onClick={()=>set([])}>清空</button>}
   </>;
-  return <section className="vt-draft-section" aria-label="遥测替换">
-    {read&&browse?<SymbolPicker key={id} firmwareId={id} read={read} issue={symbol=>replacementSymbol(symbol).issue}
-      available={255-rows.length} actions={actions} prefix={<FirmwareField id={id} choices={firmware} change={setId}/>}
+  return <section className="vt-draft-section vt-command-strip" aria-label="遥测替换">
+    {read?<SymbolPicker keepResults key={id} firmwareId={id} read={read} issue={symbol=>replacementSymbol(symbol).issue}
+      available={255-rows.length} actions={actions} prefix={<>{binding}<FirmwareField id={id} choices={firmware} change={setId}/></>}
       add={symbols=>set([...rows,...symbols.map(s=>replacementSymbol(s).row)])}/>:
-      <div className="vt-draft-tools"><strong>遥测替换 <small>{rows.length} / 255</small></strong>{actions}</div>}
+      <div className="vt-draft-tools">{binding}{actions}</div>}
     {header}
     {!rows.length?<p className="vt-draft-empty">添加替换项并填写首条包 4 偏移。后续偏移留空时自动接续。</p>:
       <div className="vt-draft-scroll"><table aria-label="替换项" className="vt-replace-table">
@@ -159,7 +157,7 @@ function ReplacementEditor({data,firmware,read,change,tools,header}:Props & {dat
   </section>;
 }
 
-export function SpecialEditor({ read, firmware, kind, data, parameters, change, header }: Props & {
+export function SpecialEditor({ read, firmware, kind, data, parameters, change, header, binding }: Props & {
   kind: SpecialKind; data?: SpecialCommand; parameters: Json;
 }) {
   const [showHeader,setShowHeader]=useState(false);
@@ -170,12 +168,12 @@ export function SpecialEditor({ read, firmware, kind, data, parameters, change, 
     if (rows) selected = { kind, rows };
   }
   if (!validSpecial(selected) || selected.kind !== kind || !specialMatches(selected, parameters)) {
-    return <div className="vt-test-inline-alert" role="alert">
+    return <><div className="vt-draft-tools">{binding}</div><div className="vt-test-inline-alert" role="alert">
       无法还原专用条目，保留已存码字。<code>{String(raw ?? '')}</code>
       <button type="button" onClick={() => change(emptySpecial(kind))}>清空并重新编制</button>
-    </div>;
+    </div></>;
   }
-  const options={read,change,firmware,
+  const options={read,change,firmware,binding,
     tools:header?<button type="button" aria-expanded={showHeader} onClick={()=>setShowHeader(!showHeader)}>包头设置</button>:null,
     header:header&&showHeader?<div className="vt-draft-header-fields">{header}</div>:null};
   return selected.kind === 'parameter_injection' ? <InjectionEditor data={selected} {...options}/> :

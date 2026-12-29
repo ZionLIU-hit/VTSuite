@@ -17,9 +17,9 @@ export type TcRead = (method: 'tc.symbol.search' | 'parameter_table' | 'tc.inter
 type Definition = { control: boolean; kind?: SpecialKind; fields: Json[]; initialValues: Json; name?: string };
 function failure(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, onDescribe, special, onSpecial, firmware, memoryHeader }: {
+export function CommandFields({ read, protocolResourceId, commandId, parameters, onChange, fallback, onDescribe, special, onSpecial, firmware, memoryHeader, binding }: {
   read: TcRead; protocolResourceId: string; commandId: string; parameters: Json; onChange(values: Json): void;
-  memoryHeader?:boolean; firmware?: ResourceChoice[]; fallback?: React.ReactNode; onDescribe?(name: string, metadata: Json): void; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
+  binding?:React.ReactNode; memoryHeader?:boolean; firmware?: ResourceChoice[]; fallback?: React.ReactNode; onDescribe?(name: string, metadata: Json): void; special?: SpecialCommand; onSpecial?(value: SpecialCommand): void;
 }) {
   const identity = JSON.stringify([protocolResourceId, commandId]);
   const [definition, setDefinition] = useState<Definition>();
@@ -93,10 +93,11 @@ export function CommandFields({ read, protocolResourceId, commandId, parameters,
         }}
       </ParameterPages> : key ? null : <p className="vt-test-muted">{memoryHeader?'此协议无需填写指令头参数。':'此指令无参数。'}</p>);
   return <section className="vt-test-command-fields" aria-label="本步指令参数">
+    {binding && (definition ? !definition.kind : loading) && <div className="vt-draft-binding">{binding}</div>}
     {loading ? <small>正在读取指令参数…</small> : error && <div><button onClick={() => void describe()}>重新读取</button></div>}
     {error && <p role="alert" className="vt-test-inline-alert">{error}</p>}
     {definition ? <>
-      {definition.kind && onSpecial && <SpecialEditor read={read} firmware={firmware} kind={definition.kind} data={special}
+      {definition.kind && onSpecial && <SpecialEditor binding={binding} read={read} firmware={firmware} kind={definition.kind} data={special}
         parameters={parameters} change={onSpecial} header={visibleFields.length ? parameterFields : undefined}/>}
       {(!definition.kind || !onSpecial) && parameterFields}
       {!!unmatched?.length && <div className="vt-test-inline-alert">协议中不存在的已存参数

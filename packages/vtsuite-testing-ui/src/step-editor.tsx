@@ -336,14 +336,27 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     targets.set(index, chooseCommand);
     return () => { targets.delete(index); };
   });
+  const binding=<>
+      {offline ? resourceInput('指令 ID','command_id') : <CommandPicker label={memory?'内存指令':'协议指令'} value={currentKey} fallback={fallback} reference={payload.command_id}
+        protocolLabel={sourceName || protocol} compactLabel={name || payload.command_id} rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>}
+      {offline && resourceInput('协议 ID','protocol_resource_id')}
+      {memory && !Array.isArray(payload.addresses) ? <FirmwareField id={payload.firmware_resource_id??''} choices={resources.firmware}
+        change={id=>patch({firmware_resource_id:id,firmware_version:undefined,
+          memory_writes:payload.memory_writes?.map(row=>{
+            if(row.symbolId==null)return row;
+            const {symbolId,address,size,type,...rest}=row;
+            return {...rest,qualifiedName:row.qualifiedName??''};
+          })})}/> : null}
+  </>;
   const parameters = asJson(memory ? payload.header_parameters : payload.parameters);
   const encodedKey=specialKind && specialKey(specialKind);
   const fields=Object.fromEntries(Object.entries(parameters).filter(([key])=>key!==encodedKey));
   const looseFields=(Object.keys(fields).length>0||offline) ? <DraftFields values={fields} allowAdd={offline} header={!!specialKind}
     change={next=>patch({parameters:encodedKey ? {...next,[encodedKey]:parameters[encodedKey]} : next})}/> : null;
-  const manualFields = specialKind ? <SpecialEditor key={specialKind} read={resources.readCommand} firmware={resources.firmware}
+  const plainBinding=<div className="vt-test-full vt-draft-binding">{binding}</div>;
+  const manualFields = specialKind ? <SpecialEditor binding={binding} key={specialKind} read={resources.readCommand} firmware={resources.firmware}
     kind={specialKind} data={payload.special_command} parameters={parameters} header={looseFields}
-    change={data=>patch(specialPatch(parameters,data))}/> : looseFields;
+    change={data=>patch(specialPatch(parameters,data))}/> : <>{plainBinding}{looseFields}</>;
   const node = prior?.vtcNode ?? (source !== 'bin' ? described?.vtcNode : undefined);
   const semantics = source === 'bin'
     ? (payload.scene_frame ? 'full_datagram' : selectedBin?.payloadSemantics ?? 'command_payload')
@@ -380,25 +393,13 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     </div>}
     </>}>
     <div className="vt-test-step-row vt-test-payload">
-    {(source === 'protocol_command' || memory) && <div className="vt-test-full vt-draft-binding">
-      {offline ? resourceInput('指令 ID','command_id') : <CommandPicker label={memory?'内存指令':'协议指令'} value={currentKey} fallback={fallback} reference={payload.command_id}
-        compactLabel={name || payload.command_id} rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>}
-      {offline && resourceInput('所属协议','protocol_resource_id')}
-      {memory && !Array.isArray(payload.addresses) ? <FirmwareField id={payload.firmware_resource_id??''} choices={resources.firmware}
-        change={id=>patch({firmware_resource_id:id,firmware_version:undefined,
-          memory_writes:payload.memory_writes?.map(row=>{
-            if(row.symbolId==null)return row;
-            const {symbolId,address,size,type,...rest}=row;
-            return {...rest,qualifiedName:row.qualifiedName??''};
-          })})}/> :
-        !offline && <div className="vt-draft-ref"><span>所属协议</span><output title={[sourceName,protocol].filter(Boolean).join(' · ')}>
-          {sourceName||protocol||'随指令选择'}</output></div>}
+    {(source==='protocol_command'||memory) && <>
       {!offline && specialKind && !filteredCommands.length && !commands?.loading && !commands?.error && !currentKey &&
         <p className="vt-test-full vt-test-inline-alert">请在遥控中加载包含{specialKind === 'parameter_injection' ? '参数注入' : '遥测替换'}指令的协议。</p>}
       {(resources.fileError || commands?.error) && <p className="vt-test-full vt-test-inline-alert">{commands?.error || resources.fileError} {resources.refreshFiles && <button onClick={() => resources.refreshFiles?.()}>重试</button>}</p>}
-    </div>}
+    </>}
     {memory && <div className="vt-test-full vt-draft-body">
-      <MemoryWrites key={offline ? source : currentKey} payload={payload} patch={patch} read={resources.readCommand}
+      <MemoryWrites binding={binding} key={offline ? source : currentKey} payload={payload} patch={patch} read={resources.readCommand}
         header={resources.readCommand && protocol && payload.command_id ?
           <CommandFields key={currentKey} memoryHeader read={resources.readCommand} protocolResourceId={protocol}
             commandId={payload.command_id} parameters={parameters} onChange={header_parameters=>patch({header_parameters})}
@@ -406,7 +407,7 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
           <DraftFields header allowAdd values={parameters} change={header_parameters=>patch({header_parameters})}/>}/>
     </div>}
     {source==='protocol_command' && <div className="vt-test-full vt-draft-body">
-      {resources.readCommand ? <CommandFields firmware={resources.firmware} key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
+      {resources.readCommand ? <CommandFields binding={binding} firmware={resources.firmware} key={String(payload.protocol_resource_id) + ':' + String(payload.command_id)}
         read={resources.readCommand} protocolResourceId={payload.protocol_resource_id ?? ''} commandId={payload.command_id ?? ''}
         parameters={parameters} onChange={parameters=>patch({parameters})}
         onDescribe={(label, metadata) => {
