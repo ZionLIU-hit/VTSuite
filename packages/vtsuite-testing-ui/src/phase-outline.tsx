@@ -137,6 +137,14 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
   const bindings=readPhaseBindings(spec.monitoring_snapshot);
   const tree=React.useRef<HTMLDivElement>(null);
   const [fold,setFold]=useState<Set<string>>(new Set());
+  const [menu,setMenu]=useState<{x:number;y:number}>();
+  React.useEffect(()=>{
+    if(!menu)return;
+    const close=()=>setMenu(undefined);
+    window.addEventListener("pointerdown",close);
+    window.addEventListener("blur",close);
+    return()=>{window.removeEventListener("pointerdown",close);window.removeEventListener("blur",close)};
+  },[menu]);
   React.useLayoutEffect(()=>{
     const parent=phases.find(p=>p.phase_id===focus)?.parent_phase_id;
     if(parent && fold.has('phase/'+parent))setFold(prev=>{const next=new Set(prev);next.delete('phase/'+parent);return next});
@@ -185,20 +193,27 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
     [describePhaseBoundary(p.enter,'enter',isInitialPhase(p)),describePhaseBoundary(p.exit,'exit',isInitialPhase(p)),p.description].filter(Boolean).join(' · '),number);
   const roots=phases.filter(p=>!p.parent_phase_id);
   const showFree=!roots.length||spec.steps.some(s=>!s.phase_id);
+  const addNewPhase=()=>{const n=createTestPhase(phases);update({...spec,phases:n.phases});pick(n.phase.phase_id)};
+  const toggleAll=()=>setFold(fold.size?new Set():new Set(["global/","free/",...phases.map(p=>"phase/"+p.phase_id)]));
+  const openMenuAt=(x:number,y:number)=>setMenu({x:Math.min(x,window.innerWidth-160),y:Math.min(y,window.innerHeight-140)});
   return <>
-    <div className="vt-phase-tools"><button className="vt-test-primary" title="在流程末尾添加一个阶段" onClick={()=>{const n=createTestPhase(phases);update({...spec,phases:n.phases});pick(n.phase.phase_id)}}>＋ 新建阶段</button>
-      <button title="保存当前判读，或插入本型号已有模板的副本" onClick={templates}>判读模板</button>
-      <button title={fold.size?'展开全部':'折叠全部'} aria-label={fold.size?'展开全部':'折叠全部'} onClick={()=>setFold(fold.size?new Set():new Set(['global/','free/',...phases.map(p=>'phase/'+p.phase_id)]))}>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d={fold.size?'M3 6l5-4 5 4M3 10l5 4 5-4':'M3 2l5 4 5-4M3 14l5-4 5 4'}/></svg>
-      </button></div>
-    <div className="vt-phase-tree" ref={tree}>
+    <div className="vt-phase-tree" ref={tree} onContextMenu={e=>{e.preventDefault();openMenuAt(e.clientX,e.clientY);}}>
       {block('','全程判读','与顺序步骤同时运行','','global')}
       {roots.map((p,i)=>phaseBlock(p,String(i+1)))}
       {showFree&&block('',roots.length?'未分阶段的步骤':'顺序步骤','可先编写，再移入阶段','','free')}
     </div>
-    <button type="button" className="vt-end-row" aria-current={end?'step':undefined}
-      data-ai-row={aiItemOf(spec,'end_strategy') ? (aiItemOf(spec,'end_strategy')?.reviewed ? 'reviewed' : aiItemOf(spec,'end_strategy')?.blocking ? 'blocking' : 'unreviewed') : undefined}
-      onClick={selectEnd} title={endLabel}><strong>结束条件</strong><AiBadge item={aiItemOf(spec,'end_strategy')} compact/></button>
+    {menu&&<div className="vt-phase-context-menu" role="menu" style={{left:menu.x,top:menu.y}} onPointerDown={e=>e.stopPropagation()}>
+      <button type="button" role="menuitem" onClick={()=>{setMenu(undefined);addNewPhase();}}>＋ 新建阶段</button>
+      <button type="button" role="menuitem" onClick={()=>{setMenu(undefined);templates();}}>判读模板…</button>
+      <button type="button" role="menuitem" onClick={()=>{setMenu(undefined);toggleAll();}}>{fold.size?"展开全部":"折叠全部"}</button>
+    </div>}
+    <div className="vt-phase-end-wrap">
+      <button type="button" className="vt-end-row" aria-current={end?"step":undefined}
+        data-ai-row={aiItemOf(spec,"end_strategy") ? (aiItemOf(spec,"end_strategy")?.reviewed ? "reviewed" : aiItemOf(spec,"end_strategy")?.blocking ? "blocking" : "unreviewed") : undefined}
+        onClick={selectEnd} title={endLabel}><strong>结束条件</strong><AiBadge item={aiItemOf(spec,"end_strategy")} compact/></button>
+      <button type="button" className="vt-phase-more-btn" title="右键阶段树或点击此处：新建阶段 / 判读模板" aria-label="阶段操作菜单"
+        onClick={e=>{const r=e.currentTarget.getBoundingClientRect();openMenuAt(r.left,r.top-108);}}>⋯</button>
+    </div>
   </>;
 }
 
