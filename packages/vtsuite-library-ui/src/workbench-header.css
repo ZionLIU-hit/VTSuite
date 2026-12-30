@@ -88,6 +88,8 @@ header.vt-workspace-header {
 .vt-workspace-actions.vtm-menubar .vtm-dropdown {inset-inline:auto 0;top:calc(100% + 4px)}
 .vh-shell > .vh-workspace {display:flex;min-width:0;min-height:0;flex:1;flex-direction:column}
 
+/* The host's 8px splitter straddles the sidebar edge. Keep the scroll thumb clear. */
+.vt-sidebar .vt-feature-pane {margin-inline-end:4px}
 /* The rail already separates the explorer. Keep just one inside gutter. */
 .vt-sidebar > .vt-explorer {padding:10px 0 5px}
 .vt-sidebar > .vt-explorer > header {padding-inline:8px;margin-bottom:5px}

@@ -61,7 +61,13 @@
 
 .vtm-mapping-footer{padding-top:4px}
 .vt-explorer:has(>[data-feature-explorer="vtsuite-telemetry"]:not([hidden]))>header{margin-bottom:4px}
-.vtm-explorer{padding-block-start:3px}
+/* The slot can be display:contents. The explorer itself owns the scrollport. */
+.vtm-explorer{
+  flex:1 1 0;min-height:0;min-width:0;padding-block-start:0;
+  overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;scroll-padding-top:44px;
+}
+.vtm-explorer>*,.vtm-resource-list>button,.vtm-dropdown>*,.vtm-context>*,.vtm-channel-source-popup>label{flex-shrink:0}
+.vtm-menubar .vtm-dropdown{max-height:min(75vh,calc(100vh - 100px));overflow-y:auto;overscroll-behavior:contain}
 .vtm-explorer-title{min-height:27px;margin:4px 0 0}
 .vtm-explorer-title:not(:first-child){border-top:1px solid var(--tm-border);padding-top:6px;margin-top:8px}
 .vtm-explorer details>summary{display:flex;align-items:center;gap:5px;font-weight:600;min-width:0}
@@ -398,13 +404,13 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
 .vtm-table-scroll::-webkit-scrollbar-corner{
   background:color-mix(in srgb,var(--tm-border,#cbd5e1) 42%,var(--tm-layer,#f1f5f9));
 }
-:is(.vtm-explorer,.vtm-resource-list,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar{
+:is(.vtm-explorer,.vtm-resource-list,.vtm-dropdown,.vtm-context,.vtm-channel-source-popup,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar{
   width:13px;height:13px;
 }
-:is(.vtm-explorer,.vtm-resource-list,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar-track{
+:is(.vtm-explorer,.vtm-resource-list,.vtm-dropdown,.vtm-context,.vtm-channel-source-popup,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar-track{
   background:color-mix(in srgb,var(--tm-border,#cbd5e1) 36%,var(--tm-layer,#f1f5f9));
 }
-:is(.vtm-explorer,.vtm-resource-list,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar-thumb{
+:is(.vtm-explorer,.vtm-resource-list,.vtm-dropdown,.vtm-context,.vtm-channel-source-popup,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar-thumb{
   min-width:42px;
   min-height:42px;
   border:2px solid transparent;
@@ -412,6 +418,6 @@ dialog.vtm-plot-settings:not([open]),dialog.vtm-plot-tool-dialog:not([open]){dis
   background-clip:padding-box;
   background-color:color-mix(in srgb,var(--tm-accent,#2563eb) 65%,#475569);
 }
-:is(.vtm-explorer,.vtm-resource-list,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar-thumb:is(:hover,:active){
+:is(.vtm-explorer,.vtm-resource-list,.vtm-dropdown,.vtm-context,.vtm-channel-source-popup,.vtm-plot-grid,.vtm-channel-table-wrap,.vtm-modal-body,.vtm-mapping-table,.vtm-source-table)::-webkit-scrollbar-thumb:is(:hover,:active){
   background-color:var(--tm-accent,#1d4ed8);
 }

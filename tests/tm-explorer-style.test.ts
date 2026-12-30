@@ -13,3 +13,9 @@ test('telemetry explorer ships one disclosure glyph per state in a non-shrinking
   assert.match(css, /\.vtm-explorer details>summary::before\s*\{[^}]*content:\s*"▸"[^}]*flex:\s*0 0 1em/);
   assert.match(css, /\.vtm-explorer details\[open\]>summary::before\s*\{[^}]*content:\s*"▾"/);
 });
+
+test('the explorer owns vertical scrolling and keeps page rows at their natural height',async()=>{
+  const css=await readFile(new URL('../packages/vtsuite-telemetry-ui/src/styles.css',import.meta.url),'utf8');
+  assert.match(css,/\.vtm-explorer\s*\{[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/);
+  assert.match(css,/\.vtm-explorer\s*>\s*\*[^{}]*\{[^}]*flex-shrink:\s*0/);
+});
