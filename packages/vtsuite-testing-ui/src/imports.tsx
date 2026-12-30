@@ -114,7 +114,7 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
   const selected = preview?.specification.steps.find(step => step.step_id === selectedId);
   const rows = preview?.rows ?? [];
   const blocked = rows.some(row => row.status?.toUpperCase() === 'ERROR');
-  return <Dialog wide title={jsonSpec ? "原生 JSON 细则预览" : sequence ? "主控序列预览" : preview ? "Excel 导入预览" : "导入细则"} close={() => { if (!busy) close(); }} actions={<>
+  return <Dialog wide={!!(jsonSpec || sequence || preview)} title={jsonSpec ? "原生 JSON 细则预览" : sequence ? "主控序列预览" : preview ? "Excel 导入预览" : "导入细则"} close={() => { if (!busy) close(); }} actions={<>
     <button disabled={busy && progress == null} onClick={()=>pending.current ? pending.current.abort() : close()}>取消</button>
     <span className="vt-test-spacer"/>
     {jsonSpec ? <>
@@ -166,22 +166,22 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
         {importFiles.length>0 && <button type="button" disabled={busy} aria-pressed={sourceKind==='copied'} onClick={()=>{setSourceKind('copied');setError('')}}>目录中的文件（{importFiles.length}）</button>}
         <button type="button" disabled={busy} aria-pressed={sourceKind==='paste'} onClick={()=>{setSourceKind('paste');setError('')}}>粘贴 JSON</button>
       </div>
-      {sourceKind==='file' && <p>选择 .vtspec.json、.review.json、主控序列（.ts）或 Excel 文件。导入 JSON 会创建新草稿，保留原文件。</p>}
-      {sourceKind==='copied' && <p>以下文件已复制到当前型号的“测试细则”目录。选择文件后生成预览，创建草稿时自动分配新的细则标识。</p>}
+      {sourceKind==='file' && <p>支持 .vtspec.json、.review.json、主控序列（.ts）和 Excel 工作簿。</p>}
+      {sourceKind==='copied' && <p>选择“测试细则”目录中的文件。导入时自动分配新标识，原文件保持不变。</p>}
       <fieldset disabled={busy} className="vt-test-form-grid">
         {sourceKind==='paste' && <label className="vt-test-field vt-test-full"><span>细则 JSON</span>
           <textarea aria-label="细则 JSON" rows={9} value={pasted} spellCheck={false} placeholder="粘贴完整的细则 JSON 内容" onChange={e=>setPasted(e.target.value)}/></label>}
         {sourceKind==='copied' && <SelectField label="目录中的文件" options={importFiles.map(path=>[path,path])} value={copied} onChange={setCopied}/>}
         <div className="vt-test-full vt-test-form-grid" hidden={sourceKind!=='file'}>
-        {spreadsheets.length > 0 && !executing && <SelectField label="型号库中的工作簿" value={resourceId}
-          options={ [['', '从电脑选择文件'], ...spreadsheets.map(item => [item.id, item.label] as [string, string])] }
-          onChange={value => { setResource(value); setFile(undefined); }}/>}
-        {!resourceId && <label className="vt-test-field"><span>选择文件</span><input aria-label="选择文件" type="file" accept=".xls,.xlsx,.ts,.json" onChange={event => {
-          const picked = event.target.files?.[0];
-          if (picked && !/\.ts$/i.test(picked.name) && !isJsonSpecFile(picked.name) && picked.size > 16 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('此工作簿超过 16 MB，请先登记到型号库，再从型号库选择。'); }
-          else if (picked && isJsonSpecFile(picked.name) && picked.size > 32 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('JSON 细则文件超过 32 MB。'); }
-          else { setFile(picked); setError(''); }
-        }}/></label>}
+          {spreadsheets.length > 0 && !executing && <SelectField label="型号库中的工作簿" value={resourceId}
+            options={ [['', '从电脑选择文件'], ...spreadsheets.map(item => [item.id, item.label] as [string, string])] }
+            onChange={value => { setResource(value); setFile(undefined); }}/>}
+          {!resourceId && <label className="vt-test-field"><span>选择文件</span><input aria-label="选择文件" type="file" accept=".xls,.xlsx,.ts,.json" onChange={event => {
+            const picked = event.target.files?.[0];
+            if (picked && !/\.ts$/i.test(picked.name) && !isJsonSpecFile(picked.name) && picked.size > 16 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('此工作簿超过 16 MB，请先登记到型号库，再从型号库选择。'); }
+            else if (picked && isJsonSpecFile(picked.name) && picked.size > 32 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('JSON 细则文件超过 32 MB。'); }
+            else { setFile(picked); setError(''); }
+          }}/></label>}
         </div>
         {!isSequence && !isJson && (resourceId || file) && <TextField label="工作表（可选）" placeholder="留空使用首张工作表" value={sheet} onChange={setSheet}/>}
         <TextField label="草稿名称（可选）" value={name} onChange={setName}/>

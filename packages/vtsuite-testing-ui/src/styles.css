@@ -148,7 +148,12 @@
 .vt-test-step-options[open] > summary { margin-bottom: 3px; }
 .vt-test-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .vt-test-form-grid .vt-test-full { grid-column: 1 / -1; }
+.vt-test-import-form .vt-test-form-grid { grid-template-columns:minmax(0,1fr); }
 .vt-test-import-form .vt-test-form-grid[hidden] { display:none; }
+.vt-test-import-form .vt-test-toolbar { padding:0 0 8px; }
+.vt-test-import-form > p { margin:8px 0; font-size:14px; color:var(--vt-test-muted); }
+.vt-test-import-form .vt-test-field:not(:has(textarea)) { display:grid; grid-template-columns:112px minmax(0,1fr); gap:6px; align-items:center; }
+.vt-test-import-form .vt-test-field > :is(input,select) { width:100%; }
 .vt-test-import-form .vt-test-toolbar button[aria-pressed=true] { color:var(--vt-test-accent); border-color:currentColor; background:var(--vt-test-selection); }
 .vt-test-import-form .vt-test-field textarea { resize:vertical; font:14px/1.5 var(--vt-test-code); min-height:150px; }
 .vt-test-field { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
