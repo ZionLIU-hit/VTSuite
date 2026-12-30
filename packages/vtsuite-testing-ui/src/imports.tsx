@@ -10,9 +10,9 @@ const nodeNames: Record<string,string> = {
   SerialPort:'串口', TCP:'TCP', TPDU:'TPDU'
 };
 
-export function ImportDialog({ modelId, call, close, imported, spreadsheets, directories, resources, definitions, executing = false }: {
+export function ImportDialog({ modelId, call, close, imported, spreadsheets, directories, resources, definitions, executing = false, importFiles=[] }: {
   modelId: string; call: Call; close(): void; imported(specification: Specification): void;
-  spreadsheets: ResourceChoice[]; directories: ResourceChoice[]; resources: EditorResources; definitions: Json[]; executing?: boolean;
+  spreadsheets: ResourceChoice[]; directories: ResourceChoice[]; resources: EditorResources; definitions: Json[]; executing?: boolean; importFiles?: string[];
 }) {
   const [file, setFile] = useState<File>();
   const [resourceId, setResource] = useState('');
@@ -23,8 +23,12 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
   const [onlyIssues, setOnlyIssues] = useState(false);
   const pending = useRef<AbortController>();
   useEffect(() => () => pending.current?.abort(), []);
-  const isSequence = /\.ts$/i.test(file?.name ?? '');
-  const isJson = isJsonSpecFile(file?.name ?? '');
+  const [sourceKind,setSourceKind]=useState<'file'|'copied'|'paste'>('file');
+  const [copied,setCopied]=useState(importFiles[0] ?? '');
+  const [pasted,setPasted]=useState('');
+  const isSequence = sourceKind==='file' && /\.ts$/i.test(file?.name ?? '');
+  const isJson = sourceKind!=='file' || isJsonSpecFile(file?.name ?? '');
+  const hasSource=sourceKind==='file' ? !!(file || resourceId) : sourceKind==='paste' ? !!pasted.trim() : !!copied;
   const [sheet, setSheet] = useState('');
   const [preview, setPreview] = useState<Preview>();
   const [selectedId, setSelectedId] = useState('');
@@ -57,9 +61,22 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
       } finally { setProgress(undefined); pending.current = undefined; }
       return;
     }
-    if (file && isJson) {
-      if (file.size > 32 * 1024 * 1024) throw new Error('JSON 细则文件不能超过 32 MB。');
-      const result = parseJsonSpecification(await file.text(), file.name, modelId, name);
+    if (isJson) {
+      let text:string;
+      let filename:string;
+      if (sourceKind==='copied') {
+        const {document}=await call<{document:Json}>('test.spec.readImport',{file:copied});
+        text=JSON.stringify(document);
+        filename=copied.split('/').pop()!;
+      } else if (sourceKind==='paste') {
+        text=pasted;
+        filename='粘贴的细则.json';
+      } else {
+        if (!file) return;
+        text=await file.text();
+        filename=file.name;
+      }
+      const result = parseJsonSpecification(text, filename, modelId, name);
       setJsonSpec(result);
       setNotice(result.notice);
       return;
@@ -101,7 +118,7 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
     <button disabled={busy && progress == null} onClick={()=>pending.current ? pending.current.abort() : close()}>取消</button>
     <span className="vt-test-spacer"/>
     {jsonSpec ? <>
-      <button disabled={busy} onClick={() => { setJsonSpec(undefined); setFile(undefined); setError(''); setNotice(''); }}>更换文件</button>
+      <button disabled={busy} onClick={() => { setJsonSpec(undefined); setFile(undefined); setError(''); setNotice(''); }}>重新选择</button>
       <button className="vt-test-primary" disabled={busy} onClick={saveJsonSpec}>创建草稿</button>
     </> : sequence ? <>
       <button disabled={busy} onClick={()=>{ setSequence(undefined); setFile(undefined); setError(''); setNotice(''); }}>更换文件</button>
@@ -111,7 +128,7 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
       {directories.length > 0 && <button disabled={busy || needsCheck} onClick={() => setSaveAs(value => !value)} aria-expanded={saveAs}>导出 7 列 Excel…</button>}
       <button disabled={busy} onClick={recheck}>重新校验</button>
       <button className="vt-test-primary" disabled={busy || needsCheck || blocked || !preview.specification.steps.length} onClick={apply}>创建草稿</button>
-    </> : <button className="vt-test-primary" disabled={busy || (!file && !resourceId) || (executing && !isSequence && !isJson)} onClick={createPreview}>{busy ? progress != null ? progress===100 ? '匹配工作集…' : '读取序列 '+progress+'%' : '正在转换…' : '生成预览'}</button>}
+    </> : <button className="vt-test-primary" disabled={busy || !hasSource || (executing && !isSequence && !isJson)} onClick={createPreview}>{busy ? progress != null ? progress===100 ? '匹配工作集…' : '读取序列 '+progress+'%' : '正在转换…' : '生成预览'}</button>}
   </>}>
     {error && <p className="vt-test-inline-alert" role="alert">{error}</p>}
     {executing && !jsonSpec && !sequence && !preview && !isSequence && !isJson &&
@@ -144,8 +161,18 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
         </table>
       </div></div>
     </> : !preview ? <div className="vt-test-import-form">
-      <p>主控序列（.ts）、原生细则（.vtspec.json / .json）或 Excel（DMS 7 列、11 列工作程序表、飞行程序判读表）</p>
+      <div className="vt-test-toolbar" role="group" aria-label="导入来源">
+        <button type="button" disabled={busy} aria-pressed={sourceKind==='file'} onClick={()=>{setSourceKind('file');setError('')}}>本地文件</button>
+        {importFiles.length>0 && <button type="button" disabled={busy} aria-pressed={sourceKind==='copied'} onClick={()=>{setSourceKind('copied');setError('')}}>目录中的文件（{importFiles.length}）</button>}
+        <button type="button" disabled={busy} aria-pressed={sourceKind==='paste'} onClick={()=>{setSourceKind('paste');setError('')}}>粘贴 JSON</button>
+      </div>
+      {sourceKind==='file' && <p>选择 .vtspec.json、.review.json、主控序列（.ts）或 Excel 文件。导入 JSON 会创建新草稿，保留原文件。</p>}
+      {sourceKind==='copied' && <p>以下文件已复制到当前型号的“测试细则”目录。选择文件后生成预览，创建草稿时自动分配新的细则标识。</p>}
       <fieldset disabled={busy} className="vt-test-form-grid">
+        {sourceKind==='paste' && <label className="vt-test-field vt-test-full"><span>细则 JSON</span>
+          <textarea aria-label="细则 JSON" rows={9} value={pasted} spellCheck={false} placeholder="粘贴完整的细则 JSON 内容" onChange={e=>setPasted(e.target.value)}/></label>}
+        {sourceKind==='copied' && <SelectField label="目录中的文件" options={importFiles.map(path=>[path,path])} value={copied} onChange={setCopied}/>}
+        <div className="vt-test-full vt-test-form-grid" hidden={sourceKind!=='file'}>
         {spreadsheets.length > 0 && !executing && <SelectField label="型号库中的工作簿" value={resourceId}
           options={ [['', '从电脑选择文件'], ...spreadsheets.map(item => [item.id, item.label] as [string, string])] }
           onChange={value => { setResource(value); setFile(undefined); }}/>}
@@ -155,7 +182,8 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
           else if (picked && isJsonSpecFile(picked.name) && picked.size > 32 * 1024 * 1024) { setFile(undefined); event.target.value = ''; setError('JSON 细则文件超过 32 MB。'); }
           else { setFile(picked); setError(''); }
         }}/></label>}
-        {!isSequence && !isJson && <TextField label="工作表（可选）" placeholder="留空使用首张工作表" value={sheet} onChange={setSheet}/>}
+        </div>
+        {!isSequence && !isJson && (resourceId || file) && <TextField label="工作表（可选）" placeholder="留空使用首张工作表" value={sheet} onChange={setSheet}/>}
         <TextField label="草稿名称（可选）" value={name} onChange={setName}/>
       </fieldset>
     </div> : <>

@@ -94,7 +94,7 @@ DSH 保留 `vtsuite_history_sources`、`vtsuite_history_variables`、`vtsuite_hi
 
 绘图时，时间曲线使用 `plotType="time"` 及所选 `variableIds`；XY 使用 `plotType="xy"`、`xTelemetryId` 和 `yTelemetryIds`；XYZ 使用 `plotType="xyz"` 和 `trajectories`，每条轨迹指定 `id`、`xTelemetryId`、`yTelemetryId`、`zTelemetryId`，可提供十进制纳秒 `toleranceNs`。摘要与可见图使用同一份冻结数据。需要改变坐标或显示时间范围时，继续使用原 `queryId`。
 
-导出指定 `format="csv"` 或 `"xlsx"`、文件名 `filename`，可选 `variableIds`、`sampling="raw"` 或 `"second"`，以及 `valueMode="raw"/"engineering"/"both"`。每秒末次先限制到所选窗口，再按录制和数据域在每个 UTC 秒内保留每个变量的最后一次实际观测；部分秒只使用窗内数据，时间列显示该组最后一帧的时间。导出表中保留质量列，XLSX 按文本保存精确纳秒和大整数。
+导出指定 `format="csv"` 或 `"xlsx"`、文件名 `filename`，可选 `variableIds`、`sampling="raw"` 或 `"second"`，以及 `valueMode="raw"/"engineering"/"both"`。每秒末次先限制到所选窗口，再按录制和数据域在每个 UTC 秒内保留每个变量的最后一次实际观测；部分秒只使用窗内数据，时间列显示该组最后一帧的时间。Excel 默认导出当前结果中的全部遥测，也可以展开“导出变量”只勾选需要的项。首列为接收时刻（北京时间），显示到毫秒。其他列按查询顺序列出变量名称和遥测 ID。同时选原码和工程值时，每个变量分成两列。64 位原码以文本保存。CSV 继续保留纳秒时间戳、来源、通道、会话、序号、逻辑帧和质量。
 
 ## Agent 控制回放和导出 Word 报告
 

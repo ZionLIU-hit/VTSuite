@@ -10,7 +10,7 @@ type Specialized = (modelId: string, method: 'approvePublication' | 'startExecut
 export type TestingState = {
   authorEntry?: number;
   modelId: string; phase: Phase; draft?: Specification; dirty: boolean; busy: boolean; listed: Specification[]; folders: string[]; authorStepId: string;
-  showMonitor?: boolean; catalogReady?: boolean;
+  showMonitor?: boolean; catalogReady?: boolean; importFiles?: string[];
   viewingRelease?: boolean; reviewTarget?: ReviewTarget; preflight?: Preflight; diff?: Diff; publications: Publication[]; publication?: Publication; catalogPublications: Publication[]; initialRun?: Run;
   queue: QueueItem[]; liveRuns: Run[]; stops: RunStops; monitorTarget?: MonitorTarget; monitorRefreshTick: number;
   notice: string; error: string; pendingNavigation?: () => void;
@@ -189,7 +189,7 @@ export class TestingController {
     const version = (this.listing.get(modelId) ?? 0) + 1;
     this.listing.set(modelId, version);
     const call = this.call(modelId);
-    const { specifications, folders } = await call<{ specifications: Specification[]; folders?: string[] }>('test.spec.list');
+    const { specifications, folders, importFiles } = await call<{ specifications: Specification[]; folders?: string[]; importFiles?: string[] }>('test.spec.list');
     const { publications } = await call<{ publications: Publication[] }>('test.publish.list');
     if (this.listing.get(modelId) === version) {
       const listed = specifications ?? [];
@@ -203,7 +203,7 @@ export class TestingController {
         && !!current.draft && !current.dirty && !!current.draft.revision
         && !listed.some(item => item.specification_id === current.draft!.specification_id);
       this.patch({
-        listed, folders: folderList, catalogPublications, catalogReady: true,
+        listed, folders: folderList, importFiles, catalogPublications, catalogReady: true,
         ...(removedOpenDraft ? { draft: undefined, preflight: undefined, diff: undefined, authorStepId: '' } : {}),
       }, modelId);
     }

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
 import { nativeCommunicationSettings, parseSaved } from '../packages/vtsuite-library/src/catalog/communication-settings.js';
 import { exportDelivery, type FrozenPublication } from '../packages/vtsuite-testing/src/delivery.js';
+import { parseJsonSpecification } from '../packages/vtsuite-testing-ui/src/json-import.js';
 import { tcFixture } from './tc-fixtures.js';
 
 const textStep = (step_id: string) => ({ step_id, step_kind: 'TEXT', step_name: step_id });
@@ -393,4 +394,31 @@ test('a linked BIN updates the published view and its delivery package without a
     await rename(file, file + '.missing');
     await assert.rejects(f.call('test.publish.get', ref), /文件|资源|来源|路径/);
   } finally { await f.dispose(); }
+});
+
+test('copied exchange files do not break the draft list and can be imported without renaming or overwriting', async()=>{
+  const f=await fixture();
+  try {
+    const local=await f.save('local-draft',[textStep('local')]);
+    const root=path.join(f.resources,'测试细则');
+    const folder=path.join(root,'外部');
+    await mkdir(folder,{recursive:true});
+    const file='外部/中文 文件.vtspec.json';
+    const source=JSON.stringify({schema_version:'2.0',specification_id:'Test_供电 01',model_id:'other',
+      name:'供电检查',steps:[textStep('ready')]});
+    await writeFile(path.join(root,file),source);
+    await writeFile(path.join(root,'bad.vtspec.json'),'{');
+    const list=await f.call('test.spec.list');
+    assert.deepEqual((list.specifications as any[]).map(x=>x.specification_id),[local.specification_id]);
+    assert.deepEqual(list.importFiles,['bad.vtspec.json',file]);
+    const result=await f.call('test.spec.readImport',{file});
+    const {draft}=parseJsonSpecification(JSON.stringify(result.document),file,f.scope.modelId);
+    assert.match(draft.specification_id,/^spec-[a-z0-9]+$/);
+    const saved=await f.call('test.spec.saveDraft',{specificationId:draft.specification_id,specification:draft});
+    assert.equal((saved.specification as any).name,'供电检查');
+    assert.equal(((await f.call('test.spec.list')).specifications as any[]).length,2);
+    assert.equal(await readFile(path.join(root,file),'utf8'),source);
+    await assert.rejects(f.call('test.spec.get',{specificationId:'Test_供电 01'}),{code:'TEST_SPEC_ID_INVALID'});
+    await assert.rejects(f.call('test.spec.readImport',{file:'../outside.vtspec.json'}),{code:'TEST_FOLDER_INVALID'});
+  } finally {await f.dispose();}
 });

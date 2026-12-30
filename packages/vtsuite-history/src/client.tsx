@@ -707,7 +707,9 @@ export function mountHistory(root: Context) {
     const state = useHistory(controller);
     const [filename, setFilename] = useState(kind === 'report' ? '历史查询报告.docx' : '历史查询.xlsx');
     const [format, setFormat] = useState<'csv' | 'xlsx'>('xlsx');
-    const [mode, setMode] = useState<HistoryValueMode>(kind === 'report' ? tab.valueMode : 'engineering');
+    const [mode, setMode] = useState<HistoryValueMode>(tab.valueMode);
+    const [selected,setSelected]=useState(()=>new Set(tab.columns.map(column=>column.id)));
+    const xlsx=kind==='export' && format==='xlsx';
     const [viewport, setViewport] = useState(false);
     const [templates, setTemplates] = useState<HistoryReportTemplate[]>([]);
     const [templateId, setTemplateId] = useState('');
@@ -760,6 +762,8 @@ export function mountHistory(root: Context) {
         request.signal.throwIfAborted();
         const result = await controller.request(kind === 'report' ? 'query.report' : 'query.export', {
           queryId: tab.queryId, filename, format, valueMode: mode,
+          ...(xlsx && selected.size!==tab.columns.length
+            ? {variableIds:tab.columns.filter(column=>selected.has(column.id)).map(column=>column.id)} : {}),
           ...(viewport ? { fromNs: tab.plotFromNs ?? tab.fromNs, toNs: tab.plotToNs ?? tab.toNs } : {}),
           ...(plotImages.length ? { plotImages } : {}),
           ...(templateId ? { templateId } : {}),
@@ -780,7 +784,7 @@ export function mountHistory(root: Context) {
     };
     return <Modal title={kind === 'report' ? '生成查询报告' : '导出历史数据'} onClose={cancelOutput}
       footer={<><button className="vh-btn" onClick={cancelOutput}>{writing ? '取消导出' : '取消'}</button>
-        <button className="vh-btn vtm-confirm-action" disabled={!filename.trim() || writing || !!state.loading || !!draft || removing}
+        <button className="vh-btn vtm-confirm-action" disabled={!filename.trim() || writing || !!state.loading || !!draft || removing || (xlsx && !selected.size)}
           onClick={() => void doExport()}>{kind === 'report' ? '生成报告' : '导出'}</button></>}>
       {kind === 'report' && <>
         <div className="vh-result-toolbar"><label>报告模板<select aria-label="报告模板" value={templateId} onChange={event => {setTemplateId(event.target.value);setRemoving(false);setDraft(undefined);}}>
@@ -807,6 +811,22 @@ export function mountHistory(root: Context) {
       {kind === 'export' && <label className="vh-field">格式<select disabled={writing} value={format} onChange={event => {const next=event.target.value as 'csv'|'xlsx';setFormat(next);setFilename(value=>value.trim() ? value.replace(/\.[^.\\/]*$/,'')+'.'+next : '');}}><option value="xlsx">XLSX</option><option value="csv">CSV</option></select></label>}
       <label className="vh-field">文件名<input disabled={writing} value={filename} onChange={event => setFilename(event.target.value)}/></label>
       <label className="vh-field">导出内容<select disabled={writing} value={mode} onChange={event => setMode(event.target.value as HistoryValueMode)}><option value="engineering">工程值</option><option value="raw">原码</option><option value="both">原码与工程值</option></select></label>
+      {xlsx && <details className="vh-export-columns">
+        <summary>导出变量（{selected.size} / {tab.columns.length}）</summary>
+        <div className="vh-result-toolbar">
+          <button className="vh-btn" disabled={writing} onClick={()=>setSelected(new Set(tab.columns.map(c=>c.id)))}>全选</button>
+          <button className="vh-btn" disabled={writing} onClick={()=>setSelected(new Set())}>清空</button>
+        </div>
+        <div className="vh-export-list">{tab.columns.map(column=><label key={column.id}>
+          <input type="checkbox" disabled={writing} checked={selected.has(column.id)} onChange={e=>{
+            const next=new Set(selected);
+            if (e.target.checked) next.add(column.id);
+            else next.delete(column.id);
+            setSelected(next);
+          }}/>
+          <span>{column.name}</span><code>{column.telemetryId || column.id}</code>
+        </label>)}</div>
+      </details>}
       {(tab.plotFromNs || tab.plotToNs) && <label><input type="checkbox" checked={viewport} onChange={event => setViewport(event.target.checked)}/>仅使用当前绘图视窗</label>}
       <p className="vh-info">导出整个已冻结查询范围，不受当前表页、采样显示或滚动位置影响。文件写入当前型号「历史查询」目录；无型号时写入当前 DSH Profile 的历史导出目录。</p>
       {outputError && <p className="vh-error" role="alert">{outputError}</p>}
@@ -1298,8 +1318,6 @@ export function mountHistory(root: Context) {
           }}/>
         <main className="vh-results" ref={resultsRef}>
           <WorkbenchHeader kind="history" model={model?.name || '独立工作区'}>
-            {activeTab && <button className="vh-btn" title="用当前标签的录制、时间和遥测替换左侧查询条件"
-              onClick={() => {controller.applyTabConditions(activeTab); setConditionsCollapsed(false);}}>带入查询条件</button>}
             <button className="vh-btn vtm-toggle-action" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}>DSH Agent</button>
           </WorkbenchHeader>
           <div className="vh-result-panes" ref={panesRef}>

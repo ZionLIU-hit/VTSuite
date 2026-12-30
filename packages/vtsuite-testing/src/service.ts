@@ -20,7 +20,7 @@ export type TestingOperatorMethod = 'test.publish.approve' | 'test.execute.start
 
 const uiMethods = new Set([
   'test.import.preview', 'test.import.recheck', 'test.import.apply', 'test.import.exportConverted',
-  'test.spec.list', 'test.spec.get', 'test.spec.saveDraft', 'test.spec.delete',
+  'test.spec.list', 'test.spec.get', 'test.spec.readImport', 'test.spec.saveDraft', 'test.spec.delete',
   'test.spec.folder.create', 'test.spec.folder.rename', 'test.spec.folder.remove', 'test.spec.move', 'test.spec.duplicate',
   'test.spec.submitReview', 'test.spec.preflight', 'test.spec.diff', 'test.spec.validateCriterion', 'test.publish.review',
   'test.publish.list', 'test.publish.get', 'test.publish.delete', 'test.publish.exportDelivery', 'test.publish.binState', 'test.publish.note',

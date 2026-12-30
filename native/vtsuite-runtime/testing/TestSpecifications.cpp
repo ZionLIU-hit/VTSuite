@@ -60,9 +60,13 @@ QJsonValue withoutPhysicalIds(const QJsonValue& value) {
   return value;
 }
 
-QString checkedId(const QString& id) {
+bool validDraftId(const QString& id) {
   static const QRegularExpression allowed("^[a-z0-9][a-z0-9_-]{0,95}$");
-  require(allowed.match(id).hasMatch(), "TEST_SPEC_ID_INVALID", "细则标识只能包含小写字母、数字、连字符和下划线。");
+  return allowed.match(id).hasMatch();
+}
+
+QString checkedId(const QString& id) {
+  require(validDraftId(id), "TEST_SPEC_ID_INVALID", "细则标识只能包含小写字母、数字、连字符和下划线。");
   return id;
 }
 
@@ -231,7 +235,7 @@ struct DraftFile {
   QJsonObject content;
 };
 
-QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) {
+QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}, QJsonArray* importFiles = nullptr) {
   static const QRegularExpression datedName(R"(_[0-9]{8}-[0-9]{6}_[A-F0-9]{8}$)");
   const auto current = draftDirectory(scope);
   QList<DraftFile> drafts;
@@ -256,15 +260,30 @@ QList<DraftFile> draftFiles(const ResourceScope& scope, const QString& id = {}) 
       const bool hasDatedName = datedName.match(stem).hasMatch();
       if (!id.isEmpty() && stem != id && !hasDatedName) continue;
       const auto path = root.filePath(entry);
+      const auto listImport = [&] {
+        if (importFiles) importFiles->append(relFolder.isEmpty() ? entry : relFolder + "/" + entry);
+      };
       QJsonObject content;
       try {
         content = readJson(path, "TEST_SPEC_NOT_FOUND");
       } catch (const RuntimeError& error) {
+        if (isPrimary && !hasDatedName && error.code == "TEST_STORAGE_CORRUPT") {
+          listImport();
+          continue;
+        }
         if (id.isEmpty() || stem == id || interruption(error)) throw;
         continue;
       }
       const auto storedId = content.value("specification_id").toString();
       if (!id.isEmpty() && stem != id && storedId != id) continue;
+      // A copied exchange file must go through preview and receive a new local ID.
+      // Never treat its filename as an ID or edit the source in place.
+      if (isPrimary && (!validDraftId(storedId) || (!hasDatedName && (storedId != stem
+          || content.value("model_id") != scope.modelId || content.value("schema_version") != "2.0"
+          || content.value("revision").toString().isEmpty())))) {
+        listImport();
+        continue;
+      }
       checkedId(storedId);
       require((hasDatedName || storedId == stem) && (id.isEmpty() || storedId == id)
         && content.value("model_id") == scope.modelId && content.value("schema_version") == "2.0",
@@ -1457,10 +1476,19 @@ QJsonObject TestSpecifications::call(const QString& method, const QJsonObject& i
     return {{"status", "OK"}, {"specification", saveDraft(specObj, expected, scope)}};
   }
   if (method == "test.spec.list") {
-    QJsonArray drafts, folders;
-    for (const auto& entry : draftFiles(scope)) drafts.append(draftSummary(entry.content, entry.folder));
+    QJsonArray drafts, folders, importFiles;
+    for (const auto& entry : draftFiles(scope, {}, &importFiles)) drafts.append(draftSummary(entry.content, entry.folder));
     for (const auto& rel : draftFolders(scope)) folders.append(rel);
-    return {{"status", "OK"}, {"specifications", drafts}, {"folders", folders}};
+    return {{"status", "OK"}, {"specifications", drafts}, {"folders", folders}, {"importFiles", importFiles}};
+  }
+  if (method == "test.spec.readImport") {
+    const auto relative = p.value("file").toString();
+    const auto name = relative.section('/', -1);
+    require(name.endsWith(kDraftExtension, Qt::CaseInsensitive) && !name.contains('\\') && !name.contains(':'),
+      "TEST_IMPORT_INVALID", "请选择测试细则目录中的 .vtspec.json 文件。");
+    const auto folder = relative.left(relative.size() - name.size());
+    const auto path = QDir(draftSubdirectory(scope, folder)).filePath(name);
+    return {{"status", "OK"}, {"document", readJson(path, "TEST_SPEC_NOT_FOUND")}};
   }
   if (method == "test.spec.folder.create") {
     const auto rel = normalizeFolderPath(p.value("folder").toString());

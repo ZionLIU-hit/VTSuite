@@ -535,7 +535,10 @@ export function mountTesting(ctx: Context) {
     };
     const close = () => setModal(undefined);
     const showImport = () => c.beforeImport(() => {
-      if (state.dirty) setImportGuard(true); else setModal({ kind: 'import' });
+      const draft=state.draft;
+      const blank=draft && !draft.revision && !draft.name && !draft.steps.length && !draft.phases?.length
+        && !draft.monitoring_snapshot && !draft.end_strategy && draft.version==='1.0';
+      if (state.dirty && !blank) setImportGuard(true); else setModal({ kind: 'import' });
     });
     const setPhase = (phase: Phase) => React.startTransition(() => {
       if (phase === 'author') void c.returnToAuthor();
@@ -560,6 +563,8 @@ export function mountTesting(ctx: Context) {
               disabled={!modelId||state.busy||(key==='author'&&!state.draft)} onClick={()=>setPhase(key)}>
               <span>{index+1}</span>{title}</button>)}
           </nav>}>
+          <button type="button" disabled={!modelId || state.busy} onClick={showImport}
+            title="导入 .vtspec.json、Excel 或主控序列，也可粘贴 JSON">导入细则</button>
           <button className="vt-compact-tool" title="刷新细则" aria-label="刷新细则" disabled={!modelId||state.busy} onClick={()=>void c.act(async id=>c.list(id))}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
               <path d="M16.5 8a7 7 0 1 0-.6 5M16.5 3v5h-5"/>
@@ -626,7 +631,7 @@ export function mountTesting(ctx: Context) {
         {state.publications.length > 0 && <p>该细则的已发布版本仍可从资源管理器查看。</p>}
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
-      {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
+      {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} importFiles={state.importFiles} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         executing={state.liveRuns.some(run => run.mode === 'EXECUTE' && isLive(run.status))}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}
       {modal?.kind === 'launch' && <LaunchDialog key={modelId} stopping={!!pending.size} mode={modal.mode} publication={modal.publication} item={modal.item}

@@ -13,6 +13,7 @@ export type HistoryExportFormat = 'csv' | 'xlsx';
 export type HistoryExportValueMode = 'raw' | 'engineering' | 'both';
 
 export interface HistoryExportColumn extends RawColumn {
+  telemetryId?: string;
   id: string;
   name: string;
   unit?: string;
@@ -136,6 +137,23 @@ function qualityText(value: HistoryExportValue | undefined): string {
   return quality === undefined || quality === null ? '' : String(quality);
 }
 
+function beijingTime(timeNs:string) {
+  // The recording clock is UTC. Display UTC+8 independently of the host timezone.
+  const ms = Number(BigInt(timeNs) / 1_000_000n);
+  return new Date(ms + 8 * 3600_000).toISOString().slice(0,23).replace('T',' ');
+}
+
+function excelHeaders(columns:HistoryExportColumn[], mode:HistoryExportValueMode) {
+  const result=['接收时刻（北京时间）'];
+  for (const column of columns) {
+    const id=column.telemetryId || column.id;
+    const title=column.name && column.name!==id ? column.name+'\n'+id : id;
+    if (mode==='both') result.push(title+' · 原码', title+' · 工程值');
+    else result.push(title);
+  }
+  return result;
+}
+
 function headers(columns: HistoryExportColumn[], mode: HistoryExportValueMode) {
   const result = ['接收时间（纳秒）', '数据来源', '通道', '会话', '物理序号', '逻辑帧'];
   for (const column of columns) {
@@ -147,14 +165,14 @@ function headers(columns: HistoryExportColumn[], mode: HistoryExportValueMode) {
   return result;
 }
 
-function rowValues(row: HistoryExportRow, columns: HistoryExportColumn[], mode: HistoryExportValueMode) {
-  const values: string[] = [row.timeNs, row.source ?? '', row.channel ?? '', row.session ?? '',
+function rowValues(row: HistoryExportRow, columns: HistoryExportColumn[], mode: HistoryExportValueMode, xlsx=false) {
+  const values: string[] = xlsx ? [beijingTime(row.timeNs)] : [row.timeNs, row.source ?? '', row.channel ?? '', row.session ?? '',
     row.sequence ?? '', row.frame === undefined ? '' : String(row.frame)];
   for (const column of columns) {
     const value = cellValue(row.values[column.id], mode, column);
     if (Array.isArray(value)) values.push(...value);
     else values.push(value);
-    values.push(qualityText(row.values[column.id]));
+    if (!xlsx) values.push(qualityText(row.values[column.id]));
   }
   return values;
 }
@@ -192,7 +210,7 @@ export async function exportHistory(options: HistoryExportOptions): Promise<Hist
   await mkdir(path.dirname(destination), { recursive: true });
   const temporary = destination + '.' + randomUUID() + '.tmp';
   let rows = 0;
-  const outputColumns = headers(columns, mode);
+  const outputColumns = format==='xlsx' ? excelHeaders(columns,mode) : headers(columns, mode);
   try {
     if (format === 'csv') {
       const stream = createWriteStream(temporary, { flags: 'wx', encoding: 'utf8' });
@@ -220,24 +238,29 @@ export async function exportHistory(options: HistoryExportOptions): Promise<Hist
     } else {
       const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
         filename: temporary,
-        useStyles: false,
+        useStyles: true,
         useSharedStrings: false,
       });
-      const sheet = workbook.addWorksheet('历史数据', { views: [{ state: 'frozen', ySplit: 1 }] });
+      const sheet = workbook.addWorksheet('历史数据', { views: [{ state: 'frozen', ySplit: 1, xSplit: 1 }] });
       sheet.columns = outputColumns.map((header, index) => ({
         header,
         key: `c${index}`,
-        width: index === 0 ? 28 : Math.min(34, Math.max(14, header.length + 2)),
+        width: index === 0 ? 29 : Math.min(60, Math.max(18,...header.split('\n').map(line=>line.replace(/[^\x00-\x7f]/g,'xx').length+3))),
       }));
       sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: outputColumns.length } };
-      sheet.getRow(1).commit();
+      const heading=sheet.getRow(1);
+      heading.height=36;
+      heading.font={bold:true,color:{argb:'FF243B53'}};
+      heading.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFEAF0F7'}};
+      heading.alignment={vertical:'middle',horizontal:'center',wrapText:true};
+      heading.commit();
       try {
         for await (const page of pages) {
           checkSignal(signal);
           for (const row of page.rows) {
             checkSignal(signal);
-            // Store decimal timestamps and 64-bit telemetry values as text to retain exact precision.
-            sheet.addRow(rowValues(row, columns, mode)).commit();
+            // Keep raw values as text so Excel does not round 64-bit integers.
+            sheet.addRow(rowValues(row, columns, mode, true)).commit();
             rows++;
           }
           options.onProgress?.({ rows, bytes: 0 });

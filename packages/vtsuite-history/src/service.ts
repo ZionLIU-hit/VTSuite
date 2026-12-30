@@ -1674,7 +1674,8 @@ export class HistoryService {
         fromNs: window.fromNs ?? query.result.fromNs ?? query.request.fromNs,
         toNs: window.toNs ?? query.result.toNs ?? query.request.toNs,
         variableIds: columns.map(column => column.id), sampling, valueMode: mode, format,
-        columnCount: 6 + columns.length * (mode === 'both' ? 3 : 2) };
+        columnCount: format==='xlsx' ? 1 + columns.length * (mode==='both' ? 2 : 1)
+          : 6 + columns.length * (mode==='both' ? 3 : 2) };
     }
     const agentReport = operation === 'query.report.agent';
     if (agentReport && (scope.model?.actor.kind !== 'agent' || args.plotImages !== undefined

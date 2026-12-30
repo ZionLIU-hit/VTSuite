@@ -148,6 +148,9 @@
 .vt-test-step-options[open] > summary { margin-bottom: 3px; }
 .vt-test-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .vt-test-form-grid .vt-test-full { grid-column: 1 / -1; }
+.vt-test-import-form .vt-test-form-grid[hidden] { display:none; }
+.vt-test-import-form .vt-test-toolbar button[aria-pressed=true] { color:var(--vt-test-accent); border-color:currentColor; background:var(--vt-test-selection); }
+.vt-test-import-form .vt-test-field textarea { resize:vertical; font:14px/1.5 var(--vt-test-code); min-height:150px; }
 .vt-test-field { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
 .vt-test-field > span { font-size: .93em; color: var(--vt-test-muted); }
 .vt-test-field > :is(input, select, textarea) { width: 100%; }

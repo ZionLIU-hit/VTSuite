@@ -149,7 +149,7 @@ test('SQLite page value fields keep readable quality text in CSV and DOCX output
   }
 });
 
-test('XLSX export stores timestamps and 64-bit values as text without precision loss', async () => {
+test('XLSX shows Beijing time and only selected telemetry, preserving raw 64-bit values', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vtsuite-history-xlsx-'));
   const destination = path.join(root, 'history.xlsx');
   try {
@@ -158,10 +158,15 @@ test('XLSX export stores timestamps and 64-bit values as text without precision 
     await workbook.xlsx.readFile(destination);
     const sheet = workbook.getWorksheet('历史数据')!;
     assert.equal(result.rows, 2);
-    assert.equal(sheet.getCell('A2').value, '1700000000123456789');
-    assert.equal(sheet.getCell('E2').value, '18446744073709551614');
-    assert.equal(sheet.getCell('G2').value, '18446744073709551614');
-    assert.equal(sheet.getCell('H2').value, 'VALID');
+    assert.equal(sheet.columnCount,3);
+    assert.equal(sheet.getCell('A1').value,'接收时刻（北京时间）');
+    assert.equal(sheet.getCell('B1').value,'精确整数\nU64');
+    assert.equal(sheet.getCell('C1').value,'姿态,轴 A\nA');
+    assert.equal(sheet.getCell('A2').value,'2023-11-15 06:13:20.123');
+    assert.equal(sheet.getCell('B2').value,'18446744073709551614');
+    assert.equal(sheet.getCell('C2').value,'0A,FF');
+    assert.equal(sheet.getCell('A3').value,'2023-11-15 06:13:21.123');
+    assert.equal(sheet.getCell('B3').value,'9');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -360,4 +365,23 @@ test('export uses the table logical code even when native rawHex is empty', asyn
       pages: (async function* () { yield page; })() });
     assert.match(await readFile(destination, 'utf8'), /002A.*42.*3FC00000.*15/);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('XLSX column labels use telemetry ID, not the recording column key, for engineering and combined values', async()=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),'vtsuite-history-selected-'));
+  try {
+    for(const mode of ['engineering','both'] as const){
+      const destination=path.join(root,mode+'.xlsx');
+      const selected=[{id:'A',telemetryId:'TM_02',name:'姿态角',unit:'°'}];
+      await exportHistory({format:'xlsx',mode,columns:selected,pages:twoPages(),destination});
+      const workbook=new ExcelJS.Workbook();
+      await workbook.xlsx.readFile(destination);
+      const sheet=workbook.getWorksheet('历史数据')!;
+      const both=mode==='both';
+      assert.equal(sheet.columnCount,both?3:2);
+      assert.deepEqual((sheet.getRow(1).values as string[]).slice(2),both
+        ? ['姿态角\nTM_02 · 原码','姿态角\nTM_02 · 工程值'] : ['姿态角\nTM_02']);
+      assert.deepEqual((sheet.getRow(2).values as string[]).slice(2),both?['0A,FF','12.5']:['12.5']);
+    }
+  } finally {await rm(root,{recursive:true,force:true});}
 });
