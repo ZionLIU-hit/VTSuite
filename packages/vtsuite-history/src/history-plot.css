@@ -464,7 +464,18 @@
   width:100%; height:0; margin:4px 0; border:0; border-top:1px solid var(--vh-line, #d0d7e2);
 }
 .vh-curve-choices > summary { width:clamp(82px,10vw,124px); white-space:nowrap; }
-.vh-curve-choices > div input { min-height:0; }
+.vh-curve-choices > div input { min-height:0; flex:none; margin:0; }
+.vh-curve-choices > div { min-width:min(282px,calc(100vw - 36px)); max-width:min(420px,calc(100vw - 36px)); padding-top:0; }
+.vh-curve-choices > div > label > span { overflow:hidden; text-overflow:ellipsis; }
+.vh-curve-choices > div > label > small { margin-left:auto; color:var(--vh-muted); }
+.vh-curve-selection { display:flex; align-items:center; gap:6px; font-size:13px; font-variant-numeric:tabular-nums; }
+.vh-curve-selection button[aria-disabled=true] { opacity:.48; cursor:default; }
+.vh-curve-selection > span { margin-right:auto; color:var(--vh-muted); white-space:nowrap; }
+.vh-curve-choices .vh-curve-selection {
+  position:sticky; top:0; z-index:1; padding:6px 7px;
+  background:var(--vh-bg); border-bottom:1px solid var(--vh-line);
+}
+.vh-plot .vh-copy-menu { max-height:calc(100vh - 52px); overflow-y:auto; }
 @container (max-width: 650px) {
   .vh-figure-toolbar { gap:2px; padding-inline:3px; flex-wrap:wrap; }
   .vh-figure-tool { width:26px; height:27px; }

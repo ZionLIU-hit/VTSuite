@@ -52,7 +52,8 @@ export function useDismissibleDetails(ref: React.RefObject<HTMLDetailsElement | 
   return {
     onToggle: (event: React.SyntheticEvent<HTMLDetailsElement>) => setOpen(event.currentTarget.open),
     onBlur: (event: React.FocusEvent<HTMLDetailsElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
+      // Native scrollbar clicks have no focus target. Outside clicks are handled by onPointerDown.
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false;
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLDetailsElement>) => {
       if (event.key === 'Escape' && event.currentTarget.open) {

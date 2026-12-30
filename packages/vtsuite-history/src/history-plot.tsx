@@ -128,6 +128,7 @@ export interface HistoryPlotProps {
   useSeriesValueModes?: boolean;
   useExplicitPlotSettings?: boolean;
   onPlotSettingsChange?(settings: PlotSettings): void;
+  onVisibilityChange?(visible: boolean, id?: string): void;
   boxZoom?: boolean;
   onBoxZoomEnd?(): void;
   referenceLinked?: boolean;
@@ -1006,7 +1007,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   onHover, axes, trajectories, axisOptions, onAxesChange, boxZoom = false, onBoxZoomEnd, referenceLinked = false,
   referenceTimeNs, onReferenceTimeChange, linkedReferencePreview, onReferencePreview,
   cameraPan, onCameraPanChange, plotSettings, useSeriesValueModes = false,
-  showStart = true, showEnd = true, useExplicitPlotSettings = false, onPlotSettingsChange,
+  showStart = true, showEnd = true, useExplicitPlotSettings = false, onPlotSettingsChange, onVisibilityChange,
   changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: HistoryPlotProps) {
   const surface = useRef<HTMLElement>(null);
   const legendElement = useRef<HTMLDivElement>(null);
@@ -1069,6 +1070,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
   };
   const toggleSeries = (variableId: string) => {
     const current = isSeriesVisible(variableId);
+    if (onVisibilityChange) return onVisibilityChange(!current,variableId);
     if (explicitTrajectory(variableId)) {
       setVisible(value => ({ ...value, [variableId]: !current }));
       return;
@@ -2315,6 +2317,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
     }
   };
   const setAllSeriesVisibility = (nextVisible: boolean) => {
+    if (onVisibilityChange) return onVisibilityChange(nextVisible);
     if (trajectories?.length) {
       const nextMap: Record<string, boolean> = {};
       for (const pathItem of built.paths) nextMap[pathItem.id] = nextVisible;
@@ -2329,6 +2332,10 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       setVisible(prev => ({ ...prev, ...nextMap }));
     }
   };
+  const visibilityMenu = <>
+    <button role="menuitem" onClick={() => { setAllSeriesVisibility(true); setContextMenu(undefined); }}>曲线全选</button>
+    <button role="menuitem" onClick={() => { setAllSeriesVisibility(false); setContextMenu(undefined); }}>曲线全不选</button>
+  </>;
   const telemetryNumber = (id: string, sampleId?: unknown) => historyTelemetryId(
     availableAxes.find(axis => axis.variableId === id)?.reference?.telemetryId || seriesSettings(id)?.reference.telemetryId,
     sampleId, id);
@@ -3229,6 +3236,11 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
       data-curve-dragging={legendCurveDragging === series.id || undefined}
       title={(trajectory ? [trajectory.label || '三维轨迹', trajectory.xId, trajectory.yId, trajectory.zId].join(' · ')
         : [legendName, series.unit].filter(Boolean).join(' ')) + '\n' + overview + (onLegendCurveDrag ? '点击显隐曲线，拖到兼容子图可移动曲线，按 Alt 拖动图例框' : '点击显隐曲线，按 Alt 拖动图例框')}
+      onMouseDown={event => {
+        if (event.button !== 0 || event.altKey) return;
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
+      }}
       aria-pressed={isSeriesVisible(series.id)} onClick={() => { if (!suppressLegendClick.current) toggleSeries(series.id); }}
       onPointerDown={event => startLegendCurve(event, series)} onPointerMove={moveLegendCurve}
       onPointerUp={event => endLegendCurve(event)} onPointerCancel={event => endLegendCurve(event, true)}
@@ -3305,8 +3317,7 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         {contextMenu.seriesId && <button role="menuitem" onClick={() => {
           toggleSeries(contextMenu.seriesId!); setContextMenu(undefined);
         }}>{isSeriesVisible(contextMenu.seriesId) ? '隐藏此曲线' : '显示此曲线'}</button>}
-        <button role="menuitem" onClick={() => { setAllSeriesVisibility(true); setContextMenu(undefined); }}>显示该子图全部曲线</button>
-        <button role="menuitem" onClick={() => { setAllSeriesVisibility(false); setContextMenu(undefined); }}>隐藏该子图全部曲线</button>
+        {visibilityMenu}
         <hr/>
         <button role="menuitem" disabled={!plotSettings || !onPlotSettingsChange} onClick={() => {
           if (plotSettings && onPlotSettingsChange) onPlotSettingsChange({ ...plotSettings, showLegend: false });
@@ -3337,6 +3348,8 @@ export function HistoryPlot({ data, mode: initialMode = 'time', valueMode = 'eng
         <button role="menuitem" onClick={() => { setPinnedLabels([]); setContextMenu(undefined); }}>清空数据标签</button>
       </>}
       {contextMenu.kind === 'canvas' && <>
+        {visibilityMenu}
+        <hr/>
         {changeMarker && onClearChangeMarker && <>
           <button role="menuitem" onClick={() => { onClearChangeMarker(); setContextMenu(undefined); }}>删除状态变化标签</button>
           <hr/>

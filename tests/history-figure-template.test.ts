@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { bindVariable, type AxisBinding } from '../packages/vtsuite-history/src/history-axis-bindings.js';
-import { historyFigureFromVtmTemplate, historyFigureVtmTemplate, rebindHistoryXY } from '../packages/vtsuite-history/src/history-figures.js';
+import { historyCurveVisibility, historyFigureFromVtmTemplate, historyFigureVtmTemplate, rebindHistoryXY } from '../packages/vtsuite-history/src/history-figures.js';
 import { historyPlotInsets, HistoryPlot, type HistoricalPlotData } from '../packages/vtsuite-history/src/history-plot.js';
 import { defaultPlotSettings, restorePlotSettings } from '../packages/vtsuite-telemetry-ui/src/plot-model.js';
 
@@ -232,4 +232,36 @@ test('default XYZ template uses the workbench mode on all axes before any edits'
   ] }, columns, 'raw');
   const trajectory = output.compiledSpec.panels[0]!.trajectories3d[0]!;
   assert.deepEqual([trajectory.xValueMode, trajectory.yValueMode, trajectory.zValueMode], ['raw','raw','raw']);
+});
+
+test('history curve visibility keeps panel layout, selected IDs and plot styles when toggling any number of curves',()=>{
+  const panel={type:'time' as const, ids:['col-alt','col-err']};
+  const hidden=historyCurveVisibility(panel,columns,false);
+  assert.equal(hidden.settingsOrigin,undefined);
+  assert.deepEqual(hidden.ids,panel.ids);
+  assert.deepEqual(hidden.settings!.series.map(s=>s.visible),[false,false]);
+  const settings=hidden.settings!;
+  settings.legend={...settings.legend,positionMode:'free',x:19,y:32,sizeMode:'manual',width:41,height:30};
+  settings.series[0]!.color='#fe0000';
+  const one=historyCurveVisibility({...panel,settings},columns,true,'col-err');
+  assert.deepEqual(one.settings!.series.map(s=>s.visible),[false,true]);
+  assert.deepEqual(one.settings!.legend,settings.legend);
+  assert.equal(one.settings!.series[0]!.color,'#fe0000');
+  const all=historyCurveVisibility({...panel,settings},columns,true,undefined,true);
+  assert.equal(all.ids!.length,columns.length);
+  assert.ok(all.settings!.series.every(s=>s.visible));
+  assert.equal(all.settings!.series[0]!.color,'#fe0000');
+  assert.ok(settings.series.every(s=>!s.visible));
+});
+
+test('bulk curve visibility leaves shared X bound and persists all XYZ trajectory visibility',()=>{
+  const xy=historyCurveVisibility({type:'xy',ids:['col-x','col-y','col-z']},columns,false);
+  assert.deepEqual(xy.settings!.series.map(s=>s.visible),[true,false,false]);
+  const panel={type:'xyz' as const,ids:['col-x','col-y','col-z'],trajectories:['first','second'].map(id=>({
+    id,xId:'col-x',yId:'col-y',zId:'col-z',visible:true,
+  }))};
+  const hidden=historyCurveVisibility(panel,columns,false);
+  assert.deepEqual(hidden.trajectories!.map(t=>t.visible),[false,false]);
+  const restored=historyCurveVisibility({...panel,...hidden},columns,true,'second');
+  assert.deepEqual(restored.trajectories!.map(t=>t.visible),[false,true]);
 });

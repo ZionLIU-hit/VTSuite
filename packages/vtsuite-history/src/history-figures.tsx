@@ -273,6 +273,33 @@ function settingsForPanel(panel: HistoryFigure['panels'][number], columns: Histo
     }) };
 }
 
+// Visibility is independent of variable membership and the saved legend layout.
+// The toolbar may also bring an unassigned variable into the active panel.
+export function historyCurveVisibility(panel: HistoryFigurePanel, columns: HistoryColumn[], visible: boolean,
+  id?: string, includeUnassigned = false, defaultMode: 'raw' | 'decoded' = 'decoded'): Partial<HistoryFigurePanel> {
+  if (panel.type === 'xyz') {
+    const trajectories = trajectoriesForPanel(panel, settingsForPanel(panel, columns), columns, defaultMode);
+    return { trajectories: trajectories.map(track => !id || track.id === id ? { ...track, visible } : track) };
+  }
+  const ids = visible && includeUnassigned && timePanel(panel)
+    ? [...new Set([...panel.ids, ...(id ? [id] : columns.map(column => column.id))])] : panel.ids;
+  const settings = settingsForPanel({ ...panel, ids }, columns);
+  const column = id && columns.find(item => item.id === id);
+  const key = column && plotReferenceKey(referenceForColumn(column));
+  return { ids, settings: { ...settings, series: settings.series.map((series, index) => {
+    if ((settings.type === 'xy' && index === 0) || (id && plotReferenceKey(series.reference) !== key)) return series;
+    return { ...series, visible };
+  }) } };
+}
+
+function CurveSelection({ count, total, change }: { count: number; total: number; change(value: boolean): void }) {
+  return <div className="vh-curve-selection">
+    <span>已选 {count} / {total}</span>
+    <button type="button" className="vh-btn small" aria-disabled={count === total} onClick={()=>{if(count < total) change(true)}}>全选</button>
+    <button type="button" className="vh-btn small" aria-disabled={!count} onClick={()=>{if(count) change(false)}}>全不选</button>
+  </div>;
+}
+
 // XY uses the first reference as the shared X in exported templates and
 // sends all remaining IDs as Y channels. Keep both representations aligned.
 export function rebindHistoryXY(panel: HistoryFigure['panels'][number], columns: HistoryQueryTab['columns'],
@@ -682,6 +709,11 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       ? linkHistoryReferences(figure, tab, index, panelSettings[index]!.referenceLines) : figure });
   };
   const changePanel = (update: Partial<HistoryFigurePanel & HistoricalPlotAxes>) => updatePanel(active, update);
+  const visibleKeys = new Set(currentSettings.series.filter(s=>s.visible !== false).map(s=>plotReferenceKey(s.reference)));
+  const setVisibility = (index: number, visible: boolean, id?: string, includeUnassigned = false) => {
+    updatePanel(index, historyCurveVisibility(config.panels[index]!, tab.columns, visible, id,
+      includeUnassigned, tab.valueMode === 'raw' ? 'raw' : 'decoded'));
+  };
   const saveCurrentSettings = (settings: PlotSettings, panelUpdate: Partial<HistoryFigure['panels'][number]> = {}) => {
     const valueModeChanged = settings.series.some(series => currentSettings.series.find(item =>
       plotReferenceKey(item.reference) === plotReferenceKey(series.reference))?.valueMode !== series.valueMode);
@@ -766,13 +798,15 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       {panel.type === 'xy' || panel.type === 'xyz'
         ? <button type="button" className="vh-btn small" onClick={() => { setSettingsTab('curves'); setEditing(true); }}>轴变量…</button>
         : <details ref={curveMenuRef} className="vh-figure-menu vh-curve-choices" {...curveMenuDismissProps}>
-        <summary title="选择当前子图的曲线">曲线 {panel.ids.length}/{ids.length}</summary>
-        <div aria-label="当前子图曲线">{tab.columns.map(column=><label key={column.id}>
-          <input type="checkbox" checked={panel.ids.includes(column.id)} onChange={event=>{
-            const next = event.target.checked ? [...panel.ids,column.id] : panel.ids.filter(id=>id!==column.id);
-            changePanel({ ids: next });
-          }}/>{column.name}
-        </label>)}</div>
+        <summary title="曲线总览" aria-label="曲线总览">曲线 {visibleKeys.size}/{ids.length}</summary>
+        <div aria-label="当前子图曲线">
+          <CurveSelection count={visibleKeys.size} total={ids.length} change={value=>setVisibility(active,value,undefined,true)}/>
+          {tab.columns.map(column=><label key={column.id} title={column.name+' · '+(column.telemetryId || column.id)}>
+            <input type="checkbox" checked={visibleKeys.has(plotReferenceKey(referenceForColumn(column)))}
+              onChange={event=>setVisibility(active,event.target.checked,column.id,true)}/>
+            <span>{column.name}</span><small>{column.telemetryId || column.id}</small>
+          </label>)}
+        </div>
       </details>}
       <FigureSplitTool icon="zoom" label="框选放大" pressed={boxZoom} disabled={boxDisabled}
         onClick={() => setBoxZoom(value => !value)}
@@ -840,6 +874,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
           axisOptions={axisOptions}
           settings={panelSettings[index]!}
           onLegendCurveDrag={(phase, drag) => dragCurve(index, phase, drag)}
+          onVisibilityChange={(visible,id)=>setVisibility(index,visible,id)}
           onSettingsChange={settings => {
             const previous = settingsForPanel(value, tab.columns);
             const valueModeChanged = settings.series.some(series => previous.series.find(item =>
@@ -872,6 +907,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
       config={config} activeIndex={active} setActiveIndex={activatePanel}
       panel={panel} settings={currentSettings} columns={tab.columns} initialTab={settingsTab}
       defaultMode={tab.valueMode === 'raw' ? 'raw' : 'decoded'}
+      onVisibilityChange={(visible,id)=>setVisibility(active,visible,id)}
       onChange={saveCurrentSettings} onPanelChange={update => updatePanel(active, update)}
       onMoveCurve={(id, to) => moveCurve(active, to, id)}
       onReferenceCurve={referenceCurve}
@@ -957,7 +993,7 @@ export function HistoryFigures({ tab, controller, onSample, onExport, onReport, 
   </section>;
 }
 
-function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onPanelChange, onMoveCurve, onReferenceCurve, onLayoutChange, onClose }: {
+function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex, panel, settings, columns, initialTab, onChange, onVisibilityChange, onPanelChange, onMoveCurve, onReferenceCurve, onLayoutChange, onClose }: {
   config: HistoryFigure;
   activeIndex: number;
   setActiveIndex(index: number): void;
@@ -967,6 +1003,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
   initialTab: 'curves' | 'axes';
   defaultMode: AxisBinding['mode'];
   onChange(settings: PlotSettings): void;
+  onVisibilityChange(visible:boolean,id?:string):void;
   onPanelChange(update: Partial<HistoryFigure['panels'][number]>): void;
   onMoveCurve(id: string, to: number): void;
   onReferenceCurve(id: string, to: number): void;
@@ -1046,6 +1083,9 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
     id: globalThis.crypto?.randomUUID?.() ?? `reference-${Date.now()}`,
     axis: panel.type === 'xy' ? 'y' : panel.type === 'xyz' ? 'z' : 'left', value: 0, label: referenceName, plotType: panel.type,
   }] });
+  const displayedSeries = panel.type === 'xyz' ? trajectories : panel.type === 'xy' ? settings.series.slice(1) : settings.series;
+  const selection = <CurveSelection count={displayedSeries.filter(s=>s.visible!==false).length}
+    total={displayedSeries.length} change={onVisibilityChange}/>;
   const matchesVariable = createSearchMatcher(varFilter);
   const filteredVars = varFilter.trim() ? columns.filter(col => matchesVariable([col.name, col.telemetryId, col.id])) : columns;
   return <HistoryDialog title="曲线设置" className="vh-floating-tool vh-curve-settings-dialog" modal={false}
@@ -1076,8 +1116,8 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
         <div className="vh-curve-var-picker-head">
           <input aria-label="筛选子图变量" placeholder="搜索变量名或 ID" value={varFilter} onChange={event => setVarFilter(event.target.value)}/>
           <ClearSearch value={varFilter} onClear={() => setVarFilter('')}/>
-          <button type="button" className="vh-btn small" onClick={() => changeVariables(columns.map(column => column.id))}>全选</button>
-          <button type="button" className="vh-btn small" onClick={() => onPanelChange({ ids: [], type: 'time' })}>清空</button>
+          <button type="button" className="vh-btn small" onClick={() => changeVariables(columns.map(column => column.id))}>添加全部</button>
+          <button type="button" className="vh-btn small" onClick={() => onPanelChange({ ids: [], type: 'time' })}>移除全部</button>
         </div>
         <div className="vh-curve-var-checklist">
           {filteredVars.map(column => <label key={column.id} title={column.telemetryId ?? column.id}>
@@ -1097,6 +1137,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
         <button type="button" role="tab" aria-selected={activeTab === 'axes'} onClick={() => setActiveTab('axes')}>坐标轴与{referenceName}</button>
       </div>
       {activeTab === 'curves' ? (panel.type === 'xyz' ? <div className="vh-figure-trajectories" aria-label="XYZ 轨迹设置">
+        {selection}
         <div className="vh-figure-trajectory-toolbar">
           <label>当前轨迹<select aria-label="当前 XYZ 轨迹" value={selectedTrajectoryId ?? ''}
             onChange={event => onPanelChange({ selectedTrajectoryId: event.target.value })}>
@@ -1143,6 +1184,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
       </div> : <>
         {panel.type === 'xy' && <AxisBindings key={activeIndex} xyz={false} rows={xyRows} columns={columns}
           onChange={rows => onPanelChange(rebindHistoryXY(panel,columns,rows))}/>}
+        {selection}
         <div className="vh-series-table-wrap">
         <table className="vh-series-table" aria-label="每条曲线的样式">
           <thead><tr><th>显示</th><th>遥测</th>{showCurvePanel && <th>所属子图</th>}{showReferencePanel && <th>引用</th>}<th>标签</th><th>颜色</th>{panel.type !== 'xy' && <th>值模式</th>}<th>Y 轴</th><th>线型</th><th>连接</th><th>线宽</th></tr></thead>
@@ -1153,7 +1195,7 @@ function CurveSettingsDialog({ config, defaultMode, activeIndex, setActiveIndex,
             if (panel.type === 'xy' && index === 0) return null;
             const referenceTargets = column ? config.panels.flatMap((_, target) => canReferenceCurve(config, activeIndex, target, column.id) ? [target] : []) : [];
             return <tr key={key}>
-              <td><input type="checkbox" aria-label={`显示 ${label}`} checked={series.visible} onChange={event => updateSeries(key, { visible: event.target.checked })}/></td>
+              <td><input type="checkbox" aria-label={`显示 ${label}`} checked={series.visible} onChange={event => { if (column) onVisibilityChange(event.target.checked,column.id); }}/></td>
               <td className="vh-series-name-cell" title={`${label} · ${series.reference.telemetryId}`}><strong>{label}</strong><small>{series.reference.telemetryId}</small></td>
               {showCurvePanel && <td><select aria-label={`${label} 所属子图`} value={activeIndex} disabled={!column}
                 onChange={event => { if (column) onMoveCurve(column.id, Number(event.target.value)); }}>
@@ -1265,7 +1307,7 @@ export function historyViewportSizing(apply: (width: number) => void) {
 }
 
 function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axisOptions, settings,
-  onSettingsChange, onAxesChange, boxZoom, onBoxZoomEnd, referenceLinked, referenceTimeNs, onReferenceTimeChange,
+  onSettingsChange, onVisibilityChange, onAxesChange, boxZoom, onBoxZoomEnd, referenceLinked, referenceTimeNs, onReferenceTimeChange,
   linkedReferencePreview, onReferencePreview, cameraPan, onCameraPanChange, showStart, showEnd,
   changeMarker, onClearChangeMarker, onOpenSettings, onLocateCurve, onFitAll, onCopyImage, onNotify, onLegendCurveDrag }: {
   panel: HistoryFigure['panels'][number]; range: Range; tab: HistoryQueryTab; controller: HistoryController;
@@ -1273,6 +1315,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
   axisOptions: Array<{ variableId: string; name: string; unit?: string; isState?: boolean; reference?: Reference }>;
   settings: PlotSettings;
   onSettingsChange(settings: PlotSettings): void;
+  onVisibilityChange(visible:boolean,id?:string):void;
   onAxesChange(axes: HistoricalPlotAxes): void;
   boxZoom: boolean; onBoxZoomEnd(): void; referenceLinked: boolean; referenceTimeNs?: string; onReferenceTimeChange(timeNs?: string): void;
   linkedReferencePreview?: ReferenceLine; onReferencePreview(line?: ReferenceLine): void;
@@ -1458,7 +1501,7 @@ function FigurePanel({ panel, range, tab, controller, changeRange, onSample, axi
       trajectories={panel.type === 'xyz' ? trajectories : undefined}
       showStart={showStart} showEnd={showEnd}
       cameraPan={cameraPan} onCameraPanChange={onCameraPanChange}
-      onPlotSettingsChange={onSettingsChange}
+      onPlotSettingsChange={onSettingsChange} onVisibilityChange={onVisibilityChange}
       boxZoom={boxZoom} onBoxZoomEnd={onBoxZoomEnd} referenceLinked={referenceLinked} referenceTimeNs={referenceTimeNs}
       onReferenceTimeChange={onReferenceTimeChange} linkedReferencePreview={linkedReferencePreview} onReferencePreview={onReferencePreview}
       onWindowChange={time ? changeRange : undefined}
