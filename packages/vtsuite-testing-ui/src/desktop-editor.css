@@ -85,8 +85,7 @@
 .vt-test-editor-pane .vt-test-inspector-body .vt-test-step-options { padding-top:8px; }
 
 /* All condition collections pair consecutive items, including a formula next to a scalar. */
-.vt-test-stage .vt-test-editor-pane .vt-test-inspector-body .vt-test-expectation,
-.vt-test-stage .vt-test-editor-pane .vtsm-single-rule :is(.vtsm-criteria-grid,.vtsm-boundary-grid) {
+.vt-test-stage .vt-test-editor-pane .vt-test-inspector-body .vt-test-expectation {
   display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px 12px;
   max-width:none; width:100%; min-width:0; align-items:start; padding:0;
 }
@@ -159,15 +158,51 @@
 .vt-test-stage .vt-process-head>strong { flex:0 0 auto; font-size:var(--vt-test-body); }
 .vt-process-phase { font-size:var(--vt-test-secondary); padding:1px 7px; border:1px solid #d7e3f4; background:#f2f6fc; border-radius:3px; color:#325b90; max-width:180px; flex:none; overflow:hidden; text-overflow:ellipsis; }
 .vt-process-actions { display:flex; align-items:center; margin-left:auto; gap:5px; }
-.vt-test-stage .vt-process-inspector .vt-test-inspector-body { padding:0 12px; gap:0; }
+.vt-test-stage .vt-process-inspector .vt-test-inspector-body { padding:10px 12px; gap:8px; }
 .vt-test-stage .vt-process-inspector .vtsm-inline-rule { --sm-divider:#dfe5ec; --sm-bg:#fff; --sm-layer:#fff; --sm-muted:#627085; --sm-text:#23354a; }
-.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form { padding:0; gap:0; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form { padding:0; gap:9px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > :is(section,details),
 .vt-test-stage .vt-process-inspector .vt-test-inspector-body > .vt-monitor-interrupt-bar {
   padding:10px 0; gap:7px; box-shadow:none; border:0; border-top:1px solid #dce3eb;
   border-radius:0; width:100%; max-width:none; background:#fff;
 }
-.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > section:first-child { border-top:0; }
+/* Reuse the action, timing and verdict hierarchy of the step inspector. */
+.vt-process-inspector .vtsm-rule-basics,.vt-phase-editor .vt-phase-add { --vt-block-color:#3579e6; }
+.vt-process-inspector .vtsm-schedule,.vt-phase-editor [data-criterion-group=enter] { --vt-block-color:#e8a338; }
+.vt-process-inspector :is(.vtsm-criteria-block,.vtsm-plot-editor),.vt-phase-editor [data-criterion-group=exit],
+.vt-phase-editor .vt-phase-add:last-child { --vt-block-color:#159d80; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > section,
+.vt-test-stage .vt-test-editor-pane .vt-phase-editor .vt-phase-boundary {
+  padding:0 9px 6px 15px; border:0; border-radius:3px; gap:6px;
+  box-shadow:inset 3px 0 var(--vt-block-color);
+}
+.vt-test-stage .vt-process-inspector .vtsm-rule-form > section > :is(.vtsm-inline-title,strong,header):first-child,
+.vt-test-stage .vt-test-editor-pane .vt-phase-boundary > .vt-phase-time {
+  display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px;
+  width:auto; max-width:none; margin:0 -9px 0 -15px; padding:5px 9px 5px 12px; min-height:36px;
+  border:0; border-left:3px solid var(--vt-block-color); border-radius:3px 3px 0 0;
+  background:color-mix(in srgb,var(--vt-block-color) 8%,white); color:#23354a;
+}
+.vt-test-stage .vt-phase-editor .vt-phase-add {
+  border:0; border-left:3px solid var(--vt-block-color); padding:8px 12px; font-size:var(--vt-test-body);
+  background:color-mix(in srgb,var(--vt-block-color) 6%,white);
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid {
+  display:grid; grid-template-columns:repeat(var(--timing-columns),minmax(0,1fr));
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector { --timing-columns:3; }
+@container process-editor (max-width:870px) {
+ .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule { --timing-columns:2; }
+}
+@container process-editor (max-width:560px) {
+ .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule { --timing-columns:1; }
+}
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > details { padding:4px 0; }
+.vt-test-stage .vt-process-inspector .vt-test-inspector-body > .vt-monitor-interrupt-bar { padding:5px 0; }
+.vt-test-stage .vt-process-inspector .vtsm-criteria-block .vtsm-table-actions { margin-left:auto; }
+.vt-test-stage .vt-process-inspector .vtsm-inline-rule .vtsm-criteria-scroll { overflow:visible; max-height:none; }
+.vt-test-stage .vt-process-inspector .vtsm-inline-rule .vtsm-boundary-empty { text-align:left; padding:3px 0; }
+
 .vt-test-main .vt-process-inspector :is(input,button,select,textarea,label,strong,summary,.vtsm-time-line,.vtsm-inline-title,.vtsm-info-grid) {
   font-size:var(--vt-test-body); line-height:var(--vt-test-leading);
 }
@@ -176,9 +211,6 @@
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid label { column-gap:6px; }
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid .vtsm-modes { display:contents; }
 /* All phase timing fields use the same tracks as their optional constraints. */
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule {
-  --timing-columns:4;
-}
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) {
   display:grid; grid-template-columns:repeat(var(--timing-columns),minmax(0,1fr));
   gap:7px var(--timing-gap,18px); padding:0; background:white; border:none; overflow:visible; width:100%; min-width:0;
@@ -196,7 +228,7 @@
 }
 /* Keep short labels close to their controls without shifting either row's columns. */
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-scope>label>span:first-child {
-  text-align:right;
+  text-align:left;
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-time select { padding-inline:5px; }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vtsm-time-fields .vtsm-seconds>input[type=number] {
@@ -207,33 +239,65 @@
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header label { display:flex; align-items:center; gap:7px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-table-actions button { font-size:var(--vt-test-secondary); min-height:26px; height:26px; padding:0 6px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule :is(.vtsm-criteria-scroll,.vtsm-boundary-table) { border:0; border-radius:0; background:#fff; min-height:0; height:auto; padding:0; }
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule :is(.vt-inline-condition,.vtsm-boundary-card) {
-  display:grid; align-items:center; justify-content:start; gap:5px; padding:2px 0;
-  grid-template-columns:20px 96px 60px 48px 80px 24px;
-  font-size:var(--vt-test-body); line-height:var(--vt-test-leading); height:32px; min-width:0; white-space:nowrap;
-  background:#fff; border-radius:0; border:0; border-bottom:1px solid #e1e6ec;
+.vt-condition-grid {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px 12px; min-width:0;
 }
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vtsm-boundary-card {
-  grid-template-columns:20px minmax(60px,104px) 56px 50px minmax(48px,84px) auto; overflow-x:auto;
+.vt-condition-item {
+  display:grid; grid-template-columns:minmax(0,1fr) 24px; align-items:center;
+  min-width:0; border-bottom:1px solid #e4e8ef;
 }
-.vt-process-inspector :is(.vt-inline-condition,.vtsm-boundary-card)>span { overflow:hidden; text-overflow:ellipsis; }
-.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vt-inline-condition:is(:hover,[aria-selected=true]) { background:#edf4ff; }
-.vt-process-inspector .vt-inline-condition span:nth-child(4) { color:var(--vt-test-accent); }
-.vt-process-inspector .vt-inline-condition .vt-special-expression { grid-column:4/6; }
-.vt-test-stage .vt-process-inspector .vt-inline-condition button { background:none; padding:0; border:0; min-height:24px; height:24px; color:#62728a; }
-.vt-test-stage .vt-process-inspector .vt-inline-condition button:hover { color:var(--vt-test-bad); }
-@container (max-width:830px) {
-  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vt-inline-condition {
-    grid-template-columns:14px minmax(36px,96px) 42px 24px minmax(32px,74px) 20px; gap:3px;
-    overflow-x:auto;
-  }
+.vt-condition-item[data-editing] {
+  grid-column:1/-1; grid-template-columns:minmax(0,1fr); padding:6px 8px;
+  background:#f6f9fe; border:1px solid #c7d8f4; border-radius:4px;
 }
-
-@container process-editor (max-width:870px) {
-  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule { --timing-columns:2; }
+.vt-test-stage .vt-process-inspector .vt-condition-item .vt-condition-read,
+.vt-test-stage .vt-process-inspector .vt-condition-item .vt-condition-remove {
+  border:0; background:none; padding:0 3px; min-height:32px; height:auto; color:inherit;
 }
-@container process-editor (max-width:430px) {
-  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule { --timing-columns:1; }
+.vt-test-stage .vt-process-inspector .vt-condition-item .vt-condition-read {
+  display:grid; grid-template-columns:20px minmax(60px,1.3fr) 58px 50px minmax(60px,1fr);
+  align-items:center; gap:5px; text-align:left; width:100%; font-size:var(--vt-test-body);
+}
+.vt-process-inspector .vt-condition-read span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vt-process-inspector .vt-condition-read span:first-child { color:#67778a; font-size:12px; text-align:center; }
+.vt-process-inspector .vt-condition-read span:nth-child(4) { color:var(--vt-test-accent); }
+.vt-process-inspector .vt-condition-read .vt-special-expression { grid-column:4/6; }
+.vt-process-inspector .vt-condition-item:not([data-editing]):hover { background:#edf4ff; }
+.vt-process-inspector .vt-condition-error { grid-column:1/-1; color:var(--vt-test-bad); padding:2px 4px; }
+.vt-process-inspector .vtsm-inline-condition {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; gap:5px 16px; min-width:0;
+  --label:66px;
+}
+.vt-process-inspector .vt-condition-top { grid-column:2; grid-row:1; }
+.vt-process-inspector :is(.vt-condition-top,.vtsm-condition-actions) { display:flex; align-items:center; gap:5px; }
+.vt-process-inspector .vt-condition-top strong { color:#425672; margin-right:auto; white-space:nowrap; }
+.vt-process-inspector .vtsm-inline-condition :is(.vtsm-criterion-pair,.vtsm-criterion-row) {
+  display:grid; align-items:center; min-width:0; gap:6px; grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+}
+.vt-process-inspector .vtsm-inline-condition .vtsm-criterion-row { grid-template-columns:var(--label) minmax(0,1fr); }
+.vt-process-inspector .vtsm-inline-condition .vtsm-criterion-pair:has(.vtsm-criterion-controls>span) { grid-template-columns:minmax(150px,.85fr) minmax(0,1.3fr); }
+.vt-process-inspector .vtsm-inline-condition :is(.vtsm-criterion-pair,.vtsm-criterion-controls) > label {
+  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:5px; white-space:nowrap;
+}
+.vt-process-inspector .vtsm-inline-condition .vtsm-criterion-controls { display:flex; align-items:center; min-width:0; gap:5px; }
+.vt-process-inspector .vtsm-inline-condition :is(input:not([type=checkbox]),select,.vtsm-combo) { min-width:0; width:100%; }
+.vt-process-inspector .vtsm-inline-condition .vtsm-criterion-controls > span { white-space:nowrap; }
+.vt-process-inspector .vtsm-inline-condition :is(.vtsm-criterion-row:has(.vtsm-selected),.vtsm-change-fields,small,.vt-inline-extra) { grid-column:1/-1; }
+.vt-test-stage .vt-process-inspector .vtsm-inline-condition button {
+  height:28px; min-height:28px; padding:0 6px; white-space:nowrap; font-size:var(--vt-test-secondary);
+}
+.vt-process-inspector .vt-inline-extra { display:flex; gap:6px 12px; align-items:center; flex-wrap:wrap; }
+.vt-process-inspector .vt-inline-extra input { max-width:100px; }
+@container process-editor (max-width:880px) {
+  .vt-process-inspector .vtsm-inline-condition { grid-template-columns:minmax(0,1fr); }
+  .vt-process-inspector .vt-condition-top { grid-column:1; }
+}
+@container process-editor (max-width:680px) {
+  .vt-condition-grid { grid-template-columns:minmax(0,1fr); }
+}
+@container process-editor (max-width:480px) {
+  .vt-process-inspector .vtsm-inline-condition .vtsm-criterion-pair,
+  .vt-process-inspector .vtsm-inline-condition .vtsm-criterion-pair:has(.vtsm-criterion-controls>span) { grid-template-columns:minmax(0,1fr); }
 }
 @container process-editor (max-width:560px) {
   .vt-test-stage .vt-process-inspector .vtsm-schedule { --timing-gap:10px; }
@@ -305,9 +369,15 @@
   box-shadow:none; background-color:transparent;
 }
 
-.vt-ai-doc-banner { padding:6px 12px 0; background:#fff; }
-.vt-ai-pane-card { padding:8px 12px 0; }
-.vt-ai-pane-card:empty { display:none; }
+.vt-ai-review-popup {
+  position:fixed; margin:0; padding:10px; width:min(470px,calc(100vw - 16px)); max-height:70vh;
+  background:white; border:1px solid #d6dfed; border-radius:5px; box-shadow:0 6px 20px #172c4920;
+  color:#25364a; font:14px/1.5 var(--vt-test-face); white-space:normal; overflow:auto; overflow-wrap:anywhere;
+}
+.vt-ai-review-popup .vt-ai-review-head { display:flex; align-items:center; gap:6px; }
+.vt-ai-review-popup .vt-ai-review-head strong { margin-right:auto; }
+.vt-ai-review-popup .vt-ai-evidence-bar { margin:8px 0 0; }
+.vt-ai-review-popup .vt-ai-evidence-strip { flex-wrap:wrap; }
 .vt-ai-evidence-bar {
   border:1px solid #e2e5f3; border-left:2px solid #5b62c8; border-radius:4px;
   background:#f9fafe; margin-bottom:8px; font-size:var(--vt-test-secondary); color:#2b364a;

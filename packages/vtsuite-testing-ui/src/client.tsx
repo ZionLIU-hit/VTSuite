@@ -21,7 +21,8 @@ import { createVerdictAlertTracker, runIndicator } from './verdict-alert.js';
 import { FloatingMessage, FloatingMessages } from '../../vtsuite-library-ui/src/floating-messages.js';
 import { uiResourceId } from '../../vtsuite-library-ui/src/remote.js';
 import type { VTSuiteWorkbench } from '../../vtsuite-library-ui/src/workbench.js';
-import { useBinDiagnostics } from './bin-diagnostics.js';
+import { BinLinks } from './bin-links.js';
+import { binReferences, useBinDiagnostics } from './bin-diagnostics.js';
 import { Authoring } from './authoring.js';
 import { TelemetrySearch } from './telemetry-combo.js';
 import { SpecGroups } from './spec-groups.js';
@@ -100,6 +101,7 @@ type Remote = {
 };
 type MonitorModalState = { kind: 'launch'; mode: LaunchMode; publication: Publication; item?: QueueItem; selectedSteps?: string[]; parentRunId?: string; runPurpose?: RunPurpose };
 type ModalState =
+  | { kind: 'bins' }
   | { kind: 'import' }
   | { kind: 'remove' }
   | MonitorModalState;
@@ -446,7 +448,8 @@ export function mountTesting(ctx: Context) {
         if (!owner || kind === 'routes' || (kind === 'protocol' && !activeId)) setRemote(last => ({ ...last, [kind]: last[kind] + 1 }));
       });
     }, [modelId, owner, activeId]);
-    const options = useCommandFiles(readCommand, active, shared.directoryRevision,
+    const hasBinLinks=useMemo(()=>editing&&!!state.draft&&binReferences(state.draft.steps).length>0,[editing,state.draft]);
+    const options = useCommandFiles(readCommand, active || modal?.kind==='import', shared.directoryRevision,
       JSON.stringify([owner, workset, remote.bins, shared.directoryRevision]));
     // A detached panel or a fresh session may not have mounted the TC UI.
     // Read only the saved selection. Never pick a historical file by list order.
@@ -563,6 +566,8 @@ export function mountTesting(ctx: Context) {
               disabled={!modelId||state.busy||(key==='author'&&!state.draft)} onClick={()=>setPhase(key)}>
               <span>{index+1}</span>{title}</button>)}
           </nav>}>
+          {hasBinLinks&&<button type="button" disabled={state.busy} title="核对本机指令库，批量重新关联外部 BIN 引用"
+            onClick={()=>setModal({kind:'bins'})}>关联 BIN</button>}
           <button type="button" disabled={!modelId || state.busy} onClick={showImport}
             title="导入 .vtspec.json、Excel 或主控序列，也可粘贴 JSON">导入细则</button>
           <button className="vt-compact-tool" title="刷新细则" aria-label="刷新细则" disabled={!modelId||state.busy} onClick={()=>void c.act(async id=>c.list(id))}>
@@ -631,6 +636,8 @@ export function mountTesting(ctx: Context) {
         {state.publications.length > 0 && <p>该细则的已发布版本仍可从资源管理器查看。</p>}
         {state.error && <p role="alert" className="vt-test-inline-alert">{state.error}</p>}
       </Dialog>}
+      {modal?.kind==='bins' && state.draft && <BinLinks spec={state.draft} resources={resources} call={call} close={close}
+        apply={draft=>{c.update(draft);close();c.patch({notice:'已更新 BIN 引用，请核对发送接口和封装后保存草稿。'});}}/>}
       {modal?.kind === 'import' && <ImportDialog key={modelId} modelId={modelId} call={call} importFiles={state.importFiles} close={close} spreadsheets={spreadsheets} directories={directories} definitions={definitions}
         executing={state.liveRuns.some(run => run.mode === 'EXECUTE' && isLive(run.status))}
         resources={resources} imported={specification => { if (c.getSnapshot().modelId === modelId) close(); void c.acceptImport(specification, modelId); }}/>}

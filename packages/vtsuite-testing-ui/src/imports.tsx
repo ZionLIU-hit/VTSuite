@@ -1,3 +1,5 @@
+import { BinLinks } from './bin-links.js';
+import { binReferences } from './bin-diagnostics.js';
 import { isJsonSpecFile, parseJsonSpecification, type JsonSpecPreview } from './json-import.js';
 import { previewSequence, type SequencePreview } from './master-sequence.js';
 import React, { useEffect, useRef, useState } from 'react';
@@ -19,6 +21,8 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
   const [name, setName] = useState('');
   const [sequence, setSequence] = useState<SequencePreview>();
   const [jsonSpec, setJsonSpec] = useState<JsonSpecPreview>();
+  const [showBins,setShowBins]=useState(false);
+  const binCount=React.useMemo(()=>new Set(binReferences(jsonSpec?.draft.steps).map(ref=>ref.id)).size,[jsonSpec]);
   const [progress, setProgress] = useState<number>();
   const [onlyIssues, setOnlyIssues] = useState(false);
   const pending = useRef<AbortController>();
@@ -137,6 +141,9 @@ export function ImportDialog({ modelId, call, close, imported, spreadsheets, dir
     {jsonSpec ? <>
       <div className="vt-test-toolbar"><strong>{jsonSpec.draft.name}</strong><span>原生 JSON</span><span>{jsonSpec.rows.length} 步</span>
         <span>版本 {jsonSpec.draft.version}</span>
+        {!!binCount&&<button type="button" disabled={busy} onClick={()=>setShowBins(true)}>关联 BIN（{binCount}）</button>}
+        {showBins&&<BinLinks spec={jsonSpec.draft} resources={resources} call={call} close={()=>setShowBins(false)}
+          apply={draft=>{setJsonSpec({...jsonSpec,draft});setShowBins(false);setNotice(jsonSpec.notice+' 已更新所选 BIN，请核对发送接口和封装。');}}/>}
       </div>
       <div className="vt-test-preview-layout vt-test-master"><div className="vt-test-table-scroll">
         <table className="vt-test-table"><thead><tr><th>序号</th><th>步骤名称</th><th>步型</th><th>触发</th><th>摘要</th></tr></thead>

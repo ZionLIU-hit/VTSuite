@@ -868,3 +868,11 @@
   color: var(--vt-test-muted); font-size: 13px;
 }
 .vt-test-inspector > header:has(.vt-monitor-origin) > :is(strong,button) { white-space: nowrap; }
+
+.vt-bin-note { margin:0 0 6px; color:var(--vt-test-muted); font-size:14px; }
+.vt-test-dialog .vt-bin-links { table-layout:fixed; width:100%; }
+.vt-bin-links :is(td,th) { overflow-wrap:anywhere; white-space:normal; vertical-align:middle; }
+.vt-bin-links :is(th,td):first-child { width:22%; }
+.vt-bin-links :is(th,td):last-child { width:145px; white-space:nowrap; }
+.vt-bin-links button + button { margin-left:5px; }
+.vt-bin-links td small { display:block; font-size:13px; color:var(--vt-test-muted); }

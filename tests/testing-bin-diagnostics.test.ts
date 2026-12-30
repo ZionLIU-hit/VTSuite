@@ -1,3 +1,6 @@
+import {binLinkRows,rebindBins} from '../packages/vtsuite-testing-ui/src/bin-links.js';
+import { resourceId } from '../packages/vtsuite-library/src/search/resources.js';
+import {makeSpecification} from '../packages/vtsuite-testing-ui/src/model.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React from 'react';
@@ -141,4 +144,22 @@ test('live release names avoid per-file metadata RPCs without becoming draft can
   assert.equal(editing.has(file.id), false);
   const live = await resolveBinRows([file], editing, rows, describe, signal);
   assert.equal(live.get(file.id)?.row?.label, 'BZ2001 姿态初始化');
+});
+
+test('BIN matching prefers relative paths, leaves filename collisions and unrelated payloads alone',()=>{
+  const old=resourceId('external','A/复位.bin'),other=resourceId('external','C/复位.bin');
+  const bins=['A/复位.bin','B/复位.bin'].map(path=>({id:resourceId('local',path),label:path}));
+  const spec={...makeSpecification('local'),steps:[
+    {...step,payload:{...payload,bin_resource_id:old,physical_commands:[{...payload,bin_resource_id:other}]}},
+    {...branch,payload:{conditional_branches:[{branch_id:'left',payload:{...payload,bin_resource_id:old}},
+      {branch_id:'right',payload:{command_source:'protocol_command',command_id:old}}]}}
+  ]};
+  const rows=binLinkRows(spec,bins);
+  assert.deepEqual(rows[0].candidates,[bins[0]]);
+  assert.deepEqual(rows[1].candidates,bins);
+  const result=rebindBins(spec,new Map([[old,bins[0].id]]));
+  const branches=result.steps[1].payload!.conditional_branches!;
+  assert.equal(branches[0].payload?.bin_resource_id,bins[0].id);
+  assert.equal(branches[1].payload?.command_id,old);
+  assert.equal(result.steps[0].payload?.physical_commands?.[0].bin_resource_id,other);
 });

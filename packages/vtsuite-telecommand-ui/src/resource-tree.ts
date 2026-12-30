@@ -9,7 +9,7 @@ export type BinTreeNode = {
   children: Map<string, BinTreeNode>;
 };
 
-function sourcePath(resourceId: string): { sourceId: string; relativePath: string } | undefined {
+export function sourcePath(resourceId: string): { sourceId: string; relativePath: string } | undefined {
   if (!resourceId.startsWith('vts1.')) return;
   try {
     const bytes = Uint8Array.from(atob(resourceId.slice(5).replaceAll('-', '+').replaceAll('_', '/')), character => character.charCodeAt(0));

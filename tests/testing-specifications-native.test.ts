@@ -1,3 +1,5 @@
+import { binLinkRows, rebindBins } from '../packages/vtsuite-testing-ui/src/bin-links.js';
+import { loadBinFiles } from '../packages/vtsuite-testing-ui/src/command-options.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
@@ -421,4 +423,30 @@ test('copied exchange files do not break the draft list and can be imported with
     await assert.rejects(f.call('test.spec.get',{specificationId:'Test_供电 01'}),{code:'TEST_SPEC_ID_INVALID'});
     await assert.rejects(f.call('test.spec.readImport',{file:'../outside.vtspec.json'}),{code:'TEST_FOLDER_INVALID'});
   } finally {await f.dispose();}
+});
+
+test('external BIN references resolve against the local workset only after confirmation and then pass preflight',async()=>{
+  const f=await fixture();
+  try {
+    const name='切换.bin';
+    const id=resourceId('source-dir',name), old=resourceId('old-library',name);
+    await writeFile(path.join(f.resources,name),Buffer.from([1,2,3]));
+    await f.call('tc.bin.workset.openFile',{resourceId:id,assignImportCode:true});
+    const bins=await loadBinFiles((method,args)=>f.call(method,args));
+    const route=f.scope.interfaceConfigurations.routes.find(r=>r.targetType==='standard')!;
+    const original={name:'外部细则',steps:['a','b'].map(step_id=>({...textStep(step_id),step_kind:'COMMAND',
+      payload:{command_source:'bin',bin_resource_id:old,interface_id:route.interfaceId,interface_name:route.interfaceName}}))};
+    const {draft}=parseJsonSpecification(JSON.stringify(original),'test.vtspec.json',f.scope.modelId);
+    const matches=binLinkRows(draft,bins);
+    assert.equal(matches.length,1);
+    assert.equal(matches[0].uses.length,2);
+    assert.deepEqual(matches[0].candidates.map(r=>r.id),[id]);
+    const local=rebindBins(draft,new Map([[old,id]]));
+    assert.equal(draft.steps[0].payload!.bin_resource_id,old);
+    assert.ok(local.steps.every(s=>s.payload?.bin_resource_id===id&&s.payload.interface_id===route.interfaceId));
+    await f.call('test.spec.saveDraft',{specification:local});
+    const preflight=(await f.call('test.spec.preflight',{specificationId:local.specification_id})).preflight as Record<string,any>;
+    assert.deepEqual(preflight.errors,[]);
+    assert.equal(preflight.frozen_steps[0].compiled_commands[0].command_payload_hex,'010203');
+  }finally{await f.dispose();}
 });

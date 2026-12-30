@@ -124,6 +124,17 @@ function validatePlot(rule: Json) {
  rule.report = plotReport(rule.report, criteria);
 }
 
+// Keep typing state in the editor. Drafts only receive a normalized copy or a validation error.
+export function inlineCriterion(row:Json, record:boolean, definitions?:Json[]):Json {
+ if(!row._editingCondition) return row;
+ const {_editingCondition,...input}=row;
+ try {
+  return normalizeCriterion(input,record,definitions?.find(d=>d.id===row.telemetry_id),definitions);
+ } catch(error) {
+  return {...input,_editingCondition:error instanceof Error?error.message:String(error)};
+ }
+}
+
 export function normalizeCriterion(input:Json,record=false,definition?:Json,definitions?:Json[]):Json {
  const value=copy(input),method=value.calculation?.method;
  if(!method&&definition){value.telemetry_name=definition.name??'';value.telemetry_type=definition.dataType??'';}

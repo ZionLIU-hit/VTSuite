@@ -221,30 +221,6 @@
   font-size: .94em;
 }
 .vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-table { overflow-x:auto; }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-card {
-  display:grid; align-items:center; grid-template-columns:20px minmax(0,1fr) 60px 52px minmax(48px,90px) auto;
-  padding:3px 6px; min-width:560px; gap:6px; font-size:14px;
-}
-.vt-test-inspector-body .vtsm-boundary-card>span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.vt-test-inspector-body .vtsm-boundary-card>span:nth-child(4) { color:var(--vt-test-accent); }
-.vt-test-inspector-body .vtsm-boundary-card .vt-special-expression { grid-column:4/6; }
-.vt-test-inspector-body .vtsm-boundary-card:hover { background:var(--vt-test-selection); }
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions {
-  flex: none; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap;
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button {
-  min-height: 24px; height: 24px; padding: 0 5px; border: 0; border-radius: 4px;
-  background: transparent; color: var(--vt-test-accent); font-size: .88em;
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--vt-test-accent) 12%, transparent);
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button:last-child {
-  color: var(--vt-test-bad, #b42318);
-}
-.vt-test-inspector-body .vtsm-inline-rule .vtsm-boundary-actions button:last-child:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--vt-test-bad, #b42318) 10%, transparent);
-}
 @container (max-width: 720px) {
   .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid,
   .vt-test-inspector-body .vtsm-inline-rule .vtsm-info-grid .vtsm-modes {

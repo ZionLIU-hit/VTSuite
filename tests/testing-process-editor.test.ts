@@ -135,7 +135,7 @@ test('the embedded rule editor shares step sizing without restyling standalone m
   assert.match(css, /\.vtsm-criteria-scroll\s*\{[^}]*height:\s*auto/);
 });
 
-test('start and end conditions render compact summary rows and open a single criterion modal directly', () => {
+test('start and end conditions render clickable summaries without edit buttons or a modal', () => {
   const profile = processDraft();
   const interval = profile.groups[0].rules[0].judgement_interval;
   const defs = [{id:'T80',name:'状态',dataType:'UInt8'}, {id:'T90',name:'计数',dataType:'UInt16'}];
@@ -148,8 +148,8 @@ test('start and end conditions render compact summary rows and open a single cri
     existing, definitions:defs, commit(){}, onSaveDraft(){},
   }));
   assert.doesNotMatch(html, /<dialog|编辑条件|保存条件|vtsm-inline-condition/);
-  assert.match(html,/开始逻辑.*新增开始条件.*vtsm-boundary-table.*开始条件列表.*状态.*T80.*编辑开始条件 1.*复制开始条件 1/s);
-  assert.match(html,/结束逻辑.*新增结束条件.*结束条件列表.*计数.*T90.*编辑结束条件 1.*删除结束条件 1/s);
+  assert.match(html,/开始逻辑.*新增开始条件.*vtsm-boundary-table.*开始条件列表.*vt-condition-read.*状态.*T80.*删除开始条件 1/s);
+  assert.match(html,/结束逻辑.*新增结束条件.*结束条件列表.*vt-condition-read.*计数.*T90.*删除结束条件 1/s);
 });
 
 test('inline condition edits keep partial values editable, validate before saving and preserve raw targets', async () => {
@@ -174,4 +174,20 @@ test('inline condition edits keep partial values editable, validate before savin
   assert.doesNotMatch(JSON.stringify(valid),/_input_|_editingCondition/);
   assert.equal(start.criteria[0]._input_value,'0x80');
   assert.equal(start.criteria[0].raw_target,undefined);
+});
+
+test('inline assertion drafts keep incomplete input out of saved criteria and normalize valid edits',async()=>{
+  const profile=processDraft(),rule=profile.groups[0].rules[0];
+  const defs=[{id:'A',name:'电流',dataType:'UInt8'}];
+  const input={criterion_id:'c',telemetry_id:'A',op:'between',_input_lower:'2',_input_upper:'',_editingCondition:true};
+  rule.assertion.criteria=[input];
+  const invalid=inlineRuleCopy(profile,defs);
+  await assert.rejects(validateInlineRules(structuredClone({profile:{groups:[{rules:[invalid]}]}}),
+    async()=>assert.fail('invalid assertion reached runtime')),/判读内容第 1 项.*上下限/);
+  input._input_upper='8';
+  const clean=inlineRuleCopy(profile,defs);
+  assert.equal(clean.assertion.criteria[0].lower,2);
+  assert.equal(clean.assertion.criteria[0].upper,8);
+  assert.doesNotMatch(JSON.stringify(clean),/_input_|_editingCondition/);
+  assert.equal(input._input_lower,'2');
 });

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  aiBadgeText, aiItemOf, summarizeAiProvenance,
+  aiBadgeText, aiItemOf, markAiItemReviewed, markAllAiReviewed, summarizeAiProvenance,
   type AiProvenanceItem, type Specification,
 } from './model.js';
 
@@ -103,6 +103,50 @@ export function AiSummaryPill({
       )}
     </span>
   );
+}
+
+export function AuthorAiStatus({spec,itemKey,subject,busy,onlyAi,toggle,update}:{
+  spec:Specification; itemKey?:string; subject:string; busy:boolean; onlyAi:boolean;
+  toggle():void; update(spec:Specification):void;
+}) {
+  const panel=React.useRef<HTMLDivElement|null>(null);
+  const [open,setOpen]=useState(false);
+  const id=React.useId();
+  const summary=summarizeAiProvenance(spec);
+  if (!summary.total) return null;
+  const tone=summary.blockingUnreviewed?'blocking':summary.unreviewed?'generated':'reviewed';
+  return <>
+    <button type="button" className="vt-ai-summary-pill" data-ai-state={tone} aria-expanded={open}
+      aria-controls={id} title="查看 AI 依据、待核对项和复核操作"
+      onClick={e=>{
+        const box=e.currentTarget.getBoundingClientRect(), el=panel.current!;
+        el.style.top=box.bottom+5+'px';
+        if(el.matches(':popover-open'))el.hidePopover();
+        else {
+          el.showPopover();
+          el.style.left=Math.max(8,Math.min(window.innerWidth-el.offsetWidth-8,box.left))+'px';
+        }
+      }}>
+      <AiSparkleIcon/>{onlyAi?'仅看 AI':summary.unreviewed?'AI 待核 '+summary.unreviewed:'AI 已核'}
+      {!!summary.blockingUnreviewed && <span>阻断 {summary.blockingUnreviewed}</span>} ▾
+    </button>
+    <div key={itemKey} id={id} ref={el=>{
+      panel.current=el;
+      if(el){el.setAttribute('popover','auto');el.ontoggle=()=>setOpen(el.matches(':popover-open'));}
+    }} className="vt-ai-review-popup">
+      <div className="vt-ai-review-head">
+        <strong>AI 待核 {summary.unreviewed} / {summary.total}</strong>
+        <button type="button" aria-pressed={onlyAi} onClick={()=>{toggle();panel.current?.hidePopover();}}>{onlyAi?'显示全部':'仅看 AI'}</button>
+        {!!summary.unreviewed && <button type="button" disabled={busy} onClick={()=>update(markAllAiReviewed(spec))}>全部已核</button>}
+      </div>
+      {itemKey && <AiEvidenceCard spec={spec} itemKey={itemKey} subject={subject} busy={busy}
+        onToggleReviewed={reviewed=>update(markAiItemReviewed(spec,itemKey,reviewed))}/>}
+      <AiEvidenceCard spec={spec} itemKey="$" subject="细则总览" busy={busy}
+        onToggleReviewed={reviewed=>update(markAiItemReviewed(spec,'$',reviewed))}/>
+      {!aiItemOf(spec,'$') && !(itemKey && aiItemOf(spec,itemKey)) &&
+        <p>在左侧选择带 AI 标注的条目，查看依据和待核对项。</p>}
+    </div>
+  </>;
 }
 
 export function AiEvidenceCard({

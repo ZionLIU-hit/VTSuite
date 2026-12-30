@@ -9,7 +9,7 @@ import {
   isInitialPhase, laterPhasesFor, markAiItemReviewed, normalizePhases, phaseDisplayName, readPhaseBindings, stepKinds,
   syncStepsWithPhases, type Json, type PhaseBoundary, type PhaseRuleBinding, type Specification, type StepKind, type TestPhase,
 } from './model.js';
-import { AiBadge, AiEvidenceCard } from './ai-provenance-ui.js';
+import { AiBadge } from './ai-provenance-ui.js';
 import type {MonitorRule} from './companion-monitoring.js';
 
 export type TemplateCall = (method: string, args?: Json) => Promise<Json>;
@@ -106,7 +106,6 @@ export function PhaseEditor({phase,spec,update,select,definitions,browse,validat
         <button title={inUse?'先移走步骤、监视和子阶段，解除跨阶段引用':'删除空阶段'} disabled={inUse} onClick={()=>{update({...spec,phases:phases.filter(p=>p.phase_id!==id),...(initial?{initial_state_note:undefined}:{})});select('')}}>删除</button>
     </header>
     <div className="vt-test-inspector-body">
-      <AiEvidenceCard spec={spec} itemKey={id} subject="阶段" onToggleReviewed={reviewed => update(markAiItemReviewed(spec, id, reviewed))}/>
       <label className="vt-phase-name"><span>阶段名称</span><input value={phase.name} onChange={e=>patch({name:e.target.value})}/></label>
       <label className="vt-phase-name"><span>阶段说明</span>
         <input type="text" title={phase.description??(initial?spec.initial_state_note:'')} value={phase.description??(initial?spec.initial_state_note:'')??''}

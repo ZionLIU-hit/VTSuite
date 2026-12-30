@@ -30,7 +30,7 @@ export function binReferences(steps: Step[] = [], frozen: Json[] = [], linked: s
   function collect(stepId: string, group: Json, branchId?: string) {
     const payload = asJson(group.payload ?? group);
     function add(command: Json, compiled: boolean) {
-      const id = string(compiled ? asJson(command.dependency).bin_resource_id : command.bin_resource_id ?? command.resource_id);
+      const id = string(compiled ? asJson(command.dependency).bin_resource_id : command.bin_resource_id ?? command.resourceId ?? command.resource_id);
       if (!id || !stepId || (!compiled && command.command_source && !['bin', 'bin_artifact'].includes(String(command.command_source)))) return;
       const key = JSON.stringify([stepId, branchId, id]);
       const previous = refs.get(key);

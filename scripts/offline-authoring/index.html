@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>VTSuite 阶段细则与判读离线编审台 · v6.4</title>
+<title>VTSuite 阶段细则与判读离线编审台 · v6.5</title>
 <style>
 :root{
   --vt-bg:#fff;--vt-panel:#f7f8fa;--vt-text:#23354a;--vt-muted:#607086;--vt-line:#dfe5ec;
@@ -172,8 +172,13 @@ textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);backgro
 #inspectorBody.has-step{padding:0;display:flex;flex-direction:column;overflow:hidden}
 #stepMount,#stepMount .vt-test-editor-pane{flex:1;min-height:0}
 #stepMount .vt-test-step-config,#stepMount .vt-test-inspector{height:100%;min-height:0}
-#offlineEvidence:empty{display:none}
-#offlineEvidence .vt-ai-evidence-bar{margin:6px 12px 0}
+#offlineEvidence{left:auto;right:12px;top:72px;max-height:70vh;width:min(480px,calc(100vw - 24px));margin:0;padding:10px;background:white;border:1px solid #d6dfed;border-radius:5px;box-shadow:0 6px 20px #172c4920}
+#offlineEvidence .vt-ai-evidence-bar{margin:6px 0 0}
+#offlineEvidence .vt-ai-evidence-strip{flex-wrap:wrap}
+#offlineEvidence .vt-ai-evidence-brief{min-width:130px}
+#offlineEvidence .vt-ai-evidence-row{grid-template-columns:56px minmax(0,1fr)}
+#offlineEvidence .vt-ai-evidence-row input{min-width:0}
+#offlineEvidence .ai-menu-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #stepMount .vt-test-action .vt-card-tools>.vt-draft-ref{width:100%;min-width:0}
 #stepMount .vt-command-strip .vt-draft-tools>.vt-draft-ref{flex:1 1 145px;min-width:0}
 @container command-body (max-width:619px){
@@ -205,7 +210,7 @@ textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);backgro
       <div class="ws-mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l7 13L20 5M5 12h4l2-4 3 7 2-3h4"/></svg></div>
       <span>VTSuite 测试细则</span>
     </div>
-    <span class="ws-sub">离线编审台 · v6.4</span>
+    <span class="ws-sub">离线编审台 · v6.5</span>
     <nav class="ws-tabs" aria-label="主视图">
       <button type="button" id="tabAuthor" aria-current="page">1 编制</button>
       <button type="button" id="tabReview">2 审核总览</button>
@@ -232,6 +237,7 @@ textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);backgro
     <button type="button" id="btnRedo">重做</button>
   </div>
 
+  <div id="offlineEvidence" popover="auto"></div>
   <main id="authorView" class="workbench">
     <aside class="nav-col">
       <div class="nav-switch" role="group" aria-label="编制视图">
@@ -528,8 +534,20 @@ function renderSummary() {
   if (!s.total) { el.innerHTML = ''; $('footAi').textContent = ''; return; }
   const st = s.unreviewed === 0 ? 'reviewed' : s.blocking > 0 ? 'blocking' : 'generated';
   const lbl = s.unreviewed === 0 ? `AI 已核 ${s.total}` : s.blocking > 0 ? `AI 待核 ${s.unreviewed}/${s.total}（阻断 ${s.blocking}）` : `AI 待核 ${s.unreviewed}/${s.total}`;
-  el.innerHTML = `<button type="button" class="vt-ai-summary-pill" id="btnOnlyAi" data-ai-state="${st}" aria-pressed="${state.onlyAi}">${SPARKLE}<span>${state.onlyAi ? '仅看 AI · ' + lbl : lbl}</span></button>`
-    + (s.unreviewed > 0 ? `<button type="button" class="vt-ai-pill-btn" id="btnReviewAll">全部已核</button>` : '');
+  el.innerHTML = `<button type="button" class="vt-ai-summary-pill" data-ai-state="${st}" popovertarget="offlineEvidence">${SPARKLE} ${state.onlyAi?'仅看 AI':lbl} ▾</button>`;
+  const key=state.sel.kind==='end'?'end_strategy':state.sel.id;
+  const subject={phase:'阶段',rule:'过程判读',step:'执行步骤',end:'结束条件'}[state.sel.kind];
+  const itemKey=aiOf(key)?key:'$';
+  $('offlineEvidence').innerHTML=`<div class="ai-menu-tools"><button type="button" id="btnOnlyAi">${state.onlyAi?'显示全部':'仅看 AI'}</button>
+    ${s.unreviewed?'<button type="button" id="btnReviewAll">全部已核</button>':''}
+    ${itemKey!=='$'&&aiOf('$')?'<button type="button" id="aiShowDoc">细则总览</button>':''}</div>
+    <div id="aiCard"></div>`;
+  const show=(id)=>{
+    $('aiCard').innerHTML=aiCardHtml(id,id==='$'?'细则总览':subject);
+    bindAiCard(id);
+  };
+  show(itemKey);
+  if($('aiShowDoc'))$('aiShowDoc').onclick=()=>show('$');
   $('btnOnlyAi').onclick = () => { state.onlyAi = !state.onlyAi; render(); };
   const ra = $('btnReviewAll');
   if (ra) ra.onclick = () => mutate(sp => { for (const v of Object.values(sp.ai_provenance?.items || {})) v.reviewed = true; });
@@ -654,7 +672,10 @@ function bindAiCard(key) {
   if (!rb) return;
   rb.onclick = () => mutate(sp => { const it = ensureProv(sp).items[key]; if (it) it.reviewed = !it.reviewed; });
   const td = $('aiToggleDetail');
-  if (td) td.onclick = () => { aiDetailOpen = !aiDetailOpen; renderInspector(); };
+  if (td) td.onclick = () => {
+    aiDetailOpen = !aiDetailOpen;
+    $('aiCard').innerHTML=aiCardHtml(key,key==='$'?'细则总览':'当前项');bindAiCard(key);
+  };
   if ($('aiBlockingChk')) $('aiBlockingChk').onchange = e => mutate(sp => { const it = ensureProv(sp).items[key]; if (it) it.blocking = e.target.checked; });
   if ($('aiSourceIn')) $('aiSourceIn').onchange = e => mutate(sp => { ensureProv(sp).items[key].source = e.target.value; });
   if ($('aiLocIn')) $('aiLocIn').onchange = e => mutate(sp => { ensureProv(sp).items[key].location = e.target.value; });
@@ -667,15 +688,15 @@ function renderInspector() {
   const head = $('inspectorHead');
   const body = $('inspectorBody');
   OfflineStep.unmount();
-  body.classList.toggle('has-step',state.sel.kind==='step');
-  head.hidden=state.sel.kind==='step';
-  const docBanner = aiOf('$') && !aiOf('$').reviewed ? aiCardHtml('$', '细则总览') : '';
+  const mounted=['step','rule'].includes(state.sel.kind);
+  body.classList.toggle('has-step',mounted);
+  head.hidden=mounted;
 
   if (state.sel.kind === 'phase') {
     const p = (spec.phases || []).find(x => x.phase_id === state.sel.id);
     if (!p) { head.innerHTML = '<strong>未选中阶段</strong>'; body.innerHTML = ''; return; }
     head.innerHTML = `<strong>阶段设置</strong><span class="id-chip">${esc(p.phase_id)}</span>${badgeHtml(aiOf(p.phase_id))}<div class="spacer"></div><button type="button" class="danger" id="btnDelPhase">删除阶段</button>`;
-    body.innerHTML = aiCardHtml(p.phase_id, '阶段') + `
+    body.innerHTML = `
       <div class="vt-block"><header><span>基本信息</span></header><div class="vt-block-body grid2">
         <label class="field full"><span>阶段名称</span><input id="pName" value="${esc(p.name)}"></label>
         <label class="field full"><span>阶段说明</span><textarea id="pDesc">${esc(p.description || '')}</textarea></label>
@@ -692,7 +713,6 @@ function renderInspector() {
     $('pEnter').onchange = e => mutate(sp => { const x = sp.phases.find(k=>k.phase_id===p.phase_id); x.enter = { ...(x.enter||{}), mode: e.target.value }; }, p.phase_id);
     $('pExit').onchange = e => mutate(sp => { const x = sp.phases.find(k=>k.phase_id===p.phase_id); x.exit = { ...(x.exit||{}), mode: e.target.value }; }, p.phase_id);
     $('btnDelPhase').onclick = () => mutate(sp => { sp.phases = sp.phases.filter(x=>x.phase_id!==p.phase_id); state.sel = { kind:'end', id:'end_strategy' }; });
-    bindAiCard(p.phase_id);
     return;
   }
 
@@ -700,12 +720,7 @@ function renderInspector() {
     const s = (spec.steps || []).find(x => x.step_id === state.sel.id);
     if (!s) { head.innerHTML = '<strong>未选中步骤</strong>'; body.innerHTML = ''; return; }
     head.replaceChildren();
-    body.innerHTML = '<div id="offlineEvidence"></div><div id="stepMount"></div>';
-    const evidence = () => {
-      $('offlineEvidence').innerHTML = aiCardHtml(s.step_id, '第 '+s.sequence+' 步');
-      bindAiCard(s.step_id);
-    };
-    evidence();
+    body.innerHTML = '<div id="stepMount"></div>';
     OfflineStep.mount($('stepMount'),{
       initial:s,spec,
       write(next) {
@@ -715,7 +730,7 @@ function renderInspector() {
         spec.steps[i]=next;
         if(moved)OfflineStep.order(spec);
         const ai=aiOf(s.step_id);
-        if(ai&&!ai.reviewed){markReviewed(s.step_id);evidence()}
+        if(ai&&!ai.reviewed)markReviewed(s.step_id);
         renderSummary();renderNav();
         $('btnUndo').disabled=false;$('btnRedo').disabled=true;
         if(moved)renderInspector();
@@ -742,38 +757,39 @@ function renderInspector() {
     if (!found) { head.innerHTML = '<strong>未选中规则</strong>'; body.innerHTML = ''; return; }
     const r = found.rule;
     const binding = spec.monitoring_snapshot?.phaseBindings?.[r.rule_id];
-    head.innerHTML = `<strong>过程判读规则</strong><span class="id-chip">${esc(r.rule_id)}</span>${badgeHtml(aiOf(r.rule_id))}<div class="spacer"></div><button type="button" class="danger" id="btnDelRule">删除规则</button>`;
-    const phaseOpts = '<option value="">全程 / 自定义区间</option>' + (spec.phases||[]).map(p=>`<option value="${esc(p.phase_id)}" ${binding?.phase_id===p.phase_id?'selected':''}>${esc(p.name)}</option>`).join('');
-    body.innerHTML = aiCardHtml(r.rule_id, '过程判读') + `
-      <div class="vt-block is-watch"><header><span>规则与监视范围</span></header><div class="vt-block-body grid2">
-        <label class="field full"><span>规则名称</span><input id="rName" value="${esc(r.name || '')}"></label>
-        <label class="field"><span>判读方式</span><select id="rReq">${Object.entries(REQ_LABELS).map(([k,v])=>`<option value="${k}" ${r.judgement_interval?.requirement===k?'selected':''}>${v}</option>`).join('')}</select></label>
-        <label class="field"><span>异常动作</span><select id="rAct">${Object.entries(ACTION_LABELS).map(([k,v])=>`<option value="${k}" ${r.alarm_action===k?'selected':''}>${v}</option>`).join('')}</select></label>
-        <label class="field"><span>绑定阶段</span><select id="rPhase">${phaseOpts}</select></label>
-        <label class="field"><span>开始延时</span><div class="sec-wrap"><input id="rDelay" type="number" step="0.1" value="${(r.timing?.start_delay_ms||0)/1000}"></div></label>
-        <label class="field check full"><input type="checkbox" id="rEnabled" ${r.enabled!==false?'checked':''}><span>启用本规则</span></label>
-        <label class="field full"><span>规则说明</span><textarea id="rDesc">${esc(r.description || '')}</textarea></label>
-      </div></div>
-      <div class="vt-block is-judge"><header><span>判读内容</span></header><div class="vt-block-body">
-        <div class="summary-strip">${esc(describeGroup(r.assertion))}</div>
-      </div></div>`;
-    const patchRule = fn => mutate(sp => { const hit = allRules(sp).find(x=>x.rule.rule_id===r.rule_id); if (hit) fn(hit.rule, sp); }, r.rule_id);
-    $('rName').onchange = e => patchRule(x => x.name = e.target.value);
-    $('rReq').onchange = e => patchRule(x => { x.judgement_interval = { ...(x.judgement_interval||{}), requirement: e.target.value }; });
-    $('rAct').onchange = e => patchRule(x => x.alarm_action = e.target.value);
-    $('rEnabled').onchange = e => patchRule(x => x.enabled = e.target.checked);
-    $('rDesc').onchange = e => patchRule(x => x.description = e.target.value);
-    $('rDelay').onchange = e => patchRule((x, sp) => { const ms = Math.max(0, Math.round(Number(e.target.value||0)*1000)); x.timing = { ...(x.timing||{}), start_delay_ms: ms }; if (sp.monitoring_snapshot?.phaseBindings?.[x.rule_id]) sp.monitoring_snapshot.phaseBindings[x.rule_id].start_delay_ms = ms; });
-    $('rPhase').onchange = e => patchRule((x, sp) => { sp.monitoring_snapshot.phaseBindings = sp.monitoring_snapshot.phaseBindings || {}; if (e.target.value) sp.monitoring_snapshot.phaseBindings[x.rule_id] = { phase_id: e.target.value, start_delay_ms: x.timing?.start_delay_ms || 0, end_mode: 'PHASE_END' }; else delete sp.monitoring_snapshot.phaseBindings[x.rule_id]; });
-    $('btnDelRule').onclick = () => mutate(sp => { for (const g of (sp.monitoring_snapshot?.profile?.groups||[])) g.rules = (g.rules||[]).filter(x=>x.rule_id!==r.rule_id); delete sp.monitoring_snapshot?.phaseBindings?.[r.rule_id]; state.sel = { kind:'end', id:'end_strategy' }; });
-    bindAiCard(r.rule_id);
+    head.replaceChildren();
+    body.innerHTML = '<div id="stepMount"></div>';
+    OfflineStep.mountRule($('stepMount'),{
+      spec,id:r.rule_id,binding,
+      write(next){
+        pushHistory();
+        const i=found.group.rules.findIndex(x=>x.rule_id===r.rule_id);
+        found.group.rules[i]=next;
+        if(spec.monitoring_snapshot.reportByRule)spec.monitoring_snapshot.reportByRule[r.rule_id]=next.report;
+        markReviewed(r.rule_id);renderSummary();renderNav();
+        $('btnUndo').disabled=false;$('btnRedo').disabled=true;
+      },
+      changeScope(next){
+        mutate(sp=>{
+          const map=sp.monitoring_snapshot.phaseBindings??={};
+          if(next)map[r.rule_id]=next;else delete map[r.rule_id];
+        },r.rule_id);
+      },
+      remove(){mutate(sp=>{
+        found.group.rules=found.group.rules.filter(x=>x.rule_id!==r.rule_id);
+        delete sp.monitoring_snapshot.phaseBindings?.[r.rule_id];
+        delete sp.monitoring_snapshot.reportByRule?.[r.rule_id];
+        state.sel={kind:'end',id:'end_strategy'};
+      })},
+      save(){ $('btnSaveReview').click(); }
+    });
     return;
   }
 
   // End strategy
   const end = spec.end_strategy || { mode: 'IMMEDIATE' };
   head.innerHTML = `<strong>结束条件</strong><span class="id-chip">end_strategy</span>${badgeHtml(aiOf('end_strategy'))}`;
-  body.innerHTML = docBanner + aiCardHtml('end_strategy', '结束条件') + `
+  body.innerHTML = `
     <div class="vt-block is-judge"><header><span>全部步骤完成后的结束策略</span></header><div class="vt-block-body grid2">
       <label class="field"><span>结束方式</span><select id="eMode"><option value="IMMEDIATE">立即结束</option><option value="MANUAL">人工结束</option><option value="FIXED_DURATION">再监视指定时长</option><option value="UNTIL_CONDITION">满足遥测条件后结束</option></select></label>
       ${end.mode === 'FIXED_DURATION' ? `<label class="field"><span>监视时长</span><div class="sec-wrap"><input id="eDur" type="number" step="1" value="${end.durationSeconds ?? ((end.durationMs||0)/1000)}"></div></label>` : ''}
@@ -782,7 +798,7 @@ function renderInspector() {
   $('eMode').value = end.mode || 'IMMEDIATE';
   $('eMode').onchange = e => mutate(sp => { sp.end_strategy = { ...(sp.end_strategy||{}), mode: e.target.value }; }, 'end_strategy');
   if ($('eDur')) $('eDur').onchange = e => mutate(sp => { sp.end_strategy.durationSeconds = Number(e.target.value||0); }, 'end_strategy');
-  bindAiCard(aiOf('end_strategy') ? 'end_strategy' : '$');
+
 }
 
 function renderReview() {
@@ -921,6 +937,11 @@ $('btnSaveReview').onclick = () => {
   toast('已导出可编辑审阅副本 (.review.json)');
 };
 $('btnExportNative').onclick = () => {
+  for (const {rule} of allRules(state.spec)) {
+    const groups=[rule.assertion,rule.judgement_interval?.start,rule.judgement_interval?.end];
+    const issue=groups.flatMap(g=>g?.criteria||[]).find(row=>row._editingCondition);
+    if(issue){toast(rule.name+' · '+issue._editingCondition);return;}
+  }
   const s = aiStats(state.spec);
   if (s.blocking > 0 && !confirm(`当前仍有 ${s.blocking} 项未复核的 AI 阻断项。\n导入 VTSuite 后也会在审核页强制阻断发布，是否仍导出草稿供 VTSuite 内继续核对？`)) return;
   const base = (state.spec.specification_id || 'spec').replace(/[^a-zA-Z0-9_-]/g, '_');

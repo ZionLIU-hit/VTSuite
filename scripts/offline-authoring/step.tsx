@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { ProcessRuleEditor } from '../../packages/vtsuite-testing-ui/src/process-rule-editor.js';
+import { summarizeMonitoringRules } from '../../packages/vtsuite-testing-ui/src/companion-monitoring.js';
+import { RuleScope } from '../../packages/vtsuite-testing-ui/src/phase-outline.js';
+import type { Json, PhaseRuleBinding } from '../../packages/vtsuite-testing-ui/src/model.js';
 import { StepEditor } from '../../packages/vtsuite-testing-ui/src/step-editor.js';
 import { makeStep, phaseDisplayName, syncStepsWithPhases, type Specification, type Step } from '../../packages/vtsuite-testing-ui/src/model.js';
 import { specialDetails } from '../../packages/vtsuite-testing-ui/src/special-commands.js';
@@ -55,4 +59,39 @@ export function summary(step:Step) {
   const writes=Array.isArray(p.addresses)?p.addresses:p.memory_writes??[];
   if(writes.length)return [name,'内存修改',...writes.map(row=>{const r=row.manualBlock??row;return String(r.qualifiedName??r.address??r.symbolId??'')+' = '+String(r.values??r.value??'')})].join('\n');
   return [name,...Object.entries(p.parameters??{}).map(([key,v])=>key+' = '+(typeof v==='object'?JSON.stringify(v):v))].join('\n');
+}
+
+type RuleProps = {
+  spec:Specification; id:string; binding?:PhaseRuleBinding;
+  write(rule:Json):void; changeScope(binding?:PhaseRuleBinding):void;
+  remove():void; save():void;
+};
+function RuleInspector({spec,id,binding,write,changeScope,remove,save}:RuleProps) {
+  const rule=summarizeMonitoringRules(spec.monitoring_snapshot??{}).find(row=>row.id===id);
+  const [picker,setPicker]=useState<{text:string;title:string;max:number;done(rows:Json[]|null):void}>();
+  if(!rule)return <p>未找到该判读规则</p>;
+  const ids=[...new Set(picker?.text.split(/[，,\s]+/).filter(Boolean))];
+  return <div className="vt-test-shell"><main className="vt-test-main"><div className="vt-test-stage">
+    <div className="vt-test-editor-pane"><div className="vt-test-step-config">
+      <section className="vt-test-inspector vt-process-inspector" aria-label="过程判读">
+        <header className="vt-process-head"><strong>过程判读</strong>
+          <div className="vt-process-actions"><button onClick={remove}>删除规则</button></div>
+        </header>
+        <div className="vt-test-inspector-body">
+          <ProcessRuleEditor existing={rule} definitions={[]} offline commit={write} onSaveDraft={save}
+            phaseBound={!!binding} schedule={!!spec.phases?.length &&
+              <RuleScope phases={spec.phases} binding={binding} change={changeScope}/>}
+            browseRule={(max,ids,done,title)=>{setPicker({text:ids.join(', '),max,title:title||'遥测变量',done});return undefined;}}/>
+          {picker&&<div className="vt-test-toolbar"><label>{picker.title}
+            <input value={picker.text} placeholder="遥测 ID，用逗号分隔" onChange={e=>setPicker({...picker,text:e.target.value})}/></label>
+            <button disabled={!!picker.max && ids.length>picker.max} onClick={()=>{picker.done(ids.map(id=>({id})));setPicker(undefined)}}>使用所填变量</button>
+            <button onClick={()=>{picker.done(null);setPicker(undefined)}}>取消</button></div>}
+        </div>
+      </section>
+    </div></div>
+  </div></main></div>;
+}
+export function mountRule(target:HTMLElement,props:RuleProps) {
+  root=createRoot(target);
+  root.render(<RuleInspector {...props}/>);
 }
