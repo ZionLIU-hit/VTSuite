@@ -50,7 +50,7 @@ test('command choices bind both protocol and command, without a separate JSON se
   const step = commandStep(command, files, commands);
   const html = renderToStaticMarkup(React.createElement(StepEditor, { step, definitions: [], update() {},
     resources: { ...files, loadedProtocols: [other], catalog: { rows: rows.slice(1) } } }));
-  assert.match(html, /浏览协议指令，TC1 · 示例协议 · 已引用/);
+  assert.match(html, /浏览指令协议，TC1 · 示例协议 · 已引用/);
   assert.doesNotMatch(html, /采样 · 备用协议/);
   const opened = renderToStaticMarkup(React.createElement(CommandBrowser, {
     mode: 'command', resources: { ...files, catalog: { rows: rows.slice(1) } }, insert() {}, close() {},

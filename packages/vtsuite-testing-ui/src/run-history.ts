@@ -1,3 +1,4 @@
+import { formulaReferences } from '../../vtsuite-core/src/testing/review-text.js';
 import type { ReportVariable } from '../../vtsuite-library-ui/src/report-types.js';
 import { asJson, evidenceIdentity, isLive, type Abnormal, type Json, type Run, type RunStep } from './model.js';
 import { evidenceRows, timestampFromNs } from './components.js';
@@ -31,7 +32,7 @@ export function readingVariable(entry:Json, criterion:Json=asJson(entry.criterio
 }
 
 function payload(run:Run,label:string,from:number|undefined,to:number|undefined,variables:(ReportVariable|undefined)[],
-  context?:unknown):Json|undefined {
+  context?:unknown, exact=false):Json|undefined {
   const start = from ?? to, end = to ?? from;
   if (start == null || end == null || end < start) return;
   const refs = new Map<string,ReportVariable>();
@@ -43,7 +44,9 @@ function payload(run:Run,label:string,from:number|undefined,to:number|undefined,
   const ns = (ms:number) => String(BigInt(ms)*1000000n);
   return {rule_name:label,runId:run.runId,recordingContext:{
       ...asJson(run.recordingContext ?? run.recording_context),...asJson(context)},
-    occurred_at_utc:new Date(start).toISOString(),beforeNs:ns(start-5000),afterNs:ns(end+5000),intervalEndNs:ns(end),
+    occurred_at_utc:new Date(start).toISOString(),intervalEndNs:ns(end),
+    // History uses [from, to). Include the final timestamp even for an instantaneous step.
+    beforeNs:ns(exact ? start : start-5000),afterNs:exact ? String(BigInt(ns(end))+1n) : ns(end+5000),
     evidence:{predicates:[...refs.values()]},...(!refs.size ? {timeOnly:true} : {})};
 }
 
@@ -56,22 +59,44 @@ export function stepTimes(run:Run,step:RunStep,now=Date.now()) {
   return {start,end};
 }
 
+function stepVariables(step:RunStep) {
+  const plan=asJson(step.stepPlan);
+  const branch=step.branchId ? evidenceRows(plan.branches).find(b=>b.branch_id===step.branchId) : undefined;
+  const trigger=asJson(asJson(plan.dispatch).criteria_group);
+  const judgement=asJson(asJson(step.judgement).criteria);
+  const variables:ReportVariable[]=[];
+  const add=(v?:ReportVariable)=>{if (v) variables.push(v);};
+  const collect=(diagnostics:unknown,group:Json)=>{
+    const atoms=evidenceRows(group.atoms);
+    for(const entry of evidenceRows(diagnostics)) {
+      const fallback=typeof entry.criterionIndex==='number' ? atoms[entry.criterionIndex] : undefined;
+      add(readingVariable(entry,asJson(entry.criterion ?? fallback)));
+      for(const dep of evidenceRows(entry.dependencies)) add(readingVariable(dep));
+    }
+  };
+  collect(step.triggerDiagnostics,trigger);
+  collect(step.diagnostics,['DISPATCH','WAITING_TRIGGER','TRIGGER'].includes(step.phase ?? '') ? trigger : judgement);
+  const groups=[trigger,branch?.criteria_group,judgement,step.expectation,branch?.expectation ?? plan.expectation];
+  for (const group of groups) {
+    for (const atom of evidenceRows(asJson(group).atoms)) {
+      add(readingVariable(atom));
+      if (typeof atom.expression==='string') {
+        for(const ref of formulaReferences(atom.expression)) add(readingVariable({telemetry_ref:ref}));
+      }
+    }
+  }
+  // A snapshot may repeat a bound diagnostic as an unqualified ID. Keep distinct packets.
+  return variables.filter(v=>!variables.some(other=>other.telemetryId===v.telemetryId &&
+    (!v.sourceId || v.sourceId===other.sourceId) && (!v.packetId || v.packetId===other.packetId) &&
+    ((!v.sourceId && other.sourceId) || (!v.packetId && other.packetId))));
+}
+
 export function stepHistory(run:Run,step:RunStep,variable?:ReportVariable,now=Date.now()) {
   const times = stepTimes(run,step,now);
   if (!times) return;
-  const atoms=asJson(asJson(step.judgement).criteria).atoms;
-  const rows=variable ? [] : evidenceRows(step.diagnostics);
-  const variables=variable ? [variable] : rows.map(e=>readingVariable(e,
-    asJson(e.criterion ?? (Array.isArray(atoms) && typeof e.criterionIndex==='number' ? atoms[e.criterionIndex] : undefined))));
-  if (!variable && Array.isArray(atoms)) {
-    for (const atom of atoms) {
-      const v=readingVariable(asJson(atom));
-      if (v && !variables.some(r=>r?.telemetryId===v.telemetryId && (!v.sourceId || r.sourceId===v.sourceId)
-        && (!v.packetId || r.packetId===v.packetId))) variables.push(v);
-    }
-  }
   const label = text(step.name,run.name) || '测试步骤';
-  return payload(run,variable ? label+' · '+(variable.name || variable.telemetryId) : label,times.start,times.end,variables);
+  return payload(run,variable ? label+' · '+(variable.name || variable.telemetryId) : label,times.start,times.end,
+    variable ? [variable] : stepVariables(step),undefined,true);
 }
 
 function processVariables(row:ProcessRow,event?:Json) {
@@ -95,7 +120,7 @@ export function cycleHistory(run:Run,row:ProcessRow,cycle:ProcessCycle,alarm?:Oc
   const to=alarm ? alarm.recovered ?? (alarm.ongoing ? end : start) : end;
   const source=cycle.events.find(e=>e.recording_context || e.recordingContext);
   const context=source?.recording_context ?? source?.recordingContext;
-  return payload(run,row.rule.name,start,to,processVariables(row,cycle.events.at(-1)),context);
+  return payload(run,row.rule.name,start,to,processVariables(row,cycle.events.at(-1)),context,!alarm);
 }
 
 const closings = new Set(['ALARM_RECOVERED','PROMPT_RECOVERED','VIOLATION_ENDED','JUDGEMENT_CYCLE_ENDED','EVENT_ENDED']);

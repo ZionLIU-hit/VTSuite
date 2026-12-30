@@ -59,12 +59,12 @@ export function CommandDialog({ resources, rows, initialBin, fill, close }: {
       }}>批量插入为步骤 ({keys.length})</button>}
   </>}>
     <div className="vt-test-command-tabs" role="group" aria-label="指令类型">
-      <button aria-pressed={!bin} onClick={() => setBin(false)}>协议指令{counts[0] ? ' (' + counts[0] + ')' : ''}</button>
+      <button aria-pressed={!bin} onClick={() => setBin(false)}>指令协议{counts[0] ? ' (' + counts[0] + ')' : ''}</button>
       <button aria-pressed={bin} onClick={() => setBin(true)}>BIN 指令{counts[1] ? ' (' + counts[1] + ')' : ''}</button>
       {!bin && actions && resources.protocols.length > 0 && (!actions.protocolId || resources.protocols.length > 1) &&
         <select aria-label="遥控协议文件" value={actions.protocolId ?? ''}
           disabled={!!resources.loadingFiles || counts[0] > 0}
-          title={counts[0] ? '清空已选协议指令后可切换协议文件' : undefined}
+          title={counts[0] ? '清空已选指令协议后可切换协议文件' : undefined}
           onChange={event => actions.selectProtocol(event.target.value)}>
           {!actions.protocolId && <option value="" disabled>选择遥控协议文件</option>}
           {resources.protocols.map(file => <option key={file.id} value={file.id}>{file.label}</option>)}

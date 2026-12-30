@@ -6,7 +6,7 @@ import type { TcRead } from './command-fields.js';
 import type { ResourceChoice } from './step-editor.js';
 
 export const commandKinds = [
-  ['protocol_command','协议指令'], ['parameter_injection','参数注入'], ['telemetry_replacement','遥测替换'],
+  ['protocol_command','指令协议'], ['parameter_injection','参数注入'], ['telemetry_replacement','遥测替换'],
   ['bin','BIN'], ['memory_write','内存修改'],
 ] as [string,string][];
 

@@ -333,6 +333,12 @@ export function Running({
     if (entry) onHistory?.(entry);
     else setError('记录缺少有效时间，无法定位历史数据。');
   };
+  const openStepHistory = async (run:Run, step:RunStep) => {
+    const now=Date.now();
+    // A running snapshot carries observations. Load the frozen plan for conditions not sampled yet.
+    const stepPlan=step.stepPlan ?? await readPlan?.(step.stepId).catch(()=>undefined);
+    history(stepHistory(run,{...step,stepPlan},undefined,now));
+  };
   const toggleStepCollapsed = (stepId: string, collapsed: boolean) => {
     setCollapsedSteps(prev => ({ ...prev, [stepId]: !collapsed }));
   };
@@ -593,8 +599,8 @@ export function Running({
                   <span className="vt-run-state">
                     <span className="vt-step-verdict vt-badge" title={label} data-tone={tone}>{label}</span>
                     {onHistory && stepTimes(displayed,step) &&
-                      <button type="button" className="vt-link-btn vt-step-history-btn" title="查询整步相关遥测，起止前后各扩展 5 秒"
-                        aria-label={'查历史 · ' + (step.name || '第 ' + (index + 1) + ' 步')} onClick={() => history(stepHistory(displayed,step))}>查历史</button>}
+                      <button type="button" className="vt-link-btn vt-step-history-btn" title="查询本步判发和判读涉及的全部遥测，范围为本步起止时间"
+                        aria-label={'查历史 · ' + (step.name || '第 ' + (index + 1) + ' 步')} onClick={() => void openStepHistory(displayed,step)}>查历史</button>}
                   </span>
                 </header>
                 {hasDetail && !collapsed && <div className="vt-step-group-body vt-grid-expand">
@@ -792,8 +798,9 @@ function CommandTime({ step, day, observed, label }: { step: RunStep; day?: stri
   </dd></div>;
 }
 
-function reading(step: RunStep, entry: Json) {
-  const criteria = asJson(asJson(step.judgement).criteria).atoms;
+function reading(step: RunStep, entry: Json, trigger = false) {
+  const criteria = trigger ? asJson(asJson(asJson(step.stepPlan).dispatch).criteria_group).atoms
+    : asJson(asJson(step.judgement).criteria).atoms;
   const sample = asJson(entry.referenced_sample ?? entry.sample ?? entry.frame);
   const fallback = Array.isArray(criteria) && typeof entry.criterionIndex === 'number' ? criteria[entry.criterionIndex] : undefined;
   const criterion = asJson(entry.criterion ?? fallback);
@@ -940,7 +947,9 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
   const criteria = rows.filter(isCriterion);
   const triggerCriteria = evidenceRows(step.triggerDiagnostics).filter(isCriterion);
   const [onlyIssues,setOnlyIssues] = useState(false);
-  const showTrigger = triggerCriteria.length > 0 && (phase !== '触发' || criteria.length > 0);
+  const triggers = phase === '触发' && criteria.length ? criteria : triggerCriteria;
+  const verdicts = phase === '触发' ? [] : criteria;
+  const paired = triggers.length > 0 && verdicts.length > 0;
   const renderReadingBlock = (heading: string, list: Json[], logic: unknown, keyPrefix: string, allowFilter: boolean, forceTitle = false) => {
     const matched = (entry: Json) => entry.criterionState === 'TRUE' && !unavailableSample(entry, ended);
     const unresolved = list.filter(e => !matched(e));
@@ -951,7 +960,7 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
       .map((entry, index) => ({ entry, index }))
       .filter(({ entry }) => !(filtered && matched(entry)));
     const renderRows = (items: { entry: Json; index: number }[]) => items.map(({ entry, index }) => {
-      const { criterion, name, id, raw, value, useRaw } = reading(step, entry);
+      const { criterion, name, id, raw, value, useRaw } = reading(step, entry, keyPrefix === 'trigger');
       const variable = history && readingVariable(entry, criterion);
       const unavailable = unavailableSample(entry, ended);
       const expression = readable(criterion.expression ?? entry.expression);
@@ -981,12 +990,12 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
         <td className="vt-reading-status"><span className="vt-run-result" data-match={state}>{reason || '待确认'}</span></td>
         {history && <td className="vt-reading-history">{variable && <button type="button" className="vt-lookup-history"
           aria-label={'单项查历史 · ' + (variable.name || variable.telemetryId)}
-          title="仅查询此项遥测，步骤起止前后各扩展 5 秒"
+          title="按本步起止时间查询此项遥测"
           onClick={() => history(stepHistory(run, step, variable))}>历史</button>}</td>}
       </tr>;
     });
     const split = visible.length > 1 ? Math.ceil(visible.length / 2) : visible.length;
-    const groups = visible.length > 1 ? [visible.slice(0, split), visible.slice(split)] : [visible];
+    const groups = !paired && visible.length > 1 ? [visible.slice(0, split), visible.slice(split)] : [visible];
     return <div className="vt-reading" key={keyPrefix}>
       {(forceTitle || indices.size > 1) && <div className="vt-reading-tools">
         <strong>{heading}</strong>
@@ -1000,6 +1009,9 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
       </div>
     </div>;
   };
+  const triggerTable = triggers.length > 0 && renderReadingBlock('触发结果（判发）',triggers,step.triggerLogic,'trigger',!paired,paired);
+  const verdictTable = verdicts.length > 0 && renderReadingBlock(paired ? '判读结果' : phase + '结果',verdicts,
+    asJson(asJson(step.judgement).criteria).logic,'expect',true,paired);
   return <>
     {message && message !== '—' && message !== brief && <div className="vt-run-message">{message}</div>}
     {hasCommands && commands.map((item, index) => {
@@ -1020,8 +1032,7 @@ function RunEvidence({ run, step, rows, brief, hideDelayMessage, history }: {
       const text = readable(reasonText(entry));
       return text && text !== brief && text !== '—' && <div key={i} className="vt-run-message">{text}</div>;
     })}
-    {showTrigger && renderReadingBlock('触发结果（判发）', triggerCriteria, step.triggerLogic, 'trigger', false, true)}
-    {!!criteria.length && renderReadingBlock(phase + '结果', criteria, asJson(asJson(step.judgement).criteria).logic, 'expect', true, showTrigger)}
+    {paired ? <div className="vt-reading-pair">{triggerTable}{verdictTable}</div> : triggerTable || verdictTable}
   </>;
 }
 

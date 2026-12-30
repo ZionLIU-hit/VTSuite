@@ -30,12 +30,12 @@ test('trigger, command and telemetry editors group related fields with their act
   assert.doesNotMatch(html, /class="vt-timing-bar"/);
   assert.match(triggerBar(0), /时间约束.*开始延迟.*连续满足.*满足后延时.*0 表示不限时.*等待上限（s）.*value="0".*数据有效期/s);
   assert.match(html, /data-criterion-group="trigger".*data-criterion-index="0".*data-edit-criterion.*TM_001.*工程值.*=.*1.*移除第 1 条判据/s);
-  assert.match(html, /vt-test-action.*指令来源.*发送接口.*封装.*vt-test-payload.*协议指令/s);
+  assert.match(html, /vt-test-action.*指令来源.*发送接口.*封装.*vt-test-payload.*指令协议/s);
   assert.doesNotMatch(html, /标准通道|动力学通道|目标通道/);
   assert.doesNotMatch(html, /<span>遥控协议<|请先选择协议|vt-test-criterion-fields|placeholder="目标值"/);
   assert.match(html, /data-criterion-group="expectation"/);
   assert.match(html, /浏览遥测…/);
-  assert.match(html, /浏览协议指令/);
+  assert.match(html, /浏览指令协议/);
   assert.doesNotMatch(html, /vt-test-shelf/);
   assert.doesNotMatch(html, /<strong>单参数判据|查看编码预览/);
 });

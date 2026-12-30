@@ -176,9 +176,10 @@ test('re-entry retains every trigger and recovery with the right interval, inclu
   assert.equal(a.occurrences[0].recovered,t+650);
   assert.equal(a.occurrences[0].measured,'电压=0');
   assert.equal(a.occurrences[0].recoveredValue,'电压=1');
-  const html=renderToStaticMarkup(React.createElement(CycleHistory,{row,index:0,select(){}}));
-  assert.match(html,/第 1 次.*第 2 次.*触发 3 次.*结束时未恢复.*瞬时.*0\.55 s.*电压<\/span><span class="vt-telem-v">0<\/span><\/span><\/span><span class="vt-telem-arrow">→<\/span><span class="vt-telem-group is-recovered"><span class="vt-telem-item"><span class="vt-telem-k">电压<\/span><span class="vt-telem-v">1/s);
-  const newer=renderToStaticMarkup(React.createElement(CycleHistory,{row,index:1,select(){}}));
+  const html=renderToStaticMarkup(React.createElement(CycleHistory,{row,index:0}));
+  assert.doesNotMatch(html,/<select|第 [12] 次/);
+  assert.match(html,/触发 3 次.*结束时未恢复.*瞬时.*0\.55 s.*电压<\/span><span class="vt-telem-v">0<\/span><\/span><\/span><span class="vt-telem-arrow">→<\/span><span class="vt-telem-group is-recovered"><span class="vt-telem-item"><span class="vt-telem-k">电压<\/span><span class="vt-telem-v">1/s);
+  const newer=renderToStaticMarkup(React.createElement(CycleHistory,{row,index:1}));
   assert.match(newer,/触发 0 次/);
   assert.doesNotMatch(newer,/电压<\/span><span class="vt-telem-v">0/);
 });
@@ -193,12 +194,12 @@ test('legacy events, open alarms, counter classes and plot-only cycles have sepa
   const row=processRows(set(),events,'RUNNING')[0];
   assert.deepEqual(row.cycles.map(c=>c.occurrences.length),[2,1]);
   assert.equal(row.cycles[0].occurrences[0].recovered,t+30);
-  assert.match(renderToStaticMarkup(React.createElement(CycleHistory,{row,index:1,select(){}})),/尚未恢复/);
+  assert.match(renderToStaticMarkup(React.createElement(CycleHistory,{row,index:1})),/尚未恢复/);
   const plot=processRows(set(rawRule([{telemetry_id:'a'}],'always','PLOT_ONLY')),events,'RUNNING')[0];
   assert.equal(plot.occurrences,0);
   assert.equal(plot.alarm,false);
-  const html=renderToStaticMarkup(React.createElement(CycleHistory,{row:plot,index:0,select(){}}));
-  assert.match(html,/第 1 次.*持续 0\.95 s/s);
+  const html=renderToStaticMarkup(React.createElement(CycleHistory,{row:plot,index:0}));
+  assert.match(html,/持续 0\.95 s/s);
   assert.doesNotMatch(html,/变化|触发|告警|实测/);
 });
 

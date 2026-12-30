@@ -180,11 +180,11 @@ export function CommandBrowser({ resources, modelId = '', insert, busy, close, m
   const { groups, found, total } = useMemo(() => commandGroups(items || [], by, search, group), [items, by, search, group]);
   const error = bin ? resources.binError : resources.fileError || catalog?.error;
   const loading = bin ? resources.loadingBins : catalog?.loading;
-  return <Dialog className="vt-command-browser" title={mode ? (bin ? '选择 BIN 指令' : '选择协议指令') : '插入指令'}
+  return <Dialog className="vt-command-browser" title={mode ? (bin ? '选择 BIN 指令' : '选择指令协议') : '插入指令'}
     nonModal={!mode} close={close} actions={<><span>{found.length} 条</span><button onClick={close}>取消</button></>}>
     <div className="vt-test-actions">
       {!mode && <>
-        <button aria-pressed={!bin} onClick={() => switchTo(false)}>协议指令</button>
+        <button aria-pressed={!bin} onClick={() => switchTo(false)}>指令协议</button>
         <button aria-pressed={bin} onClick={() => switchTo(true)}>BIN 文件</button>
       </>}
       {bin && <select value={by} aria-label="分组方式" onChange={event => { groupBy(event.target.value as GroupBy); choose(''); }}>

@@ -471,7 +471,7 @@ export function Explorer({ controller, library, active }: { controller: Telecomm
           </section>;
         })}
         {!sections.length && <p className="vtc-empty-note">没有匹配的协议结构。</p>}
-      </div> : <div className="vtc-command-tree" role="tree" aria-label="协议指令" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
+      </div> : <div className="vtc-command-tree" role="tree" aria-label="指令协议" aria-multiselectable="true" ref={protocolList} onContextMenu={event => openMenu(event, 'protocol-empty')} onScroll={event => controller.scrollPositions.set(state.modelId + ':explorer:protocol', event.currentTarget.scrollTop)}>
         {sceneFolder}
         {[...categoryPaths.filter(path => !path.includes('/'))].map(renderCategory)}
         {!state.commands.length && <p className="vtc-empty-note">{state.commandQuery ? '没有匹配的指令。' : state.protocol ? '当前协议库没有指令。' : '请先打开遥控协议库。'}</p>}

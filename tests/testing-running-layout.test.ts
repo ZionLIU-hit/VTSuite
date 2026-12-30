@@ -227,6 +227,7 @@ test('a command step with both trigger and expectation keeps trigger results vis
       { telemetry_id: 'EXP_1', telemetryName: '母线电压', criterionIndex: 0, criterionState: 'TRUE', reason: 'READY', value: 28, criterion: { op: 'between', lower: 26, upper: 30 } },
     ],
   });
+  assert.match(html,/vt-reading-pair.*触发结果（判发）.*判读结果/s);
   assert.match(visibleText(html), /触发结果（判发） 已满足 1 \/ 1.*就绪标志.*判读结果 已满足 1 \/ 1.*母线电压/s);
   assert.doesNotMatch(html, /样本明细|vt-run-samples/);
 });
@@ -408,4 +409,15 @@ test('one visible criterion spans the detail region, several retain the two-tabl
   assert.equal(single.match(/class="vt-reading-scroll"/g)?.length,1);
   assert.match(multiple,/vt-reading-grid" data-columns="2"/);
   assert.equal(multiple.match(/class="vt-reading-scroll"/g)?.length,2);
+});
+
+test('live and archived trigger and verdict share two panes even with several readings on each side',()=>{
+  const items=[{...missing,criterionIndex:0},{...missing,criterionIndex:1}];
+  for(const status of ['RUNNING','PASS']) {
+    const html=timeline({stepId:'s',status,phase:'EXPECTATION',triggerDiagnostics:items,diagnostics:items},{status});
+    assert.match(html,/vt-reading-pair.*触发结果（判发）.*判读结果/s);
+    assert.equal(html.match(/class="vt-reading-scroll"/g)?.length,2);
+  }
+  const trigger=timeline({stepId:'s',status:'WAITING',phase:'DISPATCH',diagnostics:items},{status:'RUNNING'});
+  assert.match(trigger,/触发结果（判发）.*vt-reading-grid" data-columns="2"/s);
 });

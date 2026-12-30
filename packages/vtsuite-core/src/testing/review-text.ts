@@ -63,18 +63,29 @@ function condition(atom: Atom) {
   return comparisons[op] ? `${subject} ${comparisons[op]} ${label}` : `${subject} 请核对判读方式`;
 }
 
-// This is display-only tokenization. Preserve expression order, parentheses,
-// operators, array indexes and literal spellings. Evaluation stays in Native.
-function formulaText(expression: string, detail: boolean) {
-  if (!expression.trim()) return '公式待填写';
-  const routes = new Map<string, string>();
-  const inputs = new Map<string, string>();
+// Extract the same operands for the human-readable formula and history lookup.
+function mapFormulaInputs(expression:string, render:(key:string,reference:string,suffix:string)=>string) {
   const tokens = /0x[\da-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|(?:`[^`]+`|[\p{L}_][\p{L}\p{N}_.]*)(?:\[\d+\])?(?:\.\w+)?/giu;
-  const expressionText = expression.replace(tokens, (token: string, offset: number) => {
+  return expression.replace(tokens, (token: string, offset: number) => {
     if (/^[\d.]|^(?:true|false)$/i.test(token) || /^\s*\(/.test(expression.slice(offset + token.length))) return token;
     const suffix = token.match(/\.(value|baseline|raw|pre[1-9])$/i)?.[1] ?? '';
     const key = suffix ? token.slice(0, -suffix.length - 1) : token;
     const reference = key.replaceAll('`', '');
+    return render(key,reference,suffix);
+  });
+}
+
+export function formulaReferences(expression:string) {
+  const refs=new Set<string>();
+  mapFormulaInputs(expression,(key,reference)=>{refs.add(reference);return key;});
+  return [...refs];
+}
+
+function formulaText(expression: string, detail: boolean) {
+  if (!expression.trim()) return '公式待填写';
+  const routes = new Map<string, string>();
+  const inputs = new Map<string, string>();
+  const expressionText = mapFormulaInputs(expression, (key,reference,suffix) => {
     const name = telemetryName(reference);
     let shown = key;
     if (name !== reference) {

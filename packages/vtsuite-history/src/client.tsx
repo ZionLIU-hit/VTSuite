@@ -1173,8 +1173,7 @@ export function mountHistory(root: Context) {
             {link && !pendingCommands?.length && <section className="vh-record-link" role="status">
               <div><strong title={link.selection.label}>{link.selection.label}</strong>
                 <button className="vh-btn small" aria-label="关闭记录定位" onClick={() => controller.dismissEvent()}>×</button></div>
-              {link.selection.multiRecord ? <span>{formatReceiveTime(link.selection.fromNs,3).slice(5)} ～ {formatReceiveTime(String(BigInt(link.selection.toNs)-1n),3).slice(5)}</span>
-                : <span>{nsToLocalInput(link.selection.fromNs).slice(5).replace('T',' ')} ～ {nsToLocalInput(link.selection.toNs).slice(5).replace('T',' ')}</span>}
+              <span>{formatReceiveTime(link.selection.fromNs,3).slice(5)} ～ {formatReceiveTime(String(BigInt(link.selection.toNs)-1n),3).slice(5)}</span>
               <p>{link.busy ? '正在定位录制与遥测…' : link.issue || '已带入录制和时间，请选择要查看的遥测。'}</p>
               {link.issue && <>
                 <span title={link.selection.variables.map(v => v.name + ' · ' + v.telemetryId).join('\n')}>
@@ -1194,8 +1193,8 @@ export function mountHistory(root: Context) {
             </section>}
             <section className="vh-section">
               <div className="vh-form-grid vh-time-grid">
-                <label>开始时间<input aria-label="开始时间" title={state.commandDraft && formatReceiveTime(state.commandDraft.fromNs,9)} type="datetime-local" step="1" value={state.queryFrom} onChange={event => controller.patch({ queryFrom: event.target.value, exactFromNs: undefined })}/></label>
-                <label>结束时间<input aria-label="结束时间" title={state.commandDraft && formatReceiveTime(String(BigInt(state.commandDraft.toNs)-1n),9)} type="datetime-local" step="1" value={state.queryTo} onChange={event => controller.patch({ queryTo: event.target.value, exactToNs: undefined })}/></label>
+                <label>开始时间<input aria-label="开始时间" title={state.exactFromNs && formatReceiveTime(state.exactFromNs,9)} type="datetime-local" step="1" value={state.queryFrom} onChange={event => controller.patch({ queryFrom: event.target.value, exactFromNs: undefined })}/></label>
+                <label>结束时间<input aria-label="结束时间" title={state.exactToNs && formatReceiveTime(String(BigInt(state.exactToNs)-1n),9)} type="datetime-local" step="1" value={state.queryTo} onChange={event => controller.patch({ queryTo: event.target.value, exactToNs: undefined })}/></label>
               </div>
             </section>
             <section className="vh-section">

@@ -337,7 +337,7 @@ function PayloadEditor({ payload, update, resources, branch, binIssue }: { binIs
     return () => { targets.delete(index); };
   });
   const binding=<>
-      {offline ? resourceInput('指令 ID','command_id') : <CommandPicker label={memory?'内存指令':'协议指令'} value={currentKey} fallback={fallback} reference={payload.command_id}
+      {offline ? resourceInput('指令 ID','command_id') : <CommandPicker label={memory?'内存指令':'指令协议'} value={currentKey} fallback={fallback} reference={payload.command_id}
         protocolLabel={sourceName || protocol} compactLabel={name || payload.command_id} rows={filteredCommands} resources={resources} onChange={chooseCommand} onBrowse={openBrowser}/>}
       {offline && resourceInput('协议 ID','protocol_resource_id')}
       {memory && !Array.isArray(payload.addresses) ? <FirmwareField id={payload.firmware_resource_id??''} choices={resources.firmware}

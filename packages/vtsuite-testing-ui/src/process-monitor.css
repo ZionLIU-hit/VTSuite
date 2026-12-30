@@ -37,14 +37,9 @@
 .vt-pr-state-badge[data-tone=bad] {background:var(--vt-fail-bg,#fee2e2);color:var(--vt-fail-fg,#b91c1c)}
 .vt-pr-list tr.vt-pr-detail-row > td {padding:0;border-bottom:1px solid var(--vt-border-light,var(--vt-test-line))}
 .vt-pr-events {container:cycle-detail / inline-size;padding:6px 12px 8px 24px;max-height:420px;overflow:auto;font:var(--vt-test-body)/var(--vt-test-leading) var(--vt-test-face);border-top:1px dashed var(--vt-border,#dcdfe6);background:rgba(245,247,250,0.78);color:var(--vt-text-primary,#1e293b)}
-.vt-pr-cycle .vt-toolbar {padding:3px 0 5px;gap:4px 10px;min-height:0;border-bottom:1px solid var(--vt-border-light,#e2e8f0)}
-.vt-pr-cycle-actions {display:flex;flex:1 1 218px;min-width:0;align-items:center;gap:5px}
-.vt-pr-cycle-actions .vt-ctrl-group {min-width:0}
-.vt-pr-cycle-actions .vt-select {width:auto;max-width:285px;min-width:0;text-overflow:ellipsis}
-.vt-pr-cycle-actions .vt-btn {flex:none}
+.vt-pr-cycle .vt-toolbar {justify-content:flex-start;padding:3px 0 5px;gap:4px 10px;min-height:0;border-bottom:1px solid var(--vt-border-light,#e2e8f0)}
 .vt-pr-cycle .vt-metrics {flex-wrap:nowrap;white-space:nowrap;margin-left:auto;font-variant-numeric:tabular-nums}
-.vt-pr-events .vt-btn,.vt-test-shell .vt-pr-events .vt-select {height:26px;min-height:26px;font-size:var(--vt-test-secondary);padding:0 8px}
-.vt-pr-events .vt-ctrl-group .vt-btn {width:26px;padding:0;font-size:13px}
+.vt-pr-events .vt-btn {height:26px;min-height:26px;font-size:var(--vt-test-secondary);padding:0 8px}
 .vt-pr-events .vt-metrics {font-size:var(--vt-test-secondary);color:#475569;gap:6px}
 .vt-pr-events .vt-link-btn {font-size:var(--vt-test-secondary);font-weight:500}
 .vt-pr-count-pill {display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;background:#e2e8f0;color:#334155;font-weight:600;font-size:var(--vt-test-secondary)}
@@ -66,7 +61,6 @@
   .vt-pr-cycle .vt-toolbar {column-gap:5px}
   .vt-pr-cycle .vt-metrics {gap:4px}
   .vt-pr-cycle .vt-pr-count-pill {padding-inline:4px}
-  .vt-pr-cycle-actions {gap:2px}
 }
 .vt-pr-alarms .vt-grid-item:nth-child(even) {background:#fafbfd}
 .vt-pr-alarms .vt-grid-item:hover {background:#f0f6ff}

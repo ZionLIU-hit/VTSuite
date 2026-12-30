@@ -34,11 +34,11 @@ test('protocol lookup retains the full protocol key and highlights literal name 
 
 test('closed combobox displays the saved selection without mounting catalog options', () => {
   const html = renderToStaticMarkup(React.createElement(CommandCombo, {
-    label: '协议指令', selected: '已选指令', title: 'TC02',
+    label: '指令协议', selected: '已选指令', title: 'TC02',
     items: choices([{ protocolResourceId: 'P', id: 'TC01', label: '其他指令' }]),
     onSelect() { assert.fail('render must not modify a step'); },
   }));
-  assert.match(html, /role="combobox".*aria-label="协议指令".*aria-expanded="false".*value="已选指令"/);
+  assert.match(html, /role="combobox".*aria-label="指令协议".*aria-expanded="false".*value="已选指令"/);
   assert.doesNotMatch(html, /其他指令|role="option"/);
 });
 

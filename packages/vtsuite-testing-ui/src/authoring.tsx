@@ -698,7 +698,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
       </div>
       <div role="group" aria-label="配置">
         <button className="vt-command-toggle" aria-expanded={inserting} disabled={busy || adding}
-          title="协议指令与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
+          title="指令协议与 BIN 指令" onClick={inserting ? closeLibrary : () => setDrawer('library')}>指令库</button>
         <details className="vt-test-file-menu" onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
         }} onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.open = false; }}>

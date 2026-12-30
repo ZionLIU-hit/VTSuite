@@ -22,8 +22,8 @@ const names:Record<string,string> = {
   RULE_FAILED:'判读失败', VIOLATION_STARTED:'异常开始',VIOLATION_ENDED:'异常结束',VIOLATION_LOGGED:'记录异常',
   TELEMETRY_VALUE_CHANGED:'数值变化',TELEMETRY_STATE_CHANGED:'状态变化',COUNTER_INCREASED:'计数增加',
 };
-export function EventDetail({row,index,select,query,queryEvent}:{
-  row:ProcessRow;index:number;select(index:number):void; query?(alarm?:Occurrence):void; queryEvent?(event:Json):void;
+export function EventDetail({row,index,plot,query,queryEvent}:{
+  row:ProcessRow;index:number;plot?():void; query?(alarm?:Occurrence):void; queryEvent?(event:Json):void;
 }) {
   const [limit,setLimit] = useState(50);
   const currentCycle = row.cycles[index];
@@ -36,7 +36,7 @@ export function EventDetail({row,index,select,query,queryEvent}:{
           {v.name || v.telemetryId}{v.name && v.telemetryId && v.name !== v.telemetryId && <small>{v.telemetryId}</small>}
         </span>)}</div>
     </details>}
-    <CycleHistory row={row} index={index} select={select} query={query}/>
+    <CycleHistory row={row} index={index} plot={plot} query={query}/>
     {!list.length && <div className="vt-pr-empty-note">暂无判读事件</div>}
     {!!list.length && <details className="vt-pr-event-fold" open={row.recording}><summary>区间事件（{events.length}）</summary>
     {list.map((e:Json,i)=>{
@@ -55,6 +55,24 @@ export function EventDetail({row,index,select,query,queryEvent}:{
     {events.length>limit && <button type="button" className="vt-btn" onClick={()=>setLimit(n=>n+100)}>更早的记录</button>}
     </details>}
   </div>;
+}
+
+function EventIntervals({row,plot,query,queryEvent}:{
+  row:ProcessRow; plot(row:ProcessRow,index:number):void;
+  query?(index:number,alarm?:Occurrence):void; queryEvent?(event:Json):void;
+}) {
+  const [limit,setLimit]=useState(10);
+  const count=row.cycles.length;
+  if (!count) return <EventDetail row={row} index={-1} queryEvent={queryEvent}/>;
+  return <>
+    {row.cycles.slice(-limit).reverse().map((_,offset)=>{
+      const index=count-1-offset;
+      return <EventDetail key={index} row={row} index={index} queryEvent={queryEvent}
+        query={query && (alarm=>query(index,alarm))}
+        plot={count>1 && row.variables.length ? ()=>plot(row,index) : undefined}/>;
+    })}
+    {count>limit && <button type="button" onClick={()=>setLimit(n=>n+10)}>更早的生效区间</button>}
+  </>;
 }
 
 function tracesFor(store:SampleWindow,row:ProcessRow,start?:number,end?:number) {
@@ -227,7 +245,7 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
                 ? scope?.name || '全程 / 自定义区间' : '';
               const selected = inspect === r.id;
               const chart = plots.includes(row);
-              const activeCycle = row.cycles[indexOf(row)];
+              const activeCycle = row.cycles.at(-1);
               const stateTone = row.alarm || row.state === '失败' ? 'bad'
                 : row.active ? 'active'
                 : row.state === '通过' || row.state === '已完成' ? 'good'
@@ -255,10 +273,11 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
                     title={activeCycle?.start == null ? '规则尚未进入生效窗口' : '按当前窗口与规则变量直接查询历史'}
                     onClick={() => activeCycle && onHistory(cycleHistory(run, row, activeCycle))}>查历史</button>}</td>
               </tr>
-              {selected && <tr className="vt-pr-detail-row"><td colSpan={5}><EventDetail key={indexOf(row)} row={row} index={indexOf(row)}
-                select={n=>selectCycle(row,n)}
-                query={onHistory && (alarm=>onHistory(cycleHistory(run,row,row.cycles[indexOf(row)],alarm)))}
-                queryEvent={onHistory && (event=>onHistory(eventHistory(run,event,row.events,[row])))}/></td></tr>}
+              {selected && <tr className="vt-pr-detail-row"><td colSpan={5}>
+                <EventIntervals row={row} plot={selectCycle}
+                  query={onHistory && ((index,alarm)=>onHistory(cycleHistory(run,row,row.cycles[index],alarm)))}
+                  queryEvent={onHistory && (event=>onHistory(eventHistory(run,event,row.events,[row])))}/>
+              </td></tr>}
               </React.Fragment>;
             })}</tbody></table>}
       </div>
@@ -271,10 +290,6 @@ export function ProcessMonitor({run,call,archived,expanded,active,sampleCall,onG
         </select> : <span>{chosen.rule.name}</span>}
         {chosen.criteria.some(c=>c.calculation?.telemetry_ids?.length) &&
           <CurveModeSelect value={mode} onChange={m=>setModes(prev=>({...prev,[chosen.rule.id]:m}))}/>}
-        {chosen.cycles.length>1 && <select aria-label="切换曲线区间" value={index}
-          onChange={e=>selectCycle(chosen,Number(e.target.value))}>
-          {chosen.cycles.map((c,i)=><option key={i} value={i}>第 {i+1} 次 · {timeText(c.start)}</option>)}
-        </select>}
         <small>{timeText(cycle.start)} – {cycle.active?'现在':timeText(cycle.end)}</small>
         {onHistory && cycle.start!=null && <button type="button" className="vt-lookup-history" title="查询当前曲线区间所有关联遥测"
           onClick={()=>onHistory(cycleHistory(run,chosen,cycle))}>区间查历史</button>}

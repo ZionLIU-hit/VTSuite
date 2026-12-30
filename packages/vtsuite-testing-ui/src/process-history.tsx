@@ -37,8 +37,8 @@ const kinds:Record<string,string> = {
   COUNTER_INCREASED:'计数触发',RULE_FAILED:'判读失败',VIOLATION_STARTED:'异常',VIOLATION_LOGGED:'记录异常',
 };
 
-export function CycleHistory({row,index,select,query}:{
-  row:ProcessRow; index:number; select(index:number):void; query?(alarm?:Occurrence):void;
+export function CycleHistory({row,index,query,plot}:{
+  row:ProcessRow; index:number; plot?():void; query?(alarm?:Occurrence):void;
 }) {
   const [limit,more] = useState(50);
   const current = row.cycles[index];
@@ -51,18 +51,9 @@ export function CycleHistory({row,index,select,query}:{
     : '';
   return <div className="vt-pr-cycle">
     <div className="vt-toolbar">
-      <div className="vt-pr-cycle-actions">
-        <div className="vt-ctrl-group">
-          <button type="button" className="vt-btn" aria-label="上一区间" title="上一区间" disabled={!index} onClick={()=>select(index-1)}>‹</button>
-          <select className="vt-select" aria-label="查看历史区间" value={index} onChange={e=>select(Number(e.target.value))}>
-            {row.cycles.map((c,i)=><option key={i} value={i}>第 {i+1} 次 · {c.start != null ? timeText(c.start) : '未开始'} · {c.state}
-              {c.alarm?' · 有异常':''}</option>)}
-          </select>
-          <button type="button" className="vt-btn" aria-label="下一区间" title="下一区间" disabled={index===row.cycles.length-1} onClick={()=>select(index+1)}>›</button>
-        </div>
-        {query && current.start!=null && <button type="button" className="vt-link-btn vt-lookup-history"
-          title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>}
-      </div>
+      {query && current.start!=null && <button type="button" className="vt-link-btn vt-lookup-history"
+        title="查询本段生效时间内的全部关联遥测" onClick={()=>query()}>区间查历史</button>}
+      {plot && <button type="button" className="vt-link-btn" onClick={plot}>查看曲线</button>}
       <div className="vt-metrics">
         {rangeLabel && <span className="vt-num">{rangeLabel}</span>}
         {rangeLabel && dur && <span className="vt-divider" aria-hidden="true"/>}

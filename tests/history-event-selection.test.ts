@@ -99,7 +99,7 @@ test('event → plot fills time range and fallback variables even when recording
   assert.deepEqual(state.selectedVariables.map(v=>v.name),['P电压','Q电压']);
 });
 
-test('step → plot keeps the full padded interval and archived variable IDs',async()=>{
+test('step → plot keeps the exact start and inclusive end plus archived variable IDs',async()=>{
   const {controller,opened}=setup();
   const data=stepHistory({runId:'run',mode:'EXECUTE',status:'PASS',steps:[],abnormals:[],recordingContext:context},
     {stepId:'s',name:'供电',status:'PASS',startedAtUtc:at,finishedAtUtc:'2026-12-24T10:01:00.100Z',diagnostics:criteria});
@@ -109,8 +109,8 @@ test('step → plot keeps the full padded interval and archived variable IDs',as
   assert.equal(state.exactFromNs,opened[0].fromNs);
   assert.deepEqual(state.selectedVariables.map(v=>v.id),['P-A','Q-A']);
   assert.deepEqual(opened[0].variableIds,['P-A','Q-A']);
-  assert.equal(opened[0].fromNs,String(time-5000000000n));
-  assert.equal(opened[0].toNs,String(time+65000000000n));
+  assert.equal(opened[0].fromNs,String(time));
+  assert.equal(opened[0].toNs,String(time+60000000000n+1n));
 });
 
 test('legacy overlapping sources require a choice, missing ID cannot silently use the only other recording',async()=>{
