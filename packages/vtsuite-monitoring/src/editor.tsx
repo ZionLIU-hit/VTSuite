@@ -184,7 +184,12 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
     const move=(to:number)=>{change(items=>items.splice(to,0,...items.splice(index,1)));setEditing({which,index:to});};
     const remove=()=>{change(items=>items.splice(index,1));setEditing(undefined);c.patch({error:''});};
     return <div key={value.criterion_id??index} className="vt-condition-item" data-editing={active||undefined}
-     onKeyDown={event=>{if(active && event.key==='Escape'&&!event.defaultPrevented){event.stopPropagation();setEditing(undefined);}}}>
+     onKeyDown={event=>{
+      if(!active||event.defaultPrevented||event.nativeEvent.isComposing)return;
+      if(event.key==='Escape'||(event.key==='Enter'&&event.target instanceof HTMLInputElement&&event.target.getAttribute('role')!=='combobox')){
+       event.preventDefault();event.stopPropagation();setEditing(undefined);
+      }
+     }}>
      {active?<CriterionEditor controller={c} state={s} picker={picker} inline={{
        title,remove,done:()=>setEditing(undefined),draft:{which,index,ruleId:rule.rule_id,value},
        change:next=>change(items=>items[index]={...next,_editingCondition:true}),
@@ -215,7 +220,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
    if (boundary.type!=='CONDITION') return null;
    const label=which==='start'?'开始':'结束';
    return <div className="vtsm-condition-row">
-    <Choice label={label+'逻辑'} value={boundary.logic} items={[['AND','全部满足（AND）'],['OR','任一满足（OR）']]}
+    <Choice label={label+'判据'} value={boundary.logic} items={[['AND','全部满足（AND）'],['OR','任一满足（OR）']]}
       onChange={logic=>updateRule(r=>r.judgement_interval[which].logic=logic)}/>
     <button aria-label={'新增'+label+'条件'} onClick={()=>editInline(which,-1)}>+ 新增条件</button>
    </div>;
@@ -238,6 +243,9 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
  };
  if(s.browsing)return null;
  const enabled=rule&&<label><input type="checkbox" checked={rule.enabled} onChange={event=>updateRule(r=>r.enabled=event.target.checked)}/>启用此规则</label>;
+ const startChoice=rule&&<Choice label={single?'开始方式':'开始'} value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>;
+ const endChoice=rule&&<Choice label={single?'结束方式':'结束'} disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>changeBoundary('end',v)}/>;
+ const duration=rule?.judgement_interval.end.type==='DURATION'&&<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/>;
  const form=<>{!single && <>
  <div className="vtsm-profile-row"><label>{e.template?'监视模板':'监视准则'}<input value={p.name} onChange={event=>c.modify(p=>p.name=event.target.value)}/></label><label>说明<input value={p.description} onChange={event=>c.modify(p=>p.description=event.target.value)}/></label></div>
  <div className="vtsm-reminder"><label><input type="checkbox" checked={p.update_reminder?.enabled??false} onChange={event=>c.modify(p=>p.update_reminder={...p.update_reminder,enabled:event.target.checked})}/>启用无更新提醒</label><label>阈值<input type="number" min={0} value={p.update_reminder?.threshold_seconds??10} disabled={!p.update_reminder?.enabled} onChange={event=>c.modify(p=>p.update_reminder={...p.update_reminder,threshold_seconds:(event.target.value===''?NaN:Number(event.target.value))})}/> s</label><small>只提示遥测未更新，不影响规则判读和告警</small></div>
@@ -252,33 +260,28 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={setMode}/>{compare&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
   </div>
  </section>
- <section className="vtsm-schedule" data-simple-schedule={!!single?.schedule && !single.phaseBound &&
-   rule.judgement_interval.start.type==='IMMEDIATE' && rule.judgement_interval.end.type==='SESSION_END' || undefined}>
+ <section className="vtsm-schedule">
   <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
-  {single?.schedule}
-  {!single?.phaseBound&&<><div className="vtsm-interval-line">
-   <Choice label="开始" value={rule.judgement_interval.start.type} items={[["IMMEDIATE","立即开始"],["CONDITION","条件满足"]]} onChange={v=>changeBoundary('start',v)}/>
-   <div className="vtsm-boundary-slot">{conditionRow('start')}</div>
-  </div>
-  {conditionSummaryList('start')}
-  <div className="vtsm-interval-line">
-   <Choice label="结束" disabledItems={rule.judgement_interval.start.type==='CONDITION'?[]:['START_FALSE']} value={rule.judgement_interval.end.type} items={[["DURATION","持续时间"],["CONDITION","条件满足"],["START_FALSE","开始条件不再满足"],["SESSION_END","本次监视结束"]]} onChange={v=>changeBoundary('end',v)}/>
-   <div className="vtsm-boundary-slot">
-   {rule.judgement_interval.end.type==='DURATION'?<Seconds label="时长" value={rule.judgement_interval.end.duration_ms??50000} onChange={v=>updateRule(r=>r.judgement_interval.end.duration_ms=v)}/> :null}
-   {conditionRow('end')}
-   </div>
-  </div>
-  {conditionSummaryList('end')}</>}
-  {single?.phaseBound&&rule.judgement_interval.end.type==='CONDITION'&&<>
-    <div className="vt-phase-stop-conditions"><strong>结束条件</strong>{conditionRow('end')}</div>
-    {conditionSummaryList('end')}
+  {single?.phaseBound?single.schedule:single?<div className="vt-phase-scope vt-rule-interval">
+   {single.schedule}
+   {startChoice}{endChoice}
+  </div>:<>
+   <div className="vtsm-interval-line">{startChoice}<div className="vtsm-boundary-slot">{conditionRow('start')}</div></div>
+   <div className="vtsm-interval-line">{endChoice}<div className="vtsm-boundary-slot">{duration}{conditionRow('end')}</div></div>
+  </>}
+  {single&&!single.phaseBound&&rule.judgement_interval.start.type==='CONDITION'&&<>
+    {conditionRow('start')}{conditionSummaryList('start')}
+  </>}
+  {single&&rule.judgement_interval.end.type==='CONDITION'&&<>
+    {conditionRow('end')}{conditionSummaryList('end')}
   </>}
   <div className="vtsm-time-line">
    <span>时间约束</span>
    <div className="vtsm-time-fields" data-full-timing={!!single&&rule.judgement_interval.requirement==='HOLD'||undefined}>
-   {single&&(single.phaseBound||rule.judgement_interval.start.type!=='CONDITION')?
-    <label className="vt-inactive-window" title="进入窗口只在按遥测条件开始时生效"><span>进入窗口</span><input disabled aria-label="进入窗口" value={single.phaseBound?'随阶段进入':'立即开始'}/></label>:
-    <Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>}
+   {single&&!single.phaseBound&&<Seconds label="开始延迟" value={rule.timing.start_delay_ms??0} onChange={v=>updateRule(r=>r.timing.start_delay_ms=v??0)}/>}
+   {single?.phaseBound?<label className="vt-inactive-window" title="进入窗口只在按遥测条件开始时生效"><span>进入窗口</span><input disabled aria-label="进入窗口" value="随阶段进入"/></label>:
+    (!single||rule.judgement_interval.start.type==='CONDITION')&&<Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>}
+   {single&&!single.phaseBound&&duration}
    {compare&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
    {compare&&<div className="vtsm-extra-time">
    {rule.judgement_interval.requirement==='HOLD'?<><Seconds optional label="异常确认" value={rule.timing.abnormal_confirm_ms} onChange={v=>updateRule(r=>r.timing.abnormal_confirm_ms=v??0)}/><Seconds optional label="恢复确认" value={rule.timing.recovery_confirm_ms} onChange={v=>updateRule(r=>r.timing.recovery_confirm_ms=v??0)}/></>:rule.judgement_interval.requirement==='REACH'&&<Seconds key="continuous" label="连续满足" value={rule.timing.continuous_satisfaction_ms} onChange={v=>updateRule(r=>r.timing.continuous_satisfaction_ms=v??0)}/>}
@@ -479,30 +482,44 @@ function CriterionEditor({controller:c,state:s,picker,inline}:{controller:Monito
  const increment=v.op==='counter_increment';
  const noCount=increment&&(v.increment_mode==='any'||v.increment_mode==='none');
  const adjacent=draft.which==='assertion'&&rule?.judgement_interval.requirement==='HOLD';
+ const compact=!!inline&&method==='SINGLE';
+ const simple=compact&&!change&&v.op!=='counter_delta';
+ const allowApprox=simple&&!isDiscrete(definition)&&v.value_source!=='RAW';
  const available=operations.filter(([key])=>modeForChoice(key)?method==='SINGLE':
    key==='counter_delta'?method==='SINGLE'&&(adjacent||v.op==='counter_delta'):true);
+ if(allowApprox)available.splice(2,0,['approximately_equal','≈'],['approximately_not_equal','≉']);
  const selectOperation=(op:string)=>{
+   if(allowApprox && (op==='approximately_equal'||op==='approximately_not_equal')){
+     update({op,tolerance_mode:['absolute_and_percentage','percentage'].includes(v.tolerance_mode)?v.tolerance_mode:'absolute',
+       absolute_tolerance:v.absolute_tolerance??0,relative_tolerance:v.relative_tolerance??0});
+     return;
+   }
    const mode=modeForChoice(op);
    if(mode)update({op:'counter_increment',increment_mode:mode,increment:mode==='exact'?1:undefined,counter_increment:undefined,
      _input_value:mode==='exact'?'1':undefined,value_source:'RAW',target_configured:true,tolerance_mode:'none'});
    else if(op==='counter_delta')update({op,increment_mode:undefined,increment:undefined,value:0,_input_value:'0',value_source:'ENGINEERING',target_configured:true,delta_operator:'less_equal',tolerance_mode:'none'});
    else if(increment||v.op==='counter_delta')update({op,_input_value:'',value_source:'ENGINEERING',target_configured:false,increment_mode:undefined,increment:undefined,delta_operator:undefined,counter:undefined});
-   else update({op});
+   else update(simple?{op,tolerance_mode:'none',relative_tolerance:undefined,absolute_tolerance:undefined}:{op});
  };
  const range=v.op==='between'||v.op==='outside';
  const tolerance=['equal','not_equal','approximately_equal','approximately_not_equal'].includes(v.op)&&!isDiscrete(definition)&&v.value_source!=='RAW';
- const compact=!!inline&&method==='SINGLE';
  const chosen=compact&&v.telemetry_id?[...new Set([telemetryOptionText(v.telemetry_name),telemetryOptionId(definition??{id:v.telemetry_id})].filter(Boolean))].join(' · '):'';
  const showExtra=(kind:string)=>setExtra(inline&&extra?.kind===kind?undefined:
    {kind,value:kind==='tolerance'?{...copy(v),tolerance_mode:v.tolerance_mode==='percentage'?'percentage':'absolute'}:copy(v)});
  const [more,setMore]=useState(false);
- const simple=compact&&!change&&v.op!=='counter_delta';
- const opKey=increment?counterChoice(v.increment_mode):v.op==='approximately_equal'?'equal':v.op==='approximately_not_equal'?'not_equal':v.op==='enum_equal'||v.op==='enum_in'?'equal':v.op;
+ const approximate=allowApprox&&tolerance&&(v.op.startsWith('approximately_')||['absolute','percentage','absolute_and_percentage'].includes(v.tolerance_mode));
+ const combined=v.tolerance_mode==='absolute_and_percentage';
+ const percentage=v.tolerance_mode==='percentage';
+ const opKey=approximate?(v.op.endsWith('not_equal')?'approximately_not_equal':'approximately_equal'):
+   increment?counterChoice(v.increment_mode):v.op==='approximately_not_equal'?'not_equal':
+   ['approximately_equal','enum_equal','enum_in'].includes(v.op)?'equal':v.op;
+ const methodField=<Choice label="判读方式" value={method} items={methods} onChange={m=>{setSelected(0);setPending(undefined);setQuery('');setDraft(switchOperand(inline?{...draft,operandDrafts:operands.current}:draft,m));}}/>;
+ const kindField=draft.which==='assertion'&&<Choice label="内容类型" value={v.content_type??'STANDARD'} items={[["STANDARD","常规判据"],["CHANGE_EVENT","变化事件"]]} onChange={type=>{if(type==='CHANGE_EVENT'&&method!=='SINGLE'){c.patch({error:'变化事件需要直接绑定单个遥测变量，请先改用单个遥测。'});return;}update({content_type:type});}}/>;
  const fields=<>
-  {!record&&(!simple||more)&&<div className="vtsm-criterion-pair">
-   <Choice label="判读方式" value={method} items={methods} onChange={m=>{setSelected(0);setPending(undefined);setQuery('');setDraft(switchOperand(inline?{...draft,operandDrafts:operands.current}:draft,m));}}/>
+  {!record&&!simple&&<div className="vtsm-criterion-pair">
+   {methodField}
    <div className="vtsm-criterion-controls">
-    {draft.which==='assertion'&&<Choice label="内容类型" value={v.content_type??'STANDARD'} items={[["STANDARD","常规判据"],["CHANGE_EVENT","变化事件"]]} onChange={type=>{if(type==='CHANGE_EVENT'&&method!=='SINGLE'){c.patch({error:'变化事件需要直接绑定单个遥测变量，请先改用单个遥测。'});return;}update({content_type:type});}}/>}
+    {kindField}
     {(method!=='SINGLE'||v.op==='counter_delta')&&<button onClick={()=>showExtra('advanced')}>高级设置…</button>}
    </div>
   </div>}
@@ -571,7 +588,7 @@ function CriterionEditor({controller:c,state:s,picker,inline}:{controller:Monito
         raw_target:undefined,raw_lower:undefined,raw_upper:undefined})}>
       <option value="ENGINEERING">工程值</option><option value="RAW">原码</option>
     </select>
-    <select aria-label="判据" title={available.find(([key])=>key===opKey)?.[1]} value={opKey} onChange={e=>selectOperation(e.target.value)}>
+    <select aria-label="判据" title={approximate?'带容差比较':available.find(([key])=>key===opKey)?.[1]} value={opKey} onChange={e=>selectOperation(e.target.value)}>
       {available.map(([key,label])=><option key={key} value={key}>{label}</option>)}
     </select></>:<Choice label="判据" disabled={method==='SPREAD'} value={opKey} items={available} onChange={selectOperation}/>}
     {noCount?<small>相对基线的计数增量 {v.increment_mode==='any'?'＞ 0':'＝ 0'}</small>:<div className="vtsm-criterion-controls">
@@ -596,18 +613,33 @@ function CriterionEditor({controller:c,state:s,picker,inline}:{controller:Monito
   {fields}
   {simple&&<>
    <div className="vt-condition-buttons">
-    <button type="button" title="完成" aria-label={'收起'+inline.title} onClick={inline.done}>✓</button>
+    <button type="button" title="完成" aria-label={'收起'+inline.title} onClick={inline.done}><svg width="14" height="14" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M2 8l4 4 8-8"/></svg></button>
     <button type="button" title="删除" aria-label={'删除'+inline.title} onClick={inline.remove}>×</button>
-    <button type="button" title="判读方式、容差与行操作" aria-label={'更多设置 '+inline.title} aria-expanded={more} onClick={()=>setMore(!more)}>⋯</button>
+    <button type="button" title="判读方式与行操作" aria-label={'更多设置 '+inline.title} aria-expanded={more} onClick={()=>setMore(!more)}>⋯</button>
    </div>
+   {approximate&&<div className="vt-test-tolerance" data-combined={combined||undefined}>
+     <select aria-label="容差类型" value={combined||percentage?v.tolerance_mode:'absolute'} onChange={event=>update({
+       tolerance_mode:event.target.value,absolute_tolerance:event.target.value==='absolute'?0:undefined,
+       relative_tolerance:event.target.value==='percentage'?0:undefined,
+     })}>
+       <option value="absolute">绝对容差</option><option value="percentage">相对容差 %</option>
+       {combined&&<option value="absolute_and_percentage">绝对 + 相对 %</option>}
+     </select>
+     {!percentage&&<input type="number" min={0} step="any" aria-label="绝对容差" title="绝对容差"
+       value={Number.isNaN(v.absolute_tolerance)?'':v.absolute_tolerance??0}
+       onChange={event=>update({absolute_tolerance:event.target.valueAsNumber})}/>}
+     {(percentage||combined)&&<input type="number" min={0} step="any" aria-label="相对容差（%）" title="相对容差（%）"
+       value={Number.isNaN(v.relative_tolerance)?'':Number(((v.relative_tolerance??0)*100).toPrecision(12))}
+       onChange={event=>update({relative_tolerance:event.target.valueAsNumber/100})}/>}
+   </div>}
    {more&&<div className="vt-condition-more">
      {picker.manual&&<input aria-label="遥测名称" placeholder="遥测名称" value={v.telemetry_name??''} onChange={event=>update({telemetry_name:event.target.value})}/>}
-     {tolerance&&<button type="button" onClick={()=>showExtra('tolerance')}>容差设置</button>}
+     {methodField}{kindField}
      {inline.actions}
    </div>}
   </>}
 
-  {extra?.kind==='tolerance' && (!simple||more) && tolerance && !change && <div className="vt-inline-extra">
+  {extra?.kind==='tolerance' && !simple && tolerance && !change && <div className="vt-inline-extra">
     <Choice label="容差类型" value={v.tolerance_mode??'none'} items={[['none','无'],['absolute','绝对值'],['percentage','百分比']]}
       onChange={mode=>update({tolerance_mode:mode,absolute_tolerance:0,relative_tolerance:0})}/>
     {v.tolerance_mode && v.tolerance_mode!=='none' && <label>容差<input type="number" min={0} step="any"

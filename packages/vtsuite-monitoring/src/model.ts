@@ -31,9 +31,11 @@ export function moveRules(profile: Json, ids: string[], destination: string) {
 export function independent(value:Json):Json {const v=copy(value);if(v.profile_id)v.profile_id=uid('profile');if(v.group_id&&v.group_id!==ungroupedId)v.group_id=uid('group');if(v.rule_id)v.rule_id=uid('rule');if(v.criterion_id)v.criterion_id=uid('criterion');if(v.groups)v.groups=v.groups.map(independent);if(v.rules)v.rules=v.rules.map(independent);if(v.assertion)v.assertion.criteria=v.assertion.criteria.map(independent);if(v.judgement_interval)for(const end of ['start','end'])v.judgement_interval[end].criteria=v.judgement_interval[end].criteria.map(independent);return v;}
 export function comparisonParts(c:Json) {
   const target=c.target_configured===false?'待设置':c.value_source==='RAW'?c.raw_target??`${c.raw_lower} ～ ${c.raw_upper}`:c.op==='between'||c.op==='outside'?`${c.lower} ～ ${c.upper}`:c.value??c.values?.join('、')??'';
-  const operator=operations.find(op=>op[0]===c.op)?.[1]??({approximately_equal:'=',approximately_not_equal:'≠',enum_equal:'=',enum_in:'属于'} as Json)[c.op]??c.op;
+  const operator=operations.find(op=>op[0]===c.op)?.[1]??({approximately_equal:'≈',approximately_not_equal:'≉',enum_equal:'=',enum_in:'属于'} as Json)[c.op]??c.op;
   const label=c.op==='enum_equal' && c.target_configured!==false && c.enum_label?' · '+c.enum_label:'';
-  const tolerance=c.tolerance_mode==='percentage'?'（容差 '+(c.relative_tolerance??0)*100+'%）':c.tolerance_mode==='absolute'?'（容差 ±'+(c.absolute_tolerance??0)+'）':'';
+  const percentage=Number(((c.relative_tolerance??0)*100).toPrecision(12))+'%';
+ const tolerance=c.tolerance_mode==='percentage'?' ± '+percentage:c.tolerance_mode==='absolute'?' ± '+(c.absolute_tolerance??0):
+   c.tolerance_mode==='absolute_and_percentage'?' ± '+(c.absolute_tolerance??0)+' / '+percentage:'';
   return {operator, threshold:String(target)+label+tolerance};
 }
 export function criteriaSummary(c:Json):string {

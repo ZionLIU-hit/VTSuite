@@ -64,14 +64,14 @@ export function RuleScope({phases,binding,change}:{phases:TestPhase[];binding?:P
   const later=binding?laterPhasesFor(phases,binding.phase_id):[];
   const end=binding?.end_mode==='UNTIL_PHASE_END'?'until/'+binding.until_phase_id:binding?.end_mode;
   return <div className="vt-phase-fields vt-phase-scope vt-phase-time" data-duration={end==='DURATION'||undefined}>
-    <label><span>监视范围</span><select aria-label="监视范围" value={binding?.phase_id??''} onChange={e=>{
+    <label><span>起始阶段</span><select aria-label="起始阶段" title="选择阶段后，从该阶段进入时开始计时。未绑定阶段时，按开始方式判读。" value={binding?.phase_id??''} onChange={e=>{
       const phase_id=e.target.value;
       if(!phase_id)return change(undefined);
       if(binding && (binding.end_mode!=='UNTIL_PHASE_END'||laterPhasesFor(phases,phase_id).some(p=>p.phase_id===binding.until_phase_id))){
         change({...binding,phase_id});
       }else change({phase_id,end_mode:'PHASE_END',start_delay_ms:binding?.start_delay_ms});
     }}>
-      <option value="">全程 / 自定义</option>{phaseOptions(phases)}</select></label>
+      <option value="">不绑定阶段</option>{phaseOptions(phases)}</select></label>
     {binding && <>
       <SecondsField label="进入后延迟" minimumMs={0} unitAfter value={binding.start_delay_ms} onChange={start_delay_ms=>change({...binding,start_delay_ms})}/>
       <label className="vt-end-choice"><span>结束方式</span>
@@ -184,7 +184,7 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
         <button className="vt-fold-slot" aria-label={(fold.has(key)?'展开':'折叠')+title} aria-expanded={!fold.has(key)} onClick={toggle}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg>
         </button>
-        <button className="vt-phase-title" onClick={open} title={hint}>{number&&<b>{number}</b>}<strong>{title}</strong><AiBadge item={phaseAi} compact/></button>
+        <button className="vt-phase-title" onClick={open} title={hint}>{kind==='global'?<b className="vt-parallel" aria-hidden="true">∥</b>:number&&<b>{number}</b>}<strong>{title}</strong><AiBadge item={phaseAi} compact/></button>
         {kind==='global'&&<button className="vt-watch-add" title="新增全程判读规则" aria-label="新增全程监视" onClick={()=>{if(fold.has(key))toggle();addRule('')}}>＋</button>}
       </div>
       {!fold.has(key)&&<div className="vt-phase-lines">
@@ -209,7 +209,7 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
   const openMenuAt=(x:number,y:number)=>setMenu({x:Math.min(x,window.innerWidth-160),y:Math.min(y,window.innerHeight-140)});
   return <>
     <div className="vt-phase-tree" ref={tree} onContextMenu={e=>{e.preventDefault();openMenuAt(e.clientX,e.clientY);}}>
-      {block('','全程判读','与顺序步骤同时运行','','global')}
+      {block('','全程判读','与各阶段并行，按每条规则的起止条件判读，不占阶段编号','','global')}
       {roots.map((p,i)=>phaseBlock(p,String(i+1)))}
       {showFree&&block('',roots.length?'未分阶段的步骤':'顺序步骤','可先编写，再移入阶段','','free')}
     </div>

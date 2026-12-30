@@ -1,3 +1,4 @@
+import {RuleScope} from '../packages/vtsuite-testing-ui/src/phase-outline.js';
 import {TestingController} from '../packages/vtsuite-testing-ui/src/controller.js';
 import {makeSpecification} from '../packages/vtsuite-testing-ui/src/model.js';
 import test from 'node:test';
@@ -54,10 +55,10 @@ test('phase scope appears once before timing constraints in the inline editor', 
   const existing = summarizeMonitoringRules({profile:processDraft()})[0];
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
     existing, definitions:[], phaseBound:true, commit(){}, onSaveDraft(){},
-    schedule:React.createElement('div', null, '监视范围'),
+    schedule:React.createElement(RuleScope,{phases:[{phase_id:'p',name:'准备'}],binding:{phase_id:'p',end_mode:'PHASE_END'},change(){}}),
   }));
-  assert.match(html,/基本信息.*判读时机与约束.*监视范围.*时间约束.*判读内容/s);
-  assert.equal(html.split('监视范围').length, 2);
+  assert.match(html,/基本信息.*判读时机与约束.*起始阶段.*进入后延迟.*结束方式.*时间约束.*判读内容/s);
+  assert.equal(html.split('aria-label="起始阶段"').length, 2);
   assert.doesNotMatch(html,/vtsm-interval-line/);
 });
 
@@ -147,9 +148,10 @@ test('start and end conditions render clickable summaries without edit buttons o
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
     existing, definitions:defs, commit(){}, onSaveDraft(){},
   }));
+  assert.match(html,/开始延迟.*进入窗口/s);
   assert.doesNotMatch(html, /<dialog|编辑条件|保存条件|vtsm-inline-condition/);
-  assert.match(html,/开始逻辑.*新增开始条件.*vtsm-boundary-table.*开始条件列表.*vt-condition-read.*状态.*T80.*删除开始条件 1/s);
-  assert.match(html,/结束逻辑.*新增结束条件.*结束条件列表.*vt-condition-read.*计数.*T90.*删除结束条件 1/s);
+  assert.match(html,/开始方式.*结束方式.*开始判据.*新增开始条件.*vtsm-boundary-table.*开始条件列表.*vt-condition-read.*状态.*T80.*删除开始条件 1/s);
+  assert.match(html,/结束判据.*新增结束条件.*结束条件列表.*vt-condition-read.*计数.*T90.*删除结束条件 1/s);
 });
 
 test('inline condition edits keep partial values editable, validate before saving and preserve raw targets', async () => {

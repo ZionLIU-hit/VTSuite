@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {newCriterion,newRule,newProfile,switchOperand,normalizeCriterion,selectionBasket,persistableProfile,changeMode} from '../packages/vtsuite-monitoring/src/model.js';
+import {comparisonParts,newCriterion,newRule,newProfile,switchOperand,normalizeCriterion,selectionBasket,persistableProfile,changeMode} from '../packages/vtsuite-monitoring/src/model.js';
 import {MonitorController} from '../packages/vtsuite-monitoring/src/controller.js';
 const defs=[{id:'A',name:'电压',dataType:'UInt8'},{id:'B',name:'状态',dataType:'Enum',enumMapping:{'1':'开'}}];
 test('operand round trip preserves separate values, invalid input, dependencies, tolerance and sample skew',()=>{
@@ -18,6 +18,10 @@ test('criterion rejects missing dependencies, invalid change thresholds, negativ
  assert.throws(()=>normalizeCriterion({...base,calculation:{method:'SPREAD',telemetry_ids:['A','B']},value:-1},false,undefined,defs));
  assert.throws(()=>normalizeCriterion({...base,op:'counter_delta',_input_value:'0x10'},false,defs[0],defs));
  assert.throws(()=>normalizeCriterion({...base,calculation:{method:'SUM',telemetry_ids:['A'],maximum_skew_ms:-2}},false,undefined,defs));
+});
+test('inline summaries use the same tolerance notation as step criteria',()=>{
+ assert.deepEqual(comparisonParts({op:'approximately_equal',value:2.5,relative_tolerance:.035,tolerance_mode:'percentage'}),{operator:'≈',threshold:'2.5 ± 3.5%'});
+ assert.deepEqual(comparisonParts({op:'approximately_not_equal',value:2.5,absolute_tolerance:.05,tolerance_mode:'absolute'}),{operator:'≉',threshold:'2.5 ± 0.05'});
 });
 test('zero/combined tolerance and empty timing retain original VTM save behavior',()=>{
  const base={...newCriterion(defs[0]),target_configured:true,value:3,op:'approximately_equal',tolerance_mode:'absolute_and_percentage',absolute_tolerance:0,relative_tolerance:.02};assert.equal(normalizeCriterion(base).op,'approximately_equal');
