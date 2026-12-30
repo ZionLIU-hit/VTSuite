@@ -614,13 +614,13 @@ export function ExpectationEditor({ expectation, update, definitions, browse, va
             onChange={value => patch(index, { value, ...(atom.value_source === 'RAW' ? { raw_target: value } : {}) })}
             onBlur={value => { if (atom.value_source !== 'RAW') patch(index, { value: target(value) }); }}/>}
         {atom.op === 'approximately_equal' && <div className="vt-test-tolerance">
-          <SelectField label="容差类型" value={atom.tolerance_mode ?? 'absolute'} options={ [['absolute', '绝对容差'], ['percentage', '相对容差 %']] } onChange={tolerance_mode => patch(index, { tolerance_mode })}/>
           {atom.tolerance_mode === 'percentage' ?
             <NumberField label="相对容差（%）" optional minimum={0} step={0.01}
               value={atom.relative_tolerance == null ? undefined : atom.relative_tolerance * 100}
               onChange={value => patch(index, { relative_tolerance: value == null ? undefined : value / 100 })}/> :
             <NumberField label="绝对容差" optional minimum={0} step={0.0001} value={atom.absolute_tolerance}
               onChange={absolute_tolerance => patch(index, { absolute_tolerance, tolerance_mode: atom.tolerance_mode || 'absolute' })}/>}
+          <SelectField label="容差类型" value={atom.tolerance_mode ?? 'absolute'} options={ [['absolute', '绝对'], ['percentage', '%']] } onChange={tolerance_mode => patch(index, { tolerance_mode })}/>
         </div>}
       </div>}
       <button type="button" className="vt-rule-done" title="结束编辑（Enter）" aria-label="结束编辑" onClick={() => finish(index)}>

@@ -218,8 +218,29 @@ export const truthText=(value?:string)=>({TRUE:'满足',FALSE:'不满足',INDETE
 export const isDiscrete=(d?:Json)=>!!d&&(Object.keys(d.enumMapping??{}).length>0||['Boolean','Enum','BitField'].includes(d.dataType));
 export function switchOperand(draft:Json,method:string):Json {
  const current=draft.value.calculation?.method??'SINGLE',drafts={...draft.operandDrafts,[current]:copy(draft.value)};
- let value=copy(drafts[method]??draft.value);
- if(!drafts[method]){const ids=value.calculation?.telemetry_ids??(value.telemetry_id?[value.telemetry_id]:[]);if(method==='SINGLE'){delete value.calculation;value.telemetry_id=ids[0]??'';}else{value.calculation={method,telemetry_ids:ids};value.telemetry_id='';value.content_type='STANDARD';if(['counter_delta','counter_increment'].includes(value.op)){value.op='equal';value.value_source='ENGINEERING';value.target_configured=false;delete value.increment;delete value._input_value;delete value.counter;delete value.delta_operator;}}if(method==='SPREAD')value.op='less_equal';}
+ const value=copy(drafts[method]??draft.value);
+ if(!drafts[method]){
+  const ids=value.calculation?.telemetry_ids??(value.telemetry_id?[value.telemetry_id]:[]);
+  if(method==='SINGLE'){
+   delete value.calculation;
+   value.telemetry_id=ids[0]??'';
+  }else{
+   value.calculation={method,telemetry_ids:ids};
+   value.telemetry_id='';
+   value.content_type='STANDARD';
+   // A raw target has no engineering-value equivalent. Keep it in the single-variable draft only.
+   if(value.value_source==='RAW'){
+    value.value_source='ENGINEERING';
+    value.target_configured=false;
+    for(const key of ['raw_target','raw_lower','raw_upper','_input_value','_input_lower','_input_upper'])delete value[key];
+   }
+   if(['counter_delta','counter_increment'].includes(value.op)){
+    value.op='equal';value.target_configured=false;
+    delete value.increment;delete value._input_value;delete value.counter;delete value.delta_operator;
+   }
+   if(method==='SPREAD'){value.op='less_equal';value.tolerance_mode='none';}
+  }
+ }
  if(method!=='SINGLE'){delete value.increment_mode;delete value.counter_increment;}
  return {...draft,operandDrafts:drafts,value};
 }

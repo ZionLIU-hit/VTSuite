@@ -119,7 +119,7 @@
 .vt-test-editor-pane .vt-test-criterion :is(.vt-rule-name,.vt-telemetry-combo) > small { display:none; }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion > button.vt-rule-read > span:last-child { grid-column:auto; }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion > :is(.vt-rule-done,.vt-test-icon) {
-  display:grid; place-items:center; min-height:24px; height:24px; width:22px; padding:0; border:0;
+  display:grid; place-items:center; min-height:24px; height:24px; width:22px; min-width:22px; padding:0; border:0;
   grid-area:1/4; font-size:16px; background:none; color:#637793;
 }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion > .vt-rule-done { grid-column:3; color:var(--vt-test-accent); }
@@ -136,15 +136,20 @@
 }
 .vt-test-stage .vt-test-editor-pane .vt-criterion-source > button.vt-criterion-browse:hover { color:var(--vt-test-accent); background:#e9f1ff; }
 .vt-test-editor-pane .vt-test-criterion-fields :is(input,select) { padding-inline:4px; }
-/* Keep the two limits in the target column. Tolerances line up under the type and value. */
+/* Keep the limits and tolerance beside the target. */
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion-fields .vt-test-range { grid-column:4; gap:2px; }
-.vt-test-editor-pane .vt-test-criterion-fields .vt-test-tolerance { grid-column:2/-1; }
-.vt-test-editor-pane .vt-test-criterion-fields .vt-test-tolerance,
-.vt-process-inspector .vtsm-inline-condition[data-compact] .vt-test-tolerance {
-  grid-template-columns:112px minmax(72px,1fr);gap:4px;
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > .vt-test-criterion-fields:has(.vt-test-tolerance),
+.vt-process-inspector .vtsm-inline-condition[data-compact]:has(>.vt-test-tolerance) {
+  --criterion-fields:minmax(82px,1fr) 70px 42px minmax(52px,.44fr) 142px;
 }
-.vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-editing]:has(.vt-test-tolerance) {align-items:start}
-.vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-editing]:has(.vt-test-tolerance)::before {height:26px}
+.vt-test-stage .vt-test-editor-pane :is(.vt-test-criterion-fields,.vtsm-inline-condition[data-compact])>.vt-test-tolerance {
+  grid-column:auto; display:grid; align-items:center; gap:3px;
+  grid-template-columns:auto minmax(0,1fr) 59px;
+}
+.vt-test-editor-pane .vt-test-tolerance::before { content:"±"; color:var(--vt-test-muted); }
+.vt-test-stage .vt-test-editor-pane .vt-test-tolerance :is(select,input) { padding-inline:3px; min-width:0; }
+.vt-test-editor-pane .vt-test-tolerance input { appearance:textfield; font-variant-numeric:tabular-nums; }
+.vt-test-editor-pane .vt-test-tolerance input::-webkit-inner-spin-button { appearance:none; }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion .vt-test-formula { min-width:0; grid-area:1/2; gap:5px; }
 .vt-test-editor-pane .vt-test-formula .vt-test-field { display:grid; align-items:center; grid-template-columns:50px minmax(0,1fr); }
 .vt-test-stage .vt-test-editor-pane .vt-test-formula .vt-test-field textarea { min-height:58px; }
@@ -153,7 +158,7 @@
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-kind=FORMULA][data-editing]::before { line-height:30px; }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion[data-op=counter_increment] > .vt-test-criterion-fields { grid-template-columns:minmax(68px,1fr) 62px 108px 64px; }
 @container criterion (max-width:340px) {
-  .vt-test-stage .vt-test-editor-pane .vt-test-criterion-fields :is(.vt-test-range,.vt-test-tolerance) { grid-column:1/-1; }
+  .vt-test-stage .vt-test-editor-pane .vt-test-criterion-fields .vt-test-range { grid-column:1/-1; }
   .vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > button.vt-rule-read {
     grid-template-columns:minmax(42px,1fr) 44px 21px minmax(26px,.65fr);
   }
@@ -377,18 +382,18 @@
 .vt-process-inspector .vtsm-inline-condition[data-compact]>.vtsm-criterion-row,
 .vt-process-inspector .vtsm-inline-condition[data-compact]>.vt-condition-compare { display:contents; }
 .vt-process-inspector .vt-condition-index { color:#67778a; font-size:12px; text-align:center; }
-.vt-process-inspector [data-compact] .vtsm-picker { position:relative; }
-.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>.vtsm-combo input {
+.vt-process-inspector [data-compact]>.vtsm-criterion-row>.vtsm-picker { position:relative; }
+.vt-test-stage .vt-process-inspector [data-compact]>.vtsm-criterion-row>.vtsm-picker>.vtsm-combo input {
   padding-inline:6px 26px; text-overflow:ellipsis;
 }
-.vt-process-inspector [data-compact] .vtsm-picker .vt-search-clear { right:24px; }
-.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>.vtsm-combo:has(.vt-search-clear) input { padding-right:46px; }
-.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>button,
+.vt-process-inspector [data-compact]>.vtsm-criterion-row>.vtsm-picker .vt-search-clear { right:24px; }
+.vt-test-stage .vt-process-inspector [data-compact]>.vtsm-criterion-row>.vtsm-picker>.vtsm-combo:has(.vt-search-clear) input { padding-right:46px; }
+.vt-test-stage .vt-process-inspector [data-compact]>.vtsm-criterion-row>.vtsm-picker>button,
 .vt-test-stage .vt-process-inspector .vt-condition-buttons button {
   border:0; padding:0; background:transparent; display:grid; place-items:center; color:#576a83;
   width:22px; min-width:22px; min-height:24px; height:24px; font-size:16px;
 }
-.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>button { position:absolute; right:2px; }
+.vt-test-stage .vt-process-inspector [data-compact]>.vtsm-criterion-row>.vtsm-picker>button { position:absolute; right:2px; }
 .vt-test-stage .vt-process-inspector .vt-condition-buttons button:first-child {color:var(--vt-test-accent)}
 .vt-test-stage .vt-process-inspector .vt-condition-buttons button:hover {background:var(--vt-test-selection)}
 .vt-test-stage .vt-process-inspector .vt-condition-buttons button:nth-child(2):hover {color:var(--vt-test-bad)}
@@ -397,15 +402,39 @@
 .vt-process-inspector .vtsm-inline-condition[data-compact] .vt-condition-compare small { grid-column:auto; }
 .vt-process-inspector .vtsm-inline-condition[data-compact] .vtsm-limits {gap:2px}
 .vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact] .vtsm-limits input {padding-inline:3px}
-.vt-process-inspector .vtsm-inline-condition[data-compact] .vt-test-tolerance {grid-column:3/6}
-.vt-process-inspector .vtsm-inline-condition[data-compact] .vt-test-tolerance[data-combined] {
-  grid-column:2/6;grid-template-columns:120px repeat(2,minmax(0,1fr));
+.vt-process-inspector .vt-condition-read .vt-formula-label { color:var(--vt-test-muted); }
+.vt-process-inspector .vt-condition-read .vt-formula-expression { grid-column:3/-1; }
+.vt-test-stage .vt-process-inspector .vt-condition-item .vt-condition-read:has(.vt-formula-label) {
+  grid-template-columns:20px 40px minmax(0,1fr);
 }
-.vt-process-inspector .vt-condition-more { display:flex; align-items:center; flex-wrap:wrap; gap:4px; grid-column:2/-1; }
-.vt-process-inspector .vt-condition-more label { display:flex; align-items:center; gap:4px; white-space:nowrap; font-size:13px; }
-.vt-process-inspector .vtsm-inline-condition .vt-condition-more select { width:91px; }
-.vt-process-inspector .vtsm-inline-condition .vt-condition-more input { flex:1 1 100px; max-width:170px; }
-.vt-test-stage .vt-process-inspector .vtsm-inline-condition .vt-condition-more button { height:26px; min-height:26px; min-width:21px; padding-inline:4px; }
+.vt-test-stage .vt-process-inspector .vtsm-inline-condition .vt-formula-source {
+  grid-column:2/4; min-width:0; height:26px; min-height:26px; overflow:hidden; text-overflow:ellipsis;
+  font-size:var(--vt-test-body); color:inherit; text-align:left; background:white; border:1px solid var(--edit-border);
+}
+.vt-formula-source span { margin-right:7px; color:var(--vt-test-accent); }
+.vt-process-inspector .vt-condition-more {
+  position:fixed; inset:auto; margin:0; padding:8px; width:max-content; max-width:calc(100vw - 16px);
+  overflow:auto; box-sizing:border-box; color:#25364b; background:white; border:1px solid #cfd7e2;
+  box-shadow:0 4px 14px #172c4924; border-radius:4px;
+}
+.vt-process-inspector .vt-condition-more:popover-open { display:grid; gap:6px; }
+.vt-process-inspector [data-formula] .vt-condition-more { width:min(496px,calc(100vw - 16px)); }
+.vt-process-inspector .vt-criterion-tools,.vt-process-inspector .vt-condition-actions,
+.vt-process-inspector .vt-condition-more label { display:flex; align-items:center; gap:5px; white-space:nowrap; }
+.vt-process-inspector .vt-criterion-tools { gap:10px; flex-wrap:wrap; }
+.vt-process-inspector [data-compact]:not([data-formula]) .vt-criterion-tools { display:grid; gap:6px; }
+.vt-process-inspector [data-compact]:not([data-formula]) .vt-condition-more label {justify-content:space-between;}
+.vt-process-inspector [data-compact]:not([data-formula]) .vt-condition-actions { margin:0; }
+.vt-process-inspector [data-compact]:not([data-formula]) .vt-condition-actions button { flex:1; }
+.vt-process-inspector .vt-condition-actions { margin-left:auto; }
+.vt-process-inspector .vt-condition-more label { font-size:13px; }
+.vt-process-inspector .vtsm-inline-condition .vt-condition-more select { width:142px; }
+.vt-process-inspector [data-formula] .vt-condition-more select { width:154px; }
+.vt-process-inspector .vt-condition-more label input {flex:1;min-width:66px;max-width:142px}
+.vt-process-inspector .vt-condition-more label input[type=number] {max-width:96px}
+.vt-test-stage .vt-process-inspector .vtsm-inline-condition .vt-condition-more button { height:26px; min-height:26px; min-width:21px; padding-inline:5px; }
+.vt-test-stage .vt-process-inspector .vt-condition-more .vtsm-chip button {font-size:13px;height:22px;min-height:22px}
+.vt-process-inspector .vt-condition-more small {color:var(--vt-test-muted)}
 .vt-process-inspector .vt-condition-buttons button[aria-expanded=true] { background:var(--vt-test-selection); }
 @container step-fields (max-width:859px) {
   .vt-process-inspector .vt-condition-item:has(> [data-compact]) { grid-column:1/-1; }
@@ -431,14 +460,48 @@
   }
   .vt-process-inspector .vtsm-inline-condition[data-compact] .vt-condition-compare>.vtsm-criterion-controls {grid-column:2/4}
   .vt-process-inspector .vtsm-inline-condition[data-compact] .vt-condition-buttons {grid-column:4}
-  .vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact] .vt-test-tolerance { grid-column:2/-1; }
+
   .vt-test-stage .vt-process-inspector .vt-condition-item .vt-condition-read {grid-template-columns:18px minmax(0,1fr) 46px 32px minmax(44px,.8fr)}
+}
+
+/* Retain a single baseline for approximate comparisons even in a paired column. */
+.vt-process-inspector .vt-condition-item { container:monitor-criterion / inline-size; }
+.vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact]:has(>.vt-test-tolerance[data-combined]) {
+  --criterion-fields:minmax(74px,1fr) 68px 40px 58px 202px;
+}
+.vt-test-stage .vt-test-editor-pane .vtsm-inline-condition[data-compact]>.vt-test-tolerance[data-combined] {
+  grid-template-columns:auto repeat(2,minmax(0,1fr)) 75px;
+}
+@container monitor-criterion (max-width:510px) {
+  .vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact]:has(>.vt-test-tolerance) {
+    grid-template-columns:16px minmax(75px,1fr) 66px 38px minmax(44px,.55fr) 128px auto; gap:2px;
+  }
+  .vt-test-stage .vt-process-inspector .vtsm-inline-condition:has(>.vt-test-tolerance) .vt-condition-buttons button {
+    min-width:18px; width:18px;
+  }
+}
+@container criterion (max-width:445px) {
+  .vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > .vt-test-criterion-fields:has(.vt-test-tolerance) {
+    --criterion-fields:minmax(72px,1fr) 66px 38px minmax(44px,.5fr) 128px; gap:2px;
+  }
+}
+@container step-fields (max-width:408px) {
+  .vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact]:has(>.vt-test-tolerance) .vt-condition-compare>.vtsm-criterion-controls,
+  .vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact]:has(>.vt-test-tolerance) .vt-condition-buttons {grid-column:auto}
+}
+@container step-fields (max-width:970px) {
+  .vt-test-stage .vt-process-inspector .vt-condition-item:has(.vt-test-tolerance[data-combined]) {grid-column:1/-1}
 }
 
 /* A single condition can borrow room for its name without stretching across the pane. */
 .vt-test-stage .vt-process-inspector .vt-condition-grid > .vt-condition-item:only-child,
 .vt-test-stage .vt-test-editor-pane .vt-test-expectation:not(:has(.vt-test-criterion ~ .vt-test-criterion)) > .vt-test-criterion {
   grid-column:1/-1; width:min(100%,560px); justify-self:start;
+}
+
+.vt-test-stage .vt-process-inspector .vt-condition-grid > .vt-condition-item:only-child:has(.vt-test-tolerance),
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation:not(:has(.vt-test-criterion ~ .vt-test-criterion)) > .vt-test-criterion:has(.vt-test-tolerance) {
+  width:min(100%,616px);
 }
 
 /* AI Provenance — restrained, calm Indigo palette (minimal visual noise) */

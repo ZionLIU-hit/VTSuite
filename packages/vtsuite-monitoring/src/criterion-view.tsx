@@ -19,6 +19,30 @@ export function variableName(definitions: Json[], id: string, saved?: string): s
   return lookup.get(id) || saved || id;
 }
 
+/** Display the stored operation without parsing or reordering its operands. */
+export function calculationExpression(calculation: Json, definitions: Json[]): string {
+  const ids: string[] = calculation.telemetry_ids ?? [];
+  const names = ids.map(id => variableName(definitions, id));
+  const seen = new Set<string>(), duplicates = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  const args = names.map((name,i) => duplicates.has(name) ? ids[i] : name);
+  const a = args[0] || 'A', b = args[1] || 'B';
+  const list = args.length ? args.join(', ') : 'A, B';
+  switch (calculation.method) {
+    case 'DIFFERENCE': return a + ' − ' + b;
+    case 'SUM': return args.length ? args.join(' + ') : 'A + B';
+    case 'ABS': return 'abs(' + a + ')';
+    case 'NORM': return 'norm(' + list + ')';
+    case 'MAX': return 'max(' + list + ')';
+    case 'MIN': return 'min(' + list + ')';
+    case 'SPREAD': return args.length <= 2 ? 'abs(' + a + ' − ' + b + ')' : 'max(' + list + ') − min(' + list + ')';
+    default: return calculation.method + '(' + list + ')';
+  }
+}
+
 export function criterionView(c: Json, definitions: Json[]) {
   const ids: string[] = c.calculation?.telemetry_ids ?? [c.telemetry_id];
   const labels = ids.map(id => variableName(definitions, id, c.calculation ? undefined : c.telemetry_name));
