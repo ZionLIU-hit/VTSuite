@@ -2093,6 +2093,42 @@ private slots:
     QTRY_COMPARE_WITH_TIMEOUT(fixture.state(runId).value("status").toString(), QStringLiteral("PASS"), 3000);
     QCOMPARE(fixture.sentCount, 0);
   }
+  void phaseBoundConditionClosesBeforePhaseExit() {
+    Fixture f(false,false);
+    QVERIFY(f.setup(false));
+    auto wait = equalsOneGroup();
+    f.setOfflineStep({{"step_id","wait"},{"phase_id","p"},{"step_kind","TEXT"},
+      {"dispatch",QJsonObject{{"mode","CONDITION"},{"timeout_ms",4000},{"criteria_group",wait}}}});
+    auto spec = f.publication.value("specification").toObject();
+    spec["phases"] = QJsonArray{QJsonObject{{"phase_id","p"},{"name","Preparation"},
+      {"enter",QJsonObject{{"mode","AFTER_PREVIOUS"}}},{"exit",QJsonObject{{"mode","STEPS_COMPLETED"}}}}};
+    f.publication["specification"] = spec;
+    auto rule = monitoringRule("watch");
+    auto interval = rule.value("judgement_interval").toObject();
+    interval["end"] = QJsonObject{{"type","CONDITION"},{"logic","AND"},{"criteria",QJsonArray{QJsonObject{
+      {"criterion_id","end"},{"telemetry_id","A"},{"op","equal"},{"value",2},{"value_source","ENGINEERING"}}}}};
+    rule["judgement_interval"] = interval;
+    f.publication["monitoring_snapshot"] = QJsonObject{
+      {"profile",monitoringProfile(QJsonArray{rule})},
+      {"phaseBindings",QJsonObject{{"watch",QJsonObject{{"phase_id","p"},{"end_mode","CONDITION"}}}}}};
+    const auto id=f.call("test.judge.start",f.pubArgs({{"sendCommands",false}})).value("run").toObject().value("runId").toString();
+    QTRY_COMPARE_WITH_TIMEOUT(f.state(id).value("stepId").toString(),QString("wait"),1500);
+    QCOMPARE(f.sample("03"),1);
+    QCOMPARE(f.sample("02"),1);
+    const auto ended = [&] {
+      for (const auto& item : f.state(id).value("monitorEvents").toArray()) {
+        const auto e = item.toObject();
+        if (e.value("rule_id")=="watch" && e.value("kind")=="JUDGEMENT_CYCLE_ENDED"
+            && e.value("evidence").toObject().value("cycle_end_reason")=="END_CONDITION_REACHED") return true;
+      }
+      return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(ended(),1500);
+    QCOMPARE(f.state(id).value("phases").toArray().at(0).toObject().value("status").toString(),QString("ACTIVE"));
+    QCOMPARE(f.sample("01"),1);
+    QCOMPARE(f.awaitArchive().value("status").toString(),QString("PASS"));
+    QCOMPARE(f.sentCount,0);
+  }
   void phaseTimelineKeepsOneCrossPhaseCycle() {
     Fixture f(false,false);
     QVERIFY(f.setup(false));

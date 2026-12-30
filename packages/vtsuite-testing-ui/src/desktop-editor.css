@@ -220,7 +220,7 @@
   position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) label {
-  display:grid; grid-template-columns:84px minmax(0,1fr); align-items:center; gap:6px;
+  display:grid; grid-template-columns:92px minmax(0,1fr); align-items:center; gap:6px;
   width:100%; max-width:none; min-width:0; margin:0;
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) :is(input:not([type=checkbox]),select) {
@@ -234,7 +234,7 @@
   .vt-process-inspector [data-simple-schedule] > :is(strong,.vtsm-time-line) { grid-column:1/-1; }
   .vt-process-inspector [data-simple-schedule] .vt-phase-scope { --timing-columns:1; }
   .vt-test-stage .vt-test-editor-pane .vt-process-inspector [data-simple-schedule] .vtsm-interval-line {
-    grid-template-columns:84px minmax(0,1fr); min-width:0;
+    grid-template-columns:92px minmax(0,1fr); min-width:0;
   }
   .vt-test-stage .vt-test-editor-pane .vt-process-inspector [data-simple-schedule] .vtsm-interval-line select { width:100%; min-width:0; }
   .vt-process-inspector [data-simple-schedule] .vtsm-boundary-slot { display:none; }
@@ -340,6 +340,72 @@
 }
 .vt-test-stage .vt-test-editor-pane .vt-timing-bar .vt-timing-item:has(.vt-timing-optional) .vt-seconds {
   grid-template-columns:0 minmax(80px,1fr);
+}
+
+/* Single-variable monitoring uses the same inline fields as a step. */
+.vt-process-inspector .vt-monitor-add,.vt-phase-stop-conditions {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+}
+.vt-test-stage .vt-process-inspector .vt-monitor-add button {
+  height:28px; min-height:28px; padding:0 7px; color:var(--vt-test-accent);
+}
+.vt-process-inspector .vt-condition-item:has(> [data-compact]) {
+  justify-self:start; width:min(100%,680px); padding:3px 2px;
+  border:0; border-bottom:1px solid #e4e8ef; border-radius:0; background:#f5f9ff;
+}
+.vt-process-inspector .vtsm-inline-condition[data-compact] {
+  display:grid; grid-template-columns:18px minmax(96px,1.25fr) 78px 78px minmax(92px,1fr) auto;
+  align-items:center; gap:4px; min-height:30px;
+}
+.vt-process-inspector .vtsm-inline-condition[data-compact]>.vtsm-criterion-row,
+.vt-process-inspector .vtsm-inline-condition[data-compact]>.vt-condition-compare { display:contents; }
+.vt-process-inspector .vt-condition-index { color:#67778a; font-size:12px; text-align:center; }
+.vt-process-inspector [data-compact] .vtsm-picker { position:relative; }
+.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>.vtsm-combo input {
+  padding-inline:6px 26px; text-overflow:ellipsis;
+}
+.vt-process-inspector [data-compact] .vtsm-picker .vt-search-clear { right:24px; }
+.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>.vtsm-combo:has(.vt-search-clear) input { padding-right:46px; }
+.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>button,
+.vt-test-stage .vt-process-inspector .vt-condition-buttons button {
+  border:0; padding:0; background:transparent; display:grid; place-items:center; color:#576a83;
+  width:22px; min-width:22px; min-height:24px; height:24px; font-size:16px;
+}
+.vt-test-stage .vt-process-inspector [data-compact] .vtsm-picker>button { position:absolute; right:2px; }
+.vt-test-stage .vt-process-inspector .vt-condition-buttons button:first-child {color:var(--vt-test-accent)}
+.vt-test-stage .vt-process-inspector .vt-condition-buttons button:hover {background:var(--vt-test-selection)}
+.vt-test-stage .vt-process-inspector .vt-condition-buttons button:nth-child(2):hover {color:var(--vt-test-bad)}
+.vt-process-inspector .vt-condition-buttons {display:flex;align-items:center}
+.vt-test-stage .vt-process-inspector .vtsm-inline-condition[data-compact] select { padding-inline:4px; }
+.vt-process-inspector .vtsm-inline-condition[data-compact] .vt-condition-compare small { grid-column:auto; }
+.vt-process-inspector .vtsm-inline-condition[data-compact]>.vtsm-criterion-pair:not(.vt-condition-compare) {
+  grid-column:1/-1;grid-row:2; padding-top:4px;
+}
+.vt-process-inspector .vt-condition-more { display:flex; align-items:center; flex-wrap:wrap; gap:5px; grid-column:1/-1; }
+.vt-process-inspector .vt-condition-more input {flex:1; min-width:100px; max-width:250px}
+.vt-process-inspector .vtsm-inline-condition .vt-condition-more button {max-width:none}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vt-phase-scope[data-duration] {
+  grid-template-columns:minmax(0,1.25fr) minmax(0,.95fr) minmax(0,1.18fr) minmax(114px,.62fr);
+  column-gap:10px;
+}
+.vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vt-phase-scope[data-duration] label:last-child {
+  grid-template-columns:36px minmax(0,1fr);
+}
+.vt-test-stage .vt-process-inspector .vt-phase-time label select { text-overflow:ellipsis; }
+.vt-test-stage .vt-process-inspector .vt-inactive-window input {color:#738196;}
+@container process-editor (max-width:870px) {
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vt-phase-scope { --timing-columns:2; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vt-phase-scope .vt-end-choice {grid-column:1/-1}
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vt-phase-scope[data-duration] {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule .vt-phase-scope[data-duration] .vt-end-choice {grid-column:auto}
+}
+@container process-editor (max-width:525px) {
+  .vt-process-inspector .vtsm-inline-condition[data-compact] {
+    grid-template-columns:18px minmax(0,1fr) 75px 72px; gap:4px;
+  }
+  .vt-process-inspector .vtsm-inline-condition[data-compact] .vt-condition-compare>.vtsm-criterion-controls {grid-column:2/4}
+  .vt-process-inspector .vtsm-inline-condition[data-compact] .vt-condition-buttons {grid-column:4}
+  .vt-process-inspector .vtsm-inline-condition[data-compact]>.vtsm-criterion-pair:not(.vt-condition-compare) {grid-row:3}
 }
 
 /* AI Provenance — restrained, calm Indigo palette (minimal visual noise) */

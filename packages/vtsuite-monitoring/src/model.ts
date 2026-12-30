@@ -129,6 +129,11 @@ export function inlineCriterion(row:Json, record:boolean, definitions?:Json[]):J
  if(!row._editingCondition) return row;
  const {_editingCondition,...input}=row;
  try {
+  if(!record&&input.content_type!=='CHANGE_EVENT'&&input.value_source==='RAW'&&input.op!=='counter_increment'){
+   const keys=['between','outside'].includes(input.op)?['lower','upper']:['value'];
+   if(keys.some(k=>input['_input_'+k]!==undefined&&!/^0x[0-9a-f]+$/i.test(String(input['_input_'+k]).trim())))
+     throw new Error('原码目标须为完整的 0x 十六进制。');
+  }
   return normalizeCriterion(input,record,definitions?.find(d=>d.id===row.telemetry_id),definitions);
  } catch(error) {
   return {...input,_editingCondition:error instanceof Error?error.message:String(error)};

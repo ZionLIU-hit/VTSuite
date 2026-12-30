@@ -794,16 +794,18 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
           <fieldset {...listProps}>
             {steps.length ? <ol className="vt-test-step-list" aria-label="步骤列表" {...blankMenuProps}>{steps.map((step, index) => {
                 const ai = aiItemOf(spec, step.step_id);
+                const issues = resources.binDiagnostics?.byStep.get(step.step_id);
                 if (onlyAi && !ai) return null;
                 return groupedRow(step.step_id, index,
                 <button type="button" className="vt-test-step-select" data-selected={group.ids.has(step.step_id)}
                   data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
                   {...rowProps(step.step_id)} title={'第 '+step.sequence+' 步 · '+(step.step_name||'未命名步骤')+' · Ctrl 多选，Shift 连选'}>
-                <span><strong>{step.step_name || '未命名步骤'}<AiBadge item={ai} compact/></strong><small>{stepKinds[step.step_kind]}
-                  {resources.binDiagnostics?.byStep.get(step.step_id)?.map((issue, n) =>
-                    <span key={n} className="vt-bin-issue" data-tone={issue.kind === 'changed' ? 'warn' : 'bad'}
-                      title={issue.label + ' · ' + issue.message}> · {issue.kind === 'changed' ? '内容变化' : issue.kind === 'missing' ? '文件缺失' : '引用异常'}</span>)}
-                </small></span>
+                <span className="vt-outline-name">{step.step_name || '未命名步骤'}</span>
+                {issues?.length ? <span className="vt-bin-issue"
+                  data-tone={issues.every(issue=>issue.kind==='changed')?'warn':'bad'}
+                  title={issues.map(issue=>issue.label+' · '+issue.message).join('\n')}>{issues.length>1?'BIN '+issues.length+' 项':issues[0].kind==='changed'?'内容变化':issues[0].kind==='missing'?'文件缺失':'引用异常'}</span> : null}
+                <AiBadge item={ai} compact/>
+                <small>{step.step_kind==='VERDICT'?'单步判读':stepKinds[step.step_kind]}</small>
               </button>
             );})}</ol> : <div className="vt-test-empty-list" role="group" aria-label="步骤列表" {...blankMenuProps}><Empty title="细则还没有步骤" actions={<><button onClick={() => setBatchOpen(true)}>选择遥控指令</button><button onClick={() => insert('VERDICT')}>添加判读步骤</button></>}>可将遥控协议、单条指令或 BIN 文件拖到这里。</Empty></div>}
           </fieldset>
@@ -842,10 +844,9 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
                       data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
                       {...rowProps(rule.id)}
                       title={[rule.name,rule.summary,hasVerdict(rule.requirement)?ACTION_LABELS[rule.action]??rule.action:'','Ctrl 多选，Shift 连选'].filter(Boolean).join(' · ')}>
-                      <span>
-                        <strong>{rule.name || '未命名规则'}<AiBadge item={ai} compact/></strong>
-                        <small>{REQ_LABELS[rule.requirement] ?? rule.requirement}</small>
-                      </span>
+                      <span className="vt-outline-name">{rule.name || '未命名规则'}</span>
+                      <AiBadge item={ai} compact/>
+                      <small>{rule.enabled ? REQ_LABELS[rule.requirement] ?? rule.requirement : '已停用'}</small>
                     </button>
                   );
                 })}
@@ -896,7 +897,7 @@ export function Authoring({ templateCall, setListHidden, listCollapsed, expandLi
               {activeRule && <>
                 <ProcessRuleEditor
                 schedule={!!spec.phases?.length && <RuleScope phases={spec.phases} binding={bindingFor(activeRuleId)} change={changeScope}/>}
-                phaseBound={!!bindings[activeRuleId]} key={spec.specification_id + '/' + activeRule.id + JSON.stringify(bindings[activeRuleId])}
+                phaseBound={!!bindings[activeRuleId]} key={JSON.stringify([spec.specification_id,activeRule.id,bindings[activeRuleId]?.phase_id,bindings[activeRuleId]?.end_mode])}
                 existing={activeRule} definitions={definitions} browseRule={browseRule}
                 nameRef={ruleName} onSaveDraft={onSave} commit={commitRule}/>
               </>}

@@ -111,9 +111,9 @@
 .vt-launch-end summary span { color: var(--vt-test-muted); margin-left: 8px; font-weight: 400; }
 .vt-launch-end[open] summary { margin-bottom: 8px; }
 .vt-test-step-column > button.vt-end-row {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 42px; flex: none;
-  padding: 7px 10px; border: 0; border-top: 1px solid var(--vt-test-line); border-radius: 0;
-  background: var(--vt-test-panel); font-size: 13px; text-align: left; white-space: nowrap;
+  display: flex; align-items: center; gap:var(--vt-list-gap); width:100%; min-height:var(--vt-list-height); flex:none;
+  padding:0 6px; border:0; border-top:1px solid var(--vt-test-line); border-radius:0;
+  background:var(--vt-test-bg); font-size:var(--vt-list-size); text-align:left; white-space:nowrap;
 }
 .vt-end-row > svg { color: var(--vt-test-accent); flex: none; }
 .vt-end-row > span { color: var(--vt-test-muted); overflow: hidden; text-overflow: ellipsis; }

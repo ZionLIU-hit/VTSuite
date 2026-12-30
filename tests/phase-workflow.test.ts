@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildSpecificationFromSimpleDraft } from '../packages/vtsuite-testing/src/draft-upsert.js';
 import { movePhase } from '../packages/vtsuite-testing-ui/src/phase-outline.js';
-import { createTestPhase, describePhaseBoundary } from '../packages/vtsuite-core/src/testing/phases.js';
+import { applyPhaseRuleBinding, createTestPhase, describePhaseBoundary, describePhaseRuleBinding } from '../packages/vtsuite-core/src/testing/phases.js';
 import { describeWorkflow } from '../packages/vtsuite-core/src/testing/workflow-text.js';
 import { buildPhaseMonitoringTemplate, duplicatePhaseSubtree, insertTemplateIntoSpecification, readPhaseBindings, type Step, type TestPhase } from '../packages/vtsuite-core/src/testing/step.js';
 import { createServices } from '../packages/vtsuite-library/src/tools/index.js';
@@ -41,6 +41,17 @@ test('initial setup, local time, cross-phase scope and readable draft share one 
   assert.throws(()=>buildSpecificationFromSimpleDraft('m',{...example,phases:[example.phases[0],example.phases[0]]}),/phaseId/);
   assert.throws(()=>buildSpecificationFromSimpleDraft('m',{...example,phases:[...example.phases].reverse()}),/后续阶段/);
   assert.throws(()=>buildSpecificationFromSimpleDraft('m',{name:'x',monitors:[{name:'m',op:'bad',telemetry:'A'}]}),/运算符/);
+});
+test('a phase rule keeps its telemetry end criteria when the start delay changes',()=>{
+  const binding=readPhaseBindings({phaseBindings:{watch:{phase_id:'a',end_mode:'CONDITION',start_delay_ms:500}}}).watch;
+  const end={type:'CONDITION',logic:'OR',criteria:[{telemetry_id:'mode',op:'equal',value:2}]};
+  const rule={judgement_interval:{start:{type:'CONDITION',entry_window_ms:5000},end,requirement:'REACH'}};
+  const updated=applyPhaseRuleBinding(applyPhaseRuleBinding(rule,binding),{...binding,start_delay_ms:750});
+  assert.deepEqual(updated.timing,{start_delay_ms:750});
+  assert.deepEqual(updated.judgement_interval,{
+    start:{type:'IMMEDIATE',entry_window_ms:0,logic:'AND',criteria:[]},end,requirement:'REACH'
+  });
+  assert.match(describePhaseRuleBinding(binding,[]),/结束条件满足或本阶段结束/);
 });
 test('phase copies and templates re-key the subtree; templates never carry commands',()=>{
   const spec=buildSpecificationFromSimpleDraft('m',example) as Specification;

@@ -62,23 +62,35 @@ function Boundary({value, side, parent, definitions, browse, validate, change}:{
 
 export function RuleScope({phases,binding,change}:{phases:TestPhase[];binding?:PhaseRuleBinding;change(b?:PhaseRuleBinding):void}) {
   const later=binding?laterPhasesFor(phases,binding.phase_id):[];
-  return <div className="vt-phase-fields vt-phase-scope vt-phase-time">
-    <label><span>监视范围</span><select value={binding?.phase_id??''} onChange={e=>change(e.target.value?{phase_id:e.target.value,end_mode:'PHASE_END'}:undefined)}>
+  const end=binding?.end_mode==='UNTIL_PHASE_END'?'until/'+binding.until_phase_id:binding?.end_mode;
+  return <div className="vt-phase-fields vt-phase-scope vt-phase-time" data-duration={end==='DURATION'||undefined}>
+    <label><span>监视范围</span><select aria-label="监视范围" value={binding?.phase_id??''} onChange={e=>{
+      const phase_id=e.target.value;
+      if(!phase_id)return change(undefined);
+      if(binding && (binding.end_mode!=='UNTIL_PHASE_END'||laterPhasesFor(phases,phase_id).some(p=>p.phase_id===binding.until_phase_id))){
+        change({...binding,phase_id});
+      }else change({phase_id,end_mode:'PHASE_END',start_delay_ms:binding?.start_delay_ms});
+    }}>
       <option value="">全程 / 自定义</option>{phaseOptions(phases)}</select></label>
     {binding && <>
       <SecondsField label="进入后延迟" minimumMs={0} unitAfter value={binding.start_delay_ms} onChange={start_delay_ms=>change({...binding,start_delay_ms})}/>
-      <label><span>结束方式</span><select value={binding.end_mode} onChange={e=>{
-        const end_mode=e.target.value as PhaseRuleBinding['end_mode'];
-        change({phase_id:binding.phase_id,start_delay_ms:binding.start_delay_ms,end_mode,
-          ...(end_mode==='DURATION'?{duration_ms:10000}:end_mode==='UNTIL_PHASE_END'?{until_phase_id:later[0]?.phase_id}:{})});
-      }}>
-        <option value="PHASE_END">本阶段结束</option><option value="DURATION">持续指定时间</option>
-        <option value="UNTIL_PHASE_END" disabled={!later.length}>后续阶段结束</option><option value="SESSION_END">测试结束</option>
-      </select></label>
-      {binding.end_mode==='DURATION' && <SecondsField label="持续" minimumMs={1} unitAfter value={binding.duration_ms} onChange={duration_ms=>change({...binding,duration_ms})}/>}
-      {binding.end_mode==='UNTIL_PHASE_END' && <label><span>结束阶段</span><select aria-label="跨阶段终点" value={binding.until_phase_id??''} onChange={e=>change({...binding,until_phase_id:e.target.value})}>
-        {!later.some(p=>p.phase_id===binding.until_phase_id)&&<option value="">请重新选择终点</option>}{later.map(p=><option key={p.phase_id} value={p.phase_id}>{phaseDisplayName(phases,p.phase_id)}</option>)}
-      </select></label>}
+      <label className="vt-end-choice"><span>结束方式</span>
+        <select aria-label="结束方式" value={end} title={describePhaseRuleBinding(binding,phases)} onChange={e=>{
+          const value=e.target.value;
+          const start={phase_id:binding.phase_id,start_delay_ms:binding.start_delay_ms};
+          if(value.startsWith('until/'))change({...start,end_mode:'UNTIL_PHASE_END',until_phase_id:value.slice(6)});
+          else if(value==='DURATION')change({...start,end_mode:'DURATION',duration_ms:binding.duration_ms??10000});
+          else if(value==='CONDITION'||value==='PHASE_END'||value==='SESSION_END')change({...start,end_mode:value});
+        }}>
+          <option value="PHASE_END">本阶段结束</option>
+          <option value="DURATION">持续指定时间</option>
+          <option value="CONDITION">条件满足或本阶段结束</option>
+          <option value="SESSION_END">测试结束</option>
+          {binding.end_mode==='UNTIL_PHASE_END'&&!later.some(p=>p.phase_id===binding.until_phase_id)&&<option value={end} disabled>请重新选择结束阶段</option>}
+          {!!later.length&&<optgroup label="后续阶段结束">{later.map(p=><option key={p.phase_id} value={'until/'+p.phase_id}>至{phaseDisplayName(phases,p.phase_id)}结束</option>)}</optgroup>}
+        </select>
+      </label>
+      {binding.end_mode==='DURATION'&&<SecondsField label="持续" unitAfter minimumMs={1} value={binding.duration_ms} onChange={duration_ms=>change({...binding,duration_ms})}/>}
     </>}
   </div>;
 }
@@ -179,11 +191,11 @@ export function PhaseOutline({spec, rules, focus, stepId, ruleId, end, endLabel,
         {rows.map(s=>{const ai=aiItemOf(spec,s.step_id); return <button key={s.step_id} data-insert-index={s.sequence-1} className="vt-phase-row" aria-current={s.step_id===stepId?'step':undefined}
           data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
           title={['第 '+s.sequence+' 步',s.step_name||'未命名步骤',s.description].filter(Boolean).join(' · ')}
-          onClick={()=>selectStep(s.step_id)}><span>{s.step_name||'未命名步骤'}</span><AiBadge item={ai} compact/><small>{s.step_kind==='VERDICT'?'单步判读':stepKinds[s.step_kind]}</small></button>;})}
+          onClick={()=>selectStep(s.step_id)}><span className="vt-outline-name">{s.step_name||'未命名步骤'}</span><AiBadge item={ai} compact/><small>{s.step_kind==='VERDICT'?'单步判读':stepKinds[s.step_kind]}</small></button>;})}
         {watches.map(r=>{const ai=aiItemOf(spec,r.id); return <button key={r.id} className="vt-phase-row vt-phase-watch" aria-current={r.id===ruleId?'true':undefined}
           data-ai-row={ai ? (ai.reviewed ? 'reviewed' : ai.blocking ? 'blocking' : 'unreviewed') : undefined}
           onClick={()=>selectRule(r.id)} title={[r.name,describePhaseRuleBinding(bindings[r.id],phases),r.summary].filter(Boolean).join(' · ')}>
-          <span>{r.name||'未命名监视'}</span><AiBadge item={ai} compact/><small>{r.enabled?'监视':'已停用'}</small></button>;})}
+          <span className="vt-outline-name">{r.name||'未命名监视'}</span><AiBadge item={ai} compact/><small>{r.enabled?'监视':'已停用'}</small></button>;})}
         {childNodes}
       </div>}
     </div>

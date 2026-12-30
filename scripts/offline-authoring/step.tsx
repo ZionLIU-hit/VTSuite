@@ -1,3 +1,4 @@
+export {applyPhaseRuleBinding} from '../../packages/vtsuite-testing-ui/src/model.js';
 import React, { useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { ProcessRuleEditor } from '../../packages/vtsuite-testing-ui/src/process-rule-editor.js';
@@ -66,7 +67,8 @@ type RuleProps = {
   write(rule:Json):void; changeScope(binding?:PhaseRuleBinding):void;
   remove():void; save():void;
 };
-function RuleInspector({spec,id,binding,write,changeScope,remove,save}:RuleProps) {
+function RuleInspector({spec,id,binding:initial,write,changeScope,remove,save}:RuleProps) {
+  const [binding,setBinding]=useState(initial);
   const rule=summarizeMonitoringRules(spec.monitoring_snapshot??{}).find(row=>row.id===id);
   const [picker,setPicker]=useState<{text:string;title:string;max:number;done(rows:Json[]|null):void}>();
   if(!rule)return <p>未找到该判读规则</p>;
@@ -78,9 +80,9 @@ function RuleInspector({spec,id,binding,write,changeScope,remove,save}:RuleProps
           <div className="vt-process-actions"><button onClick={remove}>删除规则</button></div>
         </header>
         <div className="vt-test-inspector-body">
-          <ProcessRuleEditor existing={rule} definitions={[]} offline commit={write} onSaveDraft={save}
+          <ProcessRuleEditor key={[binding?.phase_id,binding?.end_mode].join('/')} existing={rule} definitions={[]} offline commit={write} onSaveDraft={save}
             phaseBound={!!binding} schedule={!!spec.phases?.length &&
-              <RuleScope phases={spec.phases} binding={binding} change={changeScope}/>}
+              <RuleScope phases={spec.phases} binding={binding} change={next=>{changeScope(next);setBinding(next)}}/>}
             browseRule={(max,ids,done,title)=>{setPicker({text:ids.join(', '),max,title:title||'遥测变量',done});return undefined;}}/>
           {picker&&<div className="vt-test-toolbar"><label>{picker.title}
             <input value={picker.text} placeholder="遥测 ID，用逗号分隔" onChange={e=>setPicker({...picker,text:e.target.value})}/></label>

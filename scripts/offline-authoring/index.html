@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>VTSuite 阶段细则与判读离线编审台 · v6.5</title>
+<title>VTSuite 阶段细则与判读离线编审台 · v6.6</title>
 <style>
 :root{
   --vt-bg:#fff;--vt-panel:#f7f8fa;--vt-text:#23354a;--vt-muted:#607086;--vt-line:#dfe5ec;
@@ -73,8 +73,8 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 .nav-tools{display:flex;align-items:center;gap:5px;padding:6px 8px;border-bottom:1px solid var(--vt-line);flex:none}
 .nav-tools input{flex:1;height:26px;font-size:12px;padding:2px 7px}
 .nav-tools button{height:26px;min-height:26px;font-size:12px;padding:0 7px}
-.nav-tree{flex:1;min-height:0;overflow:auto;padding:5px 6px}
-.phase-block{margin-bottom:2px}
+.nav-tree{flex:1;min-height:0;overflow:hidden auto;padding:4px 6px}
+.phase-block{min-width:0}
 .phase-head,.phase-row,.end-row{display:flex;align-items:center;width:100%;min-height:33px;border:0;border-radius:3px;background:transparent;text-align:left;padding:0 4px;gap:4px;font-size:15px;color:var(--vt-text)}
 .phase-head:hover,.phase-row:hover,.end-row:hover{background:var(--vt-panel)}
 .phase-head[data-current=true],.phase-row[aria-current],.end-row[aria-current]{background:var(--vt-selection);color:var(--vt-accent)}
@@ -85,10 +85,13 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 .phase-title strong,.phase-row .row-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .phase-row .row-label{flex:1}
 .phase-lines{padding-left:16px}
-.phase-row{padding-left:8px}
-.kind-tag{flex:none;font-size:11px;line-height:17px;padding:0 5px;border-radius:3px;background:rgba(55,110,208,.09);color:#2c5cb3}
+.phase-row{height:33px;padding-inline:16px 5px;gap:6px;font-weight:400;line-height:1.5}
+.phase-row>.vt-ai-badge{margin:0;height:20px}
+.phase-row>b{flex:none;text-align:right;min-width:2ch;font-size:13px;font-weight:400;color:var(--vt-muted);font-variant-numeric:tabular-nums}
+.nav-tree>.phase-row{padding-left:4px}
+.kind-tag{flex:none;font-size:13px;line-height:20px;padding:0 5px;border-radius:3px;background:rgba(55,110,208,.09);color:#2c5cb3}
 .kind-tag.watch{background:rgba(7,132,118,.1);color:var(--vt-watch)}
-.end-row{border-top:1px solid var(--vt-line);border-radius:0;padding:0 10px;height:34px;min-height:34px;flex:none;justify-content:flex-start}
+.end-row{border-top:1px solid var(--vt-line);border-radius:0;padding:0 10px;height:33px;min-height:33px;flex:none;justify-content:flex-start}
 .end-row span{color:var(--vt-muted);font-size:12px;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .divider{background:linear-gradient(var(--vt-line) 0 0) center/1px 100% no-repeat var(--vt-panel);cursor:col-resize;display:grid;place-items:center}
 .divider::before{content:"";width:3px;height:34px;border-radius:99px;background:#b9c7dc}
@@ -210,7 +213,7 @@ textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);backgro
       <div class="ws-mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l7 13L20 5M5 12h4l2-4 3 7 2-3h4"/></svg></div>
       <span>VTSuite 测试细则</span>
     </div>
-    <span class="ws-sub">离线编审台 · v6.5</span>
+    <span class="ws-sub">离线编审台 · v6.6</span>
     <nav class="ws-tabs" aria-label="主视图">
       <button type="button" id="tabAuthor" aria-current="page">1 编制</button>
       <button type="button" id="tabReview">2 审核总览</button>
@@ -607,7 +610,7 @@ function renderNav() {
       .map(s => {
         const ai = aiOf(s.step_id);
         const cur = state.sel.kind === 'step' && state.sel.id === s.step_id;
-        return `<button type="button" class="phase-row" data-pick="step:${esc(s.step_id)}" ${cur ? 'aria-current="step"' : ''}${rowAiAttr(ai)}><b style="color:var(--vt-muted);margin-right:4px">${s.sequence}</b><span class="row-label">${esc(s.step_name || '未命名步骤')}</span>${badgeHtml(ai)}<span class="kind-tag">${esc(STEP_KINDS[s.step_kind] || s.step_kind)}</span></button>`;
+        return `<button type="button" class="phase-row" data-pick="step:${esc(s.step_id)}" ${cur ? 'aria-current="step"' : ''}${rowAiAttr(ai)}><b>${s.sequence}</b><span class="row-label">${esc(s.step_name || '未命名步骤')}</span>${badgeHtml(ai)}<span class="kind-tag">${esc(STEP_KINDS[s.step_kind] || s.step_kind)}</span></button>`;
       }).join('') || '<div style="padding:18px;color:var(--vt-muted);text-align:center">无匹配步骤</div>';
   } else {
     tree.innerHTML = rules
@@ -615,10 +618,13 @@ function renderNav() {
       .map((r, i) => {
         const ai = aiOf(r.rule_id);
         const cur = state.sel.kind === 'rule' && state.sel.id === r.rule_id;
-        return `<button type="button" class="phase-row" data-pick="rule:${esc(r.rule_id)}" ${cur ? 'aria-current="true"' : ''}${rowAiAttr(ai)}><b style="color:var(--vt-muted);margin-right:4px">${i+1}</b><span class="row-label">${esc(r.name || '未命名规则')}</span>${badgeHtml(ai)}<span class="kind-tag watch">${esc(REQ_LABELS[r.judgement_interval?.requirement] || '监视')}</span></button>`;
+        return `<button type="button" class="phase-row" data-pick="rule:${esc(r.rule_id)}" ${cur ? 'aria-current="true"' : ''}${rowAiAttr(ai)}><b>${i+1}</b><span class="row-label">${esc(r.name || '未命名规则')}</span>${badgeHtml(ai)}<span class="kind-tag watch">${esc(REQ_LABELS[r.judgement_interval?.requirement] || '监视')}</span></button>`;
       }).join('') || '<div style="padding:18px;color:var(--vt-muted);text-align:center">无匹配过程判读规则</div>';
   }
 
+  tree.querySelectorAll('.phase-row,.phase-title').forEach(row=>{
+    row.title=row.querySelector('.row-label,strong')?.textContent||'';
+  });
   tree.querySelectorAll('[data-fold]').forEach(btn => btn.onclick = e => {
     e.stopPropagation();
     const k = btn.dataset.fold;
@@ -759,22 +765,20 @@ function renderInspector() {
     const binding = spec.monitoring_snapshot?.phaseBindings?.[r.rule_id];
     head.replaceChildren();
     body.innerHTML = '<div id="stepMount"></div>';
+    function updateRule(next,scope){
+      pushHistory();
+      const map=spec.monitoring_snapshot.phaseBindings??={};
+      if(scope)map[r.rule_id]=scope;else delete map[r.rule_id];
+      const i=found.group.rules.findIndex(x=>x.rule_id===r.rule_id);
+      found.group.rules[i]=OfflineStep.applyPhaseRuleBinding(next,scope);
+      if(spec.monitoring_snapshot.reportByRule)spec.monitoring_snapshot.reportByRule[r.rule_id]=next.report;
+      markReviewed(r.rule_id);renderSummary();renderNav();
+      $('btnUndo').disabled=false;$('btnRedo').disabled=true;
+    }
     OfflineStep.mountRule($('stepMount'),{
       spec,id:r.rule_id,binding,
-      write(next){
-        pushHistory();
-        const i=found.group.rules.findIndex(x=>x.rule_id===r.rule_id);
-        found.group.rules[i]=next;
-        if(spec.monitoring_snapshot.reportByRule)spec.monitoring_snapshot.reportByRule[r.rule_id]=next.report;
-        markReviewed(r.rule_id);renderSummary();renderNav();
-        $('btnUndo').disabled=false;$('btnRedo').disabled=true;
-      },
-      changeScope(next){
-        mutate(sp=>{
-          const map=sp.monitoring_snapshot.phaseBindings??={};
-          if(next)map[r.rule_id]=next;else delete map[r.rule_id];
-        },r.rule_id);
-      },
+      write(next){updateRule(next,spec.monitoring_snapshot.phaseBindings?.[r.rule_id])},
+      changeScope(next){updateRule(found.group.rules.find(x=>x.rule_id===r.rule_id),next)},
       remove(){mutate(sp=>{
         found.group.rules=found.group.rules.filter(x=>x.rule_id!==r.rule_id);
         delete sp.monitoring_snapshot.phaseBindings?.[r.rule_id];

@@ -52,6 +52,7 @@ function monitor(rule:Json, binding:PhaseRuleBinding|undefined, target:string, g
       binding.end_mode==='PHASE_END'?phase+'期间':'从'+phase+'开始') :
     [guard,start.type==='CONDITION'?'当 '+(criteria(start)||'开始条件')+' 成立时':'',delay?'延迟 '+secs(delay):''].filter(Boolean).join('，');
   const limit=duration?'持续 '+secs(duration):binding?.end_mode==='UNTIL_PHASE_END'?'直到「'+target+'」结束':
+    binding?.end_mode==='CONDITION'?'直到 '+(criteria(end)||'结束条件')+' 成立或本阶段结束':
     binding?.end_mode==='SESSION_END'?'直到测试结束':binding&&delay?'直到本阶段结束':
     end.type==='CONDITION'?'直到 '+(criteria(end)||'结束条件')+' 成立':end.type==='START_FALSE'?'直到开始条件不再成立':'';
   const abort=rule.alarm_action==='ABORT_TEST';

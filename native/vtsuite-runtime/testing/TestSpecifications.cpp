@@ -1337,12 +1337,15 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
   }
   auto guards = monitor.value("step_scoped_guards").toArray();
   QHash<QString, QMap<int, int>> ruleIntervals;
-  QSet<QString> enabledRuleIds, allRuleIds;
+  QSet<QString> enabledRuleIds, allRuleIds, conditionEndRules;
   const auto groups = monitoring.value("profile").toObject().value("groups").toArray();
   for (const auto& group : groups)
     for (const auto& rule : group.toObject().value("rules").toArray()) {
       const auto definition = rule.toObject();
       allRuleIds.insert(definition.value("rule_id").toString());
+      const auto end = definition.value("judgement_interval").toObject().value("end").toObject();
+      if (end.value("type") == "CONDITION" && !end.value("criteria").toArray().isEmpty())
+        conditionEndRules.insert(definition.value("rule_id").toString());
       if (definition.value("enabled").toBool())
         enabledRuleIds.insert(definition.value("rule_id").toString(definition.value("ruleId").toString()));
     }
@@ -1354,7 +1357,8 @@ QJsonObject TestSpecifications::preflight(const QJsonObject& draft, const QJsonO
       const auto binding = it.value().toObject();
       const auto startPid = binding.value("phase_id").toString().trimmed();
       const auto mode = binding.value("end_mode").toString("PHASE_END");
-      if (!allRuleIds.contains(it.key()) || (mode != "PHASE_END" && mode != "DURATION" && mode != "SESSION_END" && mode != "UNTIL_PHASE_END")
+      if (!allRuleIds.contains(it.key()) || (mode != "PHASE_END" && mode != "DURATION" && mode != "SESSION_END" && mode != "UNTIL_PHASE_END" && mode != "CONDITION")
+          || (mode == "CONDITION" && !conditionEndRules.contains(it.key()))
           || (mode == "DURATION" && binding.value("duration_ms").toInteger() <= 0) || binding.value("start_delay_ms").toInteger() < 0)
         errors.append(problem("TEST_PHASE_RULE_INVALID","阶段监视的规则、延迟或结束方式无效。",{}, "monitoring_snapshot"));
       if (startPid.isEmpty() || !phaseOrder.contains(startPid)) {

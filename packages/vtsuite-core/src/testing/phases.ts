@@ -27,7 +27,7 @@ export interface TestPhase {
   exit?: PhaseBoundary;
 }
 
-export type PhaseRuleEndMode = 'PHASE_END' | 'DURATION' | 'UNTIL_PHASE_END' | 'SESSION_END';
+export type PhaseRuleEndMode = 'PHASE_END' | 'DURATION' | 'UNTIL_PHASE_END' | 'SESSION_END' | 'CONDITION';
 
 export interface PhaseRuleBinding {
   phase_id: string;
@@ -275,7 +275,7 @@ export function readPhaseBindings(snapshot: unknown): Record<string, PhaseRuleBi
     const phaseId = typeof obj.phase_id === 'string' ? obj.phase_id.trim() : '';
     if (!ruleId || !phaseId) continue;
     const endMode: PhaseRuleEndMode =
-      obj.end_mode === 'DURATION' || obj.end_mode === 'UNTIL_PHASE_END' || obj.end_mode === 'SESSION_END'
+      obj.end_mode === 'CONDITION' || obj.end_mode === 'DURATION' || obj.end_mode === 'UNTIL_PHASE_END' || obj.end_mode === 'SESSION_END'
         ? obj.end_mode : 'PHASE_END';
     out[ruleId] = {
       phase_id: phaseId,
@@ -310,7 +310,9 @@ export function applyPhaseRuleBinding(rule: Json, binding?: PhaseRuleBinding): J
       logic: 'AND',
       criteria: [],
     },
-    end: binding.end_mode === 'DURATION'
+    end: binding.end_mode === 'CONDITION'
+      ? { logic:'AND', criteria:[], ...asRecord(interval.end), type:'CONDITION' }
+      : binding.end_mode === 'DURATION'
       ? {
           type: 'DURATION',
           duration_ms: Math.max(1, Math.round(binding.duration_ms ?? 10000)),
@@ -349,6 +351,7 @@ export function describePhaseBoundary(boundary: PhaseBoundary | undefined, kind:
 export function describePhaseRuleBinding(binding: PhaseRuleBinding | undefined, phases: readonly TestPhase[]): string {
   if (!binding) return '全程 / 自定义区间';
   const delay = binding.start_delay_ms && binding.start_delay_ms > 0 ? `延迟 ${binding.start_delay_ms / 1000}s → ` : '';
+  if (binding.end_mode === 'CONDITION') return `${delay}结束条件满足或本阶段结束`;
   if (binding.end_mode === 'DURATION') {
     return `${delay}持续 ${(binding.duration_ms ?? 10000) / 1000}s`;
   }

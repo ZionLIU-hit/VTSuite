@@ -450,3 +450,33 @@ test('external BIN references resolve against the local workset only after confi
     assert.equal(preflight.frozen_steps[0].compiled_commands[0].command_payload_hex,'010203');
   }finally{await f.dispose();}
 });
+
+test('phase rule with a telemetry exit freezes the end condition and rejects an unconfigured exit',async()=>{
+  const f=await fixture();
+  try {
+    await f.manager.acquire('phase-rule-end',['tm']);
+    const protocolPath=path.join(f.resources,'monitor.protocol.json');
+    await writeFile(protocolPath,JSON.stringify({schemaVersion:'2.0',protocolId:'tm',protocolName:'监视',
+      telemetry:[{id:'A',name:'状态',dataType:'UInt8',streamPosition:0,declaredLength:1}]}));
+    f.scope.sources.push({id:'phase-tm',modelId:f.scope.modelId,absolutePath:protocolPath,type:'file',displayName:'监视',category:'protocol',resourceKind:'tm_protocol'});
+    await f.call('tm.protocol.open',{resourceId:resourceId('phase-tm','')});
+    const check=async(configured:boolean)=>{
+      const specificationId=configured?'phase-end':'phase-empty';
+      const step={...textStep('s'),phase_id:'p'};
+      const item={criterion_id:'c',telemetry_id:'A',op:'equal',value:1,value_source:'ENGINEERING',target_configured:true};
+      const rule={rule_id:'r',name:'阶段监视',enabled:true,severity:'WARNING',alarm_action:'ALARM',alarm_direction:'WHEN_FALSE',
+        judgement_interval:{requirement:'HOLD',start:{type:'IMMEDIATE',logic:'AND',criteria:[]},
+          end:{type:configured?'CONDITION':'SESSION_END',logic:'AND',criteria:configured?[{...item,criterion_id:'end',value:2}]:[]}},
+        assertion:{logic:'AND',criteria:[item]}};
+      const profile={document_type:'vtm.monitoring-profile',schema_version:'1.0',profile_id:'test-profile',name:'监视',version:'1.0',
+        groups:[{group_id:'g',name:'测试',rules:[rule]}]};
+      await f.call('test.spec.saveDraft',{specification:{specification_id:specificationId,name:'判读时机',
+        phases:[{phase_id:'p',name:'准备',kind:'PHASE',enter:{mode:'AFTER_PREVIOUS'},exit:{mode:'STEPS_COMPLETED'}}],
+        steps:[step],monitoring_snapshot:{profile,phaseBindings:{r:{phase_id:'p',end_mode:'CONDITION'}}}}});
+      return (await f.call('test.spec.preflight',{specificationId})).preflight as Record<string,any>;
+    };
+    const valid=await check(true);
+    assert.deepEqual(valid.errors,[]);
+    assert.ok((await check(false)).errors.some((e:{code:string})=>e.code==='TEST_PHASE_RULE_INVALID'));
+  }finally{await f.dispose();}
+});

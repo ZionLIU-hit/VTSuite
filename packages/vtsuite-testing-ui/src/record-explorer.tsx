@@ -163,28 +163,41 @@ export function RecordExplorer({ modelId, active, target, call, select, onReport
     <div className="vt-run-explorer-list" data-list="history">
       {!visible.length && !loading && !error && <p className="vt-run-explorer-hint">{keyword
         ? list.nextOffset != null ? '正在搜索更早记录…' : '没有匹配的记录' : '暂无历史记录'}</p>}
-      {visible.map(({item, index, tag, time}) => {
+      {visible.map(({item, index, tag, time}, position) => {
+        const day=time.slice(0,10);
+        const newDay=!position || day!==visible[position-1].time.slice(0,10);
         const selected = target.runId === item.runId;
         const attribute = meta[item.runId]?.attribution;
-        const details = [title(item), mode(item), time, result(item), tag, attribute?.reason,
+        const version=item.publicationRevision != null ? '第 '+item.publicationRevision+' 版' : '';
+        const attribution=tag && attribute?.kind==='SPEC_DEFECT' ? tag+'（作废）' : tag;
+        const details = [title(item), mode(item), time, result(item), version, attribution, attribute?.reason,
+          item.abnormalCount && '异常 '+item.abnormalCount+' 条',
           meta[item.runId]?.dutVersion, item.stepCount && item.stepCount + ' 步'].filter(Boolean).join('　');
-        return <div key={item.runId} className={'vt-run-tree-row vt-record-row' + (selected ? ' is-selected' : '')}>
+        return <React.Fragment key={item.runId}>
+          {newDay && <div className="vt-record-day">{day ? highlight(day) : '时间未记录'}</div>}
+          <div className={'vt-run-tree-row vt-record-row' + (selected ? ' is-selected' : '')}>
           <input type="checkbox" title="选择此记录" aria-label={'选择记录 ' + title(item) + ' ' + time}
             checked={checked.includes(item.runId)} disabled={busy} onChange={e => setChecked(e.currentTarget.checked
               ? [...checked, item.runId] : checked.filter(id => id !== item.runId))}/>
-          <button type="button" title={details} aria-current={selected ? 'true' : undefined}
+          <button type="button" title={details} aria-label={details} aria-current={selected ? 'true' : undefined}
             onClick={() => select(item.runId, precedingRecord(records, index))}>
-            <span className="vt-record-line"><strong>{highlight(title(item))}</strong><b data-tone={statusTone(item.status)}>{highlight(result(item))}</b></span>
-            <small>{time && <span>{highlight(time)}</span>}<span>{highlight(mode(item))}</span></small>
-            {(tag || !!item.abnormalCount || item.publicationRevision != null) && <small>
-              {item.publicationRevision != null && <span>第 {item.publicationRevision} 版</span>}
-              {tag && <span className="vt-record-attribution">{highlight(tag)}{attribute?.kind === 'SPEC_DEFECT' && '（作废）'}</span>}
-              {!!item.abnormalCount && <span className="vt-record-alert">异常 {item.abnormalCount}</span>}
-            </small>}
+            <span className="vt-record-name">{highlight(title(item))}</span>
+            <span className="vt-record-mode">{highlight(mode(item))}</span>
+            {version && <span className="vt-record-version">{version}</span>}
+            {attribution && <span className="vt-record-attribution">{highlight(attribution)}</span>}
+            {time && <time>{highlight(time.slice(11))}</time>}
+            <span className="vt-record-result" data-tone={statusTone(item.status)} data-alert={!!item.abnormalCount || !!tag || undefined}>
+              {highlight(result(item))}
+            </span>
           </button>
           <button type="button" className="vt-record-delete" title="删除此历史记录" aria-label={'删除记录 ' + title(item) + ' ' + time}
-            disabled={busy} onClick={() => void deleteSelection([item.runId])}>删除</button>
-        </div>;
+            disabled={busy} onClick={() => void deleteSelection([item.runId])}>
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+              <path d="M2 4h12M6 2h4M4 4l.6 10h6.8L12 4M6.8 7v4M9.2 7v4"/>
+            </svg>
+          </button>
+          </div>
+        </React.Fragment>;
       })}
       {loading ? <p role="status" className="vt-run-explorer-hint">正在读取…</p> :
         list.nextOffset != null && <button type="button" className="vt-run-open-review" onClick={() => {

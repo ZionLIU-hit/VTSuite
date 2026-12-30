@@ -4,6 +4,15 @@
   --vt-test-leading: 1.5;
   --vt-test-face: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
 }
+/* Shared rhythm for the authoring navigator and run history. */
+.vt-test-step-column, .vt-run-explorer {
+  --vt-list-height:33px;
+  --vt-list-size:15px;
+  --vt-list-tag-height:20px;
+  --vt-list-indent:16px;
+  --vt-list-gap:6px;
+  --vt-list-watch:color-mix(in srgb,#078476 82%,var(--vt-test-text));
+}
 .vt-test-shell, .vt-test-explorer {
   --vt-test-bg: var(--tm-bg, var(--dsw-color-surface, #fff));
   --vt-test-panel: var(--tm-layer, var(--dsw-color-surface-subtle, #f7f8fa));
@@ -345,15 +354,8 @@
 .vt-test-step-tools > button:first-child { color: var(--vt-test-accent); font-weight: 600; }
 .vt-test-step-tools > button:nth-last-child(2) { margin-inline-start: auto; }
 .vt-test-step-tools > button:nth-last-child(-n+2) { font-size: 16px; line-height: 1; }
-.vt-test-step-list { margin: 0; padding: 0; min-width: 0; list-style: none; overflow: auto; }
-.vt-test-step-list .vt-test-step-select { display: flex; gap: 7px; width: 100%; min-height: 41px; border: 0; border-bottom: 1px solid var(--vt-test-line); border-radius: 0; text-align: left; white-space: normal; }
-.vt-test-step-list .vt-test-step-select[aria-pressed] { user-select: none; }
-.vt-test-step-list .vt-test-step-select[aria-pressed="true"] .vt-test-step-index {
-  background: color-mix(in srgb, var(--vt-test-accent) 17%, var(--vt-test-bg)); border-radius: 3px; text-align: center;
-}
-.vt-test-step-list .vt-test-step-select[data-selected="true"] { background: var(--vt-test-selection); box-shadow: inset 2px 0 var(--vt-test-accent); }
-.vt-test-step-list small { display: block; }
-.vt-test-step-list .vt-test-step-select > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.vt-test-step-list { margin:0; min-width:0; list-style:none; }
+.vt-test-step-list .vt-test-step-select[aria-pressed] { user-select:none; }
 .vt-test-step-column .vt-author-left-tabs { overflow-x: auto; }
 .vt-test-footer {
   display: flex; flex: none; gap: 14px; justify-content: space-between; border-top: 1px solid var(--vt-test-line); padding: 5px 14px;

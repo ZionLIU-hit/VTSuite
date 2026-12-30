@@ -13,7 +13,7 @@ test('a new row uses the inline editor without a rule modal', () => {
   const html = renderToStaticMarkup(React.createElement(ProcessRuleEditor, {
     existing, definitions:[],commit(){},onSaveDraft(){},
   }));
-  assert.match(html, /vtsm-inline-rule.*启用此规则.*规则名称.*判读时机与约束.*新增判据.*遥测变量.*暂无判据.*报告设置/s);
+  assert.match(html, /vtsm-inline-rule.*启用此规则.*规则名称.*判读时机与约束.*遥测变量.*暂无判据.*新增判据.*浏览遥测.*报告设置/s);
   assert.doesNotMatch(html,/<dialog|应用到细则|另存为|新增分组|监视准则编辑器/);
   assert.throws(()=>checkedProcessProfile(profile),/新增判据/);
   const draft = profile.groups[0].rules[0];
