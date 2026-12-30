@@ -1,3 +1,9 @@
+.vt-test-shell, .vt-test-explorer, .vt-run-explorer, .vt-test-dialog {
+  --vt-test-body: var(--vtsuite-font-detail, 14px);
+  --vt-test-secondary: 13px;
+  --vt-test-leading: 1.5;
+  --vt-test-face: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
 .vt-test-shell, .vt-test-explorer {
   --vt-test-bg: var(--tm-bg, var(--dsw-color-surface, #fff));
   --vt-test-panel: var(--tm-layer, var(--dsw-color-surface-subtle, #f7f8fa));
@@ -565,12 +571,12 @@
 .vt-run-tree-row:hover { background: color-mix(in srgb, var(--vt-test-text) 5%, transparent); }
 .vt-run-tree-row.is-selected { background: color-mix(in srgb, var(--vt-test-accent) 13%, transparent); box-shadow: inset 2px 0 0 var(--vt-test-accent); }
 .vt-run-tree-item {
-  flex: 1; min-width: 0; min-height: 29px; display: flex; align-items: center; gap: 6px; padding: 3px 6px;
+  flex: 1; min-width: 0; min-height: 32px; display: flex; align-items: center; gap: 6px; padding: 4px 6px;
   border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer;
 }
-.vt-run-seq-num { font: 600 11px ui-monospace, Consolas, monospace; color: var(--vt-test-accent); min-width: 14px; flex: none; }
+.vt-run-seq-num { font: 600 12px Consolas, monospace; color: var(--vt-test-accent); min-width: 14px; flex: none; }
 .vt-run-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vt-run-item-meta { flex: none; min-width: 0; font: 11px ui-monospace, Consolas, monospace; color: var(--vt-test-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-run-item-meta { flex: none; min-width: 0; font: var(--vt-test-secondary) Consolas, monospace; color: var(--vt-test-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vt-run-row-actions { display: flex; flex: none; gap: 1px; padding-inline-end: 2px; }
 .vt-run-row-action {
   flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px;

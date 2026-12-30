@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>VTSuite 阶段细则与判读离线编审台 · v6.2</title>
+<title>VTSuite 阶段细则与判读离线编审台 · v6.3</title>
 <style>
 :root{
   --vt-bg:#fff;--vt-panel:#f7f8fa;--vt-text:#23354a;--vt-muted:#607086;--vt-line:#dfe5ec;
@@ -15,7 +15,7 @@
   --vt-code:ui-monospace,"Cascadia Mono",Consolas,monospace;
 }
 *{box-sizing:border-box}
-html,body{height:100%;margin:0;overflow:hidden;background:var(--vt-bg);color:var(--vt-text);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--vt-bg);color:var(--vt-text);font:14px/1.5 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif}
 button,input,select,textarea{font:inherit;color:inherit}
 button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:27px;height:27px;padding:0 9px;border:1px solid #d9dee5;border-radius:4px;background:#fff;color:var(--vt-text);cursor:pointer;white-space:nowrap}
 button:hover:not(:disabled){border-color:#9bb6e4;background:var(--vt-selection)}
@@ -52,7 +52,7 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 
 /* AI Provenance — calm, restrained Indigo palette (synced 1:1 with VTSuite) */
 .vt-ai-sparkle{flex:none;vertical-align:-.12em}
-.vt-ai-badge{display:inline-flex;flex:none;align-items:center;gap:3px;margin-left:5px;padding:0 4px;border-radius:3px;font-size:10.5px;font-weight:500;line-height:1.4;white-space:nowrap;background:#f4f5fc;color:#4f56b8;border:1px solid #dfe2f6}
+.vt-ai-badge{display:inline-flex;flex:none;align-items:center;gap:3px;margin-left:5px;padding:0 4px;border-radius:3px;font-size:11.5px;font-weight:500;line-height:1.4;white-space:nowrap;background:#f4f5fc;color:#4f56b8;border:1px solid #dfe2f6}
 .vt-ai-badge[data-ai-state=blocking]{background:#fdf4f5;color:#a63446;border-color:#eed3d8;font-weight:600}
 .vt-ai-badge[data-ai-state=reviewed]{background:#f6f7fa;color:#7a8194;border-color:#e4e7ef}
 .vt-ai-summary-group{display:inline-flex;align-items:center;gap:5px;flex:none}
@@ -68,14 +68,14 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 .workbench{display:grid;grid-template-columns:305px 6px minmax(0,1fr);flex:1;min-height:0;overflow:hidden}
 .nav-col{display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;border-right:1px solid var(--vt-line)}
 .nav-switch{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--vt-line);background:var(--vt-panel);flex:none}
-.nav-switch button{height:34px;border:0;border-radius:0;background:transparent;color:var(--vt-muted);font-size:13px;padding:0}
+.nav-switch button{height:34px;border:0;border-radius:0;background:transparent;color:var(--vt-muted);font-size:14px;padding:0}
 .nav-switch button[aria-pressed=true]{color:var(--vt-accent);font-weight:650;box-shadow:inset 0 -2px var(--vt-accent);background:#fff}
 .nav-tools{display:flex;align-items:center;gap:5px;padding:6px 8px;border-bottom:1px solid var(--vt-line);flex:none}
 .nav-tools input{flex:1;height:26px;font-size:12px;padding:2px 7px}
 .nav-tools button{height:26px;min-height:26px;font-size:12px;padding:0 7px}
 .nav-tree{flex:1;min-height:0;overflow:auto;padding:5px 6px}
 .phase-block{margin-bottom:2px}
-.phase-head,.phase-row,.end-row{display:flex;align-items:center;width:100%;min-height:31px;border:0;border-radius:3px;background:transparent;text-align:left;padding:0 4px;gap:4px;font-size:13px;color:var(--vt-text)}
+.phase-head,.phase-row,.end-row{display:flex;align-items:center;width:100%;min-height:33px;border:0;border-radius:3px;background:transparent;text-align:left;padding:0 4px;gap:4px;font-size:15px;color:var(--vt-text)}
 .phase-head:hover,.phase-row:hover,.end-row:hover{background:var(--vt-panel)}
 .phase-head[data-current=true],.phase-row[aria-current],.end-row[aria-current]{background:var(--vt-selection);color:var(--vt-accent)}
 .phase-head .fold{width:18px;height:24px;min-height:24px;padding:0;border:0;background:transparent;color:var(--vt-muted);flex:none}
@@ -121,7 +121,7 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 
 /* VTSuite colored blocks: 指令=蓝, 步骤触发=琥珀, 结果判读=绿 (1:1 synced with VTSuite) */
 .vt-block{border:1px solid var(--vt-line);border-radius:4px;margin-bottom:10px;box-shadow:inset 3px 0 var(--blk,#376ed0);overflow:hidden;background:#fff}
-.vt-block>header{display:flex;align-items:center;justify-content:space-between;padding:5px 10px 5px 13px;background:color-mix(in srgb,var(--blk,#376ed0) 8%,#fff);border-bottom:1px solid var(--vt-line);font-weight:600;font-size:13px;color:#1e3044}
+.vt-block>header{display:flex;align-items:center;justify-content:space-between;padding:5px 10px 5px 13px;background:color-mix(in srgb,var(--blk,#376ed0) 8%,#fff);border-bottom:1px solid var(--vt-line);font-weight:600;font-size:14px;color:#1e3044}
 .vt-block.is-cmd{--blk:#376ed0}
 .vt-block.is-trigger{--blk:#c77d1a}
 .vt-block.is-judge{--blk:#197753}
@@ -132,7 +132,7 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px}
 .field{display:grid;grid-template-columns:86px minmax(0,1fr);align-items:center;gap:6px;min-width:0}
 .field.full{grid-column:1/-1}
-.field>span{font-size:12.5px;color:#44546a;text-align:left}
+.field>span{font-size:13px;color:#44546a;text-align:left}
 .field.check{display:flex;align-items:center;gap:7px}
 .field.check>span{width:auto}
 .sec-wrap{position:relative;display:flex;align-items:center}
@@ -141,13 +141,13 @@ code{font:12px/1.4 var(--vt-code);background:#f3f6fa;padding:1px 5px;border-radi
 .atom-list{display:grid;gap:7px}
 .atom-card{border:1px solid #e3e8ef;border-radius:4px;background:#fafbfd;padding:8px 10px;display:grid;gap:7px}
 .atom-card-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--vt-muted)}
-.summary-strip{padding:6px 10px;border-radius:4px;background:#f4f7fb;border:1px solid #e1e8f2;font-size:12.5px;color:#2c425c}
+.summary-strip{padding:6px 10px;border-radius:4px;background:#f4f7fb;border:1px solid #e1e8f2;font-size:13px;color:#2c425c}
 
 /* Review table view (mirrors VTSuite Review page) */
 .review-view{flex:1;min-height:0;overflow:auto;padding:12px 16px 24px;background:#fff}
-.review-banner{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:5px;margin-bottom:12px;font-size:12.5px;border:1px solid #f2bfd5;background:#fdf2f8;color:#9d174d}
+.review-banner{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:5px;margin-bottom:12px;font-size:13px;border:1px solid #f2bfd5;background:#fdf2f8;color:#9d174d}
 .review-banner.ok{border-color:#c6e6d8;background:#f0faf5;color:#146344}
-.vt-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:16px}
+.vt-table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px}
 .vt-table th,.vt-table td{border-bottom:1px solid var(--vt-line);padding:8px 10px;text-align:left;vertical-align:top}
 .vt-table th{background:#f5f7fa;color:#44546a;font-weight:600;position:sticky;top:0;z-index:1}
 .vt-table tbody tr{cursor:pointer}
@@ -163,7 +163,7 @@ dialog header,dialog footer{display:flex;align-items:center;gap:8px;padding:10px
 dialog footer{border-top:1px solid var(--vt-line);border-bottom:0;justify-content:flex-end}
 dialog .dlg-body{padding:12px 14px;overflow:auto;flex:1}
 textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);background:#f7f9fc;white-space:pre;tab-size:2}
-#toast{position:fixed;bottom:38px;left:50%;transform:translateX(-50%);background:#1e3044;color:#fff;padding:7px 14px;border-radius:6px;font-size:12.5px;z-index:50;display:none}
+#toast{position:fixed;bottom:38px;left:50%;transform:translateX(-50%);background:#1e3044;color:#fff;padding:7px 14px;border-radius:6px;font-size:13px;z-index:50;display:none}
 #toast.show{display:block}
 [hidden]{display:none!important}
 </style>
@@ -205,7 +205,7 @@ textarea.code{width:100%;min-height:46vh;font:12.5px/1.55 var(--vt-code);backgro
       <div class="ws-mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l7 13L20 5M5 12h4l2-4 3 7 2-3h4"/></svg></div>
       <span>VTSuite 测试细则</span>
     </div>
-    <span class="ws-sub">离线编审台 · v6.2</span>
+    <span class="ws-sub">离线编审台 · v6.3</span>
     <nav class="ws-tabs" aria-label="主视图">
       <button type="button" id="tabAuthor" aria-current="page">1 编制</button>
       <button type="button" id="tabReview">2 审核总览</button>

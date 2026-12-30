@@ -23,10 +23,10 @@ test('blank area has insertion actions but no destructive row actions', () => {
   assert.match(blankMenu(-1, 0), /在末尾插入步骤/);
 });
 
-test('populated and empty lists expose the same keyboard-accessible menu surface', () => {
+test('populated and empty flat step lists expose the same keyboard-accessible menu surface', () => {
   for (const steps of [[], [makeStep('TEXT')]]) {
     const html = renderToStaticMarkup(React.createElement(Authoring, {
-      specification: withSteps(makeSpecification('model', 'test'), steps),
+      specification: { ...withSteps(makeSpecification('model', 'test'), steps), revision: 'saved' },
       dirty: false, busy: false, definitions: [],
       resources: { protocols: [], bins: [], firmware: [] }, loadMonitoringProfiles: async () => [],
       onUpdate() {}, onSave() {}, onNew() {}, onImport() {}, onReview() {}, onRemove() {},
@@ -62,12 +62,12 @@ test('authoring starts with both drawers closed and step controls outside the do
       onUpdate() {}, onSave() {}, onNew() {}, onImport() {}, onReview() {}, onRemove() {},
     }));
     const [bar, workspace] = html.split('class="vt-test-author-workspace"');
-    assert.match(bar, /vt-test-list-toggle" aria-expanded="false".*细则名称.*vt-command-toggle" aria-expanded="false".*过程判读.*文件.*保存草稿.*送审/s);
+    assert.match(bar, /vt-test-list-toggle" aria-expanded="false".*细则名称.*vt-command-toggle" aria-expanded="false".*文件.*保存草稿.*送审/s);
     assert.doesNotMatch(bar, /编辑步骤|插入步骤/);
     assert.doesNotMatch(workspace, /class="vt-command-drawer"/);
     const tools = workspace.split('class="vt-test-step-tools"')[1].split('</div>')[0];
-    assert.match(tools, /插入步骤.*批量插入指令.*分组.*复制.*删除.*上移步骤.*下移步骤/s);
-    assert.equal(tools.match(/disabled=""/g)?.length, busy ? 7 : 1);
-    assert.match(workspace, /vt-test-step-column.*vt-test-step-tools.*vt-test-step-list.*vt-test-step-config/s);
+    assert.match(tools, /插入步骤.*批量插入指令.*分组.*划为阶段.*复制.*删除.*上移步骤.*下移步骤/s);
+    assert.equal(tools.match(/disabled=""/g)?.length, busy ? 8 : 1);
+    assert.match(workspace, /vt-test-step-column.*vt-phase-switch.*按阶段.*执行步骤.*过程判读.*vt-test-step-tools.*vt-test-step-list.*vt-test-step-config/s);
   }
 });

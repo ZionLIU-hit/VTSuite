@@ -30,17 +30,13 @@ export function EventDetail({row,index,select,query,queryEvent}:{
   const events = currentCycle?.events ?? row.events;
   const list = events.slice(-limit).reverse();
   return <div className="vt-pr-events vt-scope">
-    {query && currentCycle?.start != null && <div className="vt-pr-detail-bar">
-      <button type="button" className="vt-link-btn vt-lookup-history"
-        title="查询该区间所有关联遥测，前后各扩展 5 秒" onClick={()=>query()}>区间查历史</button>
-    </div>}
     {row.variables.length > 4 && <details className="vt-pr-vars"><summary>关联遥测（{row.variables.length}）</summary>
       <div className="vt-pr-var-grid">{row.variables.map((v, i) =>
         <span key={variableKey(v) + ':' + i} title={[v.name, v.telemetryId].filter(Boolean).join(' · ')}>
           {v.name || v.telemetryId}{v.name && v.telemetryId && v.name !== v.telemetryId && <small>{v.telemetryId}</small>}
         </span>)}</div>
     </details>}
-    <CycleHistory row={row} index={index} select={select} query={query} inPanelHeader/>
+    <CycleHistory row={row} index={index} select={select} query={query}/>
     {!list.length && <div className="vt-pr-empty-note">暂无判读事件</div>}
     {!!list.length && <details className="vt-pr-event-fold" open={row.recording}><summary>区间事件（{events.length}）</summary>
     {list.map((e:Json,i)=>{

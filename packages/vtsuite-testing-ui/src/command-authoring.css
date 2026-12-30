@@ -19,7 +19,7 @@
 .vt-draft-body .vt-draft-tools,.vt-draft-encoding,.vt-draft-actions{display:flex;align-items:center;gap:6px;min-width:0}
 .vt-draft-body .vt-draft-tools{flex-wrap:wrap;min-height:26px}
 .vt-draft-tools>strong{margin-right:6px;font-weight:600;white-space:nowrap}
-.vt-draft-tools>strong small,.vt-draft-tools>small{color:#637389;font-size:12px;font-weight:400}
+.vt-draft-tools>strong small,.vt-draft-tools>small{color:#637389;font-size:var(--vt-test-secondary);font-weight:400}
 .vt-draft-tools>input{width:186px;max-width:100%}
 .vt-draft-tools>input[type=search]{flex:1 1 110px;margin-right:auto}
 .vt-draft-tools>strong:has(+input){margin-right:4px}
@@ -37,7 +37,7 @@
 .vt-test-main .vt-command-strip .vt-draft-tools button{height:28px;min-height:28px;flex:none}
 .vt-command-strip .vt-injection-summary{justify-content:space-between}
 .vt-injection-summary>[role=group]{display:flex;align-items:center;gap:7px;white-space:nowrap}
-.vt-injection-summary small{color:#637389;font-size:12px;font-variant-numeric:tabular-nums}
+.vt-injection-summary small{color:#637389;font-size:var(--vt-test-secondary);font-variant-numeric:tabular-nums}
 .vt-draft-tools>.vt-command-picker:not(:has(~input[type=search])){margin-right:auto}
 @container command-body (min-width:620px){
   .vt-command-strip>.vt-draft-tools:first-child,.vt-command-strip>.vt-draft-symbols>.vt-draft-tools:first-child{flex-wrap:nowrap}
@@ -63,13 +63,13 @@
 .vt-address-input input{flex:1}
 .vt-address-input :is(select,span){flex:none;max-width:48%}
 .vt-draft-body :is(.vt-draft-tools,.vt-draft-actions,.vt-draft-scroll) button{
-  white-space:nowrap;min-height:27px;height:27px;padding:0 8px;font-size:12px;border:1px solid #d7e1ef;border-radius:4px;background:#fff;color:#2456a0
+  white-space:nowrap;min-height:27px;height:27px;padding:0 8px;font-size:var(--vt-test-secondary);border:1px solid #d7e1ef;border-radius:4px;background:#fff;color:#2456a0
 }
 .vt-draft-body button:disabled{opacity:.45;cursor:default}
 .vt-draft-body .vt-draft-actions{gap:3px;justify-content:center}
 .vt-draft-body .vt-draft-actions button{padding-inline:5px;min-width:24px}
 .vt-draft-actions button:last-child,.vt-draft-pair>button[aria-label^="移除"]{color:#a13b4c}
-.vt-draft-body :is(input:not([type=checkbox]),select){box-sizing:border-box;min-width:0;max-width:100%;height:30px;border:1px solid #d9e1ec;border-radius:4px;background:white;padding:0 7px;font-size:13px;color:#20354a}
+.vt-draft-body :is(input:not([type=checkbox]),select){box-sizing:border-box;min-width:0;max-width:100%;height:30px;border:1px solid #d9e1ec;border-radius:4px;background:white;padding:0 7px;font-size:var(--vt-test-body);color:#20354a}
 .vt-draft-body .vt-draft-grid{
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px var(--draft-gap);padding:0;
   width:100%;min-width:0;max-width:none;max-height:38vh;overflow:auto
@@ -107,16 +107,16 @@
 }
 
 
-.vt-draft-body .vt-draft-pair>:first-child{color:#425672;font-size:13px}
+.vt-draft-body .vt-draft-pair>:first-child{color:#425672;font-size:var(--vt-test-body)}
 .vt-draft-body .vt-draft-pair>:nth-child(2){min-width:0;width:100%;max-width:100%}
 .vt-draft-body .vt-draft-pair>button[aria-label^="移除"]{border:0;padding:0;font-size:16px;background:none;min-width:0;width:24px;min-height:26px}
 .vt-draft-body .vt-draft-pair>button[aria-label^="移除"]:hover{background:#fdf0f1}
 .vt-draft-scroll{overflow:auto;max-height:35vh;min-width:0;border:1px solid #dfe6ed;border-radius:4px}
 .vt-draft-symbols .vt-draft-scroll{margin-top:6px;max-height:23vh}
-.vt-draft-scroll table{border-spacing:0;table-layout:fixed;min-width:580px;width:100%;text-align:left;font-size:13px}
+.vt-draft-scroll table{border-spacing:0;table-layout:fixed;min-width:580px;width:100%;text-align:left;font-size:var(--vt-test-body)}
 .vt-draft-scroll table:is(.vt-inject-table,.vt-replace-table){min-width:740px}
-.vt-draft-scroll :is(th,td){padding:3px 5px;color:#263b53;vertical-align:middle;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.35}
-.vt-draft-scroll th{position:sticky;top:0;z-index:1;text-align:left;background:#f2f6fb;font-weight:600;color:#51647d;white-space:nowrap;font-size:12px;border-bottom:1px solid #dfe6ed}
+.vt-draft-scroll :is(th,td){padding:3px 5px;color:#263b53;vertical-align:middle;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:var(--vt-test-leading)}
+.vt-draft-scroll th{position:sticky;top:0;z-index:1;text-align:left;background:#f2f6fb;font-weight:600;color:#51647d;white-space:nowrap;font-size:var(--vt-test-secondary);border-bottom:1px solid #dfe6ed}
 .vt-draft-scroll tr+tr td{border-top:1px solid #e8edf3}
 .vt-draft-scroll tr:hover td{background:#f6f9fe}
 .vt-draft-scroll :is(th,td):last-child{width:110px;text-align:center}
@@ -138,7 +138,7 @@
 .vt-draft-scroll .vt-draft-encoding select:last-child{width:58px}
 .vt-draft-scroll td>:is(input:not([type=checkbox]),select){display:block;width:100%}
 .vt-draft-scroll td code,.vt-draft-scroll .vt-write-table input,.vt-draft-scroll .vt-replace-table input{font-family:Consolas,monospace;font-variant-numeric:tabular-nums}
-.vt-draft-scroll td small:not(:empty){display:block;color:#64778f;font-size:12px;margin-top:3px}
+.vt-draft-scroll td small:not(:empty){display:block;color:#64778f;font-size:var(--vt-test-secondary);margin-top:3px}
 .vt-draft-body [role=alert]{color:#b42b3b;overflow-wrap:anywhere}
 .vt-draft-body .vt-draft-empty{padding:9px 10px;margin:0;background:#f6f8fb;color:#62738a}
 @container command-body (max-width:720px){
@@ -169,11 +169,11 @@
 }
 
 .vt-test-stage .vt-test-editor-pane .vt-test-action button[aria-haspopup=dialog]{height:28px;min-height:28px}
-.vt-draft-scroll .vt-draft-hex code{background:none;padding:0;font:12px Consolas,monospace}
+.vt-draft-scroll .vt-draft-hex code{background:none;padding:0;font:var(--vt-test-secondary) Consolas,monospace}
 @container command-body (max-width:800px){
   .vt-draft-body .vt-draft-scroll table:is(.vt-inject-table,.vt-replace-table){min-width:550px}
   .vt-draft-scroll .vt-draft-hex,.vt-draft-scroll .vt-symbol-type,.vt-draft-scroll .vt-symbol-size{display:none}
-  .vt-draft-body .vt-draft-tools button{font-size:12px;padding-inline:6px}
+  .vt-test-stage .vt-draft-body .vt-draft-tools button{font-size:var(--vt-test-secondary);padding-inline:4px}
   .vt-draft-scroll .vt-replace-table th:nth-child(2){width:134px}
 }
 @container command-body (max-width:610px){

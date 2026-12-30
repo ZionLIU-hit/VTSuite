@@ -1,7 +1,7 @@
 /* Keep the common shell and its native title controls outside the editing grid. */
 .vt-test-main > .vt-workspace-header[data-feature=testing] {
   min-height:36px; height:36px; padding:0 10px; flex-wrap:nowrap; gap:8px;
-  background:#fff; border-color:#e1e6ed; color:#1e3044; font-size:13px;
+  background:#fff; border-color:#e1e6ed; color:#1e3044; font-size:var(--vt-test-body);
 }
 .vt-test-main > [data-feature=testing] .vt-workspace-identity { gap:7px; flex-basis:0; }
 .vt-test-main > [data-feature=testing] .vt-workspace-identity h1 { font-size:15px; }
@@ -15,23 +15,23 @@
   content:""; position:absolute; left:3px; height:16px; border-left:1px solid #d9dee5;
 }
 .vt-test-main > [data-feature=testing] .vt-test-phases button {
-  height:35px; min-height:0; padding:0 10px; font-size:13px; gap:5px; color:#44546a;
+  height:35px; min-height:0; padding:0 10px; font-size:var(--vt-test-body); gap:5px; color:#44546a;
 }
 .vt-test-main > [data-feature=testing] .vt-test-phases button[aria-current] { color:var(--vt-test-accent); }
 .vt-test-main > [data-feature=testing] .vt-test-phases button > span { width:16px; height:16px; font-size:11px; }
 .vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) {
   flex:none; flex-wrap:nowrap; padding:0 10px; height:38px; min-height:38px;
-  gap:6px; background:#fff; font-size:13px; color:#25364a; border-color:#dde3eb;
+  gap:6px; background:#fff; font-size:var(--vt-test-body); color:#25364a; border-color:#dde3eb;
 }
 .vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) > div { flex-wrap:nowrap; gap:5px; }
 .vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) > .vt-test-actions { flex:none; }
 .vt-test-main .vt-test-author-bar > .vt-test-author-name { flex:1 1 0; min-width:0; }
-.vt-test-main .vt-test-author-bar > .vt-test-author-name > input { height:30px; min-height:30px; font-size:13px; border:1px solid #d9dee5; background:#fff; color:#203149; }
+.vt-test-main .vt-test-author-bar > .vt-test-author-name > input { height:30px; min-height:30px; font-size:var(--vt-test-body); border:1px solid #d9dee5; background:#fff; color:#203149; }
 .vt-test-main .vt-test-document-bar .vt-test-document-title { flex:1; min-width:0; }
 .vt-test-main .vt-test-document-bar .vt-test-document-title h2 { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .vt-test-main > [data-feature=testing] .vt-workspace-actions button,
 .vt-test-main .vt-test-stage > :is(.vt-test-author-bar,.vt-test-document-bar) :is(button,summary) {
-  min-height:27px; height:27px; padding:0 8px; font-size:13px;
+  min-height:27px; height:27px; padding:0 8px; font-size:var(--vt-test-body);
   display:inline-flex; align-items:center; justify-content:center; white-space:nowrap;
 }
 .vt-test-main :is(.vt-workspace-header[data-feature=testing],.vt-test-author-bar,.vt-test-document-bar,.vt-test-editor-pane) button:not(.vt-test-primary,.vt-test-danger,[aria-current],:hover,:focus-visible) { border-color:#e3e8ef; }
@@ -50,22 +50,22 @@
   --vt-test-panel:#fff; --vt-test-bg:#fff; --vt-test-text:#23354a; --vt-test-muted:#607086;
   --vt-test-line:#dfe5ec; --vt-test-selection:#edf4ff;
   --edit-height:30px; --edit-border:#d9dee5; --edit-radius:4px;
-  font:13px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif; background:#fff; color:var(--vt-test-text);
+  font:var(--vt-test-body)/var(--vt-test-leading) var(--vt-test-face); background:#fff; color:var(--vt-test-text);
 }
 .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body { --canvas:#fff; --control:#fff; background:#fff; padding:10px 12px; }
 .vt-test-stage .vt-test-editor-pane .vt-test-inspector > header {
   background:#fff; min-height:36px; padding:4px 12px; border-bottom:1px solid #dfe5ec;
-  font-size:13px; flex-wrap:nowrap; overflow-x:auto; flex:none;
+  font-size:var(--vt-test-body); flex-wrap:nowrap; overflow-x:auto; flex:none;
 }
 .vt-test-stage .vt-test-editor-pane .vt-test-inspector>header>strong { white-space:nowrap; font-size:14px; }
-.vt-test-stage .vt-test-editor-pane :is(button,summary) { font-size:13px; }
+.vt-test-stage .vt-test-editor-pane :is(button,summary) { font-size:var(--vt-test-body); }
 .vt-test-stage .vt-test-editor-pane .vt-test-inspector > header button,
-.vt-test-main .vt-test-editor-pane .vt-phase-scope button { min-height:26px; height:26px; font-size:12px; padding:0 8px; border-radius:3px; }
+.vt-test-main .vt-test-editor-pane .vt-phase-scope button { min-height:26px; height:26px; font-size:var(--vt-test-secondary); padding:0 8px; border-radius:3px; }
 .vt-test-main .vt-test-editor-pane .vt-phase-name { --edit-height:32px; }
 .vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body :is(input:not([type=checkbox],[type=radio]),textarea,select),
 .vt-test-main .vt-test-editor-pane .vt-phase-scope :is(input:not([type=checkbox]),select) {
   height:var(--edit-height); min-height:var(--edit-height); background:#fff; color:#25364b;
-  border:1px solid var(--edit-border); border-radius:var(--edit-radius); font-size:13px; line-height:normal;
+  border:1px solid var(--edit-border); border-radius:var(--edit-radius); font-size:var(--vt-test-body); line-height:normal;
   padding-block:0; box-sizing:border-box; min-width:0; font-weight:400;
 }
 .vt-test-main .vt-test-editor-pane .vt-test-inspector .vt-test-inspector-body textarea { resize:none; padding-block:4px; }
@@ -103,13 +103,13 @@
 }
 .vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion > :is(button.vt-rule-read,.vt-test-criterion-fields) {
   grid-area:1/2; display:grid; align-items:center; gap:4px; min-width:0; padding:0; min-height:30px;
-  grid-template-columns:minmax(74px,1fr) 74px 62px minmax(58px,.85fr); font-size:13px;
+  grid-template-columns:minmax(74px,1fr) 74px 62px minmax(58px,.85fr); font-size:var(--vt-test-body);
 }
 .vt-test-stage .vt-test-editor-pane .vt-test-expectation>.vt-test-criterion[data-kind=FORMULA]>button.vt-rule-read {
   grid-template-columns:40px minmax(0,1fr);
 }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion > button.vt-rule-read > * {
-  line-height:28px; height:28px; min-height:28px; font-size:13px; padding:0 3px;
+  line-height:28px; height:28px; min-height:28px; font-size:var(--vt-test-body); padding:0 3px;
 }
 .vt-test-stage .vt-test-editor-pane .vt-test-criterion > button.vt-rule-read > .vt-rule-name:has(small) { height:28px; display:block; line-height:28px; }
 .vt-test-editor-pane .vt-test-criterion :is(.vt-rule-name,.vt-telemetry-combo) > small { display:none; }
@@ -152,12 +152,12 @@
 /* Inline monitoring uses the same control scale throughout, independent of the standalone library. */
 .vt-test-editor-pane .vt-process-inspector {
   container:process-editor / inline-size;
-  --edit-height:28px; --edit-radius:3px; --edit-border:#cfd7e2; font-size:13px; color:#223044;
+  --edit-height:28px; --edit-radius:3px; --edit-border:#cfd7e2; font-size:var(--vt-test-body); color:#223044;
 }
 .vt-test-stage .vt-process-inspector > header.vt-process-head { display:flex; align-items:center; gap:7px; white-space:nowrap; }
 .vt-test-stage .vt-process-head .vt-test-step-index { min-width:0; font:inherit; font-weight:600; }
-.vt-test-stage .vt-process-head>strong { flex:0 0 auto; font-size:13px; }
-.vt-process-phase { font-size:12px; padding:1px 7px; border:1px solid #d7e3f4; background:#f2f6fc; border-radius:3px; color:#325b90; max-width:180px; flex:none; overflow:hidden; text-overflow:ellipsis; }
+.vt-test-stage .vt-process-head>strong { flex:0 0 auto; font-size:var(--vt-test-body); }
+.vt-process-phase { font-size:var(--vt-test-secondary); padding:1px 7px; border:1px solid #d7e3f4; background:#f2f6fc; border-radius:3px; color:#325b90; max-width:180px; flex:none; overflow:hidden; text-overflow:ellipsis; }
 .vt-process-actions { display:flex; align-items:center; margin-left:auto; gap:5px; }
 .vt-test-stage .vt-process-inspector .vt-test-inspector-body { padding:0 12px; gap:0; }
 .vt-test-stage .vt-process-inspector .vtsm-inline-rule { --sm-divider:#dfe5ec; --sm-bg:#fff; --sm-layer:#fff; --sm-muted:#627085; --sm-text:#23354a; }
@@ -169,7 +169,7 @@
 }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > section:first-child { border-top:0; }
 .vt-test-main .vt-process-inspector :is(input,button,select,textarea,label,strong,summary,.vtsm-time-line,.vtsm-inline-title,.vtsm-info-grid) {
-  font-size:13px; line-height:1.4;
+  font-size:var(--vt-test-body); line-height:var(--vt-test-leading);
 }
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid,
 .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-info-grid .vtsm-modes { gap:6px 18px; }
@@ -205,12 +205,12 @@
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block header select { min-width:154px; width:154px; padding:0 6px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header { gap:6px 9px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-criteria-block>header label { display:flex; align-items:center; gap:7px; }
-.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-table-actions button { font-size:12px; min-height:26px; height:26px; padding:0 6px; }
+.vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-table-actions button { font-size:var(--vt-test-secondary); min-height:26px; height:26px; padding:0 6px; }
 .vt-test-stage .vt-process-inspector .vtsm-single-rule :is(.vtsm-criteria-scroll,.vtsm-boundary-table) { border:0; border-radius:0; background:#fff; min-height:0; height:auto; padding:0; }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule :is(.vt-inline-condition,.vtsm-boundary-card) {
   display:grid; align-items:center; justify-content:start; gap:5px; padding:2px 0;
   grid-template-columns:20px 96px 60px 48px 80px 24px;
-  font-size:13px; line-height:1.4; height:32px; min-width:0; white-space:nowrap;
+  font-size:var(--vt-test-body); line-height:var(--vt-test-leading); height:32px; min-width:0; white-space:nowrap;
   background:#fff; border-radius:0; border:0; border-bottom:1px solid #e1e6ec;
 }
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-inline-rule .vtsm-boundary-card {
@@ -271,7 +271,7 @@
   border-radius:3px; font-size:11px; font-weight:500; line-height:1.45; white-space:nowrap;
   background:#f4f5fc; color:#4f56b8; border:1px solid #dfe2f6; vertical-align:middle;
 }
-.vt-ai-badge.is-compact { padding:0 4px; font-size:10.5px; line-height:1.4; }
+.vt-ai-badge.is-compact { padding:0 4px; font-size:11.5px; line-height:1.4; }
 .vt-ai-badge[data-ai-state="blocking"] {
   background:#fdf4f5; color:#a63446; border-color:#eed3d8; font-weight:600;
 }
@@ -282,7 +282,7 @@
 .vt-ai-summary-group { display:inline-flex; align-items:center; gap:5px; flex:none; }
 .vt-ai-summary-pill {
   display:inline-flex; align-items:center; gap:4px; height:24px; min-height:24px !important; padding:0 8px !important;
-  border-radius:4px !important; font-size:11.5px !important; font-weight:500; white-space:nowrap;
+  border-radius:4px !important; font-size:12px !important; font-weight:500; white-space:nowrap;
   background:#f4f5fc !important; color:#464da8 !important; border:1px solid #dce0f5 !important;
 }
 .vt-ai-summary-pill[data-ai-state="blocking"] {
@@ -296,7 +296,7 @@
 }
 .vt-ai-review-all-btn {
   height:24px !important; min-height:24px !important; padding:0 7px !important;
-  font-size:11.5px !important; border-radius:4px !important;
+  font-size:12px !important; border-radius:4px !important;
   color:#464da8 !important; border-color:#dfe3f2 !important; background:#fff !important;
 }
 .vt-ai-review-all-btn:hover:not(:disabled) { background:#f4f5fc !important; }
@@ -310,7 +310,7 @@
 .vt-ai-pane-card:empty { display:none; }
 .vt-ai-evidence-bar {
   border:1px solid #e2e5f3; border-left:2px solid #5b62c8; border-radius:4px;
-  background:#f9fafe; margin-bottom:8px; font-size:12px; color:#2b364a;
+  background:#f9fafe; margin-bottom:8px; font-size:var(--vt-test-secondary); color:#2b364a;
 }
 .vt-ai-evidence-bar[data-ai-state="blocking"] {
   border-color:#edd8dc; border-left-color:#b84252; background:#fdf9fa;
@@ -331,12 +331,12 @@
 }
 .vt-ai-evidence-actions { display:inline-flex; align-items:center; gap:5px; flex:none; }
 .vt-ai-link-btn {
-  height:22px !important; min-height:22px !important; padding:0 6px !important; font-size:11.5px !important;
+  height:22px !important; min-height:22px !important; padding:0 6px !important; font-size:12px !important;
   border:0 !important; background:transparent !important; color:#4f56b8 !important;
 }
 .vt-ai-link-btn:hover { text-decoration:underline; background:transparent !important; }
 .vt-ai-review-btn {
-  height:22px !important; min-height:22px !important; padding:0 8px !important; font-size:11.5px !important;
+  height:22px !important; min-height:22px !important; padding:0 8px !important; font-size:12px !important;
   border-radius:3px !important; background:#fff !important; border:1px solid #d5daf0 !important; color:#3e45a0 !important;
 }
 .vt-ai-review-btn:hover:not(:disabled) { background:#f2f4fc !important; }

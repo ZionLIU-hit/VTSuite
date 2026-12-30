@@ -1,6 +1,6 @@
-VTSuite 阶段细则离线编审台 v6.2
+VTSuite 阶段细则离线编审台 v6.3
 
-完整解压后，用 Edge 或 Chrome 打开 VTSuite_阶段细则编辑器_v6.2.html。所有控件都在 HTML 内，无需联网、安装 DSH 或连接设备。
+完整解压后，用 Edge 或 Chrome 打开 VTSuite_阶段细则编辑器_v6.3.html。所有控件都在 HTML 内，无需联网、安装 DSH 或连接设备。
 
 打开原生 .vtspec.json 或含 specification 的 .review.json，也可粘贴 JSON。按阶段选择步骤，或切换到“执行步骤”新增发令。步骤名称、触发、时间约束、结果判读、手动确认与桌面端共用步骤编辑器。点时间摘要调整时序。发令前人工确认在“高级设置”内。
 

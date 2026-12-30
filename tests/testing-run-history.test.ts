@@ -93,7 +93,11 @@ test('shortcuts appear alongside the selected reading, alarm, interval and drawe
   assert.doesNotMatch(render(false),/查历史|vt-lookup-history/);
   const detail=renderToStaticMarkup(React.createElement(EventDetail,{row,index:0,select(){},query(){},queryEvent(){}}));
   assert.match(detail,/区间查历史.*第 1 次触发查历史.*区间事件.*查历史/s);
-  assert.doesNotMatch(detail,/vt-panel-title|vt-panel-cond/);
+  assert.match(detail,/vt-pr-cycle-actions.*查看历史区间.*下一区间.*区间查历史.*vt-metrics/s);
+  assert.equal(detail.match(/区间查历史/g)?.length,1);
+  assert.doesNotMatch(detail,/vt-pr-detail-bar|vt-panel-title|vt-panel-cond/);
+  const unlinked=renderToStaticMarkup(React.createElement(EventDetail,{row,index:0,select(){}}));
+  assert.doesNotMatch(unlinked,/查历史/);
   const drawer=renderToStaticMarkup(React.createElement(ProcessEvents,{events,openHistory(){}}));
   assert.equal(drawer.match(/>查历史</g)?.length,events.length);
   const pmHtml=renderToStaticMarkup(React.createElement(ProcessMonitor,{

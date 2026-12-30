@@ -17,7 +17,7 @@
 .vt-test-inspector-body > :is(.vt-test-step-identity, .vt-step-target) > .vt-test-field > span,
 .vt-test-inspector-body > .vt-test-trigger > header > strong {
   color: var(--vt-test-text);
-  font-size: .93em;
+  font-size: var(--vt-test-body);
   font-weight: 500;
 }
 .vt-test-inspector-body > .vt-test-trigger > header > :is(strong, button) {
@@ -121,7 +121,7 @@
   font: inherit;
 }
 .vt-test-inspector-body > .vtsm-dialog :is(label, .vtsm-time-line > span, .vtsm-criterion-controls > span:first-child) {
-  font-size: .93em;
+  font-size: var(--vt-test-body);
   font-weight: 500;
 }
 .vt-test-inspector .vt-test-inspector-body > .vtsm-dialog :is(input:not([type=checkbox]), select) {
