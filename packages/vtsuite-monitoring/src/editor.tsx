@@ -240,7 +240,8 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   <div className="vtsm-modes"><Choice label="判读模式" value={rule.judgement_interval.requirement} items={modes} onChange={setMode}/>{compare&&<div className="vtsm-handling"><Choice label="异常处理" value={rule.alarm_action} items={[["ALARM","告警"],["PROMPT","提示"],["LOG","条件记录"],["ABORT_TEST","终止测试"]]} onChange={v=>updateRule(r=>r.alarm_action=v)}/>{rule.judgement_interval.requirement==='HOLD'&&<Choice label="触发条件" value={rule.alarm_direction} items={[["WHEN_FALSE","判据不满足时"],["WHEN_TRUE","判据满足时"]]} onChange={v=>updateRule(r=>r.alarm_direction=v)}/>}</div>}</div>
   </div>
  </section>
- <section className="vtsm-schedule">
+ <section className="vtsm-schedule" data-simple-schedule={!!single?.schedule && !single.phaseBound &&
+   rule.judgement_interval.start.type==='IMMEDIATE' && rule.judgement_interval.end.type==='SESSION_END' || undefined}>
   <strong>{plot?'绘图时段':'判读时机与约束'}</strong>
   {single?.schedule}
   {!single?.phaseBound&&<><div className="vtsm-interval-line">
@@ -258,7 +259,7 @@ export function ProfileEditor({controller:c,state:s,picker,single}:{controller:M
   {conditionSummaryList('end')}</>}
   <div className="vtsm-time-line">
    <span>时间约束</span>
-   <div className="vtsm-time-fields">
+   <div className="vtsm-time-fields" data-full-timing={!!single&&!single.phaseBound&&rule.judgement_interval.requirement==='HOLD'||undefined}>
    {!single?.phaseBound&&<Seconds label="进入窗口" value={rule.judgement_interval.start.entry_window_ms} onChange={v=>updateRule(r=>r.judgement_interval.start.entry_window_ms=v)}/>}
    {compare&&<Seconds optional label="数据有效期" value={rule.timing.maximum_data_age_ms} onChange={v=>updateRule(r=>{if(v===undefined)delete r.timing.maximum_data_age_ms;else r.timing.maximum_data_age_ms=v;})}/>}
    {compare&&<div className="vtsm-extra-time">

@@ -226,6 +226,20 @@
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-single-rule .vtsm-schedule :is(.vt-phase-scope,.vtsm-time-fields) :is(input:not([type=checkbox]),select) {
   width:100%; min-width:0; max-width:none;
 }
+/* Simple full-session rules use one line for scope, start and end. */
+@container process-editor (min-width:871px) {
+  .vt-test-stage .vt-process-inspector .vtsm-single-rule .vtsm-rule-form > [data-simple-schedule] {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); column-gap:18px;
+  }
+  .vt-process-inspector [data-simple-schedule] > :is(strong,.vtsm-time-line) { grid-column:1/-1; }
+  .vt-process-inspector [data-simple-schedule] .vt-phase-scope { --timing-columns:1; }
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector [data-simple-schedule] .vtsm-interval-line {
+    grid-template-columns:84px minmax(0,1fr); min-width:0;
+  }
+  .vt-test-stage .vt-test-editor-pane .vt-process-inspector [data-simple-schedule] .vtsm-interval-line select { width:100%; min-width:0; }
+  .vt-process-inspector [data-simple-schedule] .vtsm-boundary-slot { display:none; }
+  .vt-process-inspector [data-full-timing] { --timing-columns:4; }
+}
 /* Keep short labels close to their controls without shifting either row's columns. */
 .vt-test-stage .vt-test-editor-pane .vt-process-inspector .vtsm-schedule .vt-phase-scope>label>span:first-child {
   text-align:left;

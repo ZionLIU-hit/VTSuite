@@ -420,7 +420,8 @@ export class TestingController {
   }
   beforeImport(openDialog: () => void) { if (!this.snapshot.busy) openDialog(); }
   async acceptImport(specification: Specification, modelId: string) {
-    this.patch({ draft: specification, authorStepId: '', dirty: false, phase: 'author', preflight: undefined, diff: undefined, publications: [], publication: undefined,
+    this.patch({ draft: specification, authorStepId: '', reviewTarget: undefined,
+      showMonitor: !specification.steps.length && !!specification.monitoring_snapshot, dirty: false, phase: 'author', preflight: undefined, diff: undefined, publications: [], publication: undefined,
       notice: '已建立导入草稿。' }, modelId);
     try { await this.list(modelId); } catch (error) { this.patch({ error: this.message(error) }, modelId); }
   }

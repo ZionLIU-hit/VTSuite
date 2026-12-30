@@ -243,3 +243,14 @@ test('phase authoring shows only stored phases and shares the step header with i
   assert.doesNotMatch(html,/流程说明|初始设置|vt-phase-quick/);
   assert.match(html,/<header>[^]*?步骤配置<\/strong><div class="vt-phase-fields vt-phase-scope vt-step-tools">.*所属阶段.*状态确认.*插入步骤.*复制.*删除.*<\/header>/s);
 });
+
+test('import selects the new document content instead of retaining the previous monitor tab',async()=>{
+  const controller=new TestingController(async()=>({specifications:[],publications:[]}),async()=>({}));
+  controller.selectModel('model');
+  controller.patch({showMonitor:true});
+  const spec=makeSpecification('model','导入');
+  await controller.acceptImport({...spec,steps:[{step_id:'step',step_name:'通电',step_kind:'COMMAND',sequence:1}]},'model');
+  assert.equal(controller.getSnapshot().showMonitor,false);
+  await controller.acceptImport({...spec,monitoring_snapshot:{profile:{groups:[]}}},'model');
+  assert.equal(controller.getSnapshot().showMonitor,true);
+});
