@@ -435,6 +435,12 @@
   .vt-test-stage .vt-process-inspector .vt-condition-item .vt-condition-read {grid-template-columns:18px minmax(0,1fr) 46px 32px minmax(44px,.8fr)}
 }
 
+/* A single condition can borrow room for its name without stretching across the pane. */
+.vt-test-stage .vt-process-inspector .vt-condition-grid > .vt-condition-item:only-child,
+.vt-test-stage .vt-test-editor-pane .vt-test-expectation:not(:has(.vt-test-criterion ~ .vt-test-criterion)) > .vt-test-criterion {
+  grid-column:1/-1; width:min(100%,560px); justify-self:start;
+}
+
 /* AI Provenance — restrained, calm Indigo palette (minimal visual noise) */
 .vt-ai-sparkle { flex:none; vertical-align:-0.12em; }
 .vt-ai-badge {
